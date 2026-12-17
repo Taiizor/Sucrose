@@ -30,7 +30,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 ## Fixed Issues
 
-### WR-01: failed renderer spawn leaves the monitor blank
+### WR-01: A failed renderer spawn in Fleet::spawn leaves the monitor blank with no retry
 **Files modified:** apps/sucrose/src/service.rs
 **Commit:** d2ea61b0
 **Applied fix:** Fleet::spawn inserts the slot into `stopped` when supervisor.spawn fails, so revive_stopped retries it.
@@ -38,7 +38,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F2
 
-### WR-02: store install start recycles the staging folder of a running import or create
+### WR-02: A store install start recycles the staging folder of a running import or create
 **Files modified:** apps/sucrose/src/store_ops.rs, theme_ops.rs, service.rs
 **Commit:** d173471d
 **Applied fix:** ThemeWorker::busy_probe is handed to the StoreWorker (set_library_busy); the leftover clean-up is skipped while the theme worker has work, and a staging folder holding the .creating marker is never recycled. Residual: a theme job queued in the milliseconds between the probe and the end of the clean-up is not covered (no shared lock); the marker check covers creates.
@@ -46,7 +46,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F2
 
-### WR-03: "setting changed" logs switch values and adapter names
+### WR-03: "setting changed" logs the values of CEF and WebView2 switches (and adapter names), contradicting the stated rule
 **Files modified:** apps/sucrose/src/settings_host.rs
 **Commit:** 99a9ecad
 **Applied fix:** describe() logs CefArguments/WebArguments as a switch count and ScreenDevice/GraphicAdapter/NetworkAdapter as set/none.
@@ -54,7 +54,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F2
 
-### WR-04: store install not held back during a library move
+### WR-04: A store install is not held back during a library move and keeps writing into the old library
 **Files modified:** apps/sucrose/src/service.rs
 **Commit:** 362c051d
 **Applied fix:** StoreInstall is refused (Failed Library) while the library moves (store_install_library); Move Library answers Busy while the store or theme worker has work.
@@ -71,7 +71,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F4
 
-### WR-06: The first-frame cache key does not change with the medium
+### WR-06: The first-frame cache key does not change with the medium, so an old video's frame shows on every later lock
 
 **Files modified:** `crates/sucrose-lockscreen/src/cache.rs`, `hook.rs`, `provider.rs`, `docs/FEATURES.md`
 **Commit:** bb4b4b2d
@@ -80,7 +80,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F4
 
-### WR-07: lock screen Off with Sync does nothing when the desktop theme moved
+### WR-07: Turning the lock screen Off with Sync on does nothing when the desktop theme moved, and reports Applied
 **Files modified:** apps/sucrose/src/lock_screen.rs
 **Commit:** 00ab96be
 **Applied fix:** off_target removes the installed theme when it equals the dialog's theme or the synced one; the picture-mode restore check uses the same rule. Logic fix: requires human verification.
@@ -88,7 +88,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F2
 
-### WR-08: Clear Cache not held back during an update or install download
+### WR-08: Clear Cache and Clear Library are not held back while an update or prerequisite install is downloading into the cache
 **Files modified:** apps/sucrose/src/clean.rs, update.rs, service.rs
 **Commit:** 5efe2705
 **Applied fix:** ClearBusy gets update and install; the gate refuses Clear Cache (only that action, the others do not touch Cache/Bundle or Cache/Install) while LatestState::downloading (Downloading or Verifying) or a prerequisite install runs.
@@ -96,7 +96,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F2
 
-### WR-09: Clear Library moves every sub-folder
+### WR-09: Clear Library moves every sub-folder of the library folder, not only themes, so the confirmation count can be far smaller than what moves
 **Files modified:** apps/sucrose/src/clean.rs
 **Commit:** 51e9013c
 **Applied fix:** new theme_folders list (folders that hold SucroseInfo.json, valid library names) used by the clear and by the count of the question. The review's scan.corrupt suggestion was not used: scan lists every non-theme folder as corrupt (InfoMissing), which would still move them. Logic fix: requires human verification.
@@ -122,14 +122,14 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F4
 
-### WR-12: monitor count passed as engine-start count
+### WR-12: `stay_awake_holds_while_a_wallpaper_plays` passes the monitor count as the engine-start count
 **Files modified:** apps/sucrose/tests/foundation.rs
 **Commit:** 057d364e
 **Applied fix:** wait_for_engine_starts_on_every_slot(&off_service, 1); unused import removed. Compiled with --no-run, not run.
 
 **Fixer group:** F2
 
-### WR-13: Store theme listing walk has no cap on folders or requests
+### WR-13: Store theme listing walk has no cap on folders or requests and no visited set
 
 **Files modified:** `crates/sucrose-store/src/install.rs`
 **Commit:** 560fd26b
@@ -148,7 +148,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F1
 
-### WR-15: scrub_home misses a Debug-escaped profile path
+### WR-15: `scrub_home` does not remove a profile path that appears Debug-escaped in a panic message
 
 **Files modified:** `crates/sucrose-core/src/crash_report.rs`
 **Commit:** ef5087b8
@@ -157,7 +157,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F1
 
-### WR-16: is_plain_folder_name drops a theme folder that contains ".."
+### WR-16: `is_plain_folder_name` drops a per-display assignment for any theme folder that contains `..` anywhere
 
 **Files modified:** `crates/sucrose-config/src/model.rs`
 **Commit:** 78624664
@@ -222,7 +222,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F3a
 
-### WR-24: One oversized or unencodable request silently kills the Portal's write half
+### WR-24: One oversized or unencodable request silently kills the Portal's write half until the service connection breaks
 **Files modified:** `apps/sucrose-portal/src/ipc.rs`
 **Commit:** d707325f
 **Applied fix:** `write_requests` drops the connection slot only when `breaks_connection` says so (`IpcError::Io` or `Closed`); FrameTooLarge and Encode log the request kind and skip that one request.
@@ -262,7 +262,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F3b
 
-### WR-29: StoreView::set_connected has no transition guard
+### WR-29: StoreView::set_connected has no transition guard and re-sends StoreRefresh on every link event while the first index loads
 **Files modified:** `apps/sucrose-portal/src/store/mod.rs`
 **Commit:** 62617591
 **Applied fix:** `StoreView` stores `connected` (starts false) and acts only on a change, like `LibraryView::set_connected`.
@@ -270,7 +270,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F3b
 
-### WR-30: Store installs and card details in flight are not reset when the connection drops
+### WR-30: Store installs and card details in flight are not reset when the connection to the service drops
 **Files modified:** `apps/sucrose-portal/src/store/mod.rs`
 **Commit:** a4a8142d
 **Applied fix:** on the link dropping, every `Running` install ends as `Failed` through `end_install` (CloudOff for 3 s, its timer set, then the card is free again); the connection banner already names the loss, so no extra toast or locale key. On the link coming up while the page is shown, `ask_waiting_cards` asks only for cards still in `CardState::Waiting`; the index refresh stays limited to the Loading phase so a Ready page is not re-parsed (a deliberate narrowing of the review's suggestion). The StoreView hook is the per-page counterpart of F3a's disconnect hooks; `dialogs::link_up` was not needed because the store page already receives `set_connected`. Left as is: the `or_insert_with` in `on_install` for a late `Downloading` after the 3 s timer; with the reset, no report of a lost connection can arrive, and the service sends none after Done or Failed.
@@ -278,7 +278,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F3b
 
-### WR-31: A thumbnail that failed to decode once stays failed for the whole session
+### WR-31: A thumbnail that failed to decode once stays failed for the whole session, also after Try Again or a rescan
 **Files modified:** `apps/sucrose-portal/src/library/mod.rs`
 **Commit:** 79f601bf
 **Applied fix:** `show_scanned` clears `failed` next to `preview_failed`.
@@ -286,7 +286,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F3b
 
-### WR-32: --trial-update package build never builds the lock screen DLL
+### WR-32: `--trial-update` package build never builds the lock screen DLL it then requires
 **Files modified:** `xtask/src/package.rs`
 **Commit:** 9df89b23
 **Applied fix:** `trial_companion_args` now also lists `-p sucrose-lockscreen`, so the DLL is built under the trial `SUCROSE_BUILD_VERSION`.
@@ -294,7 +294,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F5
 
-### WR-33: synth-library --force deletes Library, Setting and pool of any folder
+### WR-33: `synth-library --force` deletes `Library`, `Setting` and `pool` of any folder it is pointed at
 **Files modified:** `xtask/src/synth_library.rs`
 **Commit:** 175cae1f
 **Applied fix:** a non-empty folder without the synthetic marker that already holds `Library`, `Setting` or the pool folder is refused before anything is written, even with `--force`; the message says --force does not delete it. `--force` still writes into a foreign folder that holds none of the three names.
@@ -302,7 +302,7 @@ The fixes were made by six gsd-code-fixer agents (sonnet) grouped by crate so th
 
 **Fixer group:** F5
 
-### WR-34: D-054 import allow-list proven on debug builds only
+### WR-34: D-054 import allow-list is proven on debug builds only; the shipped helper and lock screen DLL are never checked
 **Files modified:** `xtask/src/package.rs`, `xtask/src/main.rs` (help text)
 **Commit:** 7fcf2a5e
 **Applied fix:** `verify_with` takes `Rules` and reads the import table of the extracted `sucrose-elevate.exe` (KnownDLLs, ntdll, API sets; Windows, the host's KnownDLLs list read in `run_verify`) and of `sucrose_lockscreen.dll` (no Visual C++ runtime, every OS). Where KnownDLLs cannot be read only the helper allow-list is skipped, with a note line.
