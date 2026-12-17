@@ -2570,7 +2570,9 @@ mod tests {
             r"media\anim.gif",
             "SHA256SUMS.txt",
         ] {
-            assert!(payload.join(relative).is_file(), "{relative} is in the payload");
+            // The names are the payload paths as the Sandbox sees them; join their parts so the check runs on every host OS.
+            let file = relative.split('\\').fold(payload.clone(), |path, part| path.join(part));
+            assert!(file.is_file(), "{relative} is in the payload");
         }
         let out = root.join("out");
         assert!(out.is_dir(), "the out folder exists");
@@ -2589,7 +2591,8 @@ mod tests {
         ]) {
             let (hash, name) = hash_and_name.split_once(" *").expect("hash *name");
             assert_eq!(name, expected);
-            assert_eq!(hash, sha256_of(&payload.join(expected)).expect("hash"), "{name}");
+            let file = expected.split('\\').fold(payload.clone(), |path, part| path.join(part));
+            assert_eq!(hash, sha256_of(&file).expect("hash"), "{name}");
             assert_eq!(hash.len(), 64);
         }
 
@@ -2836,7 +2839,9 @@ mod tests {
             let root = scratch.0.join("trial");
             let error = generate_early(&app, &media, &root).expect_err("the runtime import is refused");
             assert!(
-                error.contains(r"tools\xtask.exe") && error.contains(runtime) && error.contains("static runtime"),
+                (error.contains(r"tools\xtask.exe") || error.contains("tools/xtask.exe"))
+                    && error.contains(runtime)
+                    && error.contains("static runtime"),
                 "{error}"
             );
             assert!(!root.exists(), "nothing is written when a program is refused: {error}");
