@@ -265,7 +265,7 @@ pub trait LockMachine {
     ///
     /// # Errors
     /// [`LockError`] when the answer cannot be had at all (the check fails closed).
-    fn signer_of(&mut self, path: &Path) -> Result<Option<String>, LockError>;
+    fn signer_of(&mut self, path: &Path) -> Result<Option<Signer>, LockError>;
     /// The PE machine of the file at `path`; `None` when it is not a PE file.
     fn pe_machine(&mut self, path: &Path) -> Option<u16>;
     /// Registers the provider for `dll`: the two keys, `InprocServer32` and `ThreadingModel`.
@@ -288,6 +288,16 @@ pub trait LockMachine {
     /// # Errors
     /// [`MediumError`] for a pipe, framing or file failure.
     fn receive_medium(&mut self, dest: &Path) -> Result<Received, MediumError>;
+}
+
+/// Who signed a file: the leaf certificate's common name and a fingerprint of its public key. The name alone is a display
+/// text that other certificates can carry too; the key identifies the publisher, so parity needs both to be equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signer {
+    /// The leaf certificate's common name.
+    pub name: String,
+    /// The SHA-256 of the leaf certificate's public key (algorithm and key bits), as lower-case hex.
+    pub key: String,
 }
 
 /// The folders of the install, parent first.
@@ -321,6 +331,7 @@ fn install_dll(machine: &mut impl LockMachine, helper: &Path, program_files: &Pa
     let (Ok(ours), Ok(theirs)) = (machine.signer_of(helper), machine.signer_of(&new)) else {
         return discard(machine, EXIT_REFUSED);
     };
+    // Both unsigned (a development build) match; two signed files need the same name and the same key (D-069).
     if ours != theirs {
         return discard(machine, EXIT_REFUSED);
     }
@@ -685,7 +696,7 @@ pub(crate) mod tests {
         pub(crate) folders: BTreeMap<PathBuf, FolderState>,
         pub(crate) provider: Option<ProviderEntry>,
         wow64: bool,
-        signers: HashMap<PathBuf, Option<String>>,
+        signers: HashMap<PathBuf, Option<Signer>>,
         machines: HashMap<PathBuf, u16>,
         received: Option<Result<Received, MediumError>>,
         in_use: BTreeSet<PathBuf>,
@@ -846,7 +857,7 @@ pub(crate) mod tests {
             self.calls.push(format!("delete_at_restart {}", path.display()));
             Ok(())
         }
-        fn signer_of(&mut self, path: &Path) -> Result<Option<String>, LockError> {
+        fn signer_of(&mut self, path: &Path) -> Result<Option<Signer>, LockError> {
             Ok(self.signers.get(path).cloned().unwrap_or(None))
         }
         fn pe_machine(&mut self, path: &Path) -> Option<u16> {
@@ -991,9 +1002,10 @@ pub(crate) mod tests {
     fn a_dll_whose_signer_differs_from_the_helper_is_refused_and_removed() {
         let mut fake = Fake::installed();
         fake.provider = None;
-        fake.signers.insert(helper(), Some("Sucrose Publisher".to_owned()));
+        fake.signers
+            .insert(helper(), Some(signer("Sucrose Publisher", "key-a")));
         let new = install_folder(&pf()).join(NEW_DLL_FILE);
-        fake.signers.insert(new.clone(), Some("Someone Else".to_owned()));
+        fake.signers.insert(new.clone(), Some(signer("Someone Else", "key-b")));
         let before = fake.files[&installed_dll(&pf())].clone();
 
         assert_eq!(apply_with(true, &helper(), &mut fake), EXIT_REFUSED);
@@ -1010,10 +1022,35 @@ pub(crate) mod tests {
         fake.received = Some(Ok(gif_received()));
         assert_eq!(apply_with(true, &helper(), &mut fake), EXIT_DONE);
         // The same publisher passes.
-        fake.signers.insert(helper(), Some("P".to_owned()));
-        fake.signers.insert(new, Some("P".to_owned()));
+        fake.signers.insert(helper(), Some(signer("P", "key-a")));
+        fake.signers.insert(new, Some(signer("P", "key-a")));
         fake.received = Some(Ok(gif_received()));
         assert_eq!(apply_with(true, &helper(), &mut fake), EXIT_DONE);
+    }
+
+    fn signer(name: &str, key: &str) -> Signer {
+        Signer {
+            name: name.to_owned(),
+            key: key.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_dll_with_the_same_signer_name_but_another_key_is_refused_and_removed() {
+        let mut fake = Fake::installed();
+        fake.provider = None;
+        let new = install_folder(&pf()).join(NEW_DLL_FILE);
+        fake.signers
+            .insert(helper(), Some(signer("SignPath Foundation", "key-ours")));
+        fake.signers
+            .insert(new.clone(), Some(signer("SignPath Foundation", "key-theirs")));
+        let before = fake.files[&installed_dll(&pf())].clone();
+
+        assert_eq!(apply_with(true, &helper(), &mut fake), EXIT_REFUSED);
+
+        assert!(!fake.files.contains_key(&new), "the refused copy is deleted");
+        assert_eq!(fake.files[&installed_dll(&pf())], before, "the final path is as it was");
+        assert!(!fake.wrote("set_provider") && !fake.wrote("receive_medium"));
     }
 
     #[test]

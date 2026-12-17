@@ -76,7 +76,7 @@ use crate::{
     PlatformError,
     lock_screen::{
         FolderState, LockError, LockMachine, MediumError, MediumServer, PIPE_IDLE_MS, ProviderEntry, Received,
-        ServeOutcome, THREADING_MODEL, class_key, inproc_key, install_folder, pe_machine_of, pipe_name,
+        ServeOutcome, Signer, THREADING_MODEL, class_key, inproc_key, install_folder, pe_machine_of, pipe_name,
         provider_list_key, provider_name,
     },
 };
@@ -366,16 +366,23 @@ impl RuntimeTrust {
     }
 
     /// The leaf signer's common name of `path` when Windows trusts the signature; `None` for no signature or one it does not trust.
+    #[cfg(test)]
     pub(super) fn publisher(&self, path: &Path) -> Result<Option<String>, LockError> {
+        Ok(self.signer(path)?.map(|signer| signer.name))
+    }
+
+    /// The leaf signer of `path` (common name and public key fingerprint) when Windows trusts the signature; `None` for no
+    /// signature or one it does not trust.
+    pub(super) fn signer(&self, path: &Path) -> Result<Option<Signer>, LockError> {
         let file = File::open(path).map_err(|error| io_error("opening the file to check its signature", &error))?;
         let name = wide_path(path);
         let first = self.run(&file, &name, WTD_REVOKE_WHOLECHAIN);
         Ok(match first {
             Run::RevocationUnknown => match self.run(&file, &name, WTD_REVOKE_NONE) {
-                Run::Signer(subject) => Some(subject),
+                Run::Signer(signer) => Some(signer),
                 Run::Refused | Run::RevocationUnknown => None,
             },
-            Run::Signer(subject) => Some(subject),
+            Run::Signer(signer) => Some(signer),
             Run::Refused => None,
         })
     }
@@ -410,7 +417,7 @@ impl RuntimeTrust {
         let status = unsafe { (self.verify)(no_window, &raw mut action, (&raw mut data).cast()) };
         let subject = if status == 0 {
             // SAFETY: the verification succeeded and its state is not closed yet.
-            unsafe { self.subject_of(&data) }
+            unsafe { self.signer_of_state(&data) }
         } else {
             None
         };
@@ -430,7 +437,7 @@ impl RuntimeTrust {
 
     /// # Safety
     /// `data` must be a WINTRUST_DATA whose verification just succeeded and whose state has not been closed.
-    unsafe fn subject_of(&self, data: &WINTRUST_DATA) -> Option<String> {
+    unsafe fn signer_of_state(&self, data: &WINTRUST_DATA) -> Option<Signer> {
         // SAFETY: per the contract the state handle is valid; each helper returns null for what it cannot find, which is checked
         // before use, and the structures it returns belong to the state, which is open for the whole call.
         unsafe {
@@ -456,13 +463,52 @@ impl RuntimeTrust {
                 text.len() as u32,
             );
             let length = (written as usize).saturating_sub(1).min(text.len());
-            Some(String::from_utf16_lossy(&text[..length]))
+            let name = String::from_utf16_lossy(&text[..length]);
+            // The key of the leaf: its algorithm identifier and public key bits, which no other certificate shares.
+            let info = (*(*leaf).pCert).pCertInfo;
+            if info.is_null() {
+                return None;
+            }
+            let public = &(*info).SubjectPublicKeyInfo;
+            let algorithm = if public.Algorithm.pszObjId.is_null() {
+                &[][..]
+            } else {
+                public.Algorithm.pszObjId.as_bytes()
+            };
+            let blob = |data: *const u8, length: u32| -> &[u8] {
+                if data.is_null() || length == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(data, length as usize)
+                }
+            };
+            let parameters = blob(public.Algorithm.Parameters.pbData, public.Algorithm.Parameters.cbData);
+            let bits = blob(public.PublicKey.pbData, public.PublicKey.cbData);
+            if bits.is_empty() {
+                return None;
+            }
+            Some(Signer {
+                name,
+                key: key_fingerprint(algorithm, parameters, bits, public.PublicKey.cUnusedBits),
+            })
         }
     }
 }
 
+/// The SHA-256 of a public key as lower-case hex: the algorithm identifier, its parameters, the key bits and the count of
+/// unused bits, each part with its length in front so that no two different keys can give the same input.
+fn key_fingerprint(algorithm: &[u8], parameters: &[u8], bits: &[u8], unused_bits: u32) -> String {
+    let mut hash = Sha256::new();
+    for part in [algorithm, parameters, bits] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part);
+    }
+    hash.update(unused_bits.to_le_bytes());
+    hex(&hash.finalize())
+}
+
 enum Run {
-    Signer(String),
+    Signer(Signer),
     Refused,
     RevocationUnknown,
 }
@@ -650,12 +696,12 @@ impl LockMachine for WindowsLockMachine {
         move_file(path, None, MOVEFILE_DELAY_UNTIL_REBOOT, "deleting at the next restart")
     }
 
-    fn signer_of(&mut self, path: &Path) -> Result<Option<String>, LockError> {
+    fn signer_of(&mut self, path: &Path) -> Result<Option<Signer>, LockError> {
         if self.trust.is_none() {
             self.trust = RuntimeTrust::load();
         }
         match &self.trust {
-            Some(trust) => trust.publisher(path),
+            Some(trust) => trust.signer(path),
             None => Err(LockError {
                 context: "loading the signature check",
                 code: 0,
@@ -1515,6 +1561,21 @@ mod tests {
         assert!(
             refused.is_err(),
             "a squatter on the name makes the second Apply fail: {refused:?}"
+        );
+    }
+
+    #[test]
+    fn the_key_fingerprint_tells_keys_apart() {
+        let base = key_fingerprint(b"1.2.840.113549.1.1.1", &[5, 0], &[1, 2, 3], 0);
+        assert_eq!(base.len(), 64);
+        assert_eq!(base, key_fingerprint(b"1.2.840.113549.1.1.1", &[5, 0], &[1, 2, 3], 0));
+        assert_ne!(base, key_fingerprint(b"1.2.840.113549.1.1.1", &[5, 0], &[1, 2, 4], 0));
+        assert_ne!(base, key_fingerprint(b"1.2.840.10045.2.1", &[5, 0], &[1, 2, 3], 0));
+        assert_ne!(base, key_fingerprint(b"1.2.840.113549.1.1.1", &[5, 0], &[1, 2, 3], 1));
+        // Moving a byte from one part to the next changes the input.
+        assert_ne!(
+            key_fingerprint(b"ab", b"c", &[1], 0),
+            key_fingerprint(b"a", b"bc", &[1], 0)
         );
     }
 
