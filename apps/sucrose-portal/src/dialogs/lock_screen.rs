@@ -706,6 +706,7 @@ mod tests {
 
     use crossbeam_channel::Receiver;
     use gpui_kit::base::Root;
+    use gpui_kit::component::WindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, Entity, IntoElement, Modifiers, Render, TestAppContext, VisualTestContext, Window,
         div, px, size,
@@ -715,11 +716,15 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        LiveSupportView, LockFitView, LockModeView, LockScreenChoice, LockScreenView, PortalRequest,
+        LiveSupportView, LockApplyOutcome, LockFitView, LockModeView, LockProgressView, LockScreenChoice,
+        LockScreenView, PortalRequest,
     };
 
-    use super::{LockScreenDialog, LockTheme, open_lock_screen};
-    use crate::{i18n, ipc::ServiceLink};
+    use super::{LockScreenDialog, LockTheme, Note, Rows, notes_for, open_lock_screen, rows_for};
+    use crate::{
+        i18n::{self, test_log},
+        ipc::ServiceLink,
+    };
 
     const FOLDER: &str = "m4Tc7Vb2Xn9Qe5Lz3Kw8Hd1RsP";
 
@@ -911,5 +916,381 @@ mod tests {
         // A second press while it waits sends nothing more.
         click(window, "lock-apply");
         assert!(applied(&requests).is_empty());
+    }
+
+    fn toasts(window: &mut VisualTestContext) -> usize {
+        window.update(|window, cx| window.notifications(cx).len())
+    }
+
+    fn dialog_open(window: &mut VisualTestContext) -> bool {
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// Turns Enable on and presses Apply: the dialog is waiting for the service then.
+    fn apply_enabled(dialog: &Entity<LockScreenDialog>, window: &mut VisualTestContext) {
+        if !dialog.read_with(window, |dialog, _| dialog.enable) {
+            click(window, "lock-switch-enable");
+        }
+        click(window, "lock-apply");
+        assert!(dialog.read_with(window, |dialog, _| dialog.busy()), "Apply was sent");
+    }
+
+    fn progress(dialog: &Entity<LockScreenDialog>, window: &mut VisualTestContext, stage: LockProgressView) {
+        dialog.update_in(window, |dialog, window, cx| dialog.on_progress(stage, window, cx));
+        window.run_until_parked();
+    }
+
+    fn ended(dialog: &Entity<LockScreenDialog>, window: &mut VisualTestContext, outcome: LockApplyOutcome) {
+        dialog.update_in(window, |dialog, window, cx| dialog.on_applied(outcome, window, cx));
+        window.run_until_parked();
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn apply_shows_waiting_then_applying_and_ignores_escape(cx: &mut TestAppContext) {
+        let shown = view(LockModeView::Off, LiveSupportView::Supported);
+        let (dialog, window, requests) = open_window(cx, "EN", Some(shown), theme());
+        assert!(!has(window, "lock-status"), "no stage line while nothing runs");
+        apply_enabled(&dialog, window);
+        assert_eq!(applied(&requests).len(), 1);
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.stage_key()),
+            Some("Portal.ThemeLockScreen.Waiting")
+        );
+        assert!(has(window, "lock-status"), "Waiting for the Windows permission prompt");
+
+        // Escape and Close are ignored while the request runs.
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(dialog_open(window), "Escape is ignored while waiting");
+        click(window, "lock-close");
+        assert!(dialog_open(window), "Close is disabled while waiting");
+
+        progress(&dialog, window, LockProgressView::Applying);
+        assert_eq!(
+            dialog.read_with(window, |dialog, _| dialog.stage_key()),
+            Some("Portal.ThemeLockScreen.Applying")
+        );
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(dialog_open(window), "Escape is ignored while applying");
+        assert!(
+            !dialog.read_with(window, |dialog, _| dialog.can_apply()),
+            "the primary is busy"
+        );
+
+        // A progress that nobody asked for (another Portal's Apply) changes nothing of an idle dialog.
+        ended(&dialog, window, LockApplyOutcome::Failed);
+        progress(&dialog, window, LockProgressView::Applying);
+        assert_eq!(dialog.read_with(window, |dialog, _| dialog.stage_key()), None);
+        window.simulate_keystrokes("escape");
+        window.run_until_parked();
+        assert!(!dialog_open(window), "Escape closes an idle dialog");
+    }
+
+    #[gpui_kit::test]
+    fn refused_failed_and_medium_missing_keep_the_dialog_open_with_their_line(cx: &mut TestAppContext) {
+        let shown = view(LockModeView::Off, LiveSupportView::Supported);
+        let (dialog, window, requests) = open_window(cx, "EN", Some(shown), theme());
+        for (outcome, line) in [
+            (LockApplyOutcome::Refused, "Portal.ThemeLockScreen.Refused"),
+            (LockApplyOutcome::Failed, "Portal.ThemeLockScreen.Failed"),
+            (LockApplyOutcome::Busy, "Portal.ThemeLockScreen.Failed"),
+        ] {
+            click(window, "lock-switch-mute");
+            apply_enabled(&dialog, window);
+            let _ = applied(&requests);
+            ended(&dialog, window, outcome);
+            assert!(dialog_open(window), "{outcome:?}: the dialog stays");
+            assert!(has(window, "lock-problem"), "{outcome:?}: its line is shown");
+            assert_eq!(
+                dialog.read_with(window, |dialog, _| dialog.problem.map(super::Problem::key)),
+                Some(line)
+            );
+            // Nothing was changed: the controls show the service's view again, and Apply can be pressed again.
+            let (enable, mute) = dialog.read_with(window, |dialog, _| (dialog.enable, dialog.mute));
+            assert_eq!(
+                (enable, mute),
+                (false, false),
+                "{outcome:?}: the controls show what the service says"
+            );
+            assert!(dialog.read_with(window, |dialog, _| dialog.can_apply()), "{outcome:?}");
+            // Changing a control leaves the line behind.
+            click(window, "lock-switch-enable");
+            assert!(
+                !has(window, "lock-problem"),
+                "{outcome:?}: the line is about the last Apply"
+            );
+            click(window, "lock-switch-enable");
+        }
+
+        // The medium is missing: the error and Apply disabled; Turn off needs no medium.
+        apply_enabled(&dialog, window);
+        let _ = applied(&requests);
+        ended(&dialog, window, LockApplyOutcome::MediumMissing);
+        assert!(dialog_open(window));
+        click(window, "lock-switch-enable");
+        assert!(dialog.read_with(window, |dialog, _| dialog.enable));
+        assert!(has(window, "lock-missing"), "the file of this theme is missing");
+        assert!(
+            !dialog.read_with(window, |dialog, _| dialog.can_apply()),
+            "Apply is disabled"
+        );
+        click(window, "lock-apply");
+        assert!(applied(&requests).is_empty(), "a disabled Apply sends nothing");
+        click(window, "lock-switch-enable");
+        assert!(
+            !has(window, "lock-missing"),
+            "with Enable off the missing file is no obstacle"
+        );
+        assert!(dialog.read_with(window, |dialog, _| dialog.can_apply()));
+    }
+
+    #[gpui_kit::test]
+    fn a_theme_without_a_medium_file_disables_apply_with_its_line(cx: &mut TestAppContext) {
+        let mut empty = theme();
+        empty.medium_missing = true;
+        let shown = view(LockModeView::Off, LiveSupportView::Supported);
+        let (dialog, window, requests) = open_window(cx, "EN", Some(shown), empty);
+        let _ = requests.try_iter().count();
+        click(window, "lock-switch-enable");
+        assert!(has(window, "lock-missing"));
+        click(window, "lock-apply");
+        assert!(applied(&requests).is_empty());
+        // Sync with Desktop may take the desktop's theme instead, so Apply is possible again.
+        click(window, "lock-switch-sync");
+        assert!(dialog.read_with(window, |dialog, _| dialog.can_apply()));
+        assert!(!has(window, "lock-missing"));
+    }
+
+    #[gpui_kit::test]
+    fn applied_shows_the_toast_and_closes(cx: &mut TestAppContext) {
+        let shown = view(LockModeView::Off, LiveSupportView::Supported);
+        let (dialog, window, _requests) = open_window(cx, "EN", Some(shown), theme());
+        assert_eq!(toasts(window), 0);
+        apply_enabled(&dialog, window);
+        progress(&dialog, window, LockProgressView::Applying);
+        ended(&dialog, window, LockApplyOutcome::Applied);
+        assert!(!dialog_open(window), "the dialog closed");
+        assert_eq!(toasts(window), 1, "the info toast");
+        // An Apply of another Portal does not close an idle dialog or toast again.
+        ended(&dialog, window, LockApplyOutcome::Applied);
+        assert_eq!(toasts(window), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_still_only_state_shows_the_alert_the_picture_wording_and_no_mute_row(cx: &mut TestAppContext) {
+        assert_eq!(
+            rows_for(Some(LiveSupportView::StillImageOnly)),
+            Rows {
+                picture: true,
+                mute: false,
+                alert: true
+            }
+        );
+        assert_eq!(
+            rows_for(Some(LiveSupportView::Supported)),
+            Rows {
+                picture: false,
+                mute: true,
+                alert: false
+            }
+        );
+        assert_eq!(
+            rows_for(None),
+            rows_for(Some(LiveSupportView::NotChecked)),
+            "nothing is claimed before the service speaks"
+        );
+        let shown = view(LockModeView::Off, LiveSupportView::StillImageOnly);
+        let (_, window, _) = open_window(cx, "EN", Some(shown), theme());
+        test_log::start();
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        let keys: Vec<String> = test_log::take().into_iter().map(|(key, _)| key).collect();
+        assert!(has(window, "lock-alert"), "the Info alert stands at the top");
+        assert!(has(window, "lock-row-enable") && has(window, "lock-row-fit") && has(window, "lock-row-sync"));
+        assert!(!has(window, "lock-row-mute"), "a still picture has no sound");
+        assert!(
+            keys.iter().any(|key| key == "Portal.ThemeLockScreen.PictureTitle"),
+            "{keys:?}"
+        );
+        assert!(
+            keys.iter().any(|key| key == "Portal.ThemeLockScreen.PictureDesc"),
+            "{keys:?}"
+        );
+        assert!(
+            keys.iter().any(|key| key == "Portal.ThemeLockScreen.Unsupported"),
+            "{keys:?}"
+        );
+        assert!(
+            !keys.iter().any(|key| key == "Portal.ThemeLockScreen.EnableTitle"),
+            "{keys:?}"
+        );
+        let alert = window.debug_bounds("lock-alert").expect("the alert");
+        let identity = window.debug_bounds("lock-identity").expect("the identity card");
+        assert!(
+            alert.bottom() <= identity.top(),
+            "the alert is above the body: {alert:?} {identity:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_not_checked_state_shows_its_note(cx: &mut TestAppContext) {
+        let shown = view(LockModeView::Off, LiveSupportView::NotChecked);
+        let (_, window, _) = open_window(cx, "EN", Some(shown), theme());
+        assert!(
+            has(window, "lock-note-checking"),
+            "live playback may still turn out not to work"
+        );
+        assert!(has(window, "lock-note-permission"));
+        assert!(
+            has(window, "lock-row-mute"),
+            "the live wording stands until a lock proves otherwise"
+        );
+        assert!(!has(window, "lock-alert"));
+        let shown = view(LockModeView::Off, LiveSupportView::Supported);
+        let (_, window, _) = open_window(cx, "EN", Some(shown), theme());
+        assert!(!has(window, "lock-note-checking"));
+    }
+
+    #[gpui_kit::test]
+    fn turning_enable_off_on_the_current_medium_shows_the_turn_off_note(cx: &mut TestAppContext) {
+        let shown = view(LockModeView::Live, LiveSupportView::Supported);
+        let (_, window, _) = open_window(cx, "EN", Some(shown), theme());
+        assert!(!has(window, "lock-note-turn-off"), "Enable is on: nothing is removed");
+        click(window, "lock-switch-enable");
+        assert!(
+            has(window, "lock-note-turn-off"),
+            "Enable went from on to off on the current medium"
+        );
+        click(window, "lock-switch-enable");
+        assert!(!has(window, "lock-note-turn-off"), "on again: the note goes");
+        // Another theme is the medium: switching this one on and off removes nothing.
+        let mut other = view(LockModeView::Live, LiveSupportView::Supported);
+        other.theme = "another-theme-folder".to_owned();
+        let (_, window, _) = open_window(cx, "EN", Some(other), theme());
+        click(window, "lock-switch-enable");
+        click(window, "lock-switch-enable");
+        assert!(!has(window, "lock-note-turn-off"));
+        // The pure rule.
+        assert_eq!(
+            notes_for(
+                Some(&view(LockModeView::Live, LiveSupportView::Supported)),
+                FOLDER,
+                false
+            ),
+            [Note::TurnOff, Note::Permission]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_unknown_previous_picture_shows_its_note_in_picture_mode(cx: &mut TestAppContext) {
+        let mut shown = view(LockModeView::Picture, LiveSupportView::StillImageOnly);
+        shown.previous_picture_kept = false;
+        let (_, window, _) = open_window(cx, "EN", Some(shown.clone()), theme());
+        assert!(has(window, "lock-note-previous-unknown"));
+        assert!(
+            !has(window, "lock-note-turn-off"),
+            "turning a picture off asks Windows for nothing"
+        );
+        assert_eq!(
+            notes_for(Some(&shown), FOLDER, true),
+            [Note::PreviousUnknown, Note::Permission]
+        );
+        // The person's own picture is kept: nothing to say.
+        shown.previous_picture_kept = true;
+        let (_, window, _) = open_window(cx, "EN", Some(shown), theme());
+        assert!(!has(window, "lock-note-previous-unknown"));
+        // Live playback keeps no picture: the note is about the picture mode only.
+        let mut live = view(LockModeView::Live, LiveSupportView::Supported);
+        live.previous_picture_kept = false;
+        let (_, window, _) = open_window(cx, "EN", Some(live), theme());
+        assert!(!has(window, "lock-note-previous-unknown"));
+    }
+
+    #[gpui_kit::test]
+    fn the_dialog_mirrors_in_arabic(cx: &mut TestAppContext) {
+        let place = |code: &str, cx: &mut TestAppContext| {
+            let shown = view(LockModeView::Live, LiveSupportView::Supported);
+            let (_, window, _) = open_window(cx, code, Some(shown), theme());
+            let get = |window: &mut VisualTestContext, name: &'static str| {
+                window
+                    .debug_bounds(name)
+                    .unwrap_or_else(|| panic!("no element tagged {name}"))
+            };
+            (
+                get(window, "lock-row-enable"),
+                get(window, "lock-switch-enable"),
+                get(window, "lock-thumbnail"),
+                get(window, "lock-title"),
+                get(window, "lock-close"),
+                get(window, "lock-apply"),
+            )
+        };
+        let (row, switch, thumb, title, close, apply) = place("EN", cx);
+        assert!(
+            switch.center().x > row.center().x,
+            "left to right: the switch ends the row"
+        );
+        assert!(
+            thumb.right() <= title.left(),
+            "left to right: the thumbnail starts the card"
+        );
+        assert!(close.right() <= apply.left(), "the primary is last, at the right edge");
+        let (row, switch, thumb, title, close, apply) = place("AR", cx);
+        assert!(
+            switch.center().x < row.center().x,
+            "right to left: the switch ends the row at the left"
+        );
+        assert!(
+            thumb.left() >= title.right(),
+            "right to left: the thumbnail starts the card at the right"
+        );
+        assert!(
+            close.right() <= apply.left(),
+            "the footer keeps the primary at the right edge in both directions"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn long_fit_options_truncate_with_a_tooltip(cx: &mut TestAppContext) {
+        // The longest text of the four options in any of the 25 languages is the one that has to fit the 200 px box.
+        let (code, fit, text) = sucrose_core::language::ALL
+            .iter()
+            .flat_map(|language| {
+                [
+                    (LockFitView::Cover, "Portal.ThemeLockScreen.Fit.Cover"),
+                    (LockFitView::Fill, "Portal.ThemeLockScreen.Fit.Fill"),
+                    (LockFitView::Fit, "Portal.ThemeLockScreen.Fit.Fit"),
+                    (LockFitView::Center, "Portal.ThemeLockScreen.Fit.Center"),
+                ]
+                .map(|(fit, key)| {
+                    let text = rust_i18n::t!(key, locale = language.locale()).into_owned();
+                    (language.code(), fit, text)
+                })
+            })
+            .max_by_key(|(_, _, text)| text.chars().count())
+            .expect("a longest text");
+        let mut shown = view(LockModeView::Live, LiveSupportView::Supported);
+        shown.fit = fit;
+        let (_, window, _) = open_window(cx, code, Some(shown), theme());
+        let value = window
+            .debug_bounds("select-value")
+            .expect("the box shows the chosen option");
+        assert!(
+            value.size.width <= px(crate::settings::row::SELECT_WIDTH),
+            "{code}: the text is cut inside the 200 px box: {value:?}"
+        );
+        test_log::start();
+        window.simulate_mouse_move(value.center(), None, Modifiers::none());
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        let tips: Vec<String> = test_log::take()
+            .into_iter()
+            .filter(|(key, _)| key == "select-tooltip")
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(tips, [text], "{code}: the whole text is the tooltip");
     }
 }
