@@ -95,6 +95,9 @@ pub enum Phase {
     Failed(Option<u16>),
     /// The server cannot be reached.
     Offline,
+    /// The link to the service is down: a request would be dropped and no answer would come. The form stays editable and Send Report waits
+    /// for the link.
+    Lost,
 }
 
 impl Phase {
@@ -125,7 +128,7 @@ impl Phase {
     pub fn is_error(self) -> bool {
         matches!(
             self,
-            Self::LimitReached | Self::CheckFailed | Self::Failed(_) | Self::Offline
+            Self::LimitReached | Self::CheckFailed | Self::Failed(_) | Self::Offline | Self::Lost
         )
     }
 
@@ -144,6 +147,7 @@ impl Phase {
                 &[("reason", &status.to_string())],
             )),
             Self::Offline => Some(tr("Portal.ThemeReport.Reporter.Network")),
+            Self::Lost => Some(tr("Portal.Connection.Lost")),
         }
     }
 }
@@ -169,6 +173,8 @@ pub struct ReportForm {
     email: Entity<InputState>,
     notes: Entity<TextareaState>,
     phase: Phase,
+    /// Whether the Portal is registered with the service: with the link down Send Report waits.
+    connected: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -181,6 +187,7 @@ impl ReportForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let connected = super::link_up(cx);
         let items = ReportReasonView::ALL
             .iter()
             .map(|reason| Choice::new(*reason, tr(&reason_key(*reason))))
@@ -216,7 +223,8 @@ impl ReportForm {
             reason,
             email,
             notes,
-            phase: Phase::Editing,
+            phase: if connected { Phase::Editing } else { Phase::Lost },
+            connected,
             _subscriptions: subscriptions,
         }
     }
@@ -241,9 +249,22 @@ impl ReportForm {
             .unwrap_or(ReportReasonView::Other)
     }
 
+    /// The link to the service came up or went down. Down: a check or an upload in flight has no answer coming (the service has no
+    /// report to answer after a reconnect), so the dialog leaves the waiting state with the lost-connection line and the form is
+    /// editable again; up: that line goes.
+    pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
+        self.connected = connected;
+        if !connected && (self.phase.in_flight() || self.phase == Phase::Editing) {
+            self.phase = Phase::Lost;
+        } else if connected && self.phase == Phase::Lost {
+            self.phase = Phase::Editing;
+        }
+        cx.notify();
+    }
+
     /// Whether Send Report can be pressed now.
     pub fn can_send(&self, cx: &App) -> bool {
-        can_send(self.phase, &self.email.read(cx).value(), &self.notes.read(cx).value())
+        self.connected && can_send(self.phase, &self.email.read(cx).value(), &self.notes.read(cx).value())
     }
 
     /// The click on Send Report: the service is asked once; the fields lock while it works.
@@ -496,6 +517,18 @@ pub fn open_report(
     window.on_next_frame(move |window, cx| window.focus(&focus, cx));
 }
 
+/// The link to the service came up or went down: an open report dialog follows it (down, it stops waiting).
+pub fn set_connected(connected: bool, cx: &mut App) {
+    let Some(form) = cx
+        .try_global::<Open>()
+        .and_then(|open| open.0.as_ref())
+        .and_then(WeakEntity::upgrade)
+    else {
+        return;
+    };
+    form.update(cx, |form, cx| form.set_connected(connected, cx));
+}
+
 /// The service reported a state of the report: the open dialog follows it. With no report dialog open the state is ignored (the person
 /// closed it).
 pub fn on_state(view: ReportStateView, cx: &mut App) {
@@ -664,11 +697,52 @@ mod tests {
             Phase::CheckFailed,
             Phase::Failed(Some(500)),
             Phase::Offline,
+            Phase::Lost,
         ] {
             assert!(can_send(retry, "a@b.co", "Notes."), "{retry:?}");
         }
         assert!(email_error("a@b") && !email_error("") && !email_error("a@b.co"));
         assert!(notes_error("  ") && !notes_error("") && !notes_error("x") && notes_error(&"n".repeat(2501)));
+    }
+
+    /// WR-18: a check or an upload whose answer is lost with the link no longer locks the dialog, and Send Report waits for the link.
+    #[gpui_kit::test]
+    fn report_losing_the_link_unlocks_the_dialog_and_send_waits_for_it(cx: &mut TestAppContext) {
+        let (window, queue) = report_window(cx, "EN");
+        fill(window, "someone@example.com", "It breaks the rules.");
+        click(window, "report-send");
+        assert_eq!(form(window).read_with(window, |form, _| form.phase()), Phase::Checking);
+        assert_eq!(requests(&queue).len(), 1);
+
+        window.update(|_, cx| super::set_connected(false, cx));
+        settle(window);
+        assert_eq!(form(window).read_with(window, |form, _| form.phase()), Phase::Lost);
+        click(window, "report-send");
+        assert!(requests(&queue).is_empty(), "nothing is sent while the link is down");
+
+        // The link is back: the line goes and the report can be sent again.
+        window.update(|_, cx| super::set_connected(true, cx));
+        settle(window);
+        assert_eq!(form(window).read_with(window, |form, _| form.phase()), Phase::Editing);
+        click(window, "report-send");
+        assert_eq!(requests(&queue).len(), 1);
+
+        // Down again during the check: Escape closes the dialog.
+        window.update(|_, cx| super::set_connected(false, cx));
+        settle(window);
+        window.simulate_keystrokes("escape");
+        assert!(!dialog_open(window));
+    }
+
+    /// WR-18: a dialog opened with the link down starts without a way to send.
+    #[gpui_kit::test]
+    fn report_opened_with_the_link_down_cannot_send(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::dialogs::set_link_up(false, cx));
+        let (window, queue) = report_window(cx, "EN");
+        assert_eq!(form(window).read_with(window, |form, _| form.phase()), Phase::Lost);
+        fill(window, "someone@example.com", "It breaks the rules.");
+        click(window, "report-send");
+        assert!(requests(&queue).is_empty());
     }
 
     #[gpui_kit::test]
@@ -819,6 +893,7 @@ mod tests {
             Phase::Failed(None),
             Phase::Failed(Some(500)),
             Phase::Offline,
+            Phase::Lost,
         ] {
             let line = phase.line().expect("a phase after the click has a line");
             assert!(

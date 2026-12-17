@@ -789,6 +789,8 @@ impl PortalApp {
         }
         // An open Create Theme dialog follows the link: down it stops waiting and refuses to send, up it can create again.
         create::set_connected(connected, cx);
+        // An open report dialog stops waiting for a check or an upload whose answer is lost with the link.
+        report::set_connected(connected, cx);
         if !connected {
             // The memory text shows "—" until the service reports again.
             self.status_bar.update(cx, |bar, cx| bar.set_memory(None, cx));
