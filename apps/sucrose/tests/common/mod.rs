@@ -33,6 +33,16 @@ use sucrose_ipc::{
 /// How long the service gets to open its endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a test waits for the service to end once nothing needs it.
+///
+/// The exit itself has no designed delay: the exit rule (D-13) runs on the event that ends the Portal's connection, and with nothing
+/// playing the shutdown has no renderer to wait for, so this bound only absorbs a loaded machine. The earlier 3 s bound failed on CI's
+/// Windows i686 leg (run 50091136604) and under a parallel local build (04-05). Measured in quick 261217-quu with a CPU load on every
+/// logical processor, the service ended 0.007 s to 0.121 s (median 0.018 s) after "the portal disconnected" in its log. A passing run
+/// returns as soon as the process has ended (`exits_within` polls every 50 ms), so the bound costs time only when the service fails
+/// to exit; it is the same budget `START_TIMEOUT` gives a start.
+pub const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// How long a test waits for the next event of the service.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 

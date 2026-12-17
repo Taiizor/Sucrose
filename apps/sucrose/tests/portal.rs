@@ -6,7 +6,8 @@ mod common;
 use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
-    PortalClient, TestService, copy_fixture_library, copy_web_fixture, service_runs, skipped, write_gif_theme,
+    EXIT_TIMEOUT, PortalClient, TestService, copy_fixture_library, copy_web_fixture, service_runs, skipped,
+    write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -211,8 +212,9 @@ fn quick_toggles_leave_the_state_of_the_last_value() {
     // With the tray hidden and nothing to play, the service ends once the Portal is gone (D-13); that only happens when
     // the tray ended as the last value says.
     assert!(
-        service.exits_within(std::time::Duration::from_secs(3)),
-        "the tray ended visible although the last value hides it"
+        service.exits_within(EXIT_TIMEOUT),
+        "the tray ended visible although the last value hides it: {}",
+        service_log(&service)
     );
 }
 
@@ -276,8 +278,9 @@ fn a_service_with_the_tray_hidden_and_nothing_to_play_exits_when_its_only_portal
     drop(portal);
 
     assert!(
-        service.exits_within(std::time::Duration::from_secs(3)),
-        "nothing needs the service any more, it exits"
+        service.exits_within(EXIT_TIMEOUT),
+        "nothing needs the service any more, it exits: {}",
+        service_log(&service)
     );
 }
 
@@ -399,7 +402,7 @@ fn the_setup_close_waits_for_the_portal_process_not_for_its_connection() {
     // The end of the process lets the service go, before the close grace (2 s) would have decided.
     portal_process.end();
     assert!(
-        service.exits_within(std::time::Duration::from_secs(5)),
+        service.exits_within(EXIT_TIMEOUT),
         "the service did not exit after its Portal's process ended: {}",
         service_log(&service)
     );
