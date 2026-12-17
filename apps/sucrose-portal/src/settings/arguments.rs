@@ -283,6 +283,10 @@ impl ArgumentsEditor {
     pub fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         if self.connected != connected {
             self.connected = connected;
+            if !connected {
+                // The answer of a Save in flight is lost with the link; the draft stays and can be saved again.
+                self.saving = false;
+            }
             cx.notify();
         }
     }
@@ -451,6 +455,21 @@ impl ArgumentsEditor {
     /// The service refused the list or could not write it: the draft stays as it is (the page shows the toast).
     pub fn on_rejected(&mut self, cx: &mut Context<Self>) {
         self.saving = false;
+        cx.notify();
+    }
+
+    /// Save Arguments: the draft goes to the service and the editor waits for its answer.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if !loaded.draft.can_save() || self.saving {
+            return;
+        }
+        let list = loaded.draft.to_switches();
+        self.saving = true;
+        let change = save_change(self.engine, list);
+        self.link.send(PortalRequest::Change(change));
         cx.notify();
     }
 
@@ -669,19 +688,7 @@ impl Render for ArgumentsEditor {
                     .primary()
                     .label(tr("Portal.WallpaperSettingPage.Arguments.Save"))
                     .disabled(!can_save)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let Some(loaded) = this.loaded.as_ref() else {
-                            return;
-                        };
-                        if !loaded.draft.can_save() || this.saving {
-                            return;
-                        }
-                        let list = loaded.draft.to_switches();
-                        this.saving = true;
-                        let change = save_change(this.engine, list);
-                        this.link.send(PortalRequest::Change(change));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );
         v_flex().w_full().gap_2().child(header).child(body).child(buttons)
     }
@@ -694,7 +701,55 @@ mod tests {
     use sucrose_core::settings::EngineType;
     use sucrose_ipc::portal::SettingChange;
 
-    use super::{ArgumentsDraft, RowError, normalize_name, save_change, saved_list};
+    use super::{ArgumentsDraft, ArgumentsEditor, RowError, normalize_name, save_change, saved_list};
+
+    /// WR-23: a Save whose answer is lost with the link must not leave the editor disabled after the reconnect.
+    #[gpui_kit::test]
+    fn arguments_losing_the_link_while_saving_enables_the_editor_again(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, base::Root, div};
+
+        struct Blank;
+        impl Render for Blank {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, requests) = crate::ipc::ServiceLink::recording();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let blank = cx.new(|_| Blank);
+            Root::new(blank, window, cx)
+        });
+        let editor = window.update(|_, cx| cx.new(|_| ArgumentsEditor::new(link, EngineType::CefSharpLive)));
+        editor.update(window, |editor, cx| editor.set_connected(true, cx));
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.on_arguments(Vec::new(), Vec::new(), Vec::new(), window, cx);
+                let loaded = editor.loaded.as_mut().expect("the switches arrived");
+                loaded.draft.add_row();
+                loaded.draft.set_name(0, "disable-extensions");
+            });
+        });
+        assert!(editor.read_with(window, |editor, _| editor.enabled()));
+
+        editor.update(window, |editor, cx| editor.save(cx));
+        assert!(requests.try_iter().next().is_some(), "Save sent the change");
+        assert!(editor.read_with(window, |editor, _| editor.saving && !editor.enabled()));
+
+        // The service goes away before it answers: the editor is not stuck after the reconnect, and the draft is kept.
+        editor.update(window, |editor, cx| editor.set_connected(false, cx));
+        editor.update(window, |editor, cx| editor.set_connected(true, cx));
+        assert!(
+            editor.read_with(window, |editor, _| editor.enabled()),
+            "the editor is enabled again"
+        );
+        assert!(editor.read_with(window, |editor, _| {
+            editor.loaded.as_ref().is_some_and(|loaded| loaded.draft.can_save())
+        }));
+        editor.update(window, |editor, cx| editor.save(cx));
+        assert!(requests.try_iter().next().is_some(), "the draft can be saved again");
+    }
 
     fn flag(name: &str) -> SwitchView {
         SwitchView {
