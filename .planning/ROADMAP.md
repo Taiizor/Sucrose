@@ -920,7 +920,25 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: TBD
+**Plans**: 8 plans so far (Round A, the tracer, of the six rounds of 06-CONTEXT D-38; Rounds B–F are planned after Round A executed)
+Plans:
+**Wave 1**
+- [ ] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
+
+**Wave 2** *(blocked on Wave 1 completion)*
+- [ ] 06-02-PLAN.md — engines.toml os dimension; the IINA libmpv snapshot mirrored and pinned in three flavors (D-39), uploaded by the orchestrator after the maintainer's approval
+- [ ] 06-03-PLAN.md — sucrose-platform on macOS: the NSApplication event loop (wake, quit, timers) and the user identity (uid, per-user temp folder)
+
+**Wave 3** *(blocked on Wave 2 completion)*
+- [ ] 06-04-PLAN.md — sucrose-ipc on unix: private 0700 socket folder, 0600 socket, single-instance lock, stale-socket recovery, peer-uid check
+- [ ] 06-05-PLAN.md — monitors with stable ids and backing scale, one desktop-level DesktopSurface, desktop_wallpaper true
+- [ ] 06-06-PLAN.md — render API bindings, the macOS libmpv loader and its errors, run paths, vo=libmpv
+
+**Wave 4** *(blocked on Wave 3 completion)*
+- [ ] 06-07-PLAN.md — the libmpv render-API (OpenGL) player in the desktop surface and its runner test
+
+**Wave 5** *(blocked on Wave 4 completion)*
+- [ ] 06-08-PLAN.md — the end-to-end tracer on a GitHub macOS runner, the macOS CI steps, pushes 2–4, FEATURES and MEASUREMENTS
 **UI hint**: yes
 **Notes**: No Apple Developer ID exists yet, so packages stay unsigned until one does (D-025). macOS builds run in CI; manual checks need a real Mac.
 

@@ -73,7 +73,26 @@ created: "2026-12-17"
 
 | Task ID | Plan | Wave | Requirement | Threat Ref | Secure Behavior | Test Type | Automated Command | File Exists | Status |
 |---------|------|------|-------------|------------|-----------------|-----------|-------------------|-------------|--------|
-| (filled per round as the plans land) | | | | | | | | | |
+| 06-01-T1 | 06-01 | 1 | MAC-01, MAC-02 | T-06-01, T-06-03 | probe runs with contents: read, captures under a watchdog | CI probe | yaml parse + grep (local); macos-probe.yml at push 1 | ❌ W0 | ⬜ pending |
+| 06-01-T2 | 06-01 | 1 | MAC-01 | — | Intel legs, minos 14.2, no fail-fast | CI config | yaml parse (local); rust.yml at push 1 | ✅ | ⬜ pending |
+| 06-01-T3 | 06-01 | 1 | MAC-01, MAC-02 | — | verdict recorded from artifacts | CI record | 06-PROBE.md key check | ❌ W0 | ⬜ pending |
+| 06-02-T1 | 06-02 | 2 | MAC-02 | T-06-04, T-06-07 | archive and per-file sha256 before use; plain names only | unit | cargo test -p xtask fetch_engines | ✅ | ⬜ pending |
+| 06-02-T2 | 06-02 | 2 | MAC-02 | T-06-05 | snapshot identity checked against the 2026-11-13 hash | unit + local run | cargo test -p xtask mirror_libmpv; fetch-engines --from | ❌ W0 | ⬜ pending |
+| 06-02-T3 | 06-02 | 2 | MAC-02 | T-06-06 | releases list order unchanged, rollback otherwise | release check | fetch-engines from the release URLs | ❌ W0 | ⬜ pending |
+| 06-03-T1 | 06-03 | 2 | MAC-01 | T-06-08, T-06-09 | AppKit only on the main thread | unit + container clippy; runner test | cargo test -p sucrose-platform; macos_main_thread (CI) | ❌ W0 | ⬜ pending |
+| 06-03-T2 | 06-03 | 2 | MAC-01 | T-06-10 | uid from getuid | unit (Linux container) | cargo test -p sucrose-platform --lib unix | ❌ W0 | ⬜ pending |
+| 06-04-T1 | 06-04 | 3 | MAC-01 | T-06-11, T-06-13, T-06-14 | private folder, 0600 socket, lock, length limit | unit (Windows) + socket tests (Linux container) | cargo test -p sucrose-ipc | ❌ W0 | ⬜ pending |
+| 06-04-T2 | 06-04 | 3 | MAC-01 | T-06-12 | peer euid checked after accept and connect | unit + container | cargo test -p sucrose-ipc | ❌ W0 | ⬜ pending |
+| 06-05-T1 | 06-05 | 3 | MAC-01 | T-06-15, T-06-16 | the window ignores clicks; rectangles map without overlap | unit (every OS) | cargo test -p sucrose-platform --lib geometry::mac | ❌ W0 | ⬜ pending |
+| 06-05-T2 | 06-05 | 3 | MAC-01 | T-06-17 | window list read with type checks | runner test | macos_main_thread (CI) | ❌ W0 | ⬜ pending |
+| 06-06-T1 | 06-06 | 3 | MAC-02 | — | render symbols resolve from the pinned library | ignored test (Windows) | cargo test -p sucrose-engine-mpv --test load -- --ignored --exact loads_the_fetched_libmpv_by_absolute_path | ✅ | ⬜ pending |
+| 06-06-T2 | 06-06 | 3 | MAC-02 | T-06-18, T-06-19, T-06-20 | absolute paths only, no PATH, no DYLD_ | unit | cargo test -p sucrose-engine-mpv | ✅ | ⬜ pending |
+| 06-07-T1 | 06-07 | 4 | MAC-02 | T-06-21, T-06-22 | render context freed before the handle | container clippy; runner test | cargo test -p sucrose-engine-mpv; macos_render (CI) | ❌ W0 | ⬜ pending |
+| 06-07-T2 | 06-07 | 4 | MAC-02 | — | size follows the surface | runner test | cargo test -p sucrose-engine-mpv --test macos_render -- --ignored (CI) | ❌ W0 | ⬜ pending |
+| 06-07-T3 | 06-07 | 4 | MAC-02 | — | software path only when the probe found no OpenGL | conditional | 06-PROBE.md gl_context branch | ✅ | ⬜ pending |
+| 06-08-T1 | 06-08 | 5 | MAC-01, MAC-02 | T-06-24 | no process left after the test | runner integration | cargo test -p sucrose --test macos_tracer -- --ignored --test-threads=1 (CI) | ❌ W0 | ⬜ pending |
+| 06-08-T2 | 06-08 | 5 | MAC-01, MAC-02 | T-06-26 | libmpv cache re-verified by fetch-engines | CI config | yaml parse (local) | ✅ | ⬜ pending |
+| 06-08-T3 | 06-08 | 5 | MAC-01, MAC-02 | T-06-25 | evidence recorded, docs from the record | CI record | 06-08-ci.txt checks | ❌ W0 | ⬜ pending |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 
