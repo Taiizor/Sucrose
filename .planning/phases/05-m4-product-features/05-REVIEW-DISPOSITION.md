@@ -423,9 +423,37 @@ findings:
     severity: info
     disposition: open
     title: "Development signing passes the certificate password on the command line"
-open: 71
-total: 105
-recorded: 2026-12-17T14:59:04.593Z
+  - id: WR-35
+    severity: warning
+    disposition: open
+    title: "Incomplete fix of WR-30: a store install started while the link is down stays on the ring for good"
+  - id: IN-72
+    severity: info
+    disposition: open
+    title: "Install dialog shows the download-failure text when the link is down"
+  - id: IN-90
+    severity: info
+    disposition: open
+    title: "incomplete fix of WR-02, the probe and the clean-up are not atomic"
+  - id: IN-91
+    severity: info
+    disposition: open
+    title: "T-05-132 leaves the Report Theme post on the live address in the crash-test build"
+  - id: IN-92
+    severity: info
+    disposition: open
+    title: "WR-10 order leaves the uninstall entry pointing at a deleted setup when a late step fails"
+  - id: IN-93
+    severity: info
+    disposition: open
+    title: "the library move is refused for any store activity, not only an install"
+  - id: IN-94
+    severity: info
+    disposition: open
+    title: "--require-signed does not cover the installer itself"
+open: 78
+total: 112
+recorded: 2026-12-17T15:07:15.517Z
 ---
 
 # Phase 05: Code Review Disposition
@@ -537,6 +565,13 @@ recorded: 2026-12-17T14:59:04.593Z
 | IN-69 | info | open | - |
 | IN-70 | info | open | - |
 | IN-71 | info | open | - |
+| WR-35 | warning | open | - |
+| IN-72 | info | open | - |
+| IN-90 | info | open | - |
+| IN-91 | info | open | - |
+| IN-92 | info | open | - |
+| IN-93 | info | open | - |
+| IN-94 | info | open | - |
 
 Dispositions: `open` (recorded, not yet triaged), `fixed`, `skipped`, `deferred`.
 Set `deferred` by hand and put the reason in the Source cell; both are preserved. A `|` in the reason is kept as prose and escaped on the next run.
