@@ -239,9 +239,9 @@ files_reviewed_list:
   - xtask/src/update_keys.rs
 findings:
   critical: 0
-  warning: 34
-  info: 71
-  total: 105
+  warning: 35
+  info: 77
+  total: 112
   necessity: 2
 status: issues_found
 ---
@@ -1509,6 +1509,140 @@ review lists are already rewritten when the error is returned.
 **File:** `xtask/src/package.rs:731-750`
 **Issue:** `signtool ... /p <password>` is visible to other local processes for the run; the output is redacted, the process arguments are not. Development certificate only (D-025).
 **Fix:** import the certificate into the user's store once and sign with `/sha1 <thumbprint>`, or document the exposure next to `SUCROSE_SIGN_PASSWORD`.
+
+---
+
+_Reviewed: 2026-12-17_
+_Reviewer: Claude (gsd-code-reviewer)_
+_Depth: standard_
+
+## Re-review of the Fix Round (2026-12-17)
+
+After the fix round (05-REVIEW-FIX.md, commits 560fd26b..79f601bf), two gsd-code-reviewer agents (sonnet) re-read the changes of the fix commits (diff base 458e3e76): lane R-A the 13 Portal files, lane R-B the 26 other source files. They ran nothing; the orchestrator's gate at 79f601bf was green (fmt, clippy -D warnings, cargo test --workspace 4496 passed, 0 failed). Every fixed warning was judged resolved except WR-30, whose fix is incomplete (WR-35). New ids continue the sequence above.
+
+**Lane R-A verdicts (Portal)**
+
+Per fixed finding of the Portal scope:
+
+- WR-17: resolved (Create refuses and disables Create Theme with the link down; Import opens no dialog and sends nothing)
+- WR-18: resolved (Phase::Lost frees the Report dialog; Send waits for the link)
+- WR-19: resolved (waiting install stages end as failures; Close, Try Again and Escape return). Copy detail in IN-72.
+- WR-20: resolved (clear_pending on link loss; radios, tiles and Remove inert while down)
+- WR-21: resolved (on_ok override as in priority.rs; Enter restarts only with Restart now focused)
+- WR-22: resolved (lost flag shows Portal.Connection.Lost, key exists in all locales)
+- WR-23: resolved (saving cleared on link loss, draft kept)
+- WR-24: resolved (Encode and FrameTooLarge fail before any byte is written, so only Io and Closed drop the write half; write_frame confirms the order)
+- WR-25: resolved (observer and interceptor limited to the main window handle)
+- WR-26: resolved by code reading and the test; the interceptor runs before dispatch and the observer after the dialog's Cancel, as the fixer describes. The real-desktop check the fixer asked for still stands (only the GPUI test platform exercises the key path).
+- WR-27: resolved (decode_size is exact for the decoded frame in the static and GIF paths, so needs_decode is false after a decode at the same window size: no re-decode loop; a failed re-decode sets error, which stops render from retrying)
+- WR-28: resolved (Stretch None aims at the long-edge cap; the cap still shrinks images above it, which the fixer documents)
+- WR-29: resolved (transition guard; first false to true asks once)
+- WR-30: incomplete -> WR-35
+- WR-31: resolved (failed cleared at each scan; scans are user driven, a failed decode does not trigger one, so no retry loop)
+
+No critical findings. One warning and one info.
+
+**Lane R-B verdicts (crates, apps/sucrose, setup, lock screen, xtask, workflows)**
+
+Every fix of the scoped findings resolves the finding it names; no fix adds a critical or warning defect. Four info items remain (residual gaps, none a regression a user is likely to hit). No cargo or app was run (read-only review); the orchestrator gate (fmt, clippy, 4496 tests) is taken as given.
+
+Per-finding verdicts:
+
+- WR-01: resolved (a failed spawn marks the slot stopped; close() releases a never-started slot, revive_stopped retries it)
+- WR-02: resolved (create marker + theme-worker probe); a check-then-clean race stays, see IN-90
+- WR-03: resolved (every free-text variant of SettingChange is masked; remaining String variants are fixed vocabularies)
+- WR-04: resolved (install refused while moving, move refused while store/themes work); see IN-93
+- WR-05: resolved (ui_tick returns on UI_DONE before building a driver; UI_DONE is never reset, which matches the one-session-per-process design)
+- WR-06: resolved (sha256 of the protected copy is in the key; the cache is pruned by KEEP_NEWEST/MAX_AGE so the new per-video names do not grow without bound)
+- WR-07: resolved (off_target compares the installed theme with the dialog theme and the synced one)
+- WR-08: resolved (update Downloading/Verifying and a running prerequisite install hold Clear Cache only)
+- WR-09: resolved (one theme_folders list for the count and the clear; info-file check)
+- WR-10: resolved (folders before entries, file list and lock kept to the end); see IN-92
+- WR-11: resolved (only the Rust-entry write can fail convert; both classic removals are tried and logged)
+- WR-12: not in scope of this report
+- WR-13: resolved (folders listed once per lower-case path, MAX_FOLDERS = 200 plus the depth cap)
+- WR-14: resolved (Signer = common name + SHA-256 of the leaf public key; both unsigned still match, signed vs unsigned is refused)
+- WR-15: resolved (doubled-backslash spelling is scrubbed first)
+- WR-16: resolved (only "." and ".." and trailing dot/space are refused; same rule as is_library_folder)
+- WR-32: resolved (sucrose-lockscreen is in the trial companion build, same flags as the release build)
+- WR-33: resolved (--force on a non-synthetic folder refuses when Library, Setting or the pool exists, before the marker is written)
+- WR-34: resolved (helper import allow-list and no VC runtime import in the DLL are read from the shipped bytes)
+- T-05-132: resolved for the Download and Search posts; see IN-91
+- T-05-331: resolved (--require-signed on a tag run; Unsupported OS fails closed); see IN-94
+
+**New findings**
+
+### WR-35: Incomplete fix of WR-30: a store install started while the link is down stays on the ring for good
+
+**Lane:** re-review A
+
+**File:** `apps/sucrose-portal/src/store/mod.rs:1030-1060` (with `:443-466`)
+**Issue:** WR-30 resets the running installs only at the moment the link goes down (`set_connected(false)`, and only on a change of state). `install_card` has no link check and the card is not disabled while the link is down (nothing in the store page reads `self.connected`). A click on a ready card, or the Install item of its menu, while the Portal shows "Reconnecting" inserts an `InstallEntry` with `Running { percent: 0 }`, and the request is dropped by the writer ("the service is not connected, request dropped"). No report ever comes. Repeated `Lost` events do not reset it (the guard returns early), and the transition to up does not touch installs. The card then ignores every click ("already installing") and shows the ring until the next link drop, which is the same stuck state WR-30 set out to remove. The same hole was closed for Create, Import, Report, Install and Display Preferences in this round (WR-17..WR-20), the store install was left out.
+**Fix:** Refuse the install while the link is down, and end whatever runs on the way up as a belt-and-braces reset:
+```rust
+fn install_card(&mut self, category: &str, key: &str, cx: &mut Context<Self>) {
+    if !self.connected {
+        tracing::debug!(reason = "link down", "store install not asked for");
+        return;
+    }
+    // ...
+}
+```
+and in `set_connected` run the "end every Running install as Failed" loop for both directions of the change (any install that runs at the transition belongs to the old connection). Existing tests that click a card need `set_connected(true, cx)` first (the installing_store helper does not call it at present). Add a test: link down, click a ready card, assert no StoreInstall request and no ring.
+
+### IN-72: Install dialog shows the download-failure text when the link is down
+
+**Lane:** re-review A
+
+**File:** `apps/sucrose-portal/src/dialogs/install.rs:270-277`
+**Issue:** Install or Try Again with the link down sets `Stage::Failed(InstallFailureView::Download)`, so the dialog says the download failed although nothing was tried and the cause is the lost connection (the Create and Report dialogs show Portal.Connection.Lost for the same case, WR-22 and WR-18). The dialog stays usable and the next attempt after the reconnect works, so this is wording only.
+**Fix:** Keep the stage but show the lost-connection line (a `lost` flag as in create.rs), or add a link-lost failure copy.
+
+---
+
+_Reviewed: 2026-12-17_
+_Reviewer: Claude (gsd-code-reviewer)_
+_Depth: standard_
+
+### IN-90: incomplete fix of WR-02, the probe and the clean-up are not atomic
+
+**Lane:** re-review B
+
+**File:** `apps/sucrose/src/store_ops.rs:763-785`
+**Issue:** The worker asks `library_busy` once, then runs `clean_leftovers`. A theme import accepted by the service after the probe and before or while the clean-up recycles folders can still stage in a folder named like a leftover (the create case is covered by CREATE_MARKER, the import case only by the probe). The window is the length of the clean-up, so it is narrow. Side effect of the fix: a dead create's staging folder is now never cleared by the store, only by the next create.
+**Fix:** Have the service refuse (or queue) a theme import while the store worker clears, or let imports write a marker like a create does and skip marked folders in `clean_leftovers`.
+
+### IN-91: T-05-132 leaves the Report Theme post on the live address in the crash-test build
+
+**Lane:** re-review B
+
+**File:** `apps/sucrose/src/store_ops.rs:1525-1530`, `apps/sucrose/Cargo.toml:37-40`
+**Issue:** `check_report` and `post_report` still use `SOFERITY`. They only run after the person fills the Report dialog, so the verification run does not trigger them, but the Cargo.toml comment says the crash-test build writes nothing to Soferity.
+**Fix:** Route `post_report` through `telemetry_base()` as well, or narrow the comment to "the telemetry writes (Online, Analytic, Exception, Update, Download, Search)".
+
+### IN-92: WR-10 order leaves the uninstall entry pointing at a deleted setup when a late step fails
+
+**Lane:** re-review B
+
+**File:** `apps/sucrose-setup/src/uninstall.rs:395-433` and `apps/sucrose-setup/src/uninstall.rs:336-370`
+**Issue:** (a) After `remove_root_content` the setup program (a file of the root) is gone. If the shortcut or the entry removal fails after that, the comment promises the person can start the uninstall again from Apps and features, but that entry's command line names the deleted program; only a re-run of the installer finds the install through the kept file list. (b) `names()` turns a `read_dir` error on the root into an empty list, so an unreadable root is treated as emptied and the shortcuts and the entry are removed before the final `remove_tree(root)` fails.
+**Fix:** Fail `remove_root_content` when the root cannot be listed (return the `read_dir` error), and correct the comment to say the retry is a second run of the setup.
+
+### IN-93: the library move is refused for any store activity, not only an install
+
+**Lane:** re-review B
+
+**File:** `apps/sucrose/src/service.rs:4049-4051`
+**Issue:** `store.busy()` counts every store job (index fetch, thumbnails, search, report), so a library move answers Busy while the store page is still loading cards. This matches the existing gate of the clear actions, but it is a new refusal for the move.
+**Fix:** Optional: expose a store-install-only probe (`store.installing()`) for the move and keep `busy()` for the clears.
+
+### IN-94: --require-signed does not cover the installer itself
+
+**Lane:** re-review B
+
+**File:** `xtask/src/package.rs:1160-1185`
+**Issue:** `own_file` is the four programs and the lock screen DLL; the installer executable is only noted. T-05-331 is worded for the programs and the DLL, so this is not a regression, but a release whose outer installer lost its signature still prints "package ok". The signing step upstream is the only guard for it.
+**Fix:** With `--require-signed`, also run `check_own_signer` on the installer (`*path == name`) once the Foundation signs it.
 
 ---
 
