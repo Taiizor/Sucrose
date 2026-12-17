@@ -195,6 +195,17 @@ pub trait InstallOs {
     /// # Errors
     /// [`ElevateError::UacRefused`] when the prompt is refused; the other errors when the helper did not do its work.
     fn replace_legacy_priority(&self, helper: &Path) -> Result<(), ElevateError>;
+    /// Whether the lock screen is on: the production credential provider is registered (read without elevation, nothing is written).
+    fn lock_screen_registered(&self) -> bool;
+    /// The SHA-256 (lower-case hex) of the installed `%ProgramFiles%\Sucrose\LockScreen\sucrose_lockscreen.dll`, none when there is no
+    /// such file (read without elevation).
+    fn installed_lock_dll_sha256(&self) -> Option<String>;
+    /// Runs the elevated helper `helper` with the verb that replaces the installed lock screen DLL by the one beside the helper: the one
+    /// UAC prompt of an update that changed the DLL (D-17).
+    ///
+    /// # Errors
+    /// [`ElevateError::UacRefused`] when the prompt is refused; the other errors when the helper did not do its work.
+    fn refresh_lock_screen(&self, helper: &Path) -> Result<(), ElevateError>;
     /// Deletes the GPU-preference values whose names lie inside `folder` and returns their names.
     ///
     /// # Errors
@@ -333,6 +344,18 @@ impl InstallOs for RealOs {
 
     fn replace_legacy_priority(&self, helper: &Path) -> Result<(), ElevateError> {
         sucrose_platform::run_elevated_at(helper, ElevatedVerb::UserinitReplaceLegacy)
+    }
+
+    fn lock_screen_registered(&self) -> bool {
+        sucrose_platform::lock_screen::provider_registered()
+    }
+
+    fn installed_lock_dll_sha256(&self) -> Option<String> {
+        sucrose_platform::lock_screen::read_installed().dll_sha256
+    }
+
+    fn refresh_lock_screen(&self, helper: &Path) -> Result<(), ElevateError> {
+        sucrose_platform::run_elevated_at(helper, ElevatedVerb::LockRefresh)
     }
 
     fn remove_gpu_values_under(&self, folder: &Path) -> Result<Vec<String>, String> {
@@ -568,11 +591,90 @@ fn install_locked<R: Read + Seek>(
         migrate::remove_classic_old(layout.root(), &classic, &id);
     }
     tracing::info!("setup done version={}", manifest.version);
+    // The install is final here: a refresh that is refused or fails changes nothing of it (the old DLL keeps working).
+    let _ = maybe_refresh_lock_screen(layout, os);
     Ok(InstallReport {
         version: manifest.version.clone(),
         replaced_previous: had_app,
         warnings,
     })
+}
+
+/// What the lock screen step after an install did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// The lock screen is off, the package carries no lock screen DLL or the installed DLL is the new one: nothing was asked.
+    NotNeeded,
+    /// The elevated helper replaced the installed DLL.
+    Refreshed,
+    /// The Windows prompt was refused: nothing was changed.
+    Refused,
+    /// The helper did not replace the DLL (the reason, in words).
+    Failed(String),
+}
+
+/// The line the setup log gets for `outcome`; none when nothing was asked.
+#[must_use]
+pub fn refresh_log_line(outcome: &RefreshOutcome) -> Option<String> {
+    match outcome {
+        RefreshOutcome::NotNeeded => None,
+        RefreshOutcome::Refreshed => Some("setup lock screen refreshed".to_owned()),
+        RefreshOutcome::Refused => Some("setup lock screen refresh refused".to_owned()),
+        RefreshOutcome::Failed(reason) => Some(format!("setup lock screen refresh failed ({reason})")),
+    }
+}
+
+/// D-17, the updater's matching elevated step: when the lock screen is on and the DLL the install just put into `App\` differs from the
+/// installed one, asks the helper of the new `App\` for `lock-refresh` (one Windows prompt) and logs the result.
+///
+/// It runs after the install is final and never undoes it: a refused or failed refresh (a refresh over a DLL that LogonUI has loaded
+/// fails with exit 7 and keeps the old DLL) leaves the old DLL working with the new app (the config format is versioned) and the next
+/// Apply in the Lock Screen dialog installs the new one. The new DLL's digest is its entry in the installed `files.json`.
+pub fn maybe_refresh_lock_screen(layout: &Layout, os: &dyn InstallOs) -> RefreshOutcome {
+    let new_digest = fs::read(layout.manifest_path())
+        .ok()
+        .and_then(|bytes| PackageManifest::from_json(&bytes).ok())
+        .and_then(|manifest| {
+            manifest
+                .files
+                .into_iter()
+                .find(|entry| entry.path == sucrose_core::lock_screen::DLL_FILE)
+        })
+        .map(|entry| entry.sha256);
+    let outcome = refresh_when_changed(new_digest.as_deref(), &startup::helper_exe(layout), os);
+    if let Some(line) = refresh_log_line(&outcome) {
+        match outcome {
+            RefreshOutcome::Refreshed => tracing::info!("{line}"),
+            _ => tracing::warn!("{line}"),
+        }
+    }
+    outcome
+}
+
+/// The rule of [`maybe_refresh_lock_screen`] for the digest `new_digest` of the new DLL (none when the package carries no DLL).
+fn refresh_when_changed(new_digest: Option<&str>, helper: &Path, os: &dyn InstallOs) -> RefreshOutcome {
+    let Some(new_digest) = new_digest else {
+        return RefreshOutcome::NotNeeded;
+    };
+    if !os.lock_screen_registered() {
+        return RefreshOutcome::NotNeeded;
+    }
+    if os
+        .installed_lock_dll_sha256()
+        .is_some_and(|installed| installed.eq_ignore_ascii_case(new_digest))
+    {
+        return RefreshOutcome::NotNeeded;
+    }
+    match os.refresh_lock_screen(helper) {
+        Ok(()) => RefreshOutcome::Refreshed,
+        Err(ElevateError::UacRefused) => RefreshOutcome::Refused,
+        Err(ElevateError::Failed(reason)) => RefreshOutcome::Failed(reason),
+        Err(ElevateError::Refused) => RefreshOutcome::Failed(
+            "the helper refused: the provider is not registered for the installed DLL or its folder is not trusted"
+                .to_owned(),
+        ),
+        Err(error @ ElevateError::NotKept) => RefreshOutcome::Failed(error.to_string()),
+    }
 }
 
 /// The path below `base` of a manifest path (already checked to be a plain relative path).
@@ -828,5 +930,171 @@ pub(crate) fn remove_tree(path: &Path) {
         && error.kind() != io::ErrorKind::NotFound
     {
         tracing::warn!(path = %path.display(), %error, "setup could not delete a folder");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use super::*;
+
+    const NEW_DIGEST: &str = "aa11";
+    const OLD_DIGEST: &str = "bb22";
+
+    /// An OS that answers only the three calls of the lock screen step; every other call is a test bug.
+    struct LockOnly {
+        registered: bool,
+        installed: Option<String>,
+        answer: Result<(), ElevateError>,
+        asked: RefCell<Vec<PathBuf>>,
+        looked: Cell<u32>,
+    }
+
+    impl LockOnly {
+        fn new(registered: bool, installed: Option<&str>, answer: Result<(), ElevateError>) -> Self {
+            Self {
+                registered,
+                installed: installed.map(str::to_owned),
+                answer,
+                asked: RefCell::new(Vec::new()),
+                looked: Cell::new(0),
+            }
+        }
+    }
+
+    impl InstallOs for LockOnly {
+        fn processes_under(&self, _folder: &Path) -> Result<Vec<u32>, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn ask_sucrose_to_close(&self) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn stop(&self, _pids: &[u32]) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn start_service(&self, _exe: &Path) -> Result<u32, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn alive_after(&self, _pid: u32, _window: Duration) -> bool {
+            unreachable!("not part of the lock screen step")
+        }
+        fn legacy_priority_exists(&self, _launcher: &Path) -> Result<bool, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn legacy_task_exists(&self) -> Result<bool, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn legacy_run_value_exists(&self) -> Result<bool, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn remove_legacy_run_value(&self) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn remove_legacy_task(&self) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn enable_run_value(&self, _exe: &Path) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn enable_task(&self, _exe: &Path) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn replace_legacy_priority(&self, _helper: &Path) -> Result<(), ElevateError> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn lock_screen_registered(&self) -> bool {
+            self.looked.set(self.looked.get() + 1);
+            self.registered
+        }
+        fn installed_lock_dll_sha256(&self) -> Option<String> {
+            self.installed.clone()
+        }
+        fn refresh_lock_screen(&self, helper: &Path) -> Result<(), ElevateError> {
+            self.asked.borrow_mut().push(helper.to_path_buf());
+            self.answer.clone()
+        }
+        fn remove_gpu_values_under(&self, _folder: &Path) -> Result<Vec<String>, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn shell_folders(&self) -> Result<InstallFolders, String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn create_shortcut(&self, _link: &Path, _target: &Path, _icon: &Path) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+        fn write_uninstall_entry(&self, _values: &UninstallValues) -> Result<(), String> {
+            unreachable!("not part of the lock screen step")
+        }
+    }
+
+    fn helper() -> PathBuf {
+        PathBuf::from("App").join("sucrose-elevate.exe")
+    }
+
+    #[test]
+    fn an_update_with_the_lock_screen_on_and_a_new_dll_runs_lock_refresh_once() {
+        let os = LockOnly::new(true, Some(OLD_DIGEST), Ok(()));
+        let outcome = refresh_when_changed(Some(NEW_DIGEST), &helper(), &os);
+        assert_eq!(outcome, RefreshOutcome::Refreshed);
+        assert_eq!(
+            refresh_log_line(&outcome).as_deref(),
+            Some("setup lock screen refreshed")
+        );
+        assert_eq!(*os.asked.borrow(), vec![helper()]);
+        // A registered provider whose DLL file is gone differs from the new one too.
+        let missing = LockOnly::new(true, None, Ok(()));
+        assert_eq!(
+            refresh_when_changed(Some(NEW_DIGEST), &helper(), &missing),
+            RefreshOutcome::Refreshed
+        );
+    }
+
+    #[test]
+    fn an_update_without_the_lock_screen_or_with_the_same_dll_asks_nothing() {
+        let off = LockOnly::new(false, Some(OLD_DIGEST), Ok(()));
+        let same = LockOnly::new(true, Some("AA11"), Ok(()));
+        let no_dll = LockOnly::new(true, Some(OLD_DIGEST), Ok(()));
+        for (os, digest) in [(&off, Some(NEW_DIGEST)), (&same, Some(NEW_DIGEST)), (&no_dll, None)] {
+            let outcome = refresh_when_changed(digest, &helper(), os);
+            assert_eq!(outcome, RefreshOutcome::NotNeeded);
+            assert_eq!(refresh_log_line(&outcome), None);
+            assert!(os.asked.borrow().is_empty(), "no prompt may be asked");
+        }
+        // The package without a DLL does not even read the provider keys.
+        assert_eq!(no_dll.looked.get(), 0);
+    }
+
+    #[test]
+    fn a_refused_lock_refresh_keeps_the_update_and_logs_it() {
+        let os = LockOnly::new(true, Some(OLD_DIGEST), Err(ElevateError::UacRefused));
+        let outcome = refresh_when_changed(Some(NEW_DIGEST), &helper(), &os);
+        assert_eq!(outcome, RefreshOutcome::Refused);
+        assert_eq!(
+            refresh_log_line(&outcome).as_deref(),
+            Some("setup lock screen refresh refused")
+        );
+        assert_eq!(
+            os.asked.borrow().len(),
+            1,
+            "the prompt is asked once and never repeated"
+        );
+    }
+
+    #[test]
+    fn a_failed_lock_refresh_logs_its_reason() {
+        // The exit 7 of a DLL that LogonUI holds reaches the setup as this reason; the old DLL keeps working.
+        let os = LockOnly::new(
+            true,
+            Some(OLD_DIGEST),
+            Err(ElevateError::Failed("a file step failed".to_owned())),
+        );
+        let outcome = refresh_when_changed(Some(NEW_DIGEST), &helper(), &os);
+        assert_eq!(outcome, RefreshOutcome::Failed("a file step failed".to_owned()));
+        assert_eq!(
+            refresh_log_line(&outcome).as_deref(),
+            Some("setup lock screen refresh failed (a file step failed)")
+        );
+        assert_eq!(os.asked.borrow().len(), 1);
     }
 }

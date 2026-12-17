@@ -114,6 +114,12 @@ struct FakeOs {
     old_while_watching: RefCell<Vec<bool>>,
     /// The runtime layer; `None` is an OS layer that offers none, so the stage is skipped (every older test).
     runtime: Option<FakeRuntime>,
+    /// Whether the lock screen provider is registered, and the digest of the DLL installed in the fake Program Files.
+    lock_registered: bool,
+    lock_installed: Option<String>,
+    /// How the lock refresh is answered (`None` is done) and what it was asked: the helper and whether it existed at the time.
+    lock_answer: Option<ElevateError>,
+    lock_asked: RefCell<Vec<(PathBuf, bool)>>,
 }
 
 /// What the runtime stage asked of the machine, with scripted answers; nothing is downloaded and no installer runs.
@@ -300,6 +306,21 @@ impl InstallOs for FakeOs {
 
     fn replace_legacy_priority(&self, _helper: &Path) -> Result<(), ElevateError> {
         Ok(())
+    }
+
+    fn lock_screen_registered(&self) -> bool {
+        self.lock_registered
+    }
+
+    fn installed_lock_dll_sha256(&self) -> Option<String> {
+        self.lock_installed.clone()
+    }
+
+    fn refresh_lock_screen(&self, helper: &Path) -> Result<(), ElevateError> {
+        self.lock_asked
+            .borrow_mut()
+            .push((helper.to_path_buf(), helper.is_file()));
+        self.lock_answer.clone().map_or(Ok(()), Err)
     }
 
     fn remove_gpu_values_under(&self, _folder: &Path) -> Result<Vec<String>, String> {
@@ -1040,4 +1061,75 @@ fn the_runtime_exit_codes_and_a_runtime_that_stays_missing_are_judged_by_looking
     os.runtime = Some(runtime);
     let result = install(&layout, &mut package("1.0.0.1", &files("v1")), &os);
     assert!(matches!(result, Err(InstallError::RuntimeFailed(_))), "{result:?}");
+}
+
+/// The files of a package that carries the lock screen DLL.
+fn files_with_dll(tag: &str) -> Files {
+    let mut list = files(tag);
+    list.push((
+        "sucrose_lockscreen.dll".to_owned(),
+        format!("dll of {tag}").into_bytes(),
+    ));
+    list
+}
+
+/// The SHA-256 the package lists for the DLL of `tag`.
+fn dll_digest(tag: &str) -> String {
+    let manifest = PackageManifest::describe("1.0.0.1", "x64", &borrowed(&files_with_dll(tag)));
+    manifest
+        .files
+        .into_iter()
+        .find(|entry| entry.path == "sucrose_lockscreen.dll")
+        .expect("the DLL is listed")
+        .sha256
+}
+
+#[test]
+fn an_update_with_the_lock_screen_on_asks_for_one_refresh_after_the_swap() {
+    let scratch = Scratch::new("lock-refresh");
+    let layout = Layout::new(scratch.root());
+    let first = FakeOs::new(layout.root());
+    install(&layout, &mut package("1.0.0.1", &files_with_dll("v1")), &first).expect("the first install");
+    assert!(first.lock_asked.borrow().is_empty(), "the lock screen was off");
+
+    let mut os = FakeOs::new(layout.root());
+    os.lock_registered = true;
+    os.lock_installed = Some(dll_digest("v1"));
+    let report = install(&layout, &mut package("2.0.0.1", &files_with_dll("v2")), &os).expect("the update");
+    assert!(report.replaced_previous);
+    assert_eq!(
+        *os.lock_asked.borrow(),
+        [(layout.app().join("sucrose-elevate.exe"), true)],
+        "one prompt, through the helper of the new App, which existed already"
+    );
+
+    // The same DLL again asks nothing.
+    let mut same = FakeOs::new(layout.root());
+    same.lock_registered = true;
+    same.lock_installed = Some(dll_digest("v3"));
+    install(&layout, &mut package("3.0.0.1", &files_with_dll("v3")), &same).expect("the next update");
+    assert!(same.lock_asked.borrow().is_empty());
+}
+
+#[test]
+fn a_refused_or_failed_lock_refresh_leaves_the_installed_update_in_place() {
+    for (tag, answer) in [
+        ("lock-refused", ElevateError::UacRefused),
+        ("lock-failed", ElevateError::Failed("a file step failed".to_owned())),
+    ] {
+        let scratch = Scratch::new(tag);
+        let layout = installed_v1(&scratch);
+        let mut os = FakeOs::new(layout.root());
+        os.lock_registered = true;
+        os.lock_installed = Some("0".repeat(64));
+        os.lock_answer = Some(answer);
+        let report = install(&layout, &mut package("2.0.0.1", &files_with_dll("v2")), &os)
+            .expect("the update stays installed whatever the refresh answers");
+        assert_eq!(report.version, "2.0.0.1");
+        assert_eq!(os.lock_asked.borrow().len(), 1, "{tag}: asked once, never repeated");
+        for (name, data) in files_with_dll("v2") {
+            assert_eq!(fs::read(layout.app().join(&name)).expect(&name), data, "{tag}: {name}");
+        }
+        assert!(leftovers(layout.root()).is_empty(), "{tag}");
+    }
 }

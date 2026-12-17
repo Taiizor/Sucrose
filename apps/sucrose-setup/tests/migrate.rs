@@ -253,6 +253,19 @@ impl InstallOs for FakeOs {
         Ok(())
     }
 
+    // The lock screen is off in every migration test: nothing is registered, so no refresh is ever asked.
+    fn lock_screen_registered(&self) -> bool {
+        false
+    }
+
+    fn installed_lock_dll_sha256(&self) -> Option<String> {
+        None
+    }
+
+    fn refresh_lock_screen(&self, _helper: &Path) -> Result<(), ElevateError> {
+        unreachable!("the lock screen is off, so no refresh is asked")
+    }
+
     fn replace_legacy_priority(&self, helper: &Path) -> Result<(), ElevateError> {
         self.call(format!("prompt {}", helper.display()));
         self.at_prompt.borrow_mut().push(AtPrompt {
