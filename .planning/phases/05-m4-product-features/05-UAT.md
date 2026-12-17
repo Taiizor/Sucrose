@@ -3,7 +3,7 @@ status: complete
 phase: 05-m4-product-features
 source: [05-01-SUMMARY.md, 05-02-SUMMARY.md, 05-03-SUMMARY.md, 05-04-SUMMARY.md, 05-05-SUMMARY.md, 05-06-SUMMARY.md, 05-07-SUMMARY.md, 05-08-SUMMARY.md, 05-09-SUMMARY.md, 05-10-SUMMARY.md, 05-11-SUMMARY.md, 05-12-SUMMARY.md, 05-13-SUMMARY.md, 05-14-SUMMARY.md, 05-15-SUMMARY.md, 05-16-SUMMARY.md, 05-17-SUMMARY.md, 05-18-SUMMARY.md, 05-19-SUMMARY.md, 05-20-SUMMARY.md, 05-21-SUMMARY.md, 05-22-SUMMARY.md, 05-23-SUMMARY.md, 05-24-SUMMARY.md, 05-25-SUMMARY.md, 05-26-SUMMARY.md, 05-27-SUMMARY.md, 05-28-SUMMARY.md, 05-29-SUMMARY.md, 05-30-SUMMARY.md, 05-31-SUMMARY.md, 05-32-SUMMARY.md, 05-33-SUMMARY.md, 05-38-SUMMARY.md, 05-39-SUMMARY.md, 05-40-SUMMARY.md, 05-41-SUMMARY.md, 05-42-SUMMARY.md, 05-43-SUMMARY.md, 05-44-SUMMARY.md, 05-45-SUMMARY.md, 05-46-SUMMARY.md, 05-47-SUMMARY.md, 05-48-SUMMARY.md, 05-49-SUMMARY.md, 05-50-SUMMARY.md, 05-51-SUMMARY.md, 05-52-SUMMARY.md, 05-53-SUMMARY.md, 05-54-SUMMARY.md, 05-55-SUMMARY.md, 05-56-SUMMARY.md, 05-57-SUMMARY.md, 05-58-SUMMARY.md, 05-59-SUMMARY.md, 05-60-SUMMARY.md, 05-61-SUMMARY.md, 05-62-SUMMARY.md, 05-63-SUMMARY.md, 05-64-SUMMARY.md, 05-65-SUMMARY.md, 05-66-SUMMARY.md, 05-67-SUMMARY.md, 05-68-SUMMARY.md, 05-69-SUMMARY.md, 05-70-SUMMARY.md, 05-71-SUMMARY.md, 05-72-SUMMARY.md, 05-73-SUMMARY.md, 05-74-SUMMARY.md, 05-75-SUMMARY.md, 05-76-SUMMARY.md, 05-77-SUMMARY.md, 05-78-SUMMARY.md, 05-79-SUMMARY.md, 05-80-SUMMARY.md, 05-81-SUMMARY.md, 05-82-SUMMARY.md, 05-83-SUMMARY.md, 05-84-SUMMARY.md, 05-85-SUMMARY.md, 05-86-SUMMARY.md, 05-87-SUMMARY.md, 05-88-SUMMARY.md, 05-89-SUMMARY.md, 05-90-SUMMARY.md, 05-91-SUMMARY.md, 05-92-SUMMARY.md, 05-93-SUMMARY.md, 05-94-SUMMARY.md, 05-95-SUMMARY.md, 05-96-SUMMARY.md, 05-97-SUMMARY.md, 05-98-SUMMARY.md, 05-99-SUMMARY.md, 05-100-SUMMARY.md, 05-101-SUMMARY.md, 05-102-SUMMARY.md, 05-103-SUMMARY.md, 05-104-SUMMARY.md, 05-105-SUMMARY.md, 05-106-SUMMARY.md, 05-107-SUMMARY.md, 05-108-SUMMARY.md]
 started: 2026-12-08T13:20:59Z
-updated: 2026-12-17T15:28:18.722Z
+updated: 2026-12-17T16:09:06.654Z
 ---
 
 ## Current Test
@@ -111,9 +111,10 @@ evidence: "Maintainer: 'Geçti' (one click on the close mark closed the setup wi
 
 ### 18. The uninstaller window's title-bar close mark closes the window (same observation)
 expected: C:\Trial\steps\8-uninstall-window.cmd opens the uninstaller window; a click on its title-bar close mark (X) on its first page, before anything is removed, closes the window (apps/sucrose-setup/src/ui/uninstall.rs title_bar, through UninstallDialog::may_close).
-result: issue
+result: pass
 reported: "bir kez basınca bir şey olmadı. arka arkaya spam yapınca kapandı" (= one click did nothing; it closed after clicking repeatedly)
-severity: minor
+original_severity: minor
+rechecked: "Fixed by quick 261216-moq (title_close_mark in apps/sucrose-setup/src/ui/mod.rs, used by both windows); the maintainer's one-click check on the not-installed page of target/debug/sucrose-setup.exe --uninstall answered 'Geçti' (2026-12-16, G-05-18). The gap tool does not count a quick-task plan as a resolution (resolved_by must name a plan in the phase directory), so on 2026-12-17 the maintainer chose 'Geçti olarak işle (Önerilen)': the result is pass on that re-check; the original report stays above."
 evidence: "Setup log: two uninstaller starts (03:23:57Z and 03:24:30Z, each 'uninstall relaunched from a temporary copy'), each fell back from the NVIDIA to the Intel adapter like every window of test 15 and reached page=Question (03:24:01Z, 03:24:34Z); no log line records a close click; C:\Out\8 uninstall-exitcode 0, done 03:25:04Z. The setup window's mark (test 17) closed on one click; the uninstaller's mark goes through UninstallDialog::may_close (apps/sucrose-setup/src/ui/uninstall.rs title_bar)."
 
 ### 19. The update download does not flood the Service log through the tray menu (re-check of test 14 from the test 15 logs; G-05-14)
@@ -165,29 +166,37 @@ evidence: "Service log of the test 15 run: the download ran from 03:21:05.283Z t
 - Seen again and already open: "update check already running manual=true" at 03:22:11Z (the Round E machine finding (a) in STATE.md).
 - Measurement: every GPUI start of the session fell back from the NVIDIA to the Intel adapter, so the D-067 cost row was written as the maintainer decided on 2026-12-15 (docs/MEASUREMENTS.md, the 2026-12-16 row and the "Adapter fallback (D-067)" paragraph): about 3 s more before a window appears, almost all of it the device creation on the NVIDIA adapter. Phase 5 has no VERIFICATION.md yet, so this doc edit stales no report.
 
+- Human-item session (2026-12-17, `/gsd-verify-work 5` after the phase gates; 05-VERIFICATION human_needed 6/6): the maintainer chose "Devam et (Önerilen)" (resume at test 20). Test 18 re-recorded as pass on the 261216-moq re-check ("Geçti olarak işle (Önerilen)"). Tests 22 and 23 deferred ("İkisini de ertele (Önerilen)"): both are before-the-first-signed-release items and stay in STATE.md. Push for test 21: "Push et (Önerilen)"; the maintainer had already pushed 5b6f70d6 at 15:39Z (git push said everything up-to-date), Rust CI run 50091136604.
+- Test 20 build (2026-12-17 15:37Z): `cargo build --release -p sucrose -p sucrose-portal -p sucrose-elevate -p sucrose-lockscreen` failed to link (rust-lld: could not open libcmt.lib / libvcruntime.lib): Visual Studio 2026 Insiders (D:\\Program Files\\Microsoft Visual Studio\\2026\\Insiders, MSVC 14.52.37025) was being updated on the PC (installer folders changed 15:28Z, VSNgenRunner running, vswhere listed no instance), so rustc found no MSVC environment. Not a code defect.
+
 ### 20. Lock screen Off with Sync on (WR-07, DESK-10)
 expected: On the PC with the lock screen On and Sync with Desktop on, change the desktop theme, then set the lock screen to Off in the Portal. The Portal reports Off for real (not Applied), the lock screen entry is gone, and the next lock (Win+L) shows the normal Windows picture.
-result: [pending]
+result: pass
+evidence: "Maintainer: 'tamam' to both parts (A+B 15:58:18Z, C+D 15:59:00Z; recorded as: A and B as described, in C the top switch stayed Off when the dialog was opened again, in D the normal Windows lock picture showed). Release build of HEAD 5b6f70d6 (contains the WR-07 fix 00ab96be), scratch SUCROSE_DATA_DIR target/uat-05-t20/data (synth-library, Selected=video-file). Service log: 15:57:38.091Z 'lock screen apply theme=video-file plan=apply', 15:57:38.669Z 'outcome=applied ms=582'; after A both provider keys and C:\\Program Files\\Sucrose\\LockScreen present, its Config.json theme=video-file sync=true (copy target/uat-05-t20/Config-A.json); after B Sucrose.json Library.Selected=gif-anim (the desktop moved to another theme, the WR-07 trigger; the old code planned nothing here); 15:58:44.933Z 'lock screen apply theme=video-file plan=remove', 15:58:45.173Z 'outcome=applied ms=346'; afterwards both keys absent (reg query exit 1) and the folder absent. Service and Portal stopped by id (37016 with renderer 40804, 37804); no Sucrose process left, keys and folder still absent. Side note, not part of the test: the Portal logged one 'ERROR : unable to get cursor position: Erişim engellendi. (0x80070005)' at 15:58:51Z, while the PC was locked (secure desktop), with an empty target."
 
 ### 21. Push and watch CI (follow-up for the 12860af9 rust.yml fix)
 expected: After the maintainer pushes, the three Windows legs pass the step 'Make the tone video fixture' and the tone-video tests; the two load-sensitive tests routed to /gsd-quick are the only other red.
-result: [pending]
+result: pass
+source: CI read
+evidence: "The maintainer pushed develop-rust to 5b6f70d6 at 15:39Z (the orchestrator's approved git push found it up to date). Rust run 50091136604, first attempt: 'Make the tone video fixture' passed on all three Windows legs (x86_64, i686, aarch64); Test passed on windows-latest x86_64 and windows-11-arm aarch64 (and on macOS and both Linux legs); on i686 Test failed only at apps/sucrose/tests/portal.rs:278 (a_service_with_the_tray_hidden_and_nothing_to_play_exits_when_its_only_portal_leaves, one of the two load-sensitive tests routed to /gsd-quick), and cargo stopped after that binary, so the later binaries did not run on i686. The failed job was re-run (gh run rerun --failed, job 154452836796): success, 100 test binaries ok, 0 FAILED, the tone-video tests passed (the_tone_video_audio_stream_reads_as_float_pcm, the_tone_video_decodes_in_software_and_loops, media_tone_video_*), and both load-sensitive tests passed this time; the run's conclusion is success."
 
 ### 22. Privacy policy text before the first signed release (SVC-06 consent page, SignPath Foundation rule)
 expected: .github/PRIVACY_POLICY.md lines 42-43 hold the real retention period and deletion procedure instead of the TO BE FILLED placeholders.
-result: [pending]
+result: skipped
+reason: "Deferred follow-up: İkisini de ertele (Önerilen) (= defer both; the retention and deletion texts are filled before the first signed release)"
 
 ### 23. First tag run of release.yml with --require-signed (T-05-331, WR-14)
 expected: The run signs, the signature check passes, and the lock screen DLL parity check on the signed package accepts the shipped DLL (key fingerprint equal).
-result: [pending]
+result: skipped
+reason: "Deferred follow-up: İkisini de ertele (Önerilen) (= defer both; needs the SignPath release certificate, which is not issued yet; recorded at the first tag run)"
 
 ## Summary
 
 total: 23
-passed: 13
-issues: 6
-pending: 4
-skipped: 0
+passed: 16
+issues: 5
+pending: 0
+skipped: 2
 blocked: 0
 
 ## Gaps
@@ -372,3 +381,12 @@ blocked: 0
       issue: "the setup window's identical mark; title_close_mark now stops the press"
   missing: []
   debug_session: ""
+
+## Deferred Follow-Ups
+
+- test: 22
+  idea: "İkisini de ertele (Önerilen): fill the retention period and deletion procedure in .github/PRIVACY_POLICY.md lines 42-43 before the first signed release (the installer's consent page embeds the file; SignPath Foundation rule)"
+  deferred_at: 2026-12-17
+- test: 23
+  idea: "İkisini de ertele (Önerilen): first tag run of release.yml with --require-signed once the SignPath release certificate exists; record the signature check and the lock screen DLL key parity (T-05-331, WR-14)"
+  deferred_at: 2026-12-17
