@@ -18,7 +18,9 @@ Three architectures (D-027), each with an installer and an archive under the leg
 The installer is the setup stub (`sucrose-setup.exe`, built with the static C runtime so that it starts on a PC without
 the Visual C++ runtime) with the payload and a trailer behind it. The payload holds exactly four programs at its root
 (`sucrose.exe`, `sucrose-portal.exe`, `sucrose-elevate.exe`, `sucrose-setup.exe`, which becomes the installed
-uninstaller), the engines of the architecture (`libmpv-2.dll`; the CEF runtime files and `locales/`; the `vlc/` folder;
+uninstaller), the lock screen's credential-provider library `sucrose_lockscreen.dll` (which the elevated helper copies to
+`%ProgramFiles%\Sucrose\LockScreen`, and which an update refreshes with one Windows prompt when the lock screen is on and
+the DLL changed, 05-118), the engines of the architecture (`libmpv-2.dll`; the CEF runtime files and `locales/`; the `vlc/` folder;
 D-028, D-052) and `licenses/` (Sucrose's GPL-3.0, libmpv's GPL-2.0 text and source offer, CEF's license and credits,
 VLC's text). The `.7z` holds the installer at its root.
 
@@ -28,7 +30,7 @@ VLC's text). The `.7z` holds the installer at its root.
    `cargo xtask package --print-version` prints the four-part form. Commit it.
 2. Tag the commit `v<YY.M.D.R>` and push the tag. The tag starts the workflow with the `release-signing` policy; the version
    of the packages is the tag's. (A push to `develop-rust` that changes the workflow file starts a `test-signing` run, see below.)
-3. The workflow builds the four programs of each architecture (x64 and x86 on `windows-latest`, ARM64 on
+3. The workflow builds the four programs and the lock screen DLL of each architecture (x64 and x86 on `windows-latest`, ARM64 on
    `windows-11-arm`) and submits them to SignPath as the first signing request (artifact configuration `binaries`). Approve
    the request in SignPath.
 4. The workflow builds each installer from the signed programs and submits the three installers as the second request
@@ -38,7 +40,7 @@ VLC's text). The `.7z` holds the installer at its root.
 5. Download the artifacts `release-x86_64`, `release-i686` and `release-aarch64` (for example with
    `gh run download <run id>`). Each holds the signed `.exe` and its `.7z`.
 6. Read each installer back: `cargo xtask verify-package <installer>` ends with `package ok <file name>` when the trailer, every
-   payload file, the machine type of every PE file, the version resource of the four programs and the signers are right. It fails when
+   payload file, the machine type of every PE file, the version resource of the four programs and the DLL, and the signers are right. It fails when
    an upstream library (libmpv, CEF or libVLC file) is signed by SignPath Foundation, which the Foundation does not allow.
 7. Sign the update (D-063): with `SUCROSE_UPDATE_KEY` naming the private key file (outside the repository, never printed),
    run `cargo xtask update-sign --release <YY.M.D.R> --arch <x64|x86|ARM64> <installer> <archive>` for each architecture. It writes
@@ -58,7 +60,7 @@ install you care about; run it in Windows Sandbox.
 The stages of the workflow are the same command split in three: `--stage binaries`, `--stage installer --binaries <folder>` and
 `--stage archive --installer <exe>`.
 
-Development signing (D-025): `--sign-dev` signs the four programs and then the installer with `signtool` of the Windows SDK, a
+Development signing (D-025): `--sign-dev` signs the four programs and the lock screen DLL and then the installer with `signtool` of the Windows SDK, a
 development certificate (a new self-signed one, never the release certificate) and an RFC 3161 timestamp. The certificate file and its password
 come from the environment variables `SUCROSE_SIGN_CERT` and `SUCROSE_SIGN_PASSWORD`; xtask never prints them. CI never uses
 `--sign-dev`.
@@ -85,8 +87,11 @@ signature (D-11, D-064).
 
 ### Artifact configuration `binaries`
 
-Signs only Sucrose's own programs, three folders in one archive (one request and one approval for all architectures). The archive
-the workflow submits holds `x86_64/`, `i686/` and `aarch64/`, each with the four programs.
+Signs only Sucrose's own files, three folders in one archive (one request and one approval for all architectures). The archive
+the workflow submits holds `x86_64/`, `i686/` and `aarch64/`, each with the four programs and the lock screen's credential-provider
+library `sucrose_lockscreen.dll` (05-118; Sucrose's own file, so the Foundation may sign it, D-064). The configuration in SignPath
+must be pasted again from this page before the next release-signing: with the old one the DLL would not be signed (or the request
+would fail on the unlisted file), and `--stage installer` stops with "sucrose_lockscreen.dll is missing" when the signed folder lacks it.
 
 ```xml
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
@@ -107,6 +112,9 @@ the workflow submits holds `x86_64/`, `i686/` and `aarch64/`, each with the four
       <pe-file path="sucrose-setup.exe" product-name="Sucrose" product-version="${version}">
         <authenticode-sign/>
       </pe-file>
+      <pe-file path="sucrose_lockscreen.dll" product-name="Sucrose" product-version="${version}">
+        <authenticode-sign/>
+      </pe-file>
     </directory>
     <directory path="i686">
       <pe-file path="sucrose.exe" product-name="Sucrose" product-version="${version}">
@@ -121,6 +129,9 @@ the workflow submits holds `x86_64/`, `i686/` and `aarch64/`, each with the four
       <pe-file path="sucrose-setup.exe" product-name="Sucrose" product-version="${version}">
         <authenticode-sign/>
       </pe-file>
+      <pe-file path="sucrose_lockscreen.dll" product-name="Sucrose" product-version="${version}">
+        <authenticode-sign/>
+      </pe-file>
     </directory>
     <directory path="aarch64">
       <pe-file path="sucrose.exe" product-name="Sucrose" product-version="${version}">
@@ -133,6 +144,9 @@ the workflow submits holds `x86_64/`, `i686/` and `aarch64/`, each with the four
         <authenticode-sign/>
       </pe-file>
       <pe-file path="sucrose-setup.exe" product-name="Sucrose" product-version="${version}">
+        <authenticode-sign/>
+      </pe-file>
+      <pe-file path="sucrose_lockscreen.dll" product-name="Sucrose" product-version="${version}">
         <authenticode-sign/>
       </pe-file>
     </directory>

@@ -105,7 +105,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.arch }}
-          path: dist/${{ matrix.arch }}/binaries/*.exe
+          path: |
+            dist/${{ matrix.arch }}/binaries/*.exe
+            dist/${{ matrix.arch }}/binaries/sucrose_lockscreen.dll
           if-no-files-found: error
 
   binaries-arm64:
@@ -169,7 +171,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: binaries-aarch64
-          path: dist/aarch64/binaries/*.exe
+          path: |
+            dist/aarch64/binaries/*.exe
+            dist/aarch64/binaries/sucrose_lockscreen.dll
           if-no-files-found: error
 
   sign-binaries:

@@ -1769,6 +1769,58 @@ mod tests {
     }
 
     #[test]
+    fn the_lock_screen_dll_is_one_of_sucroses_own_files_for_signing() {
+        // The release workflow signs the DLL with the programs (D-064), so a Foundation signature on it is expected, never upstream.
+        assert!(OWN_LIBRARIES.contains(&"sucrose_lockscreen.dll"));
+        assert!(
+            !PROGRAMS.contains(&"sucrose_lockscreen.dll"),
+            "it is a library, not a program"
+        );
+        let scratch = Scratch::new("own-dll");
+        let target = TARGETS[1];
+        let build = lay_out(&scratch, target);
+        let installer = installer_of(&scratch, &build, target);
+
+        let own_only = |path: &Path| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            Ok(Some(
+                if PROGRAMS.contains(&name) || OWN_LIBRARIES.contains(&name) {
+                    "SignPath Foundation"
+                } else {
+                    "Upstream"
+                }
+                .to_owned(),
+            ))
+        };
+        let lines = verify(&installer, &scratch, &own_only).expect("the Foundation may sign Sucrose's own DLL");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "signer sucrose_lockscreen.dll: SignPath Foundation"),
+            "{lines:?}"
+        );
+
+        // The same signer on an upstream library is still refused.
+        let upstream_too = |path: &Path| {
+            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+            Ok(Some(
+                if name == "libmpv-2.dll" || OWN_LIBRARIES.contains(&name) {
+                    "SignPath Foundation"
+                } else {
+                    "Upstream"
+                }
+                .to_owned(),
+            ))
+        };
+        assert_eq!(
+            verify(&installer, &scratch, &upstream_too)
+                .expect_err("an upstream file signed by the Foundation")
+                .check,
+            "upstream"
+        );
+    }
+
+    #[test]
     fn a_library_of_another_architecture_fails_the_machine_check() {
         let scratch = Scratch::new("machine");
         let target = TARGETS[0];
