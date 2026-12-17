@@ -40,7 +40,7 @@ tasks:
   serve-update   serve the update trial's release list and files from a folder on 127.0.0.1 with Range (--root <dir>, --port <n>; the Sandbox trials, D-08)
   synth-library  write a synthetic library and prepared settings for UI runs (--out, --count, --seed, --force, --web-fixtures, --select, --engine <Type>=<EngineType>, --set <Section>.<Key>=<JSON value>)
   update-keys    make the active and the backup update key pair in a folder outside the workspace and print the two public keys (--out <dir>, --embed writes them into sucrose-update's RELEASE_KEYS; D-12)
-  verify-package check an installer: trailer, payload files, machine types, version resources, signers (<installer>; the last line is package ok <file name>)
+  verify-package check an installer: trailer, payload files, machine types, version resources, import tables of the helper and the lock screen DLL, signers (<installer>; the last line is package ok <file name>)
   update-sign    write the .sig file of a release (--release <YY.M.D.R>, --arch x64|x86|ARM64, <asset>...; the key file comes from SUCROSE_UPDATE_KEY, or --test-key uses the committed test key)
   update-verify  check a .sig file and its assets against the embedded release keys (<sig> <asset>...; --test-keys uses the committed test pair instead)
 ";

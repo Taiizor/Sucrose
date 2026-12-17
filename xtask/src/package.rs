@@ -51,6 +51,9 @@ pub const OWN_LIBRARIES: [&str; 1] = ["sucrose_lockscreen.dll"];
 /// The service inside [`PROGRAMS`]: the one program a trial package takes from the trial build.
 const SERVICE_EXE: &str = "sucrose.exe";
 
+/// The elevated helper inside [`PROGRAMS`]: its import table is held to D-054's allow-list.
+const ELEVATE_EXE: &str = "sucrose-elevate.exe";
+
 /// The setup stub inside [`PROGRAMS`].
 const SETUP_EXE: &str = "sucrose-setup.exe";
 
@@ -907,10 +910,49 @@ fn read_prefix(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// What `verify_with` needs from the machine that verifies.
+struct Rules<'a> {
+    /// The KnownDLLs of this machine (`pe_imports::known_dlls`), for D-054's allow-list of the elevated helper; `None` where the list
+    /// cannot be read (not Windows), which skips only that one check.
+    known_dlls: Option<&'a [String]>,
+}
+
+/// D-054 on the files that ship: the elevated helper may import only KnownDLLs, `ntdll.dll` and API sets (when `known` is given), and
+/// no library of Sucrose's own may import a Visual C++ runtime library (the lock screen DLL that LogonUI loads as SYSTEM links the
+/// static runtime). The CI steps read the debug builds; this reads the release bytes of the package.
+fn check_shipped_imports(
+    helper: &[String],
+    libraries: &[(&str, Vec<String>)],
+    known: Option<&[String]>,
+) -> Result<(), String> {
+    if let Some(known) = known
+        && let Err(refused) = pe_imports::check_against(helper, known)
+    {
+        return Err(format!(
+            "{ELEVATE_EXE} imports {}: D-054 allows only KnownDLLs, ntdll.dll and API sets",
+            refused.join(", ")
+        ));
+    }
+    for (name, imports) in libraries {
+        if let Err(refused) = pe_imports::check_no_vc_runtime(imports) {
+            return Err(format!(
+                "{name} imports {}: D-054 allows no Visual C++ runtime library there",
+                refused.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Reads `installer` back: the trailer and payload, the file list, the machine type of every PE file, the version resource of the
 /// programs, the static runtime of the setup and the signers. `scratch` is where the files are extracted for reading (removed by
 /// the caller); nothing extracted is run.
-fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Result<Vec<String>, Failure> {
+fn verify_with(
+    installer: &Path,
+    scratch: &Path,
+    signer: SignerRead<'_>,
+    rules: &Rules<'_>,
+) -> Result<Vec<String>, Failure> {
     let mut lines = Vec::new();
     let name = installer
         .file_name()
@@ -1075,6 +1117,39 @@ fn verify_with(installer: &Path, scratch: &Path, signer: SignerRead<'_>) -> Resu
     }
     lines.push("ok imports: the installer and the uninstaller import no Visual C++ runtime library".to_owned());
 
+    // D-054 on the shipped helper and Sucrose's own libraries (the lock screen DLL).
+    let imports_of = |label: &str| -> Result<Vec<String>, Failure> {
+        let Some((_, file)) = extracted.iter().find(|(path, _)| path == label) else {
+            return fail("imports", format!("{label} was not extracted"));
+        };
+        let image = fs::read(file).map_err(|error| Failure {
+            check: "imports",
+            reason: format!("{label}: {error}"),
+        })?;
+        pe_imports::imports(&image).map_err(|error| Failure {
+            check: "imports",
+            reason: format!("{label}: {error}"),
+        })
+    };
+    let helper = imports_of(ELEVATE_EXE)?;
+    let mut libraries = Vec::new();
+    for library in OWN_LIBRARIES {
+        libraries.push((library, imports_of(library)?));
+    }
+    check_shipped_imports(&helper, &libraries, rules.known_dlls).map_err(|reason| Failure {
+        check: "imports",
+        reason,
+    })?;
+    lines.push(format!(
+        "ok imports: {}; {} import no Visual C++ runtime library",
+        if rules.known_dlls.is_some() {
+            format!("{ELEVATE_EXE} imports only KnownDLLs, ntdll.dll and API sets")
+        } else {
+            format!("note: this OS cannot read KnownDLLs, so the import allow-list of {ELEVATE_EXE} was not checked")
+        },
+        OWN_LIBRARIES.join(", ")
+    ));
+
     // Signers. The plugin folders hold hundreds of upstream files: they are counted, every other file is listed.
     let mut unsupported = false;
     let mut plugins = 0_usize;
@@ -1134,7 +1209,22 @@ pub fn run_verify(args: &[String]) -> ExitCode {
     let _ = fs::remove_dir_all(&scratch);
     let platform = sucrose_platform::current();
     let signer = |path: &Path| platform.authenticode_publisher(path);
-    let result = verify_with(installer, &scratch, &signer);
+    // The KnownDLLs list is the Windows registry's; a machine that cannot read it skips the helper's allow-list only.
+    let known = if cfg!(windows) {
+        match pe_imports::known_dlls() {
+            Ok(known) => Some(known),
+            Err(error) => {
+                println!("package failed: imports: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else {
+        None
+    };
+    let rules = Rules {
+        known_dlls: known.as_deref(),
+    };
+    let result = verify_with(installer, &scratch, &signer, &rules);
     let _ = fs::remove_dir_all(&scratch);
     match result {
         Ok(lines) => {
@@ -1687,7 +1777,40 @@ mod tests {
     fn verify(path: &Path, scratch: &Scratch, signer: SignerRead<'_>) -> Result<Vec<String>, Failure> {
         let extracted = scratch.0.join("extracted");
         let _ = fs::remove_dir_all(&extracted);
-        verify_with(path, &extracted, signer)
+        verify_with(path, &extracted, signer, &Rules { known_dlls: Some(&[]) })
+    }
+
+    #[test]
+    fn the_shipped_helper_and_lock_screen_imports_are_held_to_d_054() {
+        let names = |list: &[&str]| list.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        let known = names(&["kernel32.dll", "advapi32.dll"]);
+        let lock_screen = |imports: &[&str]| vec![("sucrose_lockscreen.dll", names(imports))];
+        let clean = lock_screen(&["KERNEL32.dll", "ole32.dll"]);
+
+        // KnownDLLs (any case), ntdll and API sets are allowed in the helper.
+        let helper = names(&["KERNEL32.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll"]);
+        assert_eq!(check_shipped_imports(&helper, &clean, Some(&known)), Ok(()));
+
+        // A library of the App folder in the helper is named; without the KnownDLLs list the helper is not judged.
+        let planted = names(&["kernel32.dll", "dbghelp.dll"]);
+        let error = check_shipped_imports(&planted, &clean, Some(&known)).expect_err("planted import");
+        assert!(
+            error.contains("sucrose-elevate.exe") && error.contains("dbghelp.dll"),
+            "{error}"
+        );
+        assert_eq!(check_shipped_imports(&planted, &clean, None), Ok(()));
+
+        // A Visual C++ runtime import in the lock screen DLL is refused on every OS, also without the KnownDLLs list.
+        for runtime in ["VCRUNTIME140.dll", "msvcp140.dll"] {
+            let dll = lock_screen(&["kernel32.dll", runtime]);
+            for known in [Some(known.as_slice()), None] {
+                let error = check_shipped_imports(&helper, &dll, known).expect_err("runtime import");
+                assert!(
+                    error.contains("sucrose_lockscreen.dll") && error.contains(runtime),
+                    "{error}"
+                );
+            }
+        }
     }
 
     fn installer_of(scratch: &Scratch, build: &Build, target: Target) -> PathBuf {
