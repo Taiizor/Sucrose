@@ -7898,6 +7898,9 @@ impl Fleet {
             Ok(()) => true,
             Err(error) => {
                 tracing::error!(%error, slot, monitor = %monitor.id, "cannot start the renderer");
+                // The slot is wanted but has no renderer: `revive_stopped` retries it on the next Use or reload, and the
+                // next snapshot does not take the monitor for a running one by mistake (WR-01).
+                self.stopped.insert(slot);
                 false
             }
         }
@@ -11492,6 +11495,29 @@ mod tests {
             written.iter().flat_map(data_groups).collect::<Vec<_>>(),
             [DataGroup::Date, DataGroup::Memory, DataGroup::Date]
         );
+    }
+
+    #[test]
+    fn a_renderer_that_could_not_start_is_marked_stopped_so_the_next_use_retries_it() {
+        let first = "\\\\.\\DISPLAY1";
+        let (mut fleet, renderers, _logs) = recording_fleet(&[]);
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        let applied = fleet.apply_snapshot(vec![monitor_at(first, true, [0, 0, 1920, 1080])], &ctx);
+
+        assert_eq!(applied, Applied { started: 0, failed: 1 });
+        let slot = fleet.slots.slot_of(first).expect("the monitor got a slot");
+        assert!(
+            fleet.stopped.contains(&slot),
+            "a failed spawn leaves the slot to the retry path"
+        );
+        // The retry path now sees the slot (the supervisor still refuses, so it stays marked).
+        fleet.revive_stopped(&supervisor);
+        assert!(fleet.stopped.contains(&slot));
     }
 
     #[test]
