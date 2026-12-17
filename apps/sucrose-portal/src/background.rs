@@ -3,7 +3,7 @@
 //!
 //! The file is untrusted (T-03-40, CR-01): the header is read first and an image over [`MAX_SIDE`] pixels per side or over
 //! [`MAX_PIXELS`](crate::library::thumbs::MAX_PIXELS) pixels in area is refused by [`check_dimensions`] before any decoding, the decode runs on the background executor, and the result is no larger than the window needs
-//! (long edge at most [`MAX_LONG_EDGE`]). An animated GIF keeps its frames only inside the hover-preview caps
+//! (Stretch None: its native size) with the long edge at most [`MAX_LONG_EDGE`]. An animated GIF keeps its frames only inside the hover-preview caps
 //! ([`GIF_MAX_FRAMES`], [`GIF_MAX_BYTES`]); beyond them only the first frame is shown. A replaced image is released from
 //! GPUI's atlas.
 
@@ -95,11 +95,22 @@ pub fn decode_size(image: (u32, u32), window: (u32, u32)) -> (u32, u32) {
 /// How much larger than the decoded size the wanted size may get before the image is decoded again (WR-27).
 const REDECODE_GROWTH: f64 = 1.25;
 
-/// Whether an image decoded at `decoded` pixels (from a file of `source` pixels) is too small for a window of
-/// `window` pixels now: the window grew past about [`REDECODE_GROWTH`] times the decoded size. An image already at its
-/// original size or at the long-edge cap wants nothing larger, so it is never decoded again.
-pub fn needs_decode(decoded: (u32, u32), source: (u32, u32), window: (u32, u32)) -> bool {
-    let wanted = decode_size(source, window);
+/// The size a decode aims at for `stretch` in a `window` of pixels. Every stretch but None shows the image at the window
+/// size, so the window is the aim. None shows the pixels one to one and crops what overflows (WPF `Stretch.None`), so
+/// it aims at the long-edge cap and the image keeps its native size up to it (WR-28).
+pub const fn decode_target(stretch: Stretch, window: (u32, u32)) -> (u32, u32) {
+    match stretch {
+        Stretch::None => (MAX_LONG_EDGE, MAX_LONG_EDGE),
+        Stretch::Fill | Stretch::Uniform | Stretch::UniformToFill => window,
+    }
+}
+
+/// Whether an image decoded at `decoded` pixels (from a file of `source` pixels) is too small for `stretch` in a window
+/// of `window` pixels now: the window grew past about [`REDECODE_GROWTH`] times the decoded size, or the stretch became
+/// None after a decode for the window size. An image already at its original size or at the long-edge cap wants nothing
+/// larger, so it is never decoded again.
+pub fn needs_decode(stretch: Stretch, decoded: (u32, u32), source: (u32, u32), window: (u32, u32)) -> bool {
+    let wanted = decode_size(source, decode_target(stretch, window));
     f64::from(wanted.0) > f64::from(decoded.0) * REDECODE_GROWTH
         || f64::from(wanted.1) > f64::from(decoded.1) * REDECODE_GROWTH
 }
@@ -341,7 +352,7 @@ impl BackgroundImage {
 
     /// Decodes the file again for the window size of the last draw.
     fn start_decode(&mut self, cx: &mut Context<Self>) {
-        let target = self.viewport;
+        let target = decode_target(self.stretch, self.viewport);
         let path = std::path::PathBuf::from(&self.path);
         let generation = self.generation;
         self.decoding = true;
@@ -414,10 +425,9 @@ impl Render for BackgroundImage {
         // The window grew since the image was decoded: decode it again for the new size (WR-27).
         if !self.decoding
             && self.error.is_none()
-            && self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| needs_decode(image_pixels(&loaded.shown), loaded.source, self.viewport))
+            && self.loaded.as_ref().is_some_and(|loaded| {
+                needs_decode(self.stretch, image_pixels(&loaded.shown), loaded.source, self.viewport)
+            })
         {
             self.start_decode(cx);
         }
@@ -467,7 +477,7 @@ mod tests {
     // Not `use super::*`: the module glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
     use super::{
         BackgroundError, BackgroundImage, Decoded, GIF_MAX_FRAMES, MAX_LONG_EDGE, Placement, classify_error,
-        decode_bytes, decode_file, decode_size, fit, layer_alpha, needs_decode, supported_extension,
+        decode_bytes, decode_file, decode_size, decode_target, fit, layer_alpha, needs_decode, supported_extension,
     };
 
     const AREA: (f32, f32) = (1000.0, 500.0);
@@ -538,18 +548,85 @@ mod tests {
     #[test]
     fn background_a_window_that_grew_wants_the_image_decoded_again() {
         // Decoded for the 900 x 600 window of the first draw, then maximized to 1920 x 1280.
-        assert!(needs_decode((900, 600), (6000, 4000), (1920, 1280)));
+        assert!(needs_decode(
+            Stretch::UniformToFill,
+            (900, 600),
+            (6000, 4000),
+            (1920, 1280)
+        ));
         // A small growth (under 1.25 times) keeps the image.
-        assert!(!needs_decode((900, 600), (6000, 4000), (1000, 650)));
+        assert!(!needs_decode(
+            Stretch::UniformToFill,
+            (900, 600),
+            (6000, 4000),
+            (1000, 650)
+        ));
         // The same size, or a smaller window, keeps it.
-        assert!(!needs_decode((900, 600), (6000, 4000), (900, 600)));
-        assert!(!needs_decode((900, 600), (6000, 4000), (600, 400)));
+        assert!(!needs_decode(
+            Stretch::UniformToFill,
+            (900, 600),
+            (6000, 4000),
+            (900, 600)
+        ));
+        assert!(!needs_decode(
+            Stretch::UniformToFill,
+            (900, 600),
+            (6000, 4000),
+            (600, 400)
+        ));
     }
 
     #[test]
     fn background_an_image_at_its_original_size_or_the_cap_is_never_decoded_again() {
-        assert!(!needs_decode((800, 600), (800, 600), (3840, 2160)));
-        assert!(!needs_decode((2560, 1280), (8000, 4000), (7680, 4320)));
+        assert!(!needs_decode(
+            Stretch::UniformToFill,
+            (800, 600),
+            (800, 600),
+            (3840, 2160)
+        ));
+        assert!(!needs_decode(
+            Stretch::UniformToFill,
+            (2560, 1280),
+            (8000, 4000),
+            (7680, 4320)
+        ));
+    }
+
+    #[test]
+    fn background_stretch_none_decodes_at_the_native_size_up_to_the_cap() {
+        let window = (900, 600);
+        // Every other stretch aims at the window.
+        for stretch in [Stretch::Fill, Stretch::Uniform, Stretch::UniformToFill] {
+            assert_eq!(decode_target(stretch, window), window, "{stretch:?}");
+            assert_eq!(decode_size((4000, 3000), decode_target(stretch, window)), (900, 675));
+        }
+        // None keeps the pixels: a photo larger than the window is not shrunk to it.
+        let target = decode_target(Stretch::None, window);
+        assert_eq!(decode_size((1200, 800), target), (1200, 800));
+        assert_eq!(decode_size((800, 600), target), (800, 600));
+        // Only the long-edge cap bounds it.
+        assert_eq!(decode_size((4000, 3000), target), (2560, 1920));
+    }
+
+    #[test]
+    fn background_a_png_for_stretch_none_is_decoded_at_its_own_size() {
+        let target = decode_target(Stretch::None, (900, 600));
+        let decoded = decode_bytes(&png(1500, 1000), target).expect("decodes");
+        let size = decoded.shown.size(0);
+        assert_eq!((size.width.0, size.height.0), (1500, 1000));
+    }
+
+    #[test]
+    fn background_the_change_to_stretch_none_decodes_a_shrunk_image_again() {
+        // Decoded for the 900 x 600 window with a cover stretch, then None is chosen.
+        assert!(needs_decode(Stretch::None, (900, 600), (4000, 3000), (900, 600)));
+        // The image that already has its native size (or the cap) is kept, whatever the window does.
+        assert!(!needs_decode(Stretch::None, (1200, 800), (1200, 800), (900, 600)));
+        assert!(!needs_decode(Stretch::None, (2560, 1920), (4000, 3000), (7680, 4320)));
+        // A window that grows decodes nothing again for None: it never aimed at the window.
+        assert!(!needs_decode(Stretch::None, (2560, 1920), (4000, 3000), (3840, 2160)));
+        // The change away from None keeps the larger image.
+        assert!(!needs_decode(Stretch::Fill, (2560, 1920), (4000, 3000), (900, 600)));
     }
 
     #[test]
