@@ -477,6 +477,8 @@ pub struct CreateDialog {
     stopping: bool,
     /// Whether the Portal is registered with the service: with the link down a request is dropped, so Create Theme waits.
     connected: bool,
+    /// The form says the connection to the service was lost (while the link is down), instead of a failure the service reported.
+    lost: bool,
     /// The title as it was sent: the toast names the theme by it.
     sent_title: String,
     dialog: Option<DialogId>,
@@ -545,6 +547,7 @@ impl CreateDialog {
             failure: None,
             stopping: false,
             connected: super::link_up(cx),
+            lost: !super::link_up(cx),
             sent_title: String::new(),
             dialog: None,
             tile_focus: cx.focus_handle(),
@@ -1121,11 +1124,12 @@ impl CreateDialog {
     /// line and the form is editable again, and Create Theme waits for the link (a request sent now would be dropped).
     fn set_connected(&mut self, connected: bool, cx: &mut Context<Self>) {
         self.connected = connected;
+        // The cause is the lost connection, not the library folder: the line says so while the link is down.
+        self.lost = !connected;
         if !connected {
             self.stopping = false;
-            if self.creating.take().is_some() {
-                self.failure = Some(CreateFailure::Library);
-            }
+            self.creating = None;
+            self.failure = None;
         }
         cx.notify();
     }
@@ -1853,11 +1857,19 @@ impl CreateDialog {
                 .text_start()
                 .child(tr(key))
         });
-        let failed = self.failure.map(|failure| {
-            let line = tr_with(
-                "Portal.ThemeCreate.Failed",
-                &[("reason", reason(failure, &self.guard_folder()).as_ref())],
-            );
+        let failed = (self.lost || self.failure.is_some()).then(|| {
+            let line = if self.lost {
+                tr("Portal.Connection.Lost")
+            } else {
+                self.failure
+                    .map(|failure| {
+                        tr_with(
+                            "Portal.ThemeCreate.Failed",
+                            &[("reason", reason(failure, &self.guard_folder()).as_ref())],
+                        )
+                    })
+                    .unwrap_or_default()
+            };
             theme::row()
                 .debug_selector(|| "create-failed".to_string())
                 .gap_1()
@@ -3136,10 +3148,30 @@ mod tests {
         fill_valid(window);
         click(window, "create-submit");
         assert!(form(window).read_with(window, |form, _| form.creating()));
-        window.update(|_, cx| super::set_connected(false, cx));
-        draw(window);
+        let log = {
+            test_log::start();
+            window.update(|_, cx| super::set_connected(false, cx));
+            draw(window);
+            test_log::take()
+        };
         assert!(!form(window).read_with(window, |form, _| form.creating()));
-        assert!(has(window, "create-failed"), "the form says it failed and is editable");
+        assert!(has(window, "create-failed"), "the form says why and is editable");
+        // WR-22: the line names the lost connection, not the library folder.
+        assert!(
+            drawn(&log, "Portal.Connection.Lost").is_some(),
+            "the lost-connection line"
+        );
+        assert!(
+            drawn(&log, "Portal.ThemeImport.LocationError").is_none(),
+            "not the library folder text"
+        );
+        assert!(drawn(&log, "Portal.ThemeCreate.Failed").is_none());
+
+        // The link is back: the line goes and Create Theme works again.
+        window.update(|_, cx| super::set_connected(true, cx));
+        draw(window);
+        assert!(!has(window, "create-failed"));
+        assert!(!form(window).read_with(window, |form, _| form.lost));
     }
 
     /// WR-17: with the link down Create Theme sends nothing and never enters the waiting state (Close and Escape stay free);
