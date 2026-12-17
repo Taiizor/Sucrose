@@ -5,19 +5,19 @@ titles: json
 findings:
   - id: WR-01
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A failed renderer spawn in Fleet::spawn leaves the monitor blank with no retry"
   - id: WR-02
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A store install start recycles the staging folder of a running import or create"
   - id: WR-03
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "\"setting changed\" logs the values of CEF and WebView2 switches (and adapter names), contradicting the stated rule"
   - id: WR-04
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A store install is not held back during a library move and keeps writing into the old library"
   - id: WR-05
     severity: warning
@@ -25,19 +25,19 @@ findings:
     title: "A late tick after the session ended builds a new Driver and a new XAML bitmap"
   - id: WR-06
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "The first-frame cache key does not change with the medium, so an old video's frame shows on every later lock"
   - id: WR-07
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Turning the lock screen Off with Sync on does nothing when the desktop theme moved, and reports Applied"
   - id: WR-08
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Clear Cache and Clear Library are not held back while an update or prerequisite install is downloading into the cache"
   - id: WR-09
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Clear Library moves every sub-folder of the library folder, not only themes, so the confirmation count can be far smaller than what moves"
   - id: WR-10
     severity: warning
@@ -49,11 +49,11 @@ findings:
     title: "The rollback after a failed startup conversion leaves the entries the conversion already changed"
   - id: WR-12
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`stay_awake_holds_while_a_wallpaper_plays` passes the monitor count as the engine-start count"
   - id: WR-13
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Store theme listing walk has no cap on folders or requests and no visited set"
   - id: WR-14
     severity: warning
@@ -61,11 +61,11 @@ findings:
     title: "Lock screen DLL parity compares only the leaf certificate's common name"
   - id: WR-15
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`scrub_home` does not remove a profile path that appears Debug-escaped in a panic message"
   - id: WR-16
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`is_plain_folder_name` drops a per-display assignment for any theme folder that contains `..` anywhere"
   - id: WR-17
     severity: warning
@@ -97,7 +97,7 @@ findings:
     title: "Arguments editor stays disabled for good when the service link drops while Save is in flight"
   - id: WR-24
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "One oversized or unencodable request silently kills the Portal's write half until the service connection breaks"
   - id: WR-25
     severity: warning
@@ -117,27 +117,27 @@ findings:
     title: "Stretch \"None\" does not show the image at its native size"
   - id: WR-29
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "StoreView::set_connected has no transition guard and re-sends StoreRefresh on every link event while the first index loads"
   - id: WR-30
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "Store installs and card details in flight are not reset when the connection to the service drops"
   - id: WR-31
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "A thumbnail that failed to decode once stays failed for the whole session, also after Try Again or a rescan"
   - id: WR-32
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`--trial-update` package build never builds the lock screen DLL it then requires"
   - id: WR-33
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "`synth-library --force` deletes `Library`, `Setting` and `pool` of any folder it is pointed at"
   - id: WR-34
     severity: warning
-    disposition: open
+    disposition: fixed
     title: "D-054 import allow-list is proven on debug builds only; the shipped helper and lock screen DLL are never checked"
   - id: IN-01
     severity: info
@@ -423,31 +423,31 @@ findings:
     severity: info
     disposition: open
     title: "Development signing passes the certificate password on the command line"
-open: 90
+open: 71
 total: 105
-recorded: 2026-12-17T14:58:38.113Z
+recorded: 2026-12-17T14:59:04.593Z
 ---
 
 # Phase 05: Code Review Disposition
 
 | Finding | Severity | Disposition | Source |
 |---------|----------|-------------|--------|
-| WR-01 | warning | open | - |
-| WR-02 | warning | open | - |
-| WR-03 | warning | open | - |
-| WR-04 | warning | open | - |
+| WR-01 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-02 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-03 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-04 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-05 | warning | fixed | 05-REVIEW-FIX.md |
-| WR-06 | warning | open | - |
-| WR-07 | warning | open | - |
-| WR-08 | warning | open | - |
-| WR-09 | warning | open | - |
+| WR-06 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-07 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-08 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-09 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-10 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-11 | warning | fixed | 05-REVIEW-FIX.md |
-| WR-12 | warning | open | - |
-| WR-13 | warning | open | - |
+| WR-12 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-13 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-14 | warning | fixed | 05-REVIEW-FIX.md |
-| WR-15 | warning | open | - |
-| WR-16 | warning | open | - |
+| WR-15 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-16 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-17 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-18 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-19 | warning | fixed | 05-REVIEW-FIX.md |
@@ -455,17 +455,17 @@ recorded: 2026-12-17T14:58:38.113Z
 | WR-21 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-22 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-23 | warning | fixed | 05-REVIEW-FIX.md |
-| WR-24 | warning | open | - |
+| WR-24 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-25 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-26 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-27 | warning | fixed | 05-REVIEW-FIX.md |
 | WR-28 | warning | fixed | 05-REVIEW-FIX.md |
-| WR-29 | warning | open | - |
-| WR-30 | warning | open | - |
-| WR-31 | warning | open | - |
-| WR-32 | warning | open | - |
-| WR-33 | warning | open | - |
-| WR-34 | warning | open | - |
+| WR-29 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-30 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-31 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-32 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-33 | warning | fixed | 05-REVIEW-FIX.md |
+| WR-34 | warning | fixed | 05-REVIEW-FIX.md |
 | IN-01 | info | open | - |
 | IN-02 | info | open | - |
 | IN-03 | info | open | - |
