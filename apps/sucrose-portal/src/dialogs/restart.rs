@@ -134,10 +134,24 @@ pub fn open_restart_prompt(
     window.open_dialog(cx, move |dialog, window, _cx| {
         let link = link.clone();
         let engines = engines.clone();
+        let (enter_focus, enter_link, enter_engines) = (restart_focus.clone(), link.clone(), engines.clone());
         dialog
             .title(tr("Portal.RestartPrompt.Title"))
             .w(px(DIALOG_WIDTH))
             .child(body(window, [div().text_sm().child(text.clone()).into_any_element()]))
+            // The dialog binds Enter to its own confirm action, which the focused button never sees: without this the
+            // default only closes the dialog, so Enter on the focused Restart now would act as Later. Enter restarts
+            // only while Restart now holds the focus; with the focus elsewhere it is Later.
+            .on_ok(move |_, window, cx| {
+                let restart = enter_focus.is_focused(window);
+                window.close_dialog(cx);
+                if restart {
+                    enter_link.send(PortalRequest::RestartWallpapers {
+                        engines: enter_engines.clone(),
+                    });
+                }
+                false
+            })
             .footer(
                 footer()
                     .child(
@@ -167,8 +181,89 @@ pub fn open_restart_prompt(
 #[cfg(test)]
 mod tests {
     use sucrose_core::settings::EngineType::{CefSharpLive, MpvPlayerLive, NebulaLive, VexanaLive, WebViewLive};
+    use sucrose_ipc::portal::PortalRequest;
 
-    use super::{RestartSetting, affected_engines, engines_text, prompt_text, should_prompt};
+    use super::{RestartSetting, affected_engines, engines_text, open_restart_prompt, prompt_text, should_prompt};
+
+    /// Opens the prompt in a window and returns the window with the requests the dialog sends.
+    fn prompt_window(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        &mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        use gpui_kit::{AppContext as _, Context, IntoElement, Render, Window, base::Root, div, px, size};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, requests) = crate::ipc::ServiceLink::recording();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            Root::new(host, window, cx)
+        });
+        window.simulate_resize(size(px(700.), px(900.)));
+        window.update(|window, cx| {
+            open_restart_prompt(RestartSetting::Certificates, vec![CefSharpLive], link, window, cx);
+        });
+        settle(window);
+        (window, requests)
+    }
+
+    fn settle(window: &mut gpui_kit::VisualTestContext) {
+        window.run_until_parked();
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn dialog_open(window: &mut gpui_kit::VisualTestContext) -> bool {
+        use gpui_kit::component::WindowExt as _;
+        settle(window);
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// WR-21: Enter on the focused Restart now restarts (it used to close the dialog as Later).
+    #[gpui_kit::test]
+    fn restart_enter_on_the_focused_restart_now_sends_the_restart(cx: &mut gpui_kit::TestAppContext) {
+        let (window, requests) = prompt_window(cx);
+        window.simulate_keystrokes("enter");
+        assert!(!dialog_open(window), "Enter closes the dialog");
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            vec![PortalRequest::RestartWallpapers {
+                engines: vec![CefSharpLive]
+            }]
+        );
+    }
+
+    /// WR-21: with the focus off Restart now, Enter is Later: it closes and sends nothing.
+    #[gpui_kit::test]
+    fn restart_enter_with_the_focus_elsewhere_is_later(cx: &mut gpui_kit::TestAppContext) {
+        let (window, requests) = prompt_window(cx);
+        window.simulate_keystrokes("shift-tab");
+        window.simulate_keystrokes("enter");
+        assert!(!dialog_open(window));
+        assert!(
+            requests.try_iter().next().is_none(),
+            "no restart without Restart now focused"
+        );
+    }
+
+    /// Escape is Later.
+    #[gpui_kit::test]
+    fn restart_escape_sends_nothing(cx: &mut gpui_kit::TestAppContext) {
+        let (window, requests) = prompt_window(cx);
+        window.simulate_keystrokes("escape");
+        assert!(!dialog_open(window));
+        assert!(requests.try_iter().next().is_none());
+    }
 
     #[test]
     fn restart_the_body_names_the_setting_and_the_engines() {
