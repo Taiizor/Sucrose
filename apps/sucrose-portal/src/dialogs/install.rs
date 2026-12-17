@@ -57,6 +57,19 @@ impl Stage {
     }
 }
 
+impl Stage {
+    /// The stage after the link to the service ended. No report comes any more (a service that restarts has no install to report),
+    /// so a stage that waits for one ends as a failure, which brings Close and Try Again back. The confirmation and the failures
+    /// stay as they are.
+    pub fn on_link_lost(self) -> Self {
+        match self {
+            Self::Downloading { .. } => Self::Failed(InstallFailureView::Download),
+            Self::Verifying | Self::Installing | Self::Rechecking => Self::Failed(InstallFailureView::Installer),
+            Self::Confirm | Self::Failed(_) => self,
+        }
+    }
+}
+
 /// A button of the dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -254,7 +267,14 @@ fn action_button(action: Action, shared: &Rc<RefCell<Shared>>, link: &ServiceLin
     let shared = Rc::clone(shared);
     let link = link.clone();
     match action {
-        Action::Install | Action::TryAgain => button.primary().on_click(move |_, window, _| {
+        Action::Install | Action::TryAgain => button.primary().on_click(move |_, window, cx| {
+            // With the link down the request would be dropped and the dialog would wait for reports that never come.
+            if !super::link_up(cx) {
+                let mut shared = shared.borrow_mut();
+                shared.stage = Stage::Failed(InstallFailureView::Download);
+                window.refresh();
+                return;
+            }
             let prerequisite = {
                 let mut shared = shared.borrow_mut();
                 shared.stage = Stage::Downloading {
@@ -293,6 +313,19 @@ pub fn on_progress(view: InstallStageView, window: &mut Window, cx: &mut App) {
             cx.set_global(Open(None));
             window.close_dialog(cx);
         }
+    }
+}
+
+/// The link to the service ended: an open install dialog that waits for a report ends as a failure ([Stage::on_link_lost]).
+pub fn on_disconnected(window: &mut Window, cx: &mut App) {
+    let Some(shared) = cx.try_global::<Open>().and_then(|open| open.0.clone()) else {
+        return;
+    };
+    let stage = shared.borrow().stage;
+    let lost = stage.on_link_lost();
+    if lost != stage {
+        shared.borrow_mut().stage = lost;
+        window.refresh();
     }
 }
 
@@ -425,6 +458,77 @@ mod tests {
         );
         assert_eq!(Stage::from_view(InstallStageView::Done), None);
         assert_eq!(Stage::from_view(InstallStageView::Cancelled), None);
+    }
+
+    #[test]
+    fn install_losing_the_link_ends_every_stage_that_waits_for_a_report() {
+        assert_eq!(
+            Stage::Downloading {
+                received: 1,
+                total: None
+            }
+            .on_link_lost(),
+            Stage::Failed(InstallFailureView::Download)
+        );
+        for waiting in [Stage::Verifying, Stage::Installing, Stage::Rechecking] {
+            let lost = waiting.on_link_lost();
+            assert_eq!(lost, Stage::Failed(InstallFailureView::Installer), "{waiting:?}");
+            assert!(state(lost).escape_closes, "Close and Try Again are back");
+            assert_eq!(state(lost).actions, [Action::Close, Action::TryAgain]);
+        }
+        assert_eq!(Stage::Confirm.on_link_lost(), Stage::Confirm);
+        let failed = Stage::Failed(InstallFailureView::Signature);
+        assert_eq!(failed.on_link_lost(), failed, "a failure keeps its own copy");
+    }
+
+    /// WR-19: the open dialog leaves the Installing stage when the link drops, and Escape closes it again.
+    #[gpui_kit::test]
+    fn install_losing_the_link_while_installing_makes_the_dialog_closable(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{
+            AppContext as _, Context, IntoElement, Render, Window, base::Root, component::WindowExt as _, div, px, size,
+        };
+        use sucrose_ipc::portal::PrerequisiteView;
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, _requests) = crate::ipc::ServiceLink::recording();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            Root::new(host, window, cx)
+        });
+        window.simulate_resize(size(px(700.), px(900.)));
+        let settle = |window: &mut gpui_kit::VisualTestContext| {
+            window.run_until_parked();
+            window.executor().advance_clock(std::time::Duration::from_secs(1));
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            window.run_until_parked();
+        };
+        window.update(|window, cx| super::open_install_dialog(PrerequisiteView::VcRedist, link, window, cx));
+        settle(window);
+        window.update(|window, cx| super::on_progress(InstallStageView::Installing, window, cx));
+        settle(window);
+        window.simulate_keystrokes("escape");
+        settle(window);
+        assert!(
+            window.update(|window, cx| window.has_active_dialog(cx)),
+            "Escape is ignored while installing"
+        );
+
+        window.update(super::on_disconnected);
+        settle(window);
+        window.simulate_keystrokes("escape");
+        settle(window);
+        assert!(
+            !window.update(|window, cx| window.has_active_dialog(cx)),
+            "the dialog closes once the link is lost"
+        );
     }
 
     #[test]

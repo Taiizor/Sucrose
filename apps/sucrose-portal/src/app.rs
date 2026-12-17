@@ -786,6 +786,8 @@ impl PortalApp {
         if !connected {
             // An import that waits for the service stops waiting: no answer comes any more.
             import::on_disconnected(window, cx);
+            // An install that waits for a report of the service ends as a failure: no report comes any more.
+            install::on_disconnected(window, cx);
         }
         // An open Create Theme dialog follows the link: down it stops waiting and refuses to send, up it can create again.
         create::set_connected(connected, cx);
