@@ -1005,6 +1005,8 @@ Plans:
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-02 stay out of requirements-completed in Round A whatever the result
+- Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-04 stay out of requirements-completed in this plan: only 06-29 decides them, from its table
+- The wording is a machine translation that a speaker has not read; the review list says so for every key
 
 **UI hint**: yes
 **Notes**: No Apple Developer ID exists yet, so packages stay unsigned until one does (D-025). macOS builds run in CI; manual checks need a real Mac.

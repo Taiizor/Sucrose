@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
-current_phase: 6
+current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Phase 6 Round A executed (06-01..06-08)
-last_updated: "2026-12-22T20:06:40.191Z"
-last_activity: 2026-12-22
-last_activity_desc: Executed Phase 6 Round A (06-01..06-08)
-state_head: 7bbbfeda41da6055b5895728ff6d42b9abd29273
+stopped_at: Phase 6 Round B planned (06-09..06-29)
+last_updated: "2026-12-22T23:45:40.074Z"
+last_activity: 2026-12-23
+last_activity_desc: Planned Phase 6 Round B (06-09..06-29)
+state_head: bb21ca324cafb4d1f24e7cb4a96aecda7d1e9e81
 progress:
   total_phases: 8
   completed_phases: 5
-  total_plans: 300
+  total_plans: 321
   completed_plans: 300
   percent: 63
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 6 (M5 — macOS) — Round A executed; Round B not planned yet
-Plan: 8 of 8 planned plans done (Round A, 06-01..06-08); Rounds B–F are planned one at a time (06-CONTEXT D-38)
-Status: Round A executed; ready to plan Round B
-Last activity: 2026-12-22 - Executed Phase 6 Round A: the probe verdict (06-PROBE.md), the libmpv mirror release, the NSApplication loop, the private unix socket, one desktop-level surface, libmpv through the render API and the end-to-end tracer; CI run 51140744510 is green on every leg (macos-latest, macos-15-intel, macos-26-intel), with the video on the runner's desktop
-Next step: `/gsd-plan-phase 6` → "Add more plans" for Round B (all monitors and Spaces, fullscreen, power and session events, desktop icons, OS wallpaper, GPU capability, menu bar, start at login, the .app skeleton; it completes MAC-01 and MAC-04). Its planner reads the open items of Round A under Blockers/Concerns, 06-PROBE.md and the 06-08 SUMMARY. The push approval of D-47 covered Round A only: ask again for the CI pushes of Round B. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-execute-phase 6` or `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 6 (M5 — macOS) — Round B planned, ready to execute; Round A executed; Rounds C–F not planned yet
+Plan: 8 of 29 planned plans done (Round A, 06-01..06-08); Round B = 06-09..06-29, not executed; Rounds C–F are planned one at a time (06-CONTEXT D-38)
+Status: Round B planned; ready to execute
+Last activity: 2026-12-23 - Planned Phase 6 Round B (06-09..06-29, 21 plans); 06-CONTEXT D-49..D-52 record the maintainer's answers (CI pushes approved for Round B, the login item fallback, the OS wallpaper on the open Space only, the ten planner choices)
+Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -913,6 +913,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-22T20:06:10.978Z
-Stopped at: Completed 06-08-PLAN.md
+Last session: 2026-12-22T23:46:00.000Z
+Stopped at: Phase 6 Round B planned (06-09..06-29)
 Resume file: None
