@@ -60,6 +60,7 @@ Window order, front to back, from `on_screen_windows` (owner and layer; the same
 - The runners' desktop (`baseline.png`, all four viewed) is solid black, with no wallpaper picture and no desktop icons. That the Dock window at -2147483624 is what draws the wallpaper is an inference from its owner, size and layer.
 - The relation to the Finder icons rests on the window order above: Finder's window is in front of the probe at `desktop` and `icon-minus-one`, and behind it at `icon`.
 - macOS 14.x, the supported minimum, is not observed. The real-Mac session should check the level.
+- 2026-12-22 (06-08, CI run 51140744510): in both tracer screenshots of macos-15-intel (macOS 15.8.3) the Finder icon of a mounted volume lies above the wallpaper window at `level: desktop`, so on macOS 15 the icons are over the window, seen in a capture. Icons on macOS 26, a real wallpaper picture and macOS 14.x stay open.
 
 ### gl_context
 
