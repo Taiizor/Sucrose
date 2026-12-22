@@ -32,7 +32,7 @@ use objc2_app_kit::{
     NSOpenGLContext, NSOpenGLContextParameter, NSOpenGLPFAAccelerated, NSOpenGLPFADoubleBuffer,
     NSOpenGLPFAOpenGLProfile, NSOpenGLPFARendererID, NSOpenGLPixelFormat, NSOpenGLPixelFormatAttribute,
     NSOpenGLProfileVersion3_2Core, NSView, NSViewFrameDidChangeNotification,
-    NSWindowDidChangeBackingPropertiesNotification,
+    NSWindowDidChangeBackingPropertiesNotification, NSWindowDidChangeOcclusionStateNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 
@@ -70,7 +70,7 @@ impl Renderer {
 struct Signal {
     /// mpv's update callback ran.
     update: bool,
-    /// The view has another size: the frame is drawn again, also while playback is paused.
+    /// The view or how it is shown has changed: the frame is drawn again, also while playback is paused.
     resized: bool,
     /// The presenter is being stopped.
     stop: bool,
@@ -133,8 +133,8 @@ impl Shared {
         self.turnstile.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The view has another size or another backing scale: tells the context, stores the new size and has the render
-    /// thread draw at it. AppKit posts the notifications that lead here on the main thread; elsewhere nothing happens.
+    /// The view or how it is shown has changed: tells the context, stores the view's size and has the render thread
+    /// draw at it. AppKit posts the notifications that lead here on the main thread; elsewhere nothing happens.
     fn follow(&self, view: &NSView) {
         let Some(mtm) = MainThreadMarker::new() else {
             return;
@@ -245,7 +245,8 @@ impl Presenter {
         })
     }
 
-    /// Follows the view: a new frame of it (`DesktopSurface::set_rect`) or a new backing scale of its window.
+    /// Follows the view: a new frame of it (`DesktopSurface::set_rect`), a new backing scale of its window, and its
+    /// window becoming visible or hidden (the context was put on the view before the run loop had shown the window).
     fn observe(&mut self, view: &Retained<NSView>) {
         view.setPostsFrameChangedNotifications(true);
         // SAFETY: a constant of AppKit that is never written.
@@ -255,6 +256,9 @@ impl Presenter {
             // SAFETY: a constant of AppKit that is never written.
             let rescaled = unsafe { NSWindowDidChangeBackingPropertiesNotification };
             self.observers.push(observer(rescaled, &window, &self.shared, view));
+            // SAFETY: a constant of AppKit that is never written.
+            let shown = unsafe { NSWindowDidChangeOcclusionStateNotification };
+            self.observers.push(observer(shown, &window, &self.shared, view));
         }
     }
 
