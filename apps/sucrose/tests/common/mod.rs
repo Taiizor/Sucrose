@@ -711,6 +711,13 @@ pub fn app_processes() -> Vec<u32> {
 
 /// Whether the process `pid` runs.
 pub fn process_alive(pid: u32) -> bool {
+    if cfg!(target_os = "macos") {
+        let output = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "pid="])
+            .output()
+            .expect("ps runs");
+        return !output.stdout.trim_ascii().is_empty();
+    }
     let output = Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
         .output()
@@ -720,6 +727,14 @@ pub fn process_alive(pid: u32) -> bool {
 
 /// Ends the process `pid` at once (a renderer of these tests; the Sucrose service never kills one this way).
 pub fn kill_process(pid: u32) {
+    if cfg!(target_os = "macos") {
+        let status = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(status.success(), "kill ended process {pid}");
+        return;
+    }
     let status = Command::new("taskkill")
         .args(["/PID", &pid.to_string(), "/F"])
         .stdout(Stdio::null())

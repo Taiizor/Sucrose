@@ -136,13 +136,14 @@ type PendingRect = Arc<Mutex<Option<RectPx>>>;
 pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // Before any window or thread exists: engine threads inherit the process default (A15).
     let awareness = sucrose_platform::init_dpi_awareness();
-    if awareness == DpiAwareness::PerMonitorV2 {
-        tracing::info!(?awareness, "DPI awareness");
-    } else {
-        tracing::error!(
+    match awareness {
+        DpiAwareness::PerMonitorV2 => tracing::info!(?awareness, "DPI awareness"),
+        // macOS and Linux have no such setting of a process.
+        DpiAwareness::NotApplicable => tracing::info!(?awareness, "DPI awareness not applicable on this OS"),
+        _ => tracing::error!(
             ?awareness,
             "the renderer is not Per-Monitor-V2 aware, wallpaper rectangles may be scaled"
-        );
+        ),
     }
 
     let endpoint = sucrose_ipc::service_endpoint()?;
