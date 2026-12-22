@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-01-PLAN.md
-last_updated: "2026-12-22T13:57:30.072Z"
+stopped_at: Completed 06-02-PLAN.md
+last_updated: "2026-12-22T14:37:20.827Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 6 execution started
-state_head: 862ec83ed084653c2985156d103333a422bd9fc1
+state_head: 4c76170df5efd1f51ebbbd912706f760110792bb
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 300
-  completed_plans: 293
+  completed_plans: 294
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 6 (M5 — macOS) — EXECUTING
-Plan: 2 of 8
+Plan: 3 of 8
 Status: Ready to execute
 Last activity: 2026-12-22 — Phase 6 execution started
 Next step: `/gsd-execute-phase 6` (Round A). The orchestrator pushes develop-rust at the CI checkpoints of 06-01 (probe) and 06-08 (pushes 2–4) under D-47 and asks the maintainer before the libmpv mirror release upload of 06-02 (D-48 item 3). Then `/gsd-plan-phase 6` → "Add more plans" for Round B. The coverage gates show MAC-03..MAC-06 and 34 decisions of Rounds B–F uncovered: the approved round deferral (D-38), not a gap. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -350,6 +350,7 @@ Progress: [██████░░░░] 63%
 | Phase 05 P121 | 22 min | 2 tasks | 4 files |
 | Phase 05 P122 | 2 sessions (gate 2026-12-17 02:19Z; run 12:13-13:00Z) | 5 tasks | 3 files |
 | Phase 06 P01 | 53 min | 3 tasks | 6 files |
+| Phase 06 P02 | 29 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -771,6 +772,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-01: 06-PROBE.md sets the macOS surface level to the desktop window level (run 51064149715), not icon level minus one; 14.x and a desktop with a picture wallpaper or icons are unobserved, so the real-Mac session checks it
 - [Phase 06]: 06-01: hosted macOS runners offer only the Apple software OpenGL renderer and backing scale 1; the accelerated path and Retina scaling are not provable in CI
 - [Phase 06]: 06-01: D-070, minimum macOS 14.2; CI checks minos on the binary of the workspace test build
+- [Phase 06]: 06-02: macOS libmpv is IINA's dylib set of 2026-11-13, mirrored as the release engines-libmpv-macos-20261113 (prerelease, latest off, the maintainer approved) and pinned per flavor; D-071
+- [Phase 06]: 06-02: the macOS libmpv set ships under GPL-3.0-or-later (IINA builds FFmpeg with --enable-version3); the source offer cites iina/deps-buildscripts at f158f0b4
+- [Phase 06]: 06-02: a universal dylib set is placed in target/debug/mpv (and release), not in the apple triple folders; fetch-engines places only rows of the host OS
 
 ### Pending Todos
 
@@ -886,6 +890,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-22T13:56:47.872Z
-Stopped at: Completed 06-01-PLAN.md
+Last session: 2026-12-22T14:36:30.630Z
+Stopped at: Completed 06-02-PLAN.md
 Resume file: None
