@@ -26,7 +26,7 @@ const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
   audio-probe    read the audio sessions of the Sucrose process tree: level, peak, audible (read-only; --label, --duration-ms, --interval-ms, --out)
-  bindgen-mpv    regenerate the libmpv bindings from client.h (needs --features bindgen)
+  bindgen-mpv    regenerate the libmpv bindings from client.h and render*.h (needs --features bindgen)
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054); --no-vc-runtime fails only on a Visual C++ runtime import (the setup)
   ci             run the checks CI runs: fmt, clippy, test (and check-imports on the elevated helper and the lock screen DLL on Windows)
