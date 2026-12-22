@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Phase 6 Round A planned (06-01..06-08)
-last_updated: "2026-12-22T12:54:17.557Z"
+stopped_at: Completed 06-01-PLAN.md
+last_updated: "2026-12-22T13:57:30.072Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 6 execution started
-state_head: 7c1583314ae2f1a715c6c38dcbf86099842f7b5a
+state_head: 862ec83ed084653c2985156d103333a422bd9fc1
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 300
-  completed_plans: 292
+  completed_plans: 293
   percent: 63
 ---
 
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 6 (M5 — macOS) — EXECUTING
-Plan: 1 of 8
-Status: Executing Phase 6
+Plan: 2 of 8
+Status: Ready to execute
 Last activity: 2026-12-22 — Phase 6 execution started
 Next step: `/gsd-execute-phase 6` (Round A). The orchestrator pushes develop-rust at the CI checkpoints of 06-01 (probe) and 06-08 (pushes 2–4) under D-47 and asks the maintainer before the libmpv mirror release upload of 06-02 (D-48 item 3). Then `/gsd-plan-phase 6` → "Add more plans" for Round B. The coverage gates show MAC-03..MAC-06 and 34 decisions of Rounds B–F uncovered: the approved round deferral (D-38), not a gap. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
@@ -349,6 +349,7 @@ Progress: [██████░░░░] 63%
 | Phase 05 P120 | 12 min | 2 tasks | 14 files |
 | Phase 05 P121 | 22 min | 2 tasks | 4 files |
 | Phase 05 P122 | 2 sessions (gate 2026-12-17 02:19Z; run 12:13-13:00Z) | 5 tasks | 3 files |
+| Phase 06 P01 | 53 min | 3 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -767,6 +768,9 @@ Recent decisions affecting current work:
 - [Phase 05]: 05-121: the round-f Sandbox trial has networking on because the setup downloads the VC++ runtime the Sandbox lacks
 - [Phase 05]: 05-122: DESK-10 closed under Complete-rule case 1 (Sandbox F1..F8 on 26100.9974 and the maintainer's PC on 26300.9974); K5 and K6 rest on the orchestrator's adjudication, one PC LogonUI process has no DLL session in the copied log (for /gsd-verify-work)
 - [Phase 05]: /gsd-verify-work 5 (2026-12-17): test 18 re-recorded as pass on the maintainer's 261216-moq re-check (the gap tool counts only phase plans as resolutions); tests 22 and 23 deferred to ROADMAP backlog 999.1 and 999.2 (before the first signed release); 05-VERIFICATION passed, Phase 5 complete
+- [Phase 06]: 06-01: 06-PROBE.md sets the macOS surface level to the desktop window level (run 51064149715), not icon level minus one; 14.x and a desktop with a picture wallpaper or icons are unobserved, so the real-Mac session checks it
+- [Phase 06]: 06-01: hosted macOS runners offer only the Apple software OpenGL renderer and backing scale 1; the accelerated path and Retina scaling are not provable in CI
+- [Phase 06]: 06-01: D-070, minimum macOS 14.2; CI checks minos on the binary of the workspace test build
 
 ### Pending Todos
 
@@ -882,6 +886,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-17T19:18:37.867Z
-Stopped at: Phase 6 UI-SPEC approved
-Resume file: .planning/phases/06-m5-macos/06-UI-SPEC.md
+Last session: 2026-12-22T13:56:47.872Z
+Stopped at: Completed 06-01-PLAN.md
+Resume file: None
