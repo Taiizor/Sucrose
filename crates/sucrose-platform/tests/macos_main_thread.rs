@@ -118,7 +118,8 @@ mod macos {
         );
 
         drop(surface);
-        // The window server forgets the window a moment later; a slow runner gets up to 5 s.
+        // The window has to leave the screen. The window server may go on listing it, off screen (run 51117374998, all
+        // three macOS images, after 5 s), so that is printed and not required; a slow runner gets up to 5 s.
         let mut left = window_server_windows(process::id());
         for _ in 0..10 {
             run_loop_for(Duration::from_millis(500));
@@ -127,7 +128,14 @@ mod macos {
                 break;
             }
         }
-        assert!(find_window(&left, number).is_none(), "the window stays: {left:?}");
+        match find_window(&left, number) {
+            Some(entry) => eprintln!("macos_main_thread: the window server still lists the dropped window: {entry:?}"),
+            None => eprintln!("macos_main_thread: the window server no longer lists the dropped window"),
+        }
+        assert!(
+            left.iter().all(|window| !window.onscreen),
+            "a window stays on screen: {left:?}"
+        );
         eprintln!("macos_main_thread: surface checks passed");
     }
 

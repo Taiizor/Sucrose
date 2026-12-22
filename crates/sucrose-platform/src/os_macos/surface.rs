@@ -2,7 +2,7 @@
 //! application window and under the Finder's icons, ignores the mouse (clicks reach the Finder, D-27) and never takes
 //! the key focus or activates the process.
 
-use std::time::Duration;
+use std::{mem::ManuallyDrop, time::Duration};
 
 use objc2::{
     MainThreadMarker, MainThreadOnly,
@@ -38,9 +38,10 @@ pub fn surface_level() -> i32 {
 /// A window behind the desktop icons of one display. It lives on the main thread (AppKit's windows are not `Send`).
 #[derive(Debug)]
 pub struct DesktopSurface {
-    window: Retained<NSWindow>,
+    /// Released by `drop` inside its autorelease pool, as `view` is.
+    window: ManuallyDrop<Retained<NSWindow>>,
     /// The window's content view, which an engine draws into.
-    view: Retained<NSView>,
+    view: ManuallyDrop<Retained<NSView>>,
 }
 
 /// Where a [`RectPx`] lies on the connected displays.
@@ -153,7 +154,10 @@ impl DesktopSurface {
                 rect = ?rect,
                 "desktop surface attached"
             );
-            Ok(Self { window, view })
+            Ok(Self {
+                window: ManuallyDrop::new(window),
+                view: ManuallyDrop::new(view),
+            })
         })
     }
 
@@ -229,6 +233,13 @@ impl Drop for DesktopSurface {
         autoreleasepool(|_| {
             self.window.orderOut(None);
             self.window.close();
+            // Released here and not after `drop` returns: what AppKit autoreleases while it frees a window needs a pool,
+            // and the main thread of a renderer has none of its own.
+            // SAFETY: `drop` runs once and neither field is read after this.
+            unsafe {
+                ManuallyDrop::drop(&mut self.window);
+                ManuallyDrop::drop(&mut self.view);
+            }
         });
     }
 }
