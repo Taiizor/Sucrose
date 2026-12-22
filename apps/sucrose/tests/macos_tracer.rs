@@ -8,7 +8,8 @@
 //! `cargo test --workspace --test macos_tracer -- --ignored --test-threads=1 --nocapture`. It needs
 //! `cargo xtask fetch-engines --engine libmpv` and the tone fixture
 //! (`cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force`).
-//! With `SUCROSE_TRACER_SCREENSHOT` set to a path, this test process takes one screenshot of the main display there.
+//! With `SUCROSE_TRACER_SCREENSHOT` set to a path, this test process takes a screenshot of the main display there and,
+//! after the measurement, a second one as `desktop-later.png` beside it, half a loop of the video later.
 
 #![cfg(target_os = "macos")]
 // What it measured is printed for the CI log (`--nocapture`).
@@ -45,6 +46,9 @@ const WAIT_SECONDS: u64 = 60;
 
 /// How long `screencapture` may take before it is stopped.
 const SCREENSHOT_LIMIT: Duration = Duration::from_secs(20);
+
+/// The length of one loop of the tone video, in seconds.
+const VIDEO_LOOP_SECONDS: f64 = 5.0;
 
 /// How many times the renderer's memory and processor use are read, one second apart.
 const SAMPLES: usize = 10;
@@ -167,6 +171,25 @@ fn screenshot_problem(path: &Path) -> Option<String> {
     (!status.success() || bytes == 0).then(|| format!("screencapture ended with {status} and {bytes} bytes"))
 }
 
+/// Takes a second screenshot beside `first`, which was started at `first_taken`, when the video is half a loop away from
+/// what it showed then, so that the two show different counter values; why it could not or why the files are the same,
+/// or `None`.
+fn later_screenshot_problem(first: &Path, first_taken: Instant) -> Option<String> {
+    let into_loop = first_taken.elapsed().as_secs_f64() % VIDEO_LOOP_SECONDS;
+    let wait = (1.5 * VIDEO_LOOP_SECONDS - into_loop) % VIDEO_LOOP_SECONDS;
+    thread::sleep(Duration::from_secs_f64(wait));
+    let later = first.with_file_name("desktop-later.png");
+    println!(
+        "macos tracer: second screenshot {:.1} s after the first",
+        first_taken.elapsed().as_secs_f64()
+    );
+    if let Some(problem) = screenshot_problem(&later) {
+        return Some(problem);
+    }
+    let same = matches!((fs::read(first), fs::read(&later)), (Ok(a), Ok(b)) if a == b);
+    same.then(|| "the two screenshots are byte-identical: the picture did not advance".to_owned())
+}
+
 /// The resident memory in KiB and the processor share in percent of the process `pid`, as `ps` reports them.
 fn usage(pid: u32) -> Option<(u64, f64)> {
     let output = Command::new("ps")
@@ -262,11 +285,18 @@ fn a_video_theme_plays_on_the_macos_desktop() {
         problems.push("a renderer ended before this test stopped one".to_owned());
     }
     problems.extend(surface_problem(pid, size));
-    match std::env::var_os("SUCROSE_TRACER_SCREENSHOT").filter(|path| !path.is_empty()) {
-        Some(path) => problems.extend(screenshot_problem(Path::new(&path))),
+    let screenshot = std::env::var_os("SUCROSE_TRACER_SCREENSHOT")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let first_taken = Instant::now();
+    match &screenshot {
+        Some(path) => problems.extend(screenshot_problem(path)),
         None => println!("macos tracer: no screenshot asked for"),
     }
     problems.extend(measurement_problem(pid));
+    if let Some(path) = &screenshot {
+        problems.extend(later_screenshot_problem(path, first_taken));
+    }
 
     let count = |text: &str, needle: &str| text.matches(needle).count();
     let before = service_log(&service);
