@@ -13,6 +13,13 @@
 # libvlc.dll and the plugins folder next to both. The sha256 and size come from the VideoLAN .sha256 files and the
 # download. COPYING.txt in the archive is the GPL v2 text: libvlc and libvlccore are LGPL-2.1-or-later, the plugins of the
 # package are GPL-2.0-or-later, so the pin records the license of the package as shipped. When the pinned headers change, regenerate crates/sucrose-engine-vlc/src/sys.rs with cargo xtask bindgen-vlc.
+# A row without `os` is a Windows row. macOS libmpv rows (os = "macos", layout = "dylibs", arch universal, aarch64 or
+# x86_64, D-39 of 06-CONTEXT): a mirror of IINA's dylib set, one flat 7z per flavor, made by `cargo xtask
+# mirror-libmpv-macos` and published as a release of this repository (IINA serves the files from an unversioned path with no
+# checksum, so the pin is the SHA256 of our archive). The archive holds the `files` dylibs, MANIFEST.sha256 (every dylib's
+# SHA256, checked again after extraction), LICENSES.md and SOURCE.txt. They go to target/engines/mpv-macos/<arch>/dist/
+# and, on a macOS host, into an `mpv` folder next to the dev executables (target/debug/mpv/). `fetch-engines --os macos`
+# downloads and checks them on any machine. The licence inventory is xtask/licenses/libmpv-macos-licenses.md.
 
 [[engine]]
 name = "libmpv"
@@ -58,6 +65,51 @@ upstream_commit = "bcde6b93cc"
 mpv_version = "v0.42.0-38-gbcde6b93c"
 client_api = "2.6"
 license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libmpv"
+os = "macos"
+arch = "universal"
+url = "https://github.com/Taiizor/Sucrose/releases/download/engines-libmpv-macos-20261113/libmpv-macos-universal-20261113.7z"
+sha256 = "231be4c5853695e609857eda072508bc7f15381a3f56bdc301639561e2379961"
+size = 37250296
+layout = "dylibs"
+file = "libmpv.2.dylib"
+files = 48
+mpv_version = "v0.42.0"
+snapshot = "2026-11-13"
+source = "https://iina.io/dylibs/latest/universal/filelist.txt"
+license = "GPL-3.0-or-later"
+
+[[engine]]
+name = "libmpv"
+os = "macos"
+arch = "aarch64"
+url = "https://github.com/Taiizor/Sucrose/releases/download/engines-libmpv-macos-20261113/libmpv-macos-aarch64-20261113.7z"
+sha256 = "1a2c8adf58dc4c0ec0cf13fceccc5c5c5e1395ad9417ffc98c36d5c0af32d7c7"
+size = 18261007
+layout = "dylibs"
+file = "libmpv.2.dylib"
+files = 48
+mpv_version = "v0.42.0"
+snapshot = "2026-11-13"
+source = "https://iina.io/dylibs/latest/arm64/filelist.txt"
+license = "GPL-3.0-or-later"
+
+[[engine]]
+name = "libmpv"
+os = "macos"
+arch = "x86_64"
+url = "https://github.com/Taiizor/Sucrose/releases/download/engines-libmpv-macos-20261113/libmpv-macos-x86_64-20261113.7z"
+sha256 = "add316fb0d002eab71a57b4a28ed94f003ea8f14aafaf5d74c0981a61ea87947"
+size = 21244017
+layout = "dylibs"
+file = "libmpv.2.dylib"
+files = 48
+mpv_version = "v0.42.0"
+snapshot = "2026-11-13"
+source = "https://iina.io/dylibs/latest/x86_64/filelist.txt"
+license = "GPL-3.0-or-later"
 
 [[engine]]
 name = "cef"

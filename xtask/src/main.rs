@@ -14,6 +14,7 @@ mod lockscreen;
 mod lockscreen_spike;
 mod measure;
 mod media;
+mod mirror_libmpv;
 mod package;
 mod pe_imports;
 mod sandbox;
@@ -29,10 +30,13 @@ tasks:
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054); --no-vc-runtime fails only on a Visual C++ runtime import (the setup)
   ci             run the checks CI runs: fmt, clippy, test (and check-imports on the elevated helper and the lock screen DLL on Windows)
-  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --arch, --from, --print-sha256)
+  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --os, --arch, --from, --print-sha256)
   lockscreen     the development client of the lock screen on the production helper: apply, remove (both raise the OS's UAC prompt; never run by a test or CI) and status (read only; Windows only)
   lockscreen-spike  package: build the DESK-10 lock screen spike (exp/LockScreen) with the static C runtime and write target/lockscreen-spike/package (DLL, spike.exe, runbook, test PNG, SHA256SUMS.txt); installs nothing
   localize       convert the legacy XAML strings of the 25 languages to the rust-i18n YAML of the Portal and the service (--lang <XX>|all, --target portal|service, --check; --review-check, --review-mark <xx>, --review-clear <xx>; --extract-branch-strings reads the lock screen texts of the pinned C# branch commit into xtask/data, opt-in, needs git)
+  mirror-libmpv-macos
+                 download the macOS libmpv dylib set from IINA and pack the three mirror archives (--out <dir>; refuses
+                 another snapshot than the pinned one; uploads nothing; 06-CONTEXT D-39)
   media-fixtures write the animated GIF, APNG and WebP test fixtures (--out <dir>; default crates/sucrose-engine-gif/tests/fixtures)
   measure        sample RAM, CPU and GPU of the running wallpaper processes (--side rust|csharp|portal incl. the WebView2 process trees (roles webview2, webview, webview-subprocess), --row, --portal-summary, --portal-row, --portal-log; the log-split summary attributes the growth)
   package        build the release binaries of one Windows architecture and write its installer and .7z (--arch x86_64|i686|aarch64, --stage all|binaries|installer|archive, --binaries, --installer, --version <YY.M.D.R>, --print-version, --sign-dev, --out; D-06, D-14)
@@ -59,6 +63,7 @@ fn main() -> ExitCode {
         Some("lockscreen-spike") => lockscreen_spike::run(&args[2..]),
         Some("measure") => measure::run(&args[2..]),
         Some("media-fixtures") => media::run(&args[2..]),
+        Some("mirror-libmpv-macos") => mirror_libmpv::run(&args[2..]),
         Some("package") => package::run(&args[2..]),
         Some("sandbox") => sandbox::run(&args[2..]),
         Some("serve-update") => serve_update::run(&args[2..]),

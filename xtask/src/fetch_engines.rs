@@ -1790,6 +1790,40 @@ mod tests {
     }
 
     #[test]
+    fn the_committed_manifest_pins_libmpv_for_three_macos_flavors() {
+        let all = parse_manifest(MANIFEST).expect("manifest parses");
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.os() == "macos").collect();
+        let rows: Vec<(&str, &str)> = pins.iter().map(|p| (p.name.as_str(), p.arch.as_str())).collect();
+        assert_eq!(
+            rows,
+            [("libmpv", "universal"), ("libmpv", "aarch64"), ("libmpv", "x86_64")]
+        );
+        for (pin, flavor) in pins.iter().zip(["universal", "arm64", "x86_64"]) {
+            assert_eq!(
+                pin.url,
+                format!(
+                    "https://github.com/Taiizor/Sucrose/releases/download/engines-libmpv-macos-20261113/\
+                     libmpv-macos-{}-20261113.7z",
+                    pin.arch
+                )
+            );
+            assert_eq!(
+                text(&pin.source),
+                format!("https://iina.io/dylibs/latest/{flavor}/filelist.txt")
+            );
+            assert!(pin.is_dylibs(), "{}", pin.arch);
+            assert_eq!(pin.file(), "libmpv.2.dylib");
+            assert_eq!(pin.files, Some(48));
+            assert_eq!(text(&pin.snapshot), crate::mirror_libmpv::SNAPSHOT);
+            assert_eq!(text(&pin.mpv_version), crate::mirror_libmpv::MPV_VERSION);
+            assert_eq!(pin.license, "GPL-3.0-or-later");
+        }
+        // bindgen reads the Windows header: the summary of an architecture both systems pin is the Windows one.
+        #[cfg(feature = "bindgen")]
+        assert!(pin_summary("libmpv", "x86_64").is_ok_and(|summary| summary.contains("shinchiro")));
+    }
+
+    #[test]
     fn parse_manifest_rejects_bad_pins() {
         let good = MANIFEST;
         let bad_hash = good.replacen(

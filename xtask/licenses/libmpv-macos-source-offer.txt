@@ -1,0 +1,43 @@
+Source code offer for the libmpv library set shipped with Sucrose on macOS
+=========================================================================
+
+On macOS, Sucrose ships libmpv.2.dylib and the 47 libraries it needs, built by the IINA project:
+
+  Dylib set         : IINA dylibs, snapshot of 2026-11-13, universal, arm64 and x86_64
+  Served from       : https://iina.io/dylibs/latest/ (the files IINA's other/download_libs.sh fetches)
+  mpv               : v0.42.0
+  FFmpeg            : 9.0.2, configured with --enable-gpl --enable-version3
+  Recipe repository : https://github.com/iina/deps-buildscripts
+  Recipe commit     : f158f0b43daee2f90e825373b9cef12a0c84b9dd
+  Mirror            : release engines-libmpv-macos-20261113 of https://github.com/Taiizor/Sucrose
+
+The files are unchanged: the mirror archives hold IINA's bytes, and MANIFEST.sha256 in each archive lists the
+SHA256 of every file.
+
+The set includes GPL code (mpv's GPL parts, FFmpeg built with --enable-gpl and --enable-version3, Rubber Band) and
+is distributed under the GNU General Public License, version 3 or later
+(https://www.gnu.org/licenses/gpl-3.0.txt). The licence of each library is listed in LICENSES.md in the archive
+(xtask/licenses/libmpv-macos-licenses.md in the Sucrose repository). Sucrose itself is licensed under the GNU
+General Public License, version 3 only.
+
+Where the corresponding source code is
+--------------------------------------
+The recipe pins every component it builds (mpv, FFmpeg and the libraries they link) by version, URL and SHA256 in
+its versions.env (libplacebo and libjxl by a tag of their git repositories), downloads them from their upstream
+projects and applies the patches in its patches folder:
+
+  Build recipe : https://github.com/iina/deps-buildscripts/tree/f158f0b43daee2f90e825373b9cef12a0c84b9dd
+  mpv          : https://github.com/mpv-player/mpv (tag v0.42.0)
+  FFmpeg       : https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz
+
+IINA publishes no tag for the files it serves. The commit above is the recipe as it stood when the files were
+uploaded (2026-11-13), and the version strings inside the libraries match it. Building the set means checking out
+that commit on macOS and running its build.sh.
+
+Written offer
+-------------
+If you received this program from Sucrose, you may also ask for a complete machine-readable copy of the
+corresponding source code of these libraries. Send the request to the Sucrose project at
+https://github.com/Taiizor/Sucrose/issues, naming the package file you received. The source is provided for a
+charge no more than the cost of physically performing the distribution. This offer is valid for at least three
+years after the release you received.
