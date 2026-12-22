@@ -2,11 +2,11 @@
 gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
-status: verifying
-stopped_at: Completed 06-08-PLAN.md
+status: executing
+stopped_at: Phase 6 Round A executed (06-01..06-08)
 last_updated: "2026-12-22T20:06:40.191Z"
 last_activity: 2026-12-22
-last_activity_desc: Phase 6 execution started
+last_activity_desc: Executed Phase 6 Round A (06-01..06-08)
 state_head: 7bbbfeda41da6055b5895728ff6d42b9abd29273
 progress:
   total_phases: 8
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 6 (M5 — macOS) — EXECUTING
-Plan: 8 of 8
-Status: Phase complete — ready for verification
-Last activity: 2026-12-22 — Phase 6 execution started
-Next step: `/gsd-execute-phase 6` (Round A). The orchestrator pushes develop-rust at the CI checkpoints of 06-01 (probe) and 06-08 (pushes 2–4) under D-47 and asks the maintainer before the libmpv mirror release upload of 06-02 (D-48 item 3). Then `/gsd-plan-phase 6` → "Add more plans" for Round B. The coverage gates show MAC-03..MAC-06 and 34 decisions of Rounds B–F uncovered: the approved round deferral (D-38), not a gap. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 6 (M5 — macOS) — Round A executed; Round B not planned yet
+Plan: 8 of 8 planned plans done (Round A, 06-01..06-08); Rounds B–F are planned one at a time (06-CONTEXT D-38)
+Status: Round A executed; ready to plan Round B
+Last activity: 2026-12-22 - Executed Phase 6 Round A: the probe verdict (06-PROBE.md), the libmpv mirror release, the NSApplication loop, the private unix socket, one desktop-level surface, libmpv through the render API and the end-to-end tracer; CI run 51140744510 is green on every leg (macos-latest, macos-15-intel, macos-26-intel), with the video on the runner's desktop
+Next step: `/gsd-plan-phase 6` → "Add more plans" for Round B (all monitors and Spaces, fullscreen, power and session events, desktop icons, OS wallpaper, GPU capability, menu bar, start at login, the .app skeleton; it completes MAC-01 and MAC-04). Its planner reads the open items of Round A under Blockers/Concerns, 06-PROBE.md and the 06-08 SUMMARY. The push approval of D-47 covered Round A only: ask again for the CI pushes of Round B. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-execute-phase 6` or `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -820,6 +820,9 @@ Recent decisions affecting current work:
 - [Phase 5]: STOR-01 and FMT-05 depend on D-022 (deferred); use the existing v8 endpoints until the API rewrite
 - [Phase 5]: RESOLVED: the update signing key scheme is Ed25519 (D-063)
 - [Phase 6]: No Apple Developer ID yet (D-025); macOS packages stay unsigned, manual tests need a real Mac
+- [Phase 6]: Round A, for Round B: macOS may clean unused files out of the per-user temp folder (/var/folders/.../T), which would take the socket and the lock file of a long-running service (06-04; unverified: check it, then touch both files regularly or choose another folder within the 103-byte limit); count the process's windows over several attach and drop cycles of the surface (deferred-items.md)
+- [Phase 6]: Round A, for the real-Mac session: accelerated OpenGL, VideoToolbox decoding (hwdec=no in CI), a backing scale above 1, several displays, macOS 14.x and the desktop level over a real wallpaper picture were not observed; the renderer log there must show neither "Audio device underrun" nor "Audio/Video desynchronisation", which the software renderer of the CI runners causes
+- [Phase 7]: On Linux the endpoint name still takes the user name from USERNAME/USER (06-04), so a service and a Portal started with different values would not meet
 - [Phase 7]: Linux package formats are decided in Phase 7
 - [All phases]: Measure RAM/CPU of user-visible changes in release builds; record notable numbers in `docs/MEASUREMENTS.md`
 - [Phase 4]: RESOLVED 2026-11-26 (/gsd-debug, `.planning/debug/resolved/cef-close-shutdown-dialog.md`): the Windows "Shut Down Windows" dialog after every CEF theme switch (04-20 run). Cause: our CEF life span handler kept the default DoClose, so CEF posted WM_CLOSE to the browser's top-level ancestor, which under the desktop surface is Progman; the close then timed out after 5 s and the renderer crashed in cef::shutdown (0xffff7003). Fix: DoClose answers 1 for the wallpaper browser and the renderer destroys the browser window itself. Maintainer run 2026-11-26: no dialog, 14 of 14 CEF closes in 4-28 ms, every CEF renderer exit code 0. The 04-20 slice-1 check still needs its gap-closure re-run.
