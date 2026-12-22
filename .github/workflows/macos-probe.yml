@@ -1,0 +1,158 @@
+name: macOS probe
+
+# The throwaway probe of 06-CONTEXT D-01 and D-38 (plan 06-01): can a desktop-level window be created,
+# seen and captured on the GitHub-hosted macOS images, and does OpenGL work there? It is a probe, not a
+# gate: the job continues on error and its verdict is read from probe.json.
+#
+# Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
+# GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
+on:
+  push:
+    branches: [develop-rust]
+    paths: [".github/workflows/macos-probe.yml", "xtask/data/macos-probe/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest is the arm64 image; macos-15-intel and macos-26-intel are the x86_64 ones D-40 tests on.
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # Every command may fail; each one's exit code is printed and the step goes on.
+      - name: Facts
+        shell: bash
+        run: |
+          fact() {
+            echo "--- $*"
+            status=0
+            "$@" 2>&1 || status=$?
+            echo "exit: $status"
+          }
+          query="SELECT service, client, auth_value FROM access WHERE service IN ('kTCCServiceScreenCapture', 'kTCCServiceListenEvent', 'kTCCServiceAccessibility')"
+          {
+            echo "image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+            fact sw_vers
+            fact uname -m
+            fact sysctl hw.model machdep.cpu.brand_string
+            fact bash -c 'system_profiler SPDisplaysDataType SPHardwareDataType | head -60'
+            fact stat -f %Su /dev/console
+            fact launchctl managername
+            fact bash -c 'launchctl print "gui/$(id -u)" | head -20'
+            fact pgrep -lf 'WindowServer|Finder|Dock|loginwindow'
+            fact csrutil status
+            fact defaults read com.apple.WindowManager EnableStandardClickToShowDesktop
+            fact defaults read com.apple.finder CreateDesktop
+            fact sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "$query"
+            fact sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "$query"
+          } | tee probe.log
+      # Runs before every other capture: a later capture in the same job can raise a consent dialog that
+      # nobody can click (06-RESEARCH Pitfall 10).
+      - name: Desktop level and capture
+        shell: bash
+        run: |
+          swiftc -O xtask/data/macos-probe/DesktopLevel.swift -o "$RUNNER_TEMP/probe" -Xcc -DGL_SILENCE_DEPRECATION 2>&1 | tee -a probe.log
+          "$RUNNER_TEMP/probe" 2>&1 | tee -a probe.log
+      # One capture of the desktop with no probe window, under the same 20 s watchdog as the probe's own.
+      - name: Baseline capture
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          timed_out=0
+          python3 -I -c 'import json, sys; sys.exit(0 if any(l.get("capture_status") == "timeout" for l in json.load(open("probe.json")).get("levels", [])) else 1)' && timed_out=1
+          if [ "$timed_out" = 1 ]; then
+            echo "baseline capture: skipped after a capture timeout" | tee -a probe.log
+            exit 0
+          fi
+          /usr/sbin/screencapture -x -D 1 baseline.png &
+          pid=$!
+          for _ in $(seq 1 200); do
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$pid" 2>/dev/null || true
+            rm -f baseline.png
+            echo "baseline capture: timeout" | tee -a probe.log
+          else
+            status=0
+            wait "$pid" || status=$?
+            echo "baseline capture: exit $status" | tee -a probe.log
+          fi
+      - name: Verdict table
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.os }}
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+
+          print("### Probe: " + os.environ["IMAGE"])
+          print()
+          try:
+              with open("probe.json") as handle:
+                  probe = json.load(handle)
+          except (OSError, ValueError) as error:
+              print("probe.json is missing or unreadable: " + str(error))
+              raise SystemExit(0)
+
+          def row(check, value):
+              print("| " + check + " | " + str(value).replace("|", "/") + " |")
+
+          print("| Check | Result |")
+          print("|---|---|")
+          session = probe.get("session", {})
+          row("system", str(session.get("os_version")) + " " + str(session.get("arch")))
+          row("CG session", session.get("cg_session"))
+          row("on console", session.get("on_console"))
+          row("NSScreen count", session.get("screen_count"))
+          row("frontmost app", session.get("frontmost_app"))
+          for screen in probe.get("screens", []):
+              frame = screen.get("frame", {})
+              row(
+                  "screen " + str(screen.get("display_id")),
+                  "%sx%s points, scale %s, uuid %s, main %s"
+                  % (frame.get("width"), frame.get("height"), screen.get("backing_scale"), screen.get("uuid"), screen.get("main")),
+              )
+          for level in probe.get("levels", []):
+              windows = level.get("windows", [])
+              name = "level " + level.get("name", "?")
+              row(name + " layer / onscreen", ", ".join("%s / %s" % (w.get("layer"), w.get("onscreen")) for w in windows))
+              row(name + " capture", level.get("capture_status"))
+              row(name + " colour visible", level.get("colour_visible"))
+          for context in probe.get("opengl", []):
+              name = "OpenGL " + context.get("name", "?")
+              row(name, "context %s, %s, %s" % (context.get("context"), context.get("renderer"), context.get("version")))
+              row(name + " read-back", "view %s, offscreen %s" % (context.get("readback_ok"), context.get("fbo_readback_ok")))
+          if "metal" in probe:
+              row("Metal devices", ", ".join(d.get("name", "?") for d in probe["metal"]) or "none")
+          baseline = "not run"
+          try:
+              with open("probe.log", errors="replace") as handle:
+                  for line in handle:
+                      if line.startswith("baseline capture: "):
+                          baseline = line.split(": ", 1)[1].strip()
+          except OSError:
+              pass
+          row("baseline capture", baseline)
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}
+          path: |
+            *.png
+            probe.json
+            probe.log
