@@ -962,6 +962,8 @@ mod tests {
         atomic::{AtomicU32, AtomicUsize},
     };
 
+    use crossbeam_channel::RecvTimeoutError;
+
     use super::*;
     use crate::decode::fixtures::{frame_number, gif_bytes};
 
@@ -1078,10 +1080,30 @@ mod tests {
                 .collect()
         }
 
+        /// Waits for the decoder's next message and keeps it for the pump, so that the rig's clock never runs ahead of
+        /// the decode thread on a slow machine. Returns at once when no message can come: the pump holds one already,
+        /// has no decoder (a still picture, a finished pass, a Heavy pause) or the decode thread ended.
+        fn await_decoder(&mut self) {
+            if self.pump.peeked.is_some() {
+                return;
+            }
+            let Some(receiver) = self.pump.decoder.as_ref().and_then(Decoder::receiver) else {
+                return;
+            };
+            match receiver.recv_timeout(Duration::from_secs(5)) {
+                Ok(message) => self.pump.peeked = Some(message),
+                Err(RecvTimeoutError::Disconnected) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    panic!("the decoder sent nothing for 5 s, frames shown: {:?}", self.numbers())
+                }
+            }
+        }
+
         /// Ticks with a clock that moves 50 ms per round (more than any frame delay here) until `done`.
         fn run_until(&mut self, done: impl Fn(&Self) -> bool) {
             for _ in 0..600 {
                 self.pump.drain_at(self.clock);
+                self.await_decoder();
                 self.pump.tick_at(self.clock);
                 if done(self) {
                     return;
@@ -1092,10 +1114,11 @@ mod tests {
             panic!("the condition was not reached, frames shown: {:?}", self.numbers());
         }
 
-        /// Ticks a few rounds more and lets the decoder run, to see that nothing else is shown.
+        /// Ticks a few rounds more with the decoder's next message at hand, to see that nothing else is shown.
         fn settle(&mut self) {
             for _ in 0..30 {
                 self.pump.drain_at(self.clock);
+                self.await_decoder();
                 self.pump.tick_at(self.clock);
                 self.clock += Duration::from_millis(50);
                 thread::sleep(Duration::from_millis(2));
