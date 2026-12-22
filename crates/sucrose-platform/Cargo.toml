@@ -38,8 +38,11 @@ objc2-app-kit = { workspace = true, features = [
 ] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
+    "CFArray",
     "CFCGTypes",
     "CFDate",
+    "CFDictionary",
+    "CFNumber",
     "CFRunLoop",
     "CFString",
     "CFUUID",
@@ -48,7 +51,9 @@ objc2-core-graphics = { workspace = true, features = [
     "std",
     "CGDirectDisplay",
     "CGError",
+    "CGGeometry",
     "CGSession",
+    "CGWindow",
     "CGWindowLevel",
 ] }
 objc2-foundation = { workspace = true, features = [

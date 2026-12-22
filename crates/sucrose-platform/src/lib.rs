@@ -60,6 +60,13 @@ pub use autostart::{
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
+
+/// Reads that exist on macOS only: the window server's list of a process's windows and the level of the desktop
+/// surface, for tests and for the fullscreen detection of a later round.
+#[cfg(target_os = "macos")]
+pub mod macos {
+    pub use crate::imp::{WindowEntry, surface_level, window_server_windows};
+}
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;

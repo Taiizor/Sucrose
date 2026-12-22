@@ -1,5 +1,6 @@
-//! The macOS loop on the process main thread. The default test harness runs every test on a thread of its own, which
-//! AppKit refuses, so this binary has its own `main` (`harness = false`). The checks run only on a Mac.
+//! The macOS parts that need the process main thread: the loop and the desktop surface. The default test harness runs
+//! every test on a thread of its own, which AppKit refuses, so this binary has its own `main` (`harness = false`). The
+//! checks run only on a Mac.
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::print_stderr, reason = "the run has to show that it skipped")]
@@ -18,6 +19,7 @@ fn main() {
 mod macos {
     use std::{
         cell::Cell,
+        collections::HashSet,
         fs,
         os::unix::fs::MetadataExt,
         path::Path,
@@ -27,7 +29,10 @@ mod macos {
     };
 
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use sucrose_platform::{EventLoop, Flow, LoopEnd, LoopEvent, PlatformError};
+    use sucrose_platform::{
+        DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo, PlacementVerdict, PlatformError, RectPx,
+        macos::{WindowEntry, surface_level, window_server_windows},
+    };
 
     /// A loop that never ends fails the run instead of hanging it.
     const WATCHDOG: Duration = Duration::from_secs(60);
@@ -42,6 +47,8 @@ mod macos {
     /// Fires inside the nested run loop. A `CFRunLoopTimer` does not fire again while its own callout runs, so the
     /// tick cannot be the event that arrives there.
     const NESTED: u32 = 11;
+    /// Ends a run of the loop that only lets AppKit and the window server catch up.
+    const SETTLED: u32 = 12;
 
     pub(super) fn run() {
         thread::spawn(|| {
@@ -52,6 +59,137 @@ mod macos {
         refused_off_the_main_thread();
         event_loop_checks();
         identity_checks();
+        surface_checks();
+    }
+
+    /// The displays, one desktop surface on the main one and what the window server says about its window.
+    fn surface_checks() {
+        let platform = sucrose_platform::current();
+        assert!(platform.capabilities().desktop_wallpaper);
+        let monitors = platform.monitors();
+        let primary = monitor_checks(&monitors);
+        // RectPx is points times the largest backing scale, which the dpi carries.
+        let factor = f64::from(monitors.iter().map(|monitor| monitor.dpi).max().unwrap_or(96)) / 96.0;
+
+        let surface = DesktopSurface::attach(primary.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+        assert_ne!(surface.native_handle(), 0);
+        assert!(!surface.has_keyboard_focus());
+        run_loop_for(Duration::from_secs(1));
+
+        let number = surface.window_number();
+        let windows = window_server_windows(process::id());
+        let entry = find_window(&windows, number).unwrap_or_else(|| panic!("no window {number} in {windows:?}"));
+        eprintln!("macos_main_thread: {primary:?}, window server {entry:?}");
+        assert_eq!(entry.owner_pid, process::id());
+        assert_eq!(entry.layer, surface_level(), "{entry:?}");
+        assert!(entry.onscreen, "{entry:?}");
+        let expected = [
+            primary.rect.left,
+            primary.rect.top,
+            primary.rect.width(),
+            primary.rect.height(),
+        ]
+        .map(|edge| f64::from(edge) / factor);
+        assert!(
+            entry
+                .bounds
+                .iter()
+                .zip(expected)
+                .all(|(got, want)| (got - want).abs() <= 1.0),
+            "bounds {:?}, expected {expected:?}",
+            entry.bounds
+        );
+
+        let placement = surface
+            .set_rect(primary.work)
+            .unwrap_or_else(|error| panic!("cannot move to the work area: {error}"));
+        assert_eq!(placement.verdict, PlacementVerdict::Shown, "{placement:?}");
+        assert!(near(placement.actual, primary.work), "{placement:?}");
+        assert!(
+            surface
+                .set_rect(RectPx {
+                    left: 1_000_000,
+                    top: 1_000_000,
+                    right: 1_000_100,
+                    bottom: 1_000_100,
+                })
+                .is_err(),
+            "a rectangle on no display is refused"
+        );
+
+        drop(surface);
+        // The window server forgets the window a moment later; a slow runner gets up to 5 s.
+        let mut left = window_server_windows(process::id());
+        for _ in 0..10 {
+            run_loop_for(Duration::from_millis(500));
+            left = window_server_windows(process::id());
+            if find_window(&left, number).is_none() {
+                break;
+            }
+        }
+        assert!(find_window(&left, number).is_none(), "the window stays: {left:?}");
+        eprintln!("macos_main_thread: surface checks passed");
+    }
+
+    /// Checks what the platform reports about the displays and returns the primary one.
+    fn monitor_checks(monitors: &[MonitorInfo]) -> &MonitorInfo {
+        let primary = monitors.first().expect("the OS reports a monitor");
+        assert!(primary.primary, "{monitors:?}");
+        for monitor in monitors {
+            let uuid = monitor.device_path.as_deref().unwrap_or_default();
+            assert!(uuid.len() == 36 && uuid.matches('-').count() == 4, "{monitor:?}");
+            assert!(monitor.dpi >= 96, "{monitor:?}");
+            assert!(monitor.rect.width() > 0 && monitor.rect.height() > 0, "{monitor:?}");
+            assert!(monitor.rect.covers(&monitor.work), "{monitor:?}");
+        }
+        let stable: HashSet<&str> = monitors.iter().map(MonitorInfo::stable_id).collect();
+        assert_eq!(stable.len(), monitors.len(), "{monitors:?}");
+
+        // Off the main thread the same displays, without what only AppKit knows.
+        let elsewhere = thread::spawn(|| sucrose_platform::current().monitors())
+            .join()
+            .expect("the thread ends");
+        let seen = |list: &[MonitorInfo]| -> Vec<(String, RectPx)> {
+            list.iter().map(|monitor| (monitor.id.clone(), monitor.rect)).collect()
+        };
+        assert_eq!(seen(&elsewhere), seen(monitors));
+        assert!(
+            elsewhere.iter().all(|monitor| monitor.work == monitor.rect),
+            "{elsewhere:?}"
+        );
+        primary
+    }
+
+    fn find_window(windows: &[WindowEntry], number: u32) -> Option<&WindowEntry> {
+        windows.iter().find(|window| window.number == number)
+    }
+
+    /// Whether every edge of `got` is within a pixel of `want`.
+    fn near(got: RectPx, want: RectPx) -> bool {
+        [
+            got.left - want.left,
+            got.top - want.top,
+            got.right - want.right,
+            got.bottom - want.bottom,
+        ]
+        .iter()
+        .all(|difference| difference.abs() <= 1)
+    }
+
+    /// Runs the message loop for `time`.
+    fn run_loop_for(time: Duration) {
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let timers = event_loop.timers();
+        timers.set(SETTLED, u32::try_from(time.as_millis()).expect("a short time"));
+        let end = event_loop.run(|event| {
+            if matches!(event, LoopEvent::Timer(SETTLED)) {
+                timers.kill(SETTLED);
+                Flow::Exit
+            } else {
+                Flow::Continue
+            }
+        });
+        assert_eq!(end, LoopEnd::Quit);
     }
 
     /// The user key is the uid, and the temporary folder is the one the OS keeps for this user, not the shared one.

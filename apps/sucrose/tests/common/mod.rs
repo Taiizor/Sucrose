@@ -46,15 +46,22 @@ pub const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a test waits for the next event of the service.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether this OS runs the service's event loop. The Linux and macOS loops are stubs, so a test that needs the
-/// service says so and returns instead of failing there.
+/// Whether these tests can run the whole service on this OS, which only Windows can today. The Linux loop is a stub, and
+/// the macOS service runs the wallpaper path of Round A only (loop, monitors, desktop surface), without the seams these
+/// tests use (06-CONTEXT D-48 item 2). A test that cannot run says so and returns instead of failing there.
 #[allow(clippy::print_stderr)]
 pub fn service_runs(test: &str) -> bool {
-    let supported = sucrose_platform::current().capabilities().desktop_wallpaper;
-    if !supported {
+    if !sucrose_platform::current().capabilities().desktop_wallpaper {
         eprintln!("{test}: skipped, this OS has no desktop wallpaper support yet");
+        return false;
     }
-    supported
+    if !cfg!(windows) {
+        eprintln!(
+            "{test}: skipped, the macOS service of Round A is covered by apps/sucrose/tests/macos_tracer.rs; this test \
+             needs seams of later rounds"
+        );
+    }
+    cfg!(windows)
 }
 
 /// Says on stderr that a test returned early and why, so a skipped run is visible in the output.

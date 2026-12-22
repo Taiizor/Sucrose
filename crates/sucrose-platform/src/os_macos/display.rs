@@ -1,14 +1,15 @@
-//! The connected displays: CoreGraphics for everything that works on any thread, NSScreen on the main thread for the
-//! work area and the name.
+//! The connected displays and the window server's list of windows: CoreGraphics for everything that works on any
+//! thread, NSScreen on the main thread for a display's work area and name.
 
 use std::ptr::NonNull;
 
 use objc2::{MainThreadMarker, rc::autoreleasepool};
 use objc2_app_kit::NSScreen;
-use objc2_core_foundation::{CFRetained, CFUUID, CGRect};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID, CGRect};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList,
-    CGMainDisplayID,
+    CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
+    kCGNullWindowID, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSNumber, NSString};
 
@@ -131,4 +132,80 @@ fn screen_details(mtm: MainThreadMarker, main_height: f64) -> Vec<ScreenDetails>
             })
         })
         .collect()
+}
+
+/// One window as the window server lists it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WindowEntry {
+    /// The window number (`NSWindow.windowNumber`).
+    pub number: u32,
+    /// The process that owns the window.
+    pub owner_pid: u32,
+    /// The window level.
+    pub layer: i32,
+    /// x, y, width and height in CoreGraphics points (origin at the top-left corner of the main display).
+    pub bounds: [f64; 4],
+    /// Whether the window is on screen now.
+    pub onscreen: bool,
+}
+
+/// The windows of the process `owner_pid`, on screen or not. Numbers, levels and bounds need no permission.
+pub fn window_server_windows(owner_pid: u32) -> Vec<WindowEntry> {
+    autoreleasepool(|_| {
+        let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, kCGNullWindowID) else {
+            return Vec::new();
+        };
+        // SAFETY: the list holds Core Foundation objects; the type of each one is checked before it is used.
+        let list = unsafe { list.cast_unchecked::<CFType>() };
+        (0..list.len())
+            .filter_map(|index| list.get(index))
+            .filter_map(|window| window_entry(window.downcast_ref::<CFDictionary>()?))
+            .filter(|window| window.owner_pid == owner_pid)
+            .collect()
+    })
+}
+
+/// A window's description as a [`WindowEntry`]; `None` when a value every window has is missing or of another type.
+fn window_entry(window: &CFDictionary) -> Option<WindowEntry> {
+    // SAFETY: constants of CoreGraphics, set before any code of the process runs and never written again.
+    let (number_key, owner_key, layer_key, bounds_key, onscreen_key) = unsafe {
+        (
+            kCGWindowNumber,
+            kCGWindowOwnerPID,
+            kCGWindowLayer,
+            kCGWindowBounds,
+            kCGWindowIsOnscreen,
+        )
+    };
+    Some(WindowEntry {
+        number: u32::try_from(number(window, number_key)?).ok()?,
+        owner_pid: u32::try_from(number(window, owner_key)?).ok()?,
+        layer: i32::try_from(number(window, layer_key)?).ok()?,
+        bounds: rectangle(window, bounds_key)?,
+        // The key is absent for a window that is not on screen.
+        onscreen: value(window, onscreen_key)
+            .is_some_and(|flag| flag.downcast_ref::<CFBoolean>().is_some_and(CFBoolean::as_bool)),
+    })
+}
+
+fn value(window: &CFDictionary, key: &CFString) -> Option<CFRetained<CFType>> {
+    // SAFETY: a window's description has CFString keys and Core Foundation objects as values, and is only read.
+    let window = unsafe { window.cast_unchecked::<CFString, CFType>() };
+    window.get(key)
+}
+
+fn number(window: &CFDictionary, key: &CFString) -> Option<i64> {
+    value(window, key)?.downcast_ref::<CFNumber>()?.as_i64()
+}
+
+fn rectangle(window: &CFDictionary, key: &CFString) -> Option<[f64; 4]> {
+    let value = value(window, key)?;
+    let dictionary = value.downcast_ref::<CFDictionary>()?;
+    let mut rect = CGRect::default();
+    // SAFETY: `dictionary` is a CFDictionary, which the function only reads, and `rect` is writable.
+    let read = unsafe { CGRectMakeWithDictionaryRepresentation(Some(dictionary), &mut rect) };
+    read.then(|| {
+        let rect = point_rect(rect);
+        [rect.x, rect.y, rect.w, rect.h]
+    })
 }

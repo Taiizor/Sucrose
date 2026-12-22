@@ -15,8 +15,9 @@ pub(crate) use crate::unsupported::{
     receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, spawn_detached,
     userinit_value, windows_ubr,
 };
+pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
-pub use surface::DesktopSurface;
+pub use surface::{DesktopSurface, surface_level};
 
 pub(crate) struct Current;
 
@@ -27,6 +28,7 @@ impl Platform for Current {
 
     fn capabilities(&self) -> Capabilities {
         Capabilities {
+            desktop_wallpaper: true,
             autostart: true,
             recycle_bin: true,
             system_window_buttons: true,
