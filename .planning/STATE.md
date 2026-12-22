@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 6
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-03-PLAN.md
-last_updated: "2026-12-22T15:03:49.226Z"
+stopped_at: Completed 06-04-PLAN.md
+last_updated: "2026-12-22T15:38:09.921Z"
 last_activity: 2026-12-22
 last_activity_desc: Phase 6 execution started
-state_head: ae609c4f7407b2af3faf041ad5fad6aabdd1fbad
+state_head: 41b98737db7c571b33b1ac924f943864be266307
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 300
-  completed_plans: 295
+  completed_plans: 296
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 6 (M5 — macOS) — EXECUTING
-Plan: 4 of 8
+Plan: 5 of 8
 Status: Ready to execute
 Last activity: 2026-12-22 — Phase 6 execution started
 Next step: `/gsd-execute-phase 6` (Round A). The orchestrator pushes develop-rust at the CI checkpoints of 06-01 (probe) and 06-08 (pushes 2–4) under D-47 and asks the maintainer before the libmpv mirror release upload of 06-02 (D-48 item 3). Then `/gsd-plan-phase 6` → "Add more plans" for Round B. The coverage gates show MAC-03..MAC-06 and 34 decisions of Rounds B–F uncovered: the approved round deferral (D-38), not a gap. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -352,6 +352,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P01 | 53 min | 3 tasks | 6 files |
 | Phase 06 P02 | 29 min | 3 tasks | 8 files |
 | Phase 06 P03 | 19 min | 2 tasks | 10 files |
+| Phase 06 P04 | 19 min | 2 tasks | 6 files |
 
 ## Accumulated Context
 
@@ -778,6 +779,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-02: a universal dylib set is placed in target/debug/mpv (and release), not in the apple triple folders; fetch-engines places only rows of the host OS
 - [Phase 06]: 06-03: the macOS loop is NSApplication on the main thread; wake and quit use the main dispatch queue, which is not drained again inside one of its own blocks, so a later engine that spins a nested run loop inside the handler must not wait there for main-queue work
 - [Phase 06]: 06-03: LoopTimers set and kill act at once on the main thread; block2 is not declared until a plan calls it (Cargo warns for an unused dependency)
+- [Phase 06]: 06-04: the Unix socket mode 0600 is set with chmod after the bind; interprocess 2.4.9 refuses ListenerOptionsExt::mode on macOS, only Linux also passes it
+- [Phase 06]: 06-04: D-072 records the Unix endpoint (private per-user folder, lock file, peer uid check)
 
 ### Pending Todos
 
@@ -893,6 +896,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-22T15:02:54.758Z
-Stopped at: Completed 06-03-PLAN.md
+Last session: 2026-12-22T15:37:22.197Z
+Stopped at: Completed 06-04-PLAN.md
 Resume file: None
