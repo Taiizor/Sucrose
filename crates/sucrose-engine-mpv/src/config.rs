@@ -96,7 +96,8 @@ pub fn embedding_options() -> Vec<MpvOption> {
         option("cursor-autohide", "no"),
         option("border", "no"),
         option("terminal", "no"),
-        option("vo", "gpu"),
+        // macOS has no `--wid`: mpv draws through its render API into a view Sucrose owns (06-RESEARCH Pattern 2).
+        option("vo", if cfg!(target_os = "macos") { "libmpv" } else { "gpu" }),
         option("idle", "yes"),
         option("keep-open", "no"),
         option("stop-screensaver", "no"),
@@ -290,6 +291,20 @@ mod tests {
             );
         }
         assert_eq!(value_of(&options, "wid"), None, "Player::open sets wid itself");
+    }
+
+    #[test]
+    fn the_video_output_is_the_render_api_on_macos_and_gpu_elsewhere() {
+        let options = embedding_options();
+        let (vo, context) = if cfg!(target_os = "macos") {
+            ("libmpv", None)
+        } else if cfg!(windows) {
+            ("gpu", Some("d3d11"))
+        } else {
+            ("gpu", None)
+        };
+        assert_eq!(value_of(&options, "vo").as_deref(), Some(vo));
+        assert_eq!(value_of(&options, "gpu-context").as_deref(), context);
     }
 
     #[test]

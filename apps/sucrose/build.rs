@@ -1,6 +1,6 @@
 //! Delay-loads libcef.dll into the sucrose binary and its test executable (D-32), embeds the Windows application manifest
-//! and the version resource (product name, version, icon) of the sucrose binary, and rebuilds the crate when a locale file
-//! changes.
+//! and the version resource (product name, version, icon) of the sucrose binary, gives the macOS binary the run paths of
+//! the bundled libmpv, and rebuilds the crate when a locale file changes.
 
 use std::path::PathBuf;
 
@@ -18,6 +18,13 @@ fn main() {
         if std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default() == "msvc" {
             write_version_rc(version, "sucrose", "Sucrose", Some("resources/windows/sucrose.ico"));
         }
+    }
+    if os == "macos" {
+        // The bundled libmpv dylibs (IINA's) name each other through `@rpath` and carry no LC_RPATH, so the executable
+        // provides the run path: `mpv` next to it in a development build, `Frameworks/mpv` in Sucrose.app (the folders
+        // of sucrose-engine-mpv's loader). The vendor files are never edited (06-RESEARCH Pitfall 4).
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/mpv");
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks/mpv");
     }
     // Same targets as the `cef` dependency in Cargo.toml.
     if os == "windows" && matches!(arch.as_str(), "x86" | "x86_64" | "aarch64") {

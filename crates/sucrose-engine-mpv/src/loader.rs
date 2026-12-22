@@ -4,6 +4,10 @@
 //! first, then the absolute entries of `PATH`. The current folder and relative or empty `PATH` entries are never
 //! searched, which keeps a planted DLL out of the process (T-02-02). Every failure is a [`LoadError`] value with a hint
 //! the tray can show; nothing here panics or exits.
+//!
+//! macOS has a search of its own (D-028, 06-06): the `mpv` folder next to the executable (development builds), then
+//! the app bundle's `Frameworks/mpv`, and never `PATH`. The dylibs there name each other through `@rpath`, which the
+//! run paths of the executable resolve (`apps/sucrose/build.rs`).
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -27,7 +31,7 @@ const REQUIRED_MAJOR: u32 = 2;
 
 /// A loaded libmpv: the resolved functions plus where they came from.
 pub struct Mpv {
-    /// The functions of the pinned `client.h`, resolved from the loaded library.
+    /// The functions of the pinned headers, resolved from the loaded library.
     pub api: sys::Mpv,
     /// The absolute path the library was loaded from.
     pub path: PathBuf,
@@ -59,7 +63,8 @@ pub enum LoadError {
         /// The rejected path.
         path: PathBuf,
     },
-    /// The file is not loadable by this process (for example a 64-bit DLL in a 32-bit process).
+    /// The file is not loadable by this process (for example a 64-bit DLL in a 32-bit process, or a macOS dylib without a
+    /// slice for this processor).
     #[error("{} cannot be loaded by this process (wrong architecture or not a library)", .path.display())]
     WrongArchitecture {
         /// The file that was refused.
@@ -88,14 +93,26 @@ impl LoadError {
     #[must_use]
     pub fn hint(&self) -> &'static str {
         match self {
+            Self::NotFound { .. } if cfg!(target_os = "macos") => {
+                "libmpv was not found in the mpv folder next to the executable or in Sucrose.app's Frameworks/mpv. In a \
+                 development build run `cargo xtask fetch-engines --engine libmpv`; otherwise reinstall Sucrose."
+            }
             Self::NotFound { .. } => {
                 "libmpv was not found next to sucrose.exe or in a PATH folder. In a development build run \
                  `cargo xtask fetch-engines`; otherwise reinstall Sucrose to restore libmpv-2.dll next to sucrose.exe."
             }
             Self::NotAbsolute { .. } => "This is a bug in Sucrose: libmpv must be loaded by an absolute path.",
+            Self::WrongArchitecture { .. } if cfg!(target_os = "macos") => {
+                "The libmpv files are for another processor architecture. Install the Sucrose package for this Mac \
+                 (universal, arm64 or x86_64); in a development build run `cargo xtask fetch-engines --engine libmpv`."
+            }
             Self::WrongArchitecture { .. } => {
                 "The libmpv file was built for another processor architecture or is damaged. Run \
                  `cargo xtask fetch-engines --arch <arch>` in a development build, or reinstall Sucrose for this PC."
+            }
+            Self::LoadFailed { .. } if cfg!(target_os = "macos") => {
+                "libmpv or one of the libraries next to it could not be loaded. Reinstall Sucrose, and check the log for \
+                 the macOS error."
             }
             Self::LoadFailed { .. } => {
                 "libmpv or one of the DLLs it needs could not be loaded. Reinstall Sucrose, and check the log for \
@@ -128,12 +145,37 @@ fn describe(error: &libloading::Error) -> String {
 /// The folders that may hold libmpv, in search order: the exe folder, then each absolute `PATH` entry once.
 /// Relative and empty entries are skipped, and so is the current folder and a network (UNC) folder, which a `PATH`
 /// entry must not make a place to load code from (T-02-02, WR-07). The exe folder itself is never skipped.
+#[cfg(not(target_os = "macos"))]
 fn folders(exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     let current_dir = std::env::current_dir().ok();
     folders_with(exe_dir, path_var, current_dir.as_deref())
 }
 
+/// On macOS the folders are [`macos_folders`] of the executable's folder; `PATH` is never searched (D-028).
+#[cfg(target_os = "macos")]
+fn folders(exe_dir: Option<&Path>, _path_var: Option<&OsStr>) -> Vec<PathBuf> {
+    exe_dir.map(macos_folders).unwrap_or_default()
+}
+
+/// The macOS folders that may hold libmpv and the libraries it needs, in search order: `<exe_dir>/mpv`, where
+/// `cargo xtask fetch-engines` places them in a development build, then `<exe_dir>/../Frameworks/mpv`, the layout of
+/// `Sucrose.app`. A relative `exe_dir` gives none. These are the folders of the run paths the executable carries.
+#[cfg(any(target_os = "macos", test))]
+fn macos_folders(exe_dir: &Path) -> Vec<PathBuf> {
+    if !exe_dir.is_absolute() {
+        return Vec::new();
+    }
+    vec![exe_dir.join("mpv"), exe_dir.join("..").join("Frameworks").join("mpv")]
+}
+
+/// Whether a `dlopen` message says the file has no code for this processor (dyld's "incompatible architecture").
+#[cfg(any(target_os = "macos", test))]
+fn is_wrong_architecture(message: &str) -> bool {
+    message.contains("incompatible architecture")
+}
+
 /// [`folders`] with the current folder given, so the rule can be tested.
+#[cfg(any(not(target_os = "macos"), test))]
 fn folders_with(exe_dir: Option<&Path>, path_var: Option<&OsStr>, current_dir: Option<&Path>) -> Vec<PathBuf> {
     let from_path = path_var.into_iter().flat_map(std::env::split_paths);
     let mut folders: Vec<PathBuf> = Vec::new();
@@ -159,6 +201,7 @@ fn folders_with(exe_dir: Option<&Path>, path_var: Option<&OsStr>, current_dir: O
 }
 
 /// Whether `folder` is on a network share (a UNC path, also in its `\\?\UNC\` form). Only Windows has such a prefix.
+#[cfg(any(not(target_os = "macos"), test))]
 fn is_network_folder(folder: &Path) -> bool {
     use std::path::{Component, Prefix};
 
@@ -169,6 +212,7 @@ fn is_network_folder(folder: &Path) -> bool {
 }
 
 /// Folder equality for de-duplication: trailing separators are ignored, and so is letter case on Windows.
+#[cfg(any(not(target_os = "macos"), test))]
 fn same_folder(a: &Path, b: &Path) -> bool {
     let key = |path: &Path| {
         let text = path.to_string_lossy();
@@ -189,7 +233,8 @@ fn files_in(folders: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every file that may hold libmpv: each name in the exe folder, then in each absolute `PATH` folder.
+/// Every file that may hold libmpv: each name in the exe folder, then in each absolute `PATH` folder. On macOS: the
+/// name in the `mpv` folder next to the executable, then in the bundle's `Frameworks/mpv`.
 pub fn candidates(exe_dir: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     files_in(&folders(Some(exe_dir), path_var))
 }
@@ -208,27 +253,38 @@ fn resolve(exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Result<PathBuf, 
     }
 }
 
-/// Finds libmpv next to the running executable or on `PATH` and loads it.
+/// Finds libmpv next to the running executable or on `PATH` (on macOS in the two folders of the module doc, never on
+/// `PATH`) and loads it.
 ///
 /// Only the files named in [`LIBRARY_NAMES`] are considered, and never anything inside the C# app's install (D-018).
 pub fn load_default() -> Result<Mpv, LoadError> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    #[cfg(not(target_os = "macos"))]
     if exe_dir.is_none() {
         tracing::warn!("cannot tell where sucrose.exe lives; searching PATH only for libmpv");
     }
+    #[cfg(target_os = "macos")]
+    if exe_dir.is_none() {
+        tracing::warn!("cannot tell where the sucrose executable lives; there is no folder to search for libmpv");
+    }
     let path_var = std::env::var_os("PATH");
     let path = resolve(exe_dir.as_deref(), path_var.as_deref())?;
+    #[cfg(not(target_os = "macos"))]
+    warn_if_from_path(exe_dir.as_deref(), &path);
+    load(&path)
+}
+
+/// The order is D-028's, but a library from a `PATH` folder is code from wherever that folder points: say so.
+#[cfg(not(target_os = "macos"))]
+fn warn_if_from_path(exe_dir: Option<&Path>, path: &Path) {
     let beside_exe = exe_dir
-        .as_deref()
         .zip(path.parent())
         .is_some_and(|(exe_dir, folder)| same_folder(exe_dir, folder));
     if !beside_exe {
-        // The order is D-028's, but a library from a `PATH` folder is code from wherever that folder points: say so.
         tracing::warn!(path = %path.display(), "libmpv is loaded from a PATH folder, not from next to sucrose.exe");
     }
-    load(&path)
 }
 
 /// Loads libmpv from an absolute path and checks its client API version.
@@ -258,7 +314,7 @@ pub fn load(path: &Path) -> Result<Mpv, LoadError> {
     }
 
     // SAFETY: every function pointer in `sys::Mpv` is resolved by the name and signature of the pinned client.h,
-    // and the major version just checked guarantees the library keeps that ABI.
+    // render.h and render_gl.h, and the major version just checked guarantees the library keeps that ABI.
     let api = unsafe { sys::Mpv::from_library(library) }.map_err(|source| LoadError::LoadFailed {
         path: path.to_path_buf(),
         source,
@@ -309,9 +365,18 @@ fn open(path: &Path) -> Result<libloading::Library, LoadError> {
 fn open(path: &Path) -> Result<libloading::Library, LoadError> {
     // SAFETY: loading a library runs its initializers, which is the point of loading libmpv. The path is
     // absolute and was resolved by this crate.
-    unsafe { libloading::Library::new(path) }.map_err(|source| LoadError::LoadFailed {
-        path: path.to_path_buf(),
-        source,
+    unsafe { libloading::Library::new(path) }.map_err(|source| {
+        // A file, or one of the libraries it names, without a slice for this processor.
+        #[cfg(target_os = "macos")]
+        if is_wrong_architecture(&describe(&source)) {
+            return LoadError::WrongArchitecture {
+                path: path.to_path_buf(),
+            };
+        }
+        LoadError::LoadFailed {
+            path: path.to_path_buf(),
+            source,
+        }
     })
 }
 
@@ -350,6 +415,7 @@ mod tests {
         std::env::join_paths(entries).expect("join PATH entries")
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn files_in(folders: &[&PathBuf]) -> Vec<PathBuf> {
         folders
             .iter()
@@ -357,6 +423,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn candidates_search_the_exe_folder_first_then_absolute_path_entries() {
         let scratch = Scratch::new("order");
@@ -365,6 +432,7 @@ mod tests {
         assert_eq!(found, files_in(&[&exe, &a, &b]));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn candidates_skip_relative_empty_and_duplicate_path_entries() {
         let scratch = Scratch::new("skip");
@@ -410,6 +478,7 @@ mod tests {
         assert!(!is_network_folder(Path::new(r"C:\tools")));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn candidates_without_path_only_search_the_exe_folder() {
         let scratch = Scratch::new("no-path");
@@ -424,6 +493,7 @@ mod tests {
         assert_eq!(locate(&exe, Some(&path_var(&[a]))), None);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn locate_prefers_the_exe_folder_over_path() {
         let scratch = Scratch::new("prefer");
@@ -433,6 +503,7 @@ mod tests {
         assert_eq!(locate(&exe, Some(&path_var(&[a]))), Some(exe.join(LIBRARY_NAMES[0])));
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn locate_finds_a_library_on_an_absolute_path_entry() {
         let scratch = Scratch::new("on-path");
@@ -442,6 +513,46 @@ mod tests {
             locate(&exe, Some(&path_var(std::slice::from_ref(&a)))),
             Some(a.join(LIBRARY_NAMES[0]))
         );
+    }
+
+    #[test]
+    fn the_macos_search_is_the_mpv_folder_and_the_bundle_frameworks_never_path() {
+        let scratch = Scratch::new("macos-folders");
+        let (exe, on_path) = (scratch.folder("exe"), scratch.folder("on-path"));
+        let folders = macos_folders(&exe);
+        assert_eq!(
+            folders,
+            [exe.join("mpv"), exe.join("..").join("Frameworks").join("mpv")]
+        );
+        assert!(folders.iter().all(|folder| folder.is_absolute()), "{folders:?}");
+        assert!(
+            macos_folders(Path::new("target/debug")).is_empty(),
+            "a relative folder is not searched"
+        );
+
+        // The search itself only exists on macOS: a library on `PATH`, or loose beside the executable, is not found.
+        #[cfg(target_os = "macos")]
+        {
+            fs::write(on_path.join(LIBRARY_NAMES[0]), b"path copy").expect("write");
+            fs::write(exe.join(LIBRARY_NAMES[0]), b"loose copy").expect("write");
+            let var = path_var(std::slice::from_ref(&on_path));
+            let expected: Vec<PathBuf> = folders.iter().map(|folder| folder.join(LIBRARY_NAMES[0])).collect();
+            assert_eq!(candidates(&exe, Some(&var)), expected);
+            assert_eq!(locate(&exe, Some(&var)), None);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = on_path;
+    }
+
+    #[test]
+    fn an_incompatible_architecture_message_is_a_wrong_architecture() {
+        let dyld = "dlopen(/x/mpv/libmpv.2.dylib, 0x0005): tried: '/x/mpv/libmpv.2.dylib' (mach-o file, but is an \
+                    incompatible architecture (have 'x86_64', need 'arm64e' or 'arm64'))";
+        assert!(is_wrong_architecture(dyld));
+        assert!(!is_wrong_architecture(
+            "dlopen(/x/mpv/libmpv.2.dylib, 0x0005): Library not loaded: @rpath/libavcodec.63.dylib"
+        ));
+        assert!(!is_wrong_architecture(""));
     }
 
     #[test]
