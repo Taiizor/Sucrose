@@ -1,9 +1,9 @@
 //! The local channel between the Sucrose service and its renderers (D-009, D-021).
 //!
-//! One blocking local socket per user: a named pipe on Windows, a Unix socket elsewhere. The service binds the
-//! endpoint first, which doubles as the single-instance check (D-023): a second bind on the same name fails with
-//! [`IpcError::AlreadyRunning`]. Messages are postcard values in length-prefixed [`frame`]s, with the types in
-//! [`protocol`]. There is no async runtime (D-012): a connection is read on a thread of its own.
+//! One blocking local socket per user: a named pipe on Windows, elsewhere a Unix socket in a folder only that user can
+//! enter. The service binds the endpoint first, which doubles as the single-instance check (D-023): a second bind on the
+//! same name fails with [`IpcError::AlreadyRunning`]. Messages are postcard values in length-prefixed [`frame`]s, with
+//! the types in [`protocol`]. There is no async runtime (D-012): a connection is read on a thread of its own.
 //!
 //! The same endpoint serves the Portal: the first message of a connection tells the service which kind of peer it is
 //! (D-033), and the Portal's own messages live in [`portal`].
@@ -12,15 +12,16 @@ pub mod blob;
 pub mod frame;
 pub mod portal;
 pub mod protocol;
+#[cfg(any(unix, test))]
+mod unix;
 
 use std::{ffi::OsStr, io};
 
+#[cfg(windows)]
+use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Name, ToNsName as _, traits::Stream as _};
 use interprocess::{
     TryClone,
-    local_socket::{
-        GenericFilePath, GenericNamespaced, ListenerOptions, Name, NameType, Stream, ToFsName, ToNsName,
-        traits::{Listener as _, Stream as _},
-    },
+    local_socket::{Stream, traits::Listener as _},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use sucrose_core::paths::DATA_DIR_ENV;
@@ -76,14 +77,15 @@ pub fn endpoint_name(user_key: &str) -> String {
 pub struct Endpoint {
     /// The endpoint name, shared by the service, its renderers and the Portal.
     pub name: String,
-    /// The account the endpoint is restricted to, where the OS can restrict it (the SID on Windows).
+    /// The account the endpoint belongs to, where the OS names one (the SID on Windows, the uid on macOS). Windows
+    /// restricts the pipe to it; a Unix socket is kept to the user who runs the service, with or without it.
     pub owner: Option<String>,
 }
 
 /// The endpoint of the current user, named for the data folder in `SUCROSE_DATA_DIR` when that is set.
 ///
-/// The account SID names and owns it on Windows; the user name is only the fallback where the platform has no user
-/// identity (macOS and Linux, which have no wallpaper yet).
+/// The account SID names and owns it on Windows, the numeric uid on macOS; the user name is only the fallback where the
+/// platform has no user identity (Linux so far).
 pub fn service_endpoint() -> Result<Endpoint, IpcError> {
     service_endpoint_for(std::env::var_os(DATA_DIR_ENV).as_deref())
 }
@@ -136,41 +138,51 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// The socket name for an endpoint: a namespaced name where the OS has one (Windows pipes), else a file in the
-/// temporary folder (macOS).
+/// The pipe name for an endpoint. Elsewhere the endpoint is a file, named in the `unix` module.
+#[cfg(windows)]
 fn socket_name(endpoint: &str) -> io::Result<Name<'static>> {
-    if GenericNamespaced::is_supported() {
-        endpoint.to_owned().to_ns_name::<GenericNamespaced>()
-    } else {
-        std::env::temp_dir()
-            .join(format!("{endpoint}.sock"))
-            .to_fs_name::<GenericFilePath>()
-    }
+    endpoint.to_owned().to_ns_name::<GenericNamespaced>()
 }
 
 /// The service side of the channel: owns the endpoint and accepts renderer connections.
 #[derive(Debug)]
 pub struct Listener {
     inner: interprocess::local_socket::Listener,
+    /// The single-instance lock of the endpoint. Fields drop in this order, so it is released only after `inner` removed
+    /// the socket file, never while the next service could already have made its own.
+    #[cfg(unix)]
+    _lock: std::fs::File,
 }
 
 impl Listener {
-    /// Binds the endpoint `name`. `owner_sid` restricts access to that account on Windows.
+    /// Binds the endpoint `name`. `owner_sid` restricts access to that account on Windows; a Unix socket is always kept
+    /// to the current user, so it is not read there.
     ///
-    /// Fails with [`IpcError::AlreadyRunning`] when the endpoint already exists.
+    /// Fails with [`IpcError::AlreadyRunning`] when another listener has the endpoint. On Unix a socket left behind by
+    /// a crash is replaced, and a socket folder that is not the user's own fails with a `PermissionDenied` error.
     pub fn bind(name: &str, owner_sid: Option<&str>) -> Result<Self, IpcError> {
-        let options = ListenerOptions::new().name(socket_name(name)?);
         #[cfg(windows)]
-        let options = match owner_sid {
-            Some(sid) => restrict_to_owner(options, sid)?,
-            None => options,
-        };
-        #[cfg(not(windows))]
-        let _ = owner_sid;
-        match options.create_sync() {
-            Ok(inner) => Ok(Self { inner }),
-            Err(error) if is_endpoint_taken(&error) => Err(IpcError::AlreadyRunning),
-            Err(error) => Err(IpcError::Io(error)),
+        {
+            let options = ListenerOptions::new().name(socket_name(name)?);
+            let options = match owner_sid {
+                Some(sid) => restrict_to_owner(options, sid)?,
+                None => options,
+            };
+            match options.create_sync() {
+                Ok(inner) => Ok(Self { inner }),
+                Err(error) if is_endpoint_taken(&error) => Err(IpcError::AlreadyRunning),
+                Err(error) => Err(IpcError::Io(error)),
+            }
+        }
+        #[cfg(unix)]
+        {
+            let _ = owner_sid;
+            let (inner, lock) = unix::bind_at(
+                &sucrose_platform::user_temp_dir(),
+                sucrose_platform::current_uid(),
+                name,
+            )?;
+            Ok(Self { inner, _lock: lock })
         }
     }
 
@@ -200,15 +212,23 @@ fn restrict_to_owner<'n>(options: ListenerOptions<'n>, sid: &str) -> Result<List
 }
 
 /// Whether a bind error means "the endpoint already exists".
+#[cfg(windows)]
 fn is_endpoint_taken(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied)
 }
 
-/// Connects to the service at the endpoint `name`.
+/// Connects to the service at the endpoint `name`: the pipe of that name on Windows, elsewhere the socket of that name
+/// in the current user's socket folder.
 pub fn connect(name: &str) -> Result<Connection, IpcError> {
-    Ok(Connection {
-        stream: Stream::connect(socket_name(name)?)?,
-    })
+    #[cfg(windows)]
+    let stream = Stream::connect(socket_name(name)?)?;
+    #[cfg(unix)]
+    let stream = unix::connect_at(
+        &sucrose_platform::user_temp_dir(),
+        sucrose_platform::current_uid(),
+        name,
+    )?;
+    Ok(Connection { stream })
 }
 
 /// One end of an open channel: blocking, framed, typed.
