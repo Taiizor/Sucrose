@@ -704,7 +704,10 @@ mod tests {
             let path = std::env::temp_dir().join(format!("sucrose-engines-{}-{}", std::process::id(), files.len()));
             std::fs::create_dir_all(&path).expect("create the scratch folder");
             for name in files {
-                std::fs::write(path.join(name), b"x").expect("write a scratch file");
+                let file = path.join(name);
+                let parent = file.parent().expect("a file under the scratch folder");
+                std::fs::create_dir_all(parent).expect("create the scratch folder");
+                std::fs::write(file, b"x").expect("write a scratch file");
             }
             Self(path)
         }
@@ -716,13 +719,19 @@ mod tests {
         }
     }
 
-    fn mpv_name() -> &'static str {
-        sucrose_engine_mpv::loader::LIBRARY_NAMES[0]
+    /// libmpv where the loader looks for it first, relative to the executable's folder: beside it, on macOS in `mpv`.
+    fn mpv_file() -> String {
+        let exe_dir = std::env::temp_dir();
+        let first = sucrose_engine_mpv::loader::candidates(&exe_dir, None).swap_remove(0);
+        let relative = first
+            .strip_prefix(&exe_dir)
+            .expect("the loader looks under the executable's folder");
+        relative.to_string_lossy().into_owned()
     }
 
     #[test]
     fn engines_next_to_the_executable_are_found_without_loading_anything() {
-        let folder = Folder::with(&[mpv_name()]);
+        let folder = Folder::with(&[&mpv_file()]);
 
         let report = detect_with(&folder.0, None, &everything_there, None, None);
 
