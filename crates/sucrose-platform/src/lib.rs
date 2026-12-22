@@ -2,7 +2,7 @@
 //! reported through [`Capabilities`] instead of being faked. This crate may opt out of the workspace `unsafe_code`
 //! lint with `#![allow(unsafe_code)]` once it needs FFI (D-011).
 
-// D-011: the Windows module calls Win32 APIs; each unsafe block carries a SAFETY comment, which clippy enforces.
+// D-011: the OS modules call the OS APIs; each unsafe block carries a SAFETY comment, which clippy enforces.
 #![allow(unsafe_code)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
@@ -12,6 +12,8 @@ use std::{
     process::{Child, Command},
 };
 
+#[cfg(any(target_os = "macos", test))]
+mod delivery;
 #[cfg(target_os = "linux")]
 mod os_linux;
 #[cfg(target_os = "macos")]

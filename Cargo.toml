@@ -43,6 +43,8 @@ bzip2 = "0.6.1"
 cef = { version = "=156.7.0", default-features = false }
 crossbeam-channel = "0.5.17"
 dirs = "6"
+# D-011: the main dispatch queue, the macOS platform layer's way onto the main thread; already in Cargo.lock through tray-icon and gpui-pre-macos, so no new package.
+dispatch2 = { version = "0.3.1", default-features = false }
 # Build dependency of the four binaries (05-91): compiles the VERSIONINFO resource and icon that SignPath enforces (D-14). Already in Cargo.lock through gpui-pre (3.0.12), so no new package.
 embed-resource = "3.0.12"
 # D-056: 0.13 pins gpui-pre / gpui-pre-windows 0.3.16, which carry Zed #67281 (right-to-left glyph order in DirectWrite runs) and #67847 (native window teardown order). 0.12 is skipped: its gpui-pre 0.3.15 predates both.
@@ -61,9 +63,21 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 interprocess = "2.4.9"
 # JPEG decoding with DCT scaling (a thumbnail never exists at full size); default features off drops rayon.
 jpeg-decoder = { version = "0.3.2", default-features = false }
+# D-011: getuid and confstr on macOS and Linux (sucrose-platform); already in Cargo.lock, so no new package.
+libc = "0.2.191"
 libloading = "0.9.1"
 # Test only: the legacy MD5-GUID of a text, which proves the crash-report AppIds (05-59); D-43 removed the MD5 identity. Pure Rust and already in Cargo.lock (RustCrypto, through oo7), approved in 05-CONTEXT D-01 "Planner confirmations" item 3.
 md-5 = "0.10.6"
+# D-011: the Objective-C runtime and Apple's framework bindings for the macOS platform layer, each with only the features its calls need; all already in Cargo.lock through tray-icon and gpui-pre-macos, so no new package.
+objc2 = "0.6.5"
+# D-011: AppKit (NSApplication and its events) for the macOS platform layer.
+objc2-app-kit = { version = "0.3.2", default-features = false }
+# D-011: the run loop, its timers and CoreFoundation types for the macOS platform layer.
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+# D-011: the window server session and displays for the macOS platform layer.
+objc2-core-graphics = { version = "0.3.2", default-features = false }
+# D-011: Foundation value types for the macOS platform layer.
+objc2-foundation = { version = "0.3.2", default-features = false }
 # Decodes request paths once in the web origin resolver (D-14, SEC-02); the same crate the url crate uses.
 percent-encoding = "2.3.2"
 postcard = { version = "1.2.0", features = ["use-std"] }

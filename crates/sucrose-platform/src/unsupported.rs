@@ -1,5 +1,6 @@
 //! The desktop surface and event loop on OSes that have no wallpaper support yet: every call reports
-//! [`PlatformError::Unsupported`] instead of pretending.
+//! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop of its own (`os_macos/event_loop.rs`)
+//! and takes only the other types from here.
 
 use std::{
     io,
@@ -9,12 +10,13 @@ use std::{
 };
 
 use crate::{
-    AppWindow, AppWindowError, DpiAwareness, Flow, LoopEnd, LoopEvent, Placement, PlatformError, RectPx, TrayAction,
-    TrayEntry,
+    AppWindow, AppWindowError, DpiAwareness, Placement, PlatformError, RectPx, TrayAction, TrayEntry,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
     input::{InputEvent, MouseButton, ShellPress},
 };
+#[cfg(not(target_os = "macos"))]
+use crate::{Flow, LoopEnd, LoopEvent};
 
 /// A surface behind the desktop icons. Not available on this OS.
 #[derive(Debug)]
@@ -77,10 +79,12 @@ impl DesktopSurface {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// The thread's message loop. Not available on this OS.
 #[derive(Debug)]
 pub struct EventLoop;
 
+#[cfg(not(target_os = "macos"))]
 impl EventLoop {
     /// Always fails on this OS.
     pub fn new() -> Result<Self, PlatformError> {
@@ -142,10 +146,12 @@ pub(crate) fn press_lands_on_desktop(_at: (i32, i32)) -> bool {
     true
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Starts and stops the timers of an [`EventLoop`]. Not available on this OS.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopTimers;
 
+#[cfg(not(target_os = "macos"))]
 impl LoopTimers {
     /// Does nothing on this OS.
     pub fn set(&self, _id: u32, _ms: u32) {}
@@ -154,7 +160,7 @@ impl LoopTimers {
     pub fn kill(&self, _id: u32) {}
 }
 
-/// Starts and stops the session and power notifications of an [`EventLoop`]. Not available on this OS.
+/// Starts and stops the session and power notifications of an [`crate::EventLoop`]. Not available on this OS.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopSignals;
 
@@ -170,10 +176,12 @@ impl LoopSignals {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Wakes or stops an [`EventLoop`] from any thread.
 #[derive(Debug, Clone)]
 pub struct LoopProxy;
 
+#[cfg(not(target_os = "macos"))]
 impl LoopProxy {
     /// Does nothing on this OS.
     pub fn wake(&self) {}

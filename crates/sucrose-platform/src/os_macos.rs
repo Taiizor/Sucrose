@@ -1,10 +1,10 @@
-//! macOS implementation. Nothing is implemented yet.
+//! macOS implementation: the event loop; the rest is still unsupported.rs.
+
+mod event_loop;
 
 use crate::{Capabilities, Platform};
 
-pub use crate::unsupported::{
-    AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray,
-};
+pub use crate::unsupported::{AppProcess, DesktopSurface, LoopSignals, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, device_names, disable_autostart,
     enable_autostart, error_sound, init_dpi_awareness, legacy_entry, monotonic_ns, pick_save_path,
@@ -12,6 +12,7 @@ pub(crate) use crate::unsupported::{
     receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, spawn_detached,
     userinit_value, windows_ubr,
 };
+pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 
 pub(crate) struct Current;
 

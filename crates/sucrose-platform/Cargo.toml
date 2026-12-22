@@ -17,6 +17,24 @@ thiserror = { workspace = true }
 trash = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { workspace = true, features = ["std"] }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSApplication",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSResponder",
+    "NSRunningApplication",
+] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFDate", "CFRunLoop", "CFString"] }
+objc2-core-graphics = { workspace = true, features = ["std", "CGSession"] }
+objc2-foundation = { workspace = true, features = ["std", "NSDate", "NSGeometry", "objc2-core-foundation"] }
+
 [target.'cfg(windows)'.dependencies]
 tray-icon = { workspace = true }
 windows = { workspace = true, features = [
@@ -74,6 +92,11 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 image = { workspace = true }
+
+# AppKit needs the process main thread, which the default harness never gives a test.
+[[test]]
+name = "macos_main_thread"
+harness = false
 
 [lints]
 workspace = true
