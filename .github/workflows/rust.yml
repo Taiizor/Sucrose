@@ -249,12 +249,16 @@ jobs:
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         run: cargo test --workspace --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
-      # D-09: the built program must name macOS 14.2 as its minimum. The test build has built it already.
+      # D-09: the built program must name macOS 14.2 as its minimum. "Build the tests" has built it already, for the
+      # integration tests of apps/sucrose. No `cargo build -p` here: -p resolves features differently and rebuilds.
       - name: Check the macOS deployment target (D-09)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         shell: bash
         run: |
-          cargo build -p sucrose
+          if [ ! -f target/debug/sucrose ]; then
+            echo "::error::target/debug/sucrose is missing: the test build did not make it"
+            exit 1
+          fi
           load="$(otool -l target/debug/sucrose | grep -A 6 'cmd LC_BUILD_VERSION' || true)"
           echo "$load"
           if ! grep -Eq '^[[:space:]]*minos 14\.2$' <<< "$load"; then
