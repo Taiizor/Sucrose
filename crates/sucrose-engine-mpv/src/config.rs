@@ -75,7 +75,8 @@ fn option(name: &'static str, value: &str) -> MpvOption {
 /// applied after a user config so that it cannot turn them off (T-02-14). `config=no` only stops mpv from reading
 /// more files, it does not undo a file that was loaded already, so every option of a loaded config that reaches code,
 /// a socket or a file has an explicit neutral value here (WR-06); `include` needs none, it only pulls in more
-/// options and these come after it. `wid` is not part of the list: the player sets it from its argument.
+/// options and these come after it. `wid` is not part of the list: the player sets it from its argument (on macOS,
+/// where it draws into that view itself, it sets `video-timing-offset` for its render thread instead).
 #[must_use]
 pub fn embedding_options() -> Vec<MpvOption> {
     let mut options = vec![

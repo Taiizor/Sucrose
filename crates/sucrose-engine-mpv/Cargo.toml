@@ -16,6 +16,23 @@ sucrose-ipc = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The NSOpenGL context and the view of the macOS video output; all already in Cargo.lock.
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSOpenGL",
+    # `setWantsBestResolutionOpenGLSurface`, the NSView method the binding keeps in this module.
+    "NSOpenGLView",
+    "NSResponder",
+    "NSView",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSGeometry",
+    "objc2-core-foundation",
+] }
+
 [features]
 # Exposes Player::open_source_for_tests (any mpv source string, no window) to the integration tests only.
 test-support = []

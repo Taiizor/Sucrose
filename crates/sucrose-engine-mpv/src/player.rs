@@ -1,9 +1,10 @@
 //! One embedded mpv instance: created, hardened and started on a window handle, then driven until it is dropped.
 //!
-//! A [Player] owns an mpv handle. It must be opened on the thread that owns the parent window and pumps its
-//! messages, because mpv hooks that thread to resize its child window (RESEARCH Pattern 2). The handle is only
-//! ever touched through the thread-safe client API, and a dedicated thread is the only caller of
-//! mpv_wait_event. The option lists come from [crate::config].
+//! A [Player] owns an mpv handle. On Windows it must be opened on the thread that owns the parent window and pumps its
+//! messages, because mpv hooks that thread to resize its child window (RESEARCH Pattern 2). On macOS mpv has no window
+//! of its own to embed: the player draws mpv's frames into the parent view through libmpv's render API (the `macos`
+//! module) and must be opened on the process main thread. The handle is only ever touched through the thread-safe
+//! client API, and a dedicated thread is the only caller of mpv_wait_event. The option lists come from [crate::config].
 
 use std::ffi::{CStr, CString, c_char, c_int};
 use std::path::Path;
@@ -19,6 +20,8 @@ use sucrose_core::settings::Stretch;
 use sucrose_ipc::protocol::PlaybackSettings;
 
 use crate::loader::Mpv;
+#[cfg(target_os = "macos")]
+use crate::macos;
 use crate::sys;
 
 /// Why a [Player] could not be started.
@@ -57,6 +60,12 @@ pub enum PlayerError {
         /// mpv's description of the error.
         message: String,
     },
+    /// mpv's frames cannot be drawn into the window: no OpenGL context, or no render context (macOS).
+    #[error("cannot create the video output: {message}")]
+    RenderContext {
+        /// What was tried and refused.
+        message: String,
+    },
     /// The event thread could not be started.
     #[error("cannot start the libmpv event thread: {0}")]
     Thread(#[source] std::io::Error),
@@ -86,9 +95,9 @@ pub struct OpenOptions<'a> {
     pub user_config: Option<&'a Path>,
 }
 
-/// The raw handle, sendable to the event thread.
+/// The raw handle, sendable to the event thread (and to the render thread of macOS).
 #[derive(Clone, Copy)]
-struct Handle(*mut sys::mpv_handle);
+pub(crate) struct Handle(pub(crate) *mut sys::mpv_handle);
 
 // SAFETY: client.h states that all client API calls on one handle may be made from any thread; this crate calls
 // mpv_wait_event from exactly one thread (the event thread) and never frees the handle while that thread runs.
@@ -208,6 +217,9 @@ struct Shared {
     /// Set by [`Player::restore`]: the `start` option it gave the file only places the first frame, and the loop must not
     /// jump back to it, so the event thread clears it at the first playback restart (mpv loops back to `start`).
     clear_start: AtomicBool,
+    /// How many files mpv has loaded: the render thread logs the first frame it draws of each.
+    #[cfg(target_os = "macos")]
+    loads: Arc<AtomicU64>,
 }
 
 impl Shared {
@@ -281,7 +293,7 @@ impl SourceSwitch {
     }
 }
 
-/// A running embedded mpv instance. Dropping it stops the event thread and destroys the instance.
+/// A running embedded mpv instance. Dropping it stops its threads and destroys the instance.
 pub struct Player {
     // Declared first so it is dropped last: the library must outlive every call into it.
     mpv: Arc<Mpv>,
@@ -298,6 +310,9 @@ pub struct Player {
     /// Set by [`Player::release`] until the next `loadfile`: the file was stopped on purpose (a Heavy pause), it did not
     /// play to its end, so only [`Player::restore`] loads it again.
     released: AtomicBool,
+    /// The render thread that draws into the parent view; `None` without a window.
+    #[cfg(target_os = "macos")]
+    presenter: Option<macos::Presenter>,
 }
 
 impl Player {
@@ -323,9 +338,11 @@ impl std::fmt::Debug for Player {
 }
 
 impl Player {
-    /// Creates an instance embedded in the window wid (the HWND of the surface), applies options and starts file.
+    /// Creates an instance embedded in the window wid (the HWND of the surface; on macOS its content `NSView`, as
+    /// `DesktopSurface::native_handle` gives it), applies options and starts file.
     ///
-    /// Call this on the thread that owns that window and pumps its messages. file must be absolute.
+    /// Call this on the thread that owns that window and pumps its messages (on macOS the process main thread). file
+    /// must be absolute. The window has to outlive the player.
     pub fn open(mpv: Arc<Mpv>, wid: u64, file: &Path, options: &OpenOptions<'_>) -> Result<Self, PlayerError> {
         let path = file
             .to_str()
@@ -365,6 +382,8 @@ impl Player {
             user_config_loaded: false,
             source: Mutex::new(None),
             released: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            presenter: None,
         };
 
         // The user's config first, then the generated look, then the embedding on top: see OpenOptions.
@@ -389,11 +408,18 @@ impl Player {
         for (name, value) in options.embedding {
             player.set_option(name, value)?;
         }
+        #[cfg(not(target_os = "macos"))]
         if let Some(wid) = wid {
             // mpv takes the low 32 bits of the HWND as a decimal number (all Windows handles fit in 32 bits).
             #[allow(clippy::cast_possible_truncation)]
             let wid_value = (wid as u32).to_string();
             player.set_option("wid", &wid_value)?;
+        }
+        // The render thread draws a frame as soon as mpv hands it over and never waits inside mpv for its time, so mpv
+        // hands it over at its time and not ahead of it (see `macos`).
+        #[cfg(target_os = "macos")]
+        if wid.is_some() {
+            player.set_option("video-timing-offset", "0")?;
         }
 
         // SAFETY: the handle is valid and not yet initialized, which is what mpv_initialize requires.
@@ -411,6 +437,13 @@ impl Player {
                 .api
                 .mpv_request_log_messages(player.handle.0, c"warn".as_ptr())
         };
+
+        // Before the first load: a video output is only made when the render context already exists (render.h).
+        #[cfg(target_os = "macos")]
+        if let Some(view) = wid {
+            let loads = Arc::clone(&player.shared.loads);
+            player.presenter = Some(macos::Presenter::create(&player.mpv, player.handle, view, loads)?);
+        }
 
         player.observe_pause();
         player.start_event_thread()?;
@@ -788,6 +821,9 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        // The render context goes before the core (render.h); its thread ends here.
+        #[cfg(target_os = "macos")]
+        drop(self.presenter.take());
         self.stop.store(true, Ordering::SeqCst);
         if let Some(events) = self.events.take() {
             // SAFETY: the handle is valid until mpv_terminate_destroy below; mpv_wakeup is thread-safe and a wakeup
@@ -844,7 +880,7 @@ fn restore_options(position: Option<f64>) -> Option<String> {
 }
 
 /// The text of an mpv error code.
-fn error_text(mpv: &Mpv, status: c_int) -> String {
+pub(crate) fn error_text(mpv: &Mpv, status: c_int) -> String {
     // SAFETY: mpv_error_string accepts any code and returns a static NUL-terminated string (client.h).
     let text = unsafe { mpv.api.mpv_error_string(status) };
     if text.is_null() {
@@ -891,7 +927,11 @@ fn event_loop(mpv: &Mpv, handle: Handle, stop: &AtomicBool, shared: &Shared, eve
                 return;
             }
             sys::mpv_event_id_MPV_EVENT_START_FILE => starting = shared.load_generation.load(Ordering::SeqCst),
-            sys::mpv_event_id_MPV_EVENT_FILE_LOADED => switch.file_loaded(starting),
+            sys::mpv_event_id_MPV_EVENT_FILE_LOADED => {
+                switch.file_loaded(starting);
+                #[cfg(target_os = "macos")]
+                shared.loads.fetch_add(1, Ordering::SeqCst);
+            }
             // The decoder exists once the first frame is about to show, so hwdec-current is only meaningful here.
             // A later restart follows a seek or a loop wrap: the position jumped, so the clock is due.
             sys::mpv_event_id_MPV_EVENT_PLAYBACK_RESTART if started => {
