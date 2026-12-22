@@ -30,6 +30,9 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # D-09: macOS 14.2 is the minimum. Only Apple targets read this. The hosted images are macOS 15 and 26, so behavior on
+  # 14.x itself is checked on a real Mac, not here (06-RESEARCH Pitfall 5).
+  MACOSX_DEPLOYMENT_TARGET: "14.2"
 
 jobs:
   fmt:
@@ -62,6 +65,13 @@ jobs:
             arch: aarch64
           - os: macos-latest
             arch: aarch64
+          # D-40: clippy and the tests run natively on x86_64 too. `cache_key` separates these two legs' Rust caches.
+          - os: macos-15-intel
+            arch: x86_64
+            cache_key: macos-15-intel
+          - os: macos-26-intel
+            arch: x86_64
+            cache_key: macos-26-intel
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -149,9 +159,10 @@ jobs:
           rustup toolchain list
       - uses: Swatinem/rust-cache@v2
         with:
-          # The action's key already has the job id, runner OS and arch but not the cargo target, so only the i686 job sets one;
-          # the empty value keeps the native jobs' existing keys and their warm caches.
-          key: ${{ matrix.target }}
+          # The action's key already has the job id, runner OS and arch but not the cargo target, so the i686 job sets one.
+          # The two Intel macOS legs share the runner OS and arch, so each sets its own. The empty value keeps the other
+          # native jobs' existing keys and their warm caches.
+          key: ${{ matrix.target || matrix.cache_key }}
       - name: Add the cargo target
         if: matrix.target
         run: rustup target add ${{ matrix.target }}
@@ -234,9 +245,22 @@ jobs:
         run: |
           rm -rf target/preview-fixtures
           cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force
+      # --no-fail-fast: one failing test binary no longer hides the later ones.
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
-        run: cargo test --workspace ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+        run: cargo test --workspace --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
+      # D-09: the built program must name macOS 14.2 as its minimum. The test build has built it already.
+      - name: Check the macOS deployment target (D-09)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          cargo build -p sucrose
+          load="$(otool -l target/debug/sucrose | grep -A 6 'cmd LC_BUILD_VERSION' || true)"
+          echo "$load"
+          if ! grep -Eq '^[[:space:]]*minos 14\.2$' <<< "$load"; then
+            echo "::error::target/debug/sucrose does not have minos 14.2"
+            exit 1
+          fi
       # D-054: the elevated helper is run with administrator rights from the per-user App folder, so its import table may name only
       # KnownDLLs, ntdll and API sets. A dependency that pulls another library into it turns this step red.
       - name: Check the elevated helper's imports
@@ -253,10 +277,11 @@ jobs:
         run: |
           cargo build -p sucrose-lockscreen ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
           cargo xtask check-imports --no-vc-runtime ${{ matrix.target && format('target/{0}/debug/sucrose_lockscreen.dll', matrix.target) || 'target/debug/sucrose_lockscreen.dll' }}
+      # The arm64 leg proves the x86_64 cross build a universal binary needs; the Intel legs build x86_64 natively.
       - run: rustup target add x86_64-apple-darwin
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
 
   deny:
     runs-on: ubuntu-latest
