@@ -6,12 +6,18 @@
 //! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF, and copy its runtime files (the files at
 //! the top of the dist and `locales/`) next to the development executables on every run. libVLC: extract only the two
 //! DLLs, the plugins, the headers and the license of the one top folder under `target/engines/vlc/<arch>/dist/`, and
-//! copy the DLLs and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047).
+//! copy the DLLs and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047). The Windows
+//! libmpv rows also extract the render API headers next to `client.h`.
+//!
+//! macOS libmpv is a set of dylibs in one 7z (`layout = "dylibs"`, 06-CONTEXT D-39): every dylib is checked against the
+//! SHA256 list inside the archive, extracted to `target/engines/mpv-macos/<arch>/dist/` and copied whole into an `mpv`
+//! folder next to the development executables. A pin names its OS; only the pins of the chosen OS are fetched
+//! (`--os`, default this machine's), and only the pins of this machine's OS are placed.
 //!
 //! The pins live in `xtask/engines.toml`. Nothing is written outside `target/`, and nothing from an archive is
 //! trusted before its hash matches: a mismatch deletes the file and fails.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -25,8 +31,15 @@ use sucrose_engine_vlc::vlccore::SYMBOLS as VLC_CORE_SYMBOLS;
 
 /// The pin manifest, compiled in so the task works from any working directory.
 const MANIFEST: &str = include_str!("../engines.toml");
-/// Architectures the manifest may pin (Windows targets, D-027).
-const ARCHES: [&str; 3] = ["x86_64", "i686", "aarch64"];
+/// Architectures the manifest may pin on Windows (D-027).
+const WINDOWS_ARCHES: [&str; 3] = ["x86_64", "i686", "aarch64"];
+/// Architectures the manifest may pin on macOS: the universal package and the two single-architecture ones (06-CONTEXT
+/// D-05).
+const MACOS_ARCHES: [&str; 3] = ["universal", "aarch64", "x86_64"];
+/// The list of SHA256 values inside a macOS dylibs archive, one line per dylib.
+const DYLIB_MANIFEST: &str = "MANIFEST.sha256";
+/// The files a dylibs archive may hold beside its dylibs and [`DYLIB_MANIFEST`].
+const DYLIB_TEXTS: [&str; 2] = ["LICENSES.md", "SOURCE.txt"];
 /// Engines the manifest may pin.
 const ENGINES: [&str; 3] = ["libmpv", "cef", "libvlc"];
 /// The files whose absence means an extracted libVLC dist (or a placed `vlc` folder) is not usable.
@@ -58,6 +71,8 @@ const CEF_TOP_ENTRIES: [&str; 7] = [
 #[derive(Debug, Clone, Deserialize)]
 pub struct Pin {
     name: String,
+    /// `windows` or `macos`; absent means `windows`.
+    os: Option<String>,
     arch: String,
     url: String,
     sha256: String,
@@ -75,6 +90,17 @@ pub struct Pin {
     version: Option<String>,
     upstream_sha1: Option<String>,
     layout: Option<String>,
+    // macOS libmpv rows (layout "dylibs")
+    snapshot: Option<String>,
+    source: Option<String>,
+    files: Option<u32>,
+}
+
+/// The machine xtask runs on, as the manifest names it; `None` for an OS or architecture with no pins.
+#[derive(Debug, Clone, Copy)]
+struct Host<'a> {
+    os: Option<&'a str>,
+    arch: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +127,15 @@ impl Pin {
         self.url.rsplit('/').next().unwrap_or(&self.url)
     }
 
+    fn os(&self) -> &str {
+        self.os.as_deref().unwrap_or("windows")
+    }
+
+    /// A set of dylibs in one archive: the macOS libmpv rows.
+    fn is_dylibs(&self) -> bool {
+        self.os() == "macos" && self.layout.as_deref() == Some("dylibs")
+    }
+
     fn is_cef(&self) -> bool {
         self.name == "cef"
     }
@@ -124,6 +159,15 @@ impl Pin {
         text(&self.header)
     }
 
+    /// The render API headers of a Windows libmpv archive: `render.h` and `render_gl.h` in the folder of `client.h`.
+    fn render_headers(&self) -> [String; 2] {
+        let folder = self
+            .header()
+            .rsplit_once('/')
+            .map_or(String::new(), |(folder, _)| format!("{folder}/"));
+        ["render.h", "render_gl.h"].map(|name| format!("{folder}{name}"))
+    }
+
     fn describe(&self) -> String {
         if self.is_cef() {
             return format!(
@@ -135,6 +179,15 @@ impl Pin {
         }
         if self.is_libvlc() {
             return format!("libvlc {} ({})", text(&self.version), self.license);
+        }
+        if self.is_dylibs() {
+            return format!(
+                "libmpv {} (IINA dylibs snapshot {}, {} files, {})",
+                text(&self.mpv_version),
+                text(&self.snapshot),
+                self.files.unwrap_or_default(),
+                self.license
+            );
         }
         format!(
             "{} {} (client API {}, {} {} @ {}, {})",
@@ -178,19 +231,24 @@ impl Pin {
 /// engine needs, safe file names.
 pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
     let manifest: Manifest = toml::from_str(text_in).map_err(|e| format!("engines.toml: {e}"))?;
-    let mut seen: Vec<(&str, &str)> = Vec::new();
+    let mut seen: Vec<(&str, &str, &str)> = Vec::new();
     for pin in &manifest.engine {
-        let (name, arch) = (pin.name.as_str(), pin.arch.as_str());
+        let (name, os, arch) = (pin.name.as_str(), pin.os(), pin.arch.as_str());
         if !ENGINES.contains(&name) {
             return Err(format!("engines.toml: unknown engine '{name}'"));
         }
-        if !ARCHES.contains(&arch) {
+        let arches = match os {
+            "windows" => WINDOWS_ARCHES,
+            "macos" => MACOS_ARCHES,
+            other => return Err(format!("engines.toml: unknown os '{other}'")),
+        };
+        if !arches.contains(&arch) {
             return Err(format!("engines.toml: unknown arch '{arch}'"));
         }
-        if seen.contains(&(name, arch)) {
-            return Err(format!("engines.toml: {name} arch '{arch}' is pinned twice"));
+        if seen.contains(&(name, os, arch)) {
+            return Err(format!("engines.toml: {name} {os} arch '{arch}' is pinned twice"));
         }
-        seen.push((name, arch));
+        seen.push((name, os, arch));
         if !pin.url.starts_with("https://") || pin.asset().is_empty() {
             return Err(format!(
                 "engines.toml: {name} {arch}: url must be an https URL ending in the archive name"
@@ -205,6 +263,10 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
             return Err(format!(
                 "engines.toml: {name} {arch}: size must be the archive size in bytes"
             ));
+        }
+        if os == "macos" {
+            check_macos_pin(pin)?;
+            continue;
         }
         if name == "cef" {
             if text(&pin.version).is_empty() {
@@ -260,6 +322,58 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
     Ok(manifest.engine)
 }
 
+/// The fields a macOS row needs. Only libmpv has a macOS layout so far: cef and libvlc get theirs with their engines.
+fn check_macos_pin(pin: &Pin) -> Result<(), String> {
+    let (name, arch) = (pin.name.as_str(), pin.arch.as_str());
+    if name != "libmpv" {
+        return Err(format!("engines.toml: {name} has no macos layout yet"));
+    }
+    let refuse = |what: &str| Err(format!("engines.toml: libmpv macos {arch}: {what}"));
+    if pin.layout.as_deref() != Some("dylibs") {
+        return refuse("layout must be \"dylibs\"");
+    }
+    if !pin.asset().ends_with(".7z") {
+        return refuse("url must name a .7z archive");
+    }
+    if !is_plain_dylib_name(pin.file()) {
+        return refuse("file must be a plain name ending in .dylib");
+    }
+    if text(&pin.mpv_version).is_empty() {
+        return refuse("mpv_version is required");
+    }
+    if !is_date(text(&pin.snapshot)) {
+        return refuse("snapshot must be a date (YYYY-MM-DD)");
+    }
+    if !text(&pin.source).starts_with("https://") {
+        return refuse("source must be an https URL");
+    }
+    if pin.files.is_none_or(|files| files == 0) {
+        return refuse("files must be the number of dylibs");
+    }
+    Ok(())
+}
+
+/// Whether `value` has the shape `YYYY-MM-DD`.
+fn is_date(value: &str) -> bool {
+    value.len() == 10
+        && value.bytes().enumerate().all(|(at, b)| {
+            if at == 4 || at == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+
+/// Whether `name` is the file name of a dylib and nothing more: no folder, no `..`, no hidden file.
+pub(crate) fn is_plain_dylib_name(name: &str) -> bool {
+    name.len() > ".dylib".len()
+        && name.ends_with(".dylib")
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
 fn is_lower_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -269,7 +383,7 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
 pub fn pin_summary(engine: &str, arch: &str) -> Result<String, String> {
     let pins = parse_manifest(MANIFEST)?;
     pins.iter()
-        .find(|p| p.name == engine && p.arch == arch)
+        .find(|p| p.name == engine && p.os() == "windows" && p.arch == arch)
         .map(Pin::describe)
         .ok_or_else(|| format!("no {engine} pin for arch '{arch}'"))
 }
@@ -288,7 +402,7 @@ pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
 }
 
 /// The lowercase hex SHA256 of a whole file.
-fn file_sha256(path: &Path) -> Result<String, String> {
+pub(crate) fn file_sha256(path: &Path) -> Result<String, String> {
     let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 1 << 16];
@@ -319,30 +433,54 @@ fn host_arch() -> Option<&'static str> {
     arch_for(std::env::consts::ARCH)
 }
 
-/// The Rust target triple whose build folder holds the executables of an architecture.
-pub(crate) fn triple(arch: &str) -> &'static str {
-    match arch {
-        "i686" => "i686-pc-windows-msvc",
-        "aarch64" => "aarch64-pc-windows-msvc",
-        _ => "x86_64-pc-windows-msvc",
+/// Maps a `std::env::consts::OS` value to the OS names used in the manifest.
+fn os_for(consts_os: &str) -> Option<&'static str> {
+    match consts_os {
+        "windows" => Some("windows"),
+        "macos" => Some("macos"),
+        _ => None,
     }
 }
 
-/// Folders that should receive an engine's runtime files: `target/debug` (always) and `target/release` (when it
-/// exists) for the host architecture, and `target/<triple>/{debug,release}` where they already exist.
-fn destinations(target_dir: &Path, arch: &str, host: Option<&str>) -> Vec<PathBuf> {
+/// The manifest OS of the machine running xtask.
+fn host_os() -> Option<&'static str> {
+    os_for(std::env::consts::OS)
+}
+
+/// The Rust target triple whose build folder holds the executables of an OS and architecture. `universal` is a package,
+/// not a build target.
+fn triple(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some("x86_64-pc-windows-msvc"),
+        ("windows", "i686") => Some("i686-pc-windows-msvc"),
+        ("windows", "aarch64") => Some("aarch64-pc-windows-msvc"),
+        ("macos", "aarch64") => Some("aarch64-apple-darwin"),
+        ("macos", "x86_64") => Some("x86_64-apple-darwin"),
+        _ => None,
+    }
+}
+
+/// Folders that should receive the runtime files of a pin of `os` and `arch`: none on a machine of another OS;
+/// otherwise `target/debug` (always) and `target/release` (when it exists) for the host architecture and for
+/// `universal`, and `target/<triple>/{debug,release}` where they already exist.
+fn destinations(target_dir: &Path, os: &str, arch: &str, host: Host) -> Vec<PathBuf> {
     let mut folders = Vec::new();
-    if host == Some(arch) {
+    if host.os != Some(os) {
+        return folders;
+    }
+    if arch == "universal" || host.arch == Some(arch) {
         folders.push(target_dir.join("debug"));
         let release = target_dir.join("release");
         if release.is_dir() {
             folders.push(release);
         }
     }
-    for profile in ["debug", "release"] {
-        let folder = target_dir.join(triple(arch)).join(profile);
-        if folder.is_dir() {
-            folders.push(folder);
+    if let Some(triple) = triple(os, arch) {
+        for profile in ["debug", "release"] {
+            let folder = target_dir.join(triple).join(profile);
+            if folder.is_dir() {
+                folders.push(folder);
+            }
         }
     }
     folders
@@ -350,6 +488,8 @@ fn destinations(target_dir: &Path, arch: &str, host: Option<&str>) -> Vec<PathBu
 
 /// Command line of the task.
 struct Options {
+    /// `None` means the host OS.
+    os: Option<String>,
     /// `None` means the host architecture; `Some("all")` every pinned one.
     arch: Option<String>,
     /// `None` means every pinned engine; otherwise one name of [`ENGINES`].
@@ -361,6 +501,7 @@ struct Options {
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut options = Options {
+        os: None,
         arch: None,
         engine: None,
         from: None,
@@ -370,6 +511,13 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     while let Some(flag) = rest.next() {
         let mut value = |name: &str| rest.next().cloned().ok_or_else(|| format!("{name} needs a value"));
         match flag.as_str() {
+            "--os" => {
+                let os = value("--os")?;
+                if os != "windows" && os != "macos" {
+                    return Err(format!("unknown os '{os}'; use windows or macos"));
+                }
+                options.os = Some(os);
+            }
             "--arch" => options.arch = Some(value("--arch")?),
             "--engine" => {
                 let engine = value("--engine")?;
@@ -386,7 +534,8 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// `cargo xtask fetch-engines [--engine libmpv|cef|libvlc|all] [--arch x86_64|i686|aarch64|all] [--from <archive>] [--print-sha256]`.
+/// `cargo xtask fetch-engines [--engine libmpv|cef|libvlc|all] [--os windows|macos] [--arch x86_64|i686|aarch64|universal|all]
+/// [--from <archive>] [--print-sha256]`.
 pub fn run(args: &[String]) -> ExitCode {
     match fetch(args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -397,22 +546,27 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The pins a command line asks for: the chosen engine (default every one) for the chosen architecture (default the
-/// host's, `all` for every pinned one).
-fn select<'a>(pins: &'a [Pin], options: &Options, host: Option<&str>) -> Result<Vec<&'a Pin>, String> {
+/// The pins a command line asks for: the chosen engine (default every one) for the chosen OS (default the host's) and
+/// architecture (default the host's, `all` for every pinned one).
+fn select<'a>(pins: &'a [Pin], options: &Options, host: Host) -> Result<Vec<&'a Pin>, String> {
+    let os = match options.os.as_deref() {
+        Some(os) => os,
+        None => host.os.ok_or("this machine's OS has no pins; pass --os")?,
+    };
     let arch = match options.arch.as_deref() {
         Some("all") => None,
         Some(arch) => Some(arch),
-        None => Some(host.ok_or("this machine's architecture has no pin; pass --arch")?),
+        None => Some(host.arch.ok_or("this machine's architecture has no pin; pass --arch")?),
     };
     let wanted: Vec<&Pin> = pins
         .iter()
+        .filter(|p| p.os() == os)
         .filter(|p| options.engine.as_deref().is_none_or(|engine| p.name == engine))
         .filter(|p| arch.is_none_or(|arch| p.arch == arch))
         .collect();
     if wanted.is_empty() {
         return Err(format!(
-            "no pin for engine '{}' and arch '{}'",
+            "no {os} pin for engine '{}' and arch '{}'",
             options.engine.as_deref().unwrap_or("all"),
             arch.unwrap_or("all")
         ));
@@ -423,7 +577,10 @@ fn select<'a>(pins: &'a [Pin], options: &Options, host: Option<&str>) -> Result<
 fn fetch(args: &[String]) -> Result<(), String> {
     let options = parse_args(args)?;
     let pins = parse_manifest(MANIFEST)?;
-    let host = host_arch();
+    let host = Host {
+        os: host_os(),
+        arch: host_arch(),
+    };
     let wanted = select(&pins, &options, host)?;
     if options.from.is_some() && wanted.len() != 1 {
         return Err("--from needs a single --engine and a single --arch".to_owned());
@@ -433,6 +590,8 @@ fn fetch(args: &[String]) -> Result<(), String> {
     for pin in wanted {
         if options.print_sha256 {
             print_sha256(pin, options.from.as_deref(), &target_dir)?;
+        } else if pin.is_dylibs() {
+            fetch_libmpv_dylibs(pin, options.from.as_deref(), &target_dir, host)?;
         } else if pin.is_cef() {
             fetch_cef(pin, options.from.as_deref(), &target_dir, host)?;
         } else if pin.is_libvlc() {
@@ -444,10 +603,18 @@ fn fetch(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the files of a macOS libmpv pin live: the archive, the extracted `dist` and the `.verified` marker.
+fn dylibs_cache_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
+    target_dir.join("engines").join("mpv-macos").join(&pin.arch)
+}
+
 /// Where the archive of a pin is cached: libmpv next to its extracted files, CEF in `target/engines/cef/downloads`
-/// (outside every version folder, so `cef-dll-sys` never sees it), libVLC in its own `target/engines/vlc/<arch>`.
+/// (outside every version folder, so `cef-dll-sys` never sees it), libVLC in its own `target/engines/vlc/<arch>`,
+/// the macOS libmpv in `target/engines/mpv-macos/<arch>`.
 fn archive_path(pin: &Pin, target_dir: &Path) -> PathBuf {
-    if pin.is_cef() {
+    if pin.is_dylibs() {
+        dylibs_cache_dir(pin, target_dir).join(pin.asset())
+    } else if pin.is_cef() {
         target_dir
             .join("engines")
             .join("cef")
@@ -491,7 +658,7 @@ fn print_sha256(pin: &Pin, from: Option<&Path>, target_dir: &Path) -> Result<(),
     Ok(())
 }
 
-fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&str>) -> Result<(), String> {
+fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
     println!("{}: {}", pin.arch, pin.describe());
     let cache = target_dir.join("engines").join(&pin.arch);
     fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
@@ -500,7 +667,9 @@ fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
     let marker = cache.join(MARKER);
 
     let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
-    if current && dll.is_file() && header.is_file() {
+    // A cache from before the render headers were extracted is extracted again.
+    let render_headers = pin.render_headers().iter().all(|name| cache.join(name).is_file());
+    if current && dll.is_file() && header.is_file() && render_headers {
         println!("{}: up to date ({})", pin.arch, pin.sha256);
     } else {
         // A failed run must not leave a marker that vouches for half-extracted files.
@@ -511,7 +680,7 @@ fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
         fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
     }
 
-    for folder in destinations(target_dir, &pin.arch, host) {
+    for folder in destinations(target_dir, pin.os(), &pin.arch, host) {
         fs::create_dir_all(&folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
         let placed = folder.join(pin.file());
         fs::copy(&dll, &placed).map_err(|e| {
@@ -522,6 +691,251 @@ fn fetch_libmpv(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
         })?;
         println!("{}: placed {}", pin.arch, placed.display());
     }
+    Ok(())
+}
+
+/// Fetches, verifies and extracts the pinned macOS dylibs, then places them all in an `mpv` folder next to every
+/// development executable folder of this machine, where the macOS loader looks (06-CONTEXT D-48).
+fn fetch_libmpv_dylibs(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
+    println!("{}: {}", pin.arch, pin.describe());
+    let cache = dylibs_cache_dir(pin, target_dir);
+    fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let dist = cache.join("dist");
+    let marker = cache.join(MARKER);
+
+    let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
+    if current && dist.join(pin.file()).is_file() {
+        println!("{}: up to date ({})", pin.arch, pin.sha256);
+    } else {
+        // A failed run must not leave a marker that vouches for another set.
+        let _ = fs::remove_file(&marker);
+        let archive = archive_path(pin, target_dir);
+        obtain_archive(pin, from, &archive)?;
+        extract_dylibs(&archive, pin, &dist)?;
+        fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    }
+
+    for folder in destinations(target_dir, pin.os(), &pin.arch, host) {
+        place_dylibs(&dist, &folder, pin)?;
+    }
+    Ok(())
+}
+
+/// Extracts the verified dylibs archive into `dist`. Entries go to a staging folder `dist.new` that replaces `dist` only
+/// when every name is allowed and every dylib matches its line of `MANIFEST.sha256`; otherwise nothing is kept and
+/// `dist` stays as it was (T-06-04, T-06-07).
+fn extract_dylibs(archive: &Path, pin: &Pin, dist: &Path) -> Result<(), String> {
+    let staging = dist.with_file_name("dist.new");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
+
+    let checked = extract_dylib_entries(archive, &staging).and_then(|dylibs| {
+        check_dylib_manifest(pin, &staging, &dylibs).map_err(|message| format!("{}: {message}", archive.display()))
+    });
+    let count = match checked {
+        Ok(count) => count,
+        Err(message) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(message);
+        }
+    };
+    if dist.exists() {
+        fs::remove_dir_all(dist).map_err(|e| format!("cannot replace {}: {e}", dist.display()))?;
+    }
+    fs::rename(&staging, dist).map_err(|e| format!("cannot move {} into place: {e}", staging.display()))?;
+    println!(
+        "{}: {count} dylibs match {DYLIB_MANIFEST}, extracted into {}",
+        pin.arch,
+        dist.display()
+    );
+    Ok(())
+}
+
+/// Why an entry of a dylibs archive is refused, or `None` for one that may be written: a plain file that is a dylib, the
+/// manifest or one of the two texts. Folders, anti-items, links and every name with a folder in it are refused.
+fn dylib_entry_refusal(entry: &sevenz_rust2::ArchiveEntry) -> Option<&'static str> {
+    /// The Windows attribute of a reparse point (a link).
+    const REPARSE_POINT: u32 = 0x400;
+    /// The attribute bit that says the upper 16 bits are a Unix `st_mode`, and the file type bits of that mode.
+    const UNIX_MODE: u32 = 0x8000;
+    const UNIX_TYPE: u32 = 0o170_000;
+    const UNIX_REGULAR: u32 = 0o100_000;
+
+    let name = entry.name();
+    if !(is_plain_dylib_name(name) || name == DYLIB_MANIFEST || DYLIB_TEXTS.contains(&name)) {
+        return Some("is not a dylib, the manifest or a license text with a plain name");
+    }
+    if entry.is_directory() || entry.is_anti_item || !entry.has_stream() {
+        return Some("is not a file with content");
+    }
+    if entry.has_windows_attributes {
+        let attributes = entry.windows_attributes;
+        let kind = (attributes >> 16) & UNIX_TYPE;
+        if attributes & REPARSE_POINT != 0 || (attributes & UNIX_MODE != 0 && kind != 0 && kind != UNIX_REGULAR) {
+            return Some("is a link or a special file");
+        }
+    }
+    None
+}
+
+/// Writes every entry of a dylibs archive into `staging` and returns the names of the dylibs.
+fn extract_dylib_entries(archive: &Path, staging: &Path) -> Result<BTreeSet<String>, String> {
+    let source = File::open(archive).map_err(|e| format!("cannot open {}: {e}", archive.display()))?;
+    let mut reader = sevenz_rust2::ArchiveReader::new(source, sevenz_rust2::Password::empty())
+        .map_err(|e| format!("cannot read {}: {e}", archive.display()))?;
+    // Lower case: the file systems of Windows and macOS take two names that differ in case for one file.
+    let mut written: HashSet<String> = HashSet::new();
+    let mut dylibs = BTreeSet::new();
+    let mut problem: Option<String> = None;
+
+    let walked = reader.for_each_entries(|entry, data| {
+        // Returning `false` skips only the rest of a block, so the later blocks come here again.
+        if problem.is_some() {
+            return Ok(false);
+        }
+        let name = entry.name();
+        if let Some(why) = dylib_entry_refusal(entry) {
+            problem = Some(format!("{}: entry '{name}' {why}", archive.display()));
+            return Ok(false);
+        }
+        if !written.insert(name.to_ascii_lowercase()) {
+            problem = Some(format!("{} holds two entries named {name}", archive.display()));
+            return Ok(false);
+        }
+        let path = staging.join(name);
+        let stored = (|| -> io::Result<()> {
+            let mut file = File::create(&path)?;
+            io::copy(data, &mut file)?;
+            file.flush()
+        })();
+        match stored {
+            Ok(()) => {
+                if is_plain_dylib_name(name) {
+                    dylibs.insert(name.to_owned());
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                problem = Some(format!("cannot write {}: {e}", path.display()));
+                Ok(false)
+            }
+        }
+    });
+    walked.map_err(|e| format!("cannot extract {}: {e}", archive.display()))?;
+    match problem {
+        Some(message) => Err(message),
+        None => Ok(dylibs),
+    }
+}
+
+/// Reads a `MANIFEST.sha256`: one `<sha256>  <name>.dylib` line per dylib, each name once. Returns name to hash.
+pub(crate) fn parse_dylib_manifest(manifest: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut hashes = BTreeMap::new();
+    for (index, line) in manifest.lines().enumerate() {
+        let parsed = line
+            .split_once("  ")
+            .filter(|(hash, name)| is_lower_hex(hash, 64) && is_plain_dylib_name(name));
+        let Some((hash, name)) = parsed else {
+            return Err(format!(
+                "{DYLIB_MANIFEST} line {} is not '<sha256>  <name>.dylib'",
+                index + 1
+            ));
+        };
+        if hashes.insert(name.to_owned(), hash.to_owned()).is_some() {
+            return Err(format!("{DYLIB_MANIFEST} lists {name} twice"));
+        }
+    }
+    Ok(hashes)
+}
+
+/// Checks the extracted `dylibs` in `folder` against its `MANIFEST.sha256`: as many as the pin says, the pin's `file`
+/// among them, the same names on both sides and every SHA256 equal. Returns how many there are.
+fn check_dylib_manifest(pin: &Pin, folder: &Path, dylibs: &BTreeSet<String>) -> Result<usize, String> {
+    let manifest =
+        fs::read_to_string(folder.join(DYLIB_MANIFEST)).map_err(|e| format!("cannot read {DYLIB_MANIFEST}: {e}"))?;
+    let hashes = parse_dylib_manifest(&manifest)?;
+    let files = pin.files.unwrap_or_default();
+    if u32::try_from(hashes.len()).ok() != Some(files) {
+        return Err(format!(
+            "{DYLIB_MANIFEST} lists {} dylibs, the pin says {files}",
+            hashes.len()
+        ));
+    }
+    if !hashes.contains_key(pin.file()) {
+        return Err(format!("{DYLIB_MANIFEST} does not list {}", pin.file()));
+    }
+    if let Some(name) = hashes.keys().find(|name| !dylibs.contains(*name)) {
+        return Err(format!("{name} is listed in {DYLIB_MANIFEST} but not in the archive"));
+    }
+    if let Some(name) = dylibs.iter().find(|name| !hashes.contains_key(*name)) {
+        return Err(format!("{name} is in the archive but not listed in {DYLIB_MANIFEST}"));
+    }
+    for (name, expected) in &hashes {
+        verify_sha256(&folder.join(name), expected)?;
+    }
+    Ok(hashes.len())
+}
+
+/// The dylibs directly in `folder`, by name.
+fn dylib_names(folder: &Path) -> io::Result<BTreeSet<std::ffi::OsString>> {
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(folder)? {
+        let name = entry?.file_name();
+        if Path::new(&name)
+            .extension()
+            .is_some_and(|extension| extension == "dylib")
+        {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Copies every dylib of `dist` into `<folder>/mpv`, replacing what was there. The folder is built beside the old one and
+/// swapped in only when complete; a folder that already holds these files is left alone.
+fn place_dylibs(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
+    let target = folder.join("mpv");
+    let names = dylib_names(dist).map_err(|e| format!("cannot read {}: {e}", dist.display()))?;
+    let current = dylib_names(&target).is_ok_and(|placed| placed == names)
+        && names
+            .iter()
+            .all(|name| fs::metadata(dist.join(name)).is_ok_and(|meta| same_file(&meta, &target.join(name))));
+    if current {
+        println!("{}: {} is up to date", pin.arch, target.display());
+        return Ok(());
+    }
+    fs::create_dir_all(folder).map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let staging = folder.join("mpv.new");
+    if staging.exists() {
+        fs::remove_dir_all(&staging).map_err(|e| format!("cannot clear {}: {e}", staging.display()))?;
+    }
+    let built = fs::create_dir_all(&staging)
+        .map_err(|e| format!("cannot create {}: {e}", staging.display()))
+        .and_then(|()| {
+            names.iter().try_for_each(|name| {
+                let source = dist.join(name);
+                let meta = fs::metadata(&source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+                copy_with_time(&source, &staging.join(name), &meta)
+            })
+        });
+    let swapped = built.and_then(|()| {
+        if target.exists() {
+            fs::remove_dir_all(&target).map_err(|e| {
+                format!(
+                    "cannot replace {} (is a Sucrose process still running?): {e}",
+                    target.display()
+                )
+            })?;
+        }
+        fs::rename(&staging, &target).map_err(|e| format!("cannot move {} into place: {e}", staging.display()))
+    });
+    if let Err(message) = swapped {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(message);
+    }
+    println!("{}: placed {} dylibs in {}", pin.arch, names.len(), target.display());
     Ok(())
 }
 
@@ -538,7 +952,7 @@ fn vlc_folder_complete(folder: &Path) -> bool {
 
 /// Fetches, verifies and extracts the pinned libVLC, then places `vlc/` (the two DLLs and `plugins/`) next to every
 /// development executable folder (D-028). The service finds it by those files and never loads it.
-fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&str>) -> Result<(), String> {
+fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
     println!("{}: {}", pin.arch, pin.describe());
     let cache = vlc_cache_dir(pin, target_dir);
     fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
@@ -560,7 +974,7 @@ fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<
     // A libVLC of another version may lack the libvlccore functions the player calls (D-047): refuse it before anything is
     // placed, and check every placed copy too.
     check_vlc_core_exports(&dist.join("libvlccore.dll"), pin)?;
-    for folder in destinations(target_dir, &pin.arch, host) {
+    for folder in destinations(target_dir, pin.os(), &pin.arch, host) {
         place_vlc(&dist, &folder, pin)?;
         check_vlc_core_exports(&folder.join("vlc").join("libvlccore.dll"), pin)?;
     }
@@ -865,7 +1279,7 @@ pub(crate) fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
     }
     parse_manifest(MANIFEST).is_ok_and(|pins| {
         pins.iter()
-            .filter(|pin| pin.is_cef() && pin.arch == arch)
+            .filter(|pin| pin.is_cef() && pin.os() == "windows" && pin.arch == arch)
             .all(|pin| cef_dist_dir(pin, target_dir).join("archive.json").is_file())
     })
 }
@@ -878,12 +1292,14 @@ pub(crate) struct EngineFolders {
     pub vlc_dist: PathBuf,
 }
 
-/// The engine folders of `arch` (a manifest name: `x86_64`, `i686` or `aarch64`) below `target_dir`; nothing is read from disk.
+/// The Windows engine folders of `arch` (a manifest name: `x86_64`, `i686` or `aarch64`) below `target_dir`; nothing is
+/// read from disk.
 ///
 /// # Errors
 /// An architecture the manifest pins no CEF for.
 pub(crate) fn engine_folders(arch: &str, target_dir: &Path) -> Result<EngineFolders, String> {
-    let pins = parse_manifest(MANIFEST)?;
+    let mut pins = parse_manifest(MANIFEST)?;
+    pins.retain(|pin| pin.os() == "windows");
     let cef = pins
         .iter()
         .find(|pin| pin.is_cef() && pin.arch == arch)
@@ -905,7 +1321,7 @@ pub(crate) fn engine_folders(arch: &str, target_dir: &Path) -> Result<EngineFold
 
 /// Fetches, verifies and extracts the pinned CEF dist, then places its runtime files next to the development
 /// executables ([`place_cef`]), also when the dist was already up to date.
-fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&str>) -> Result<(), String> {
+fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
     println!("{}: {}", pin.arch, pin.describe());
     let dist = cef_dist_dir(pin, target_dir);
     let parent = dist
@@ -936,7 +1352,7 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Option<&st
         );
     }
 
-    let folders = destinations(target_dir, &pin.arch, host);
+    let folders = destinations(target_dir, pin.os(), &pin.arch, host);
     if folders.is_empty() {
         // No build folder of this architecture yet: its first build runs the cef-dll-sys build script, which places
         // the runtime files itself.
@@ -1088,17 +1504,15 @@ pub(crate) fn download(url: &str, size: u64, dest: &Path) -> Result<(), String> 
     }
 }
 
-/// Extracts only the libmpv `file` and `header` from the archive, to `<out>/<file>` and `<out>/<header>`.
+/// Extracts only the libmpv `file`, `header` and render API headers from the archive, to `<out>/<name>` for each.
 /// Destinations never come from the archive (T-02-03).
 fn extract_pinned(archive: &Path, pin: &Pin, out: &Path) -> Result<(), String> {
     let source = File::open(archive).map_err(|e| format!("cannot open {}: {e}", archive.display()))?;
     let mut reader = sevenz_rust2::ArchiveReader::new(source, sevenz_rust2::Password::empty())
         .map_err(|e| format!("cannot read {}: {e}", archive.display()))?;
-    let wanted = [
-        (pin.file(), out.join(pin.file())),
-        (pin.header(), out.join(pin.header())),
-    ];
-    let mut written = [false; 2];
+    let [render, render_gl] = pin.render_headers();
+    let wanted = [pin.file(), pin.header(), &render, &render_gl].map(|name| (name, out.join(name)));
+    let mut written = [false; 4];
     let mut problem: Option<String> = None;
 
     let walked = reader.for_each_entries(|entry, data| {
@@ -1153,7 +1567,12 @@ fn extract_pinned(archive: &Path, pin: &Pin, out: &Path) -> Result<(), String> {
             return Err(format!("{} has no entry named {suffix}", archive.display()));
         }
     }
-    println!("{}: extracted {} and {}", pin.arch, pin.file(), pin.header());
+    println!(
+        "{}: extracted {}, {}, {render} and {render_gl}",
+        pin.arch,
+        pin.file(),
+        pin.header()
+    );
     Ok(())
 }
 
@@ -1300,12 +1719,33 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!("sucrose-xtask-{}-{name}", std::process::id()));
+            Self::below(&std::env::temp_dir(), name)
+        }
+
+        /// A scratch folder under `target/`.
+        fn in_target(name: &str) -> Self {
+            Self::below(&crate::target_dir(), name)
+        }
+
+        fn below(parent: &Path, name: &str) -> Self {
+            let path = parent.join(format!("sucrose-xtask-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).expect("create scratch folder");
             Self(path)
         }
     }
+
+    /// The machine of most tests: an x86_64 Windows.
+    const WINDOWS_X64: Host = Host {
+        os: Some("windows"),
+        arch: Some("x86_64"),
+    };
+
+    /// An Apple Silicon Mac.
+    const MAC_ARM: Host = Host {
+        os: Some("macos"),
+        arch: Some("aarch64"),
+    };
 
     impl Drop for Scratch {
         fn drop(&mut self) {
@@ -1325,7 +1765,10 @@ mod tests {
     #[test]
     fn the_committed_manifest_pins_three_architectures() {
         let all = parse_manifest(MANIFEST).expect("manifest parses");
-        let pins: Vec<&Pin> = all.iter().filter(|p| p.name == "libmpv").collect();
+        let pins: Vec<&Pin> = all
+            .iter()
+            .filter(|p| p.name == "libmpv" && p.os() == "windows")
+            .collect();
         let arches: Vec<&str> = pins.iter().map(|p| p.arch.as_str()).collect();
         assert_eq!(arches, ["x86_64", "i686", "aarch64"]);
         for pin in &pins {
@@ -1413,19 +1856,14 @@ mod tests {
     fn destinations_always_include_debug_for_the_host_only() {
         let scratch = Scratch::new("destinations");
         let target = &scratch.0;
-        assert_eq!(destinations(target, "x86_64", Some("x86_64")), [target.join("debug")]);
-        assert!(destinations(target, "i686", Some("x86_64")).is_empty());
+        let folders = |arch| destinations(target, "windows", arch, WINDOWS_X64);
+        assert_eq!(folders("x86_64"), [target.join("debug")]);
+        assert!(folders("i686").is_empty());
 
         fs::create_dir_all(target.join("release")).expect("create");
         fs::create_dir_all(target.join("i686-pc-windows-msvc").join("debug")).expect("create");
-        assert_eq!(
-            destinations(target, "x86_64", Some("x86_64")),
-            [target.join("debug"), target.join("release")]
-        );
-        assert_eq!(
-            destinations(target, "i686", Some("x86_64")),
-            [target.join("i686-pc-windows-msvc").join("debug")]
-        );
+        assert_eq!(folders("x86_64"), [target.join("debug"), target.join("release")]);
+        assert_eq!(folders("i686"), [target.join("i686-pc-windows-msvc").join("debug")]);
     }
 
     #[test]
@@ -1461,8 +1899,12 @@ mod tests {
     #[test]
     fn select_picks_the_engine_and_architecture_asked_for() {
         let pins = parse_manifest(MANIFEST).expect("manifest parses");
-        let names = |args: &[&str], host: Option<&str>| -> Vec<(String, String)> {
+        let names = |args: &[&str], arch: Option<&str>| -> Vec<(String, String)> {
             let options = parse_args(&strings(args)).expect("valid");
+            let host = Host {
+                os: Some("windows"),
+                arch,
+            };
             select(&pins, &options, host)
                 .expect("selects")
                 .iter()
@@ -1485,9 +1927,21 @@ mod tests {
         assert_eq!(names(&["--engine", "libmpv", "--arch", "all"], None).len(), 3);
         assert_eq!(names(&["--arch", "all"], None).len(), 9);
         let nothing = parse_args(&strings(&["--arch", "riscv"])).expect("valid");
-        assert!(select(&pins, &nothing, Some("x86_64")).is_err());
+        assert!(select(&pins, &nothing, WINDOWS_X64).is_err());
         let no_host = parse_args(&strings(&[])).expect("valid");
-        assert!(select(&pins, &no_host, None).is_err());
+        let unknown_arch = Host {
+            os: Some("windows"),
+            arch: None,
+        };
+        assert!(select(&pins, &no_host, unknown_arch).is_err());
+        let unknown_os = Host {
+            os: None,
+            arch: Some("x86_64"),
+        };
+        assert_eq!(
+            select(&pins, &no_host, unknown_os).map(|wanted| wanted.len()),
+            Err("this machine's OS has no pins; pass --os".to_owned())
+        );
     }
 
     fn cef_pin(arch: &str) -> Pin {
@@ -1531,7 +1985,10 @@ mod tests {
             pins[0].upstream_sha1.as_deref(),
             Some("d179fb251141d6c30992a1775db80a6a879852ba")
         );
-        assert_eq!(all.iter().filter(|p| p.name == "libmpv").count(), 3);
+        assert_eq!(
+            all.iter().filter(|p| p.name == "libmpv" && p.os() == "windows").count(),
+            3
+        );
     }
 
     #[test]
@@ -1853,7 +2310,7 @@ mod tests {
 
         let x86 = cef_pin("i686");
         up_to_date(&x86);
-        fetch_cef(&x86, None, target, Some("x86_64")).expect("up to date");
+        fetch_cef(&x86, None, target, WINDOWS_X64).expect("up to date");
         assert!(
             !target.join("i686-pc-windows-msvc").exists(),
             "no build folder of i686 yet, so nothing is placed"
@@ -1861,7 +2318,7 @@ mod tests {
 
         let profile = target.join("i686-pc-windows-msvc").join("debug");
         fs::create_dir_all(profile.join("deps")).expect("create");
-        fetch_cef(&x86, None, target, Some("x86_64")).expect("up to date");
+        fetch_cef(&x86, None, target, WINDOWS_X64).expect("up to date");
         assert_eq!(fs::read(profile.join("libcef.dll")).expect("dll"), b"dll");
         assert!(profile.join("locales").join("en-US.pak").is_file());
         assert!(
@@ -1871,12 +2328,12 @@ mod tests {
 
         let x64 = cef_pin("x86_64");
         up_to_date(&x64);
-        fetch_cef(&x64, None, target, Some("x86_64")).expect("up to date");
+        fetch_cef(&x64, None, target, WINDOWS_X64).expect("up to date");
         assert_eq!(fs::read(target.join("debug").join("libcef.dll")).expect("dll"), b"dll");
     }
 
     #[test]
-    fn extraction_writes_only_the_two_named_entries_to_fixed_paths() {
+    fn extraction_writes_only_the_named_entries_to_fixed_paths() {
         let scratch = Scratch::new("extract");
         let content = scratch.0.join("content");
         fs::create_dir_all(content.join("pkg").join("include").join("mpv")).expect("create");
@@ -1886,6 +2343,9 @@ mod tests {
             b"header bytes",
         )
         .expect("write");
+        for name in ["render.h", "render_gl.h"] {
+            fs::write(content.join("pkg").join("include").join("mpv").join(name), name).expect("write");
+        }
         fs::write(content.join("pkg").join("other.txt"), b"unrelated").expect("write");
         let archive = scratch.0.join("fixture.7z");
         sevenz_rust2::compress_to_path(&content, &archive).expect("build fixture archive");
@@ -1956,7 +2416,10 @@ mod tests {
             pins[0].sha256,
             "1ed59c09152e78aff84663fa76efab26057716576db74332858810e5ef54ae1f"
         );
-        assert_eq!(all.iter().filter(|p| p.name == "libmpv").count(), 3);
+        assert_eq!(
+            all.iter().filter(|p| p.name == "libmpv" && p.os() == "windows").count(),
+            3
+        );
         assert_eq!(all.iter().filter(|p| p.is_cef()).count(), 3);
     }
 
@@ -2352,5 +2815,474 @@ mod tests {
             }
         }
         assert!(checked > 0, "no libVLC was fetched");
+    }
+
+    /// A macOS libmpv row of two dylibs, as one `[[engine]]` table.
+    const MACOS_ROW: &str = r#"
+[[engine]]
+name = "libmpv"
+os = "macos"
+arch = "universal"
+url = "https://example.invalid/libmpv-macos-universal.7z"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+size = 1
+layout = "dylibs"
+file = "libmpv.2.dylib"
+files = 2
+mpv_version = "v0.42.0"
+snapshot = "2026-11-13"
+source = "https://example.invalid/filelist.txt"
+license = "GPL-3.0-or-later"
+"#;
+
+    fn macos_pin(arch: &str) -> Pin {
+        let row = MACOS_ROW.replacen("arch = \"universal\"", &format!("arch = \"{arch}\""), 1);
+        parse_manifest(&row).expect("a macos row").remove(0)
+    }
+
+    /// The Windows rows of the committed manifest and one macOS libmpv row per flavor.
+    fn pins_of_both_systems() -> Vec<Pin> {
+        let mut pins = parse_manifest(MANIFEST).expect("manifest parses");
+        pins.retain(|pin| pin.os() == "windows");
+        pins.extend(MACOS_ARCHES.map(macos_pin));
+        pins
+    }
+
+    fn selected(pins: &[Pin], args: &[&str], host: Host) -> Result<Vec<(String, String, String)>, String> {
+        let options = parse_args(&strings(args))?;
+        Ok(select(pins, &options, host)?
+            .iter()
+            .map(|pin| (pin.name.clone(), pin.os().to_owned(), pin.arch.clone()))
+            .collect())
+    }
+
+    fn row(name: &str, os: &str, arch: &str) -> (String, String, String) {
+        (name.to_owned(), os.to_owned(), arch.to_owned())
+    }
+
+    #[test]
+    fn a_macos_host_never_picks_a_windows_row() {
+        let pins = pins_of_both_systems();
+        // aarch64 and x86_64 have Windows rows too: none of them is chosen.
+        assert_eq!(
+            selected(&pins, &[], MAC_ARM),
+            Ok(vec![row("libmpv", "macos", "aarch64")])
+        );
+        let intel = Host {
+            os: Some("macos"),
+            arch: Some("x86_64"),
+        };
+        assert_eq!(selected(&pins, &[], intel), Ok(vec![row("libmpv", "macos", "x86_64")]));
+        assert_eq!(
+            selected(&pins, &["--arch", "all"], MAC_ARM),
+            Ok(MACOS_ARCHES.map(|arch| row("libmpv", "macos", arch)).to_vec())
+        );
+        assert_eq!(
+            selected(&pins, &["--engine", "cef"], MAC_ARM),
+            Err("no macos pin for engine 'cef' and arch 'aarch64'".to_owned())
+        );
+
+        // A Windows pin asked for by name on a Mac is never placed, not even into a folder of its target triple.
+        let scratch = Scratch::new("mac-places-no-windows");
+        fs::create_dir_all(scratch.0.join("aarch64-pc-windows-msvc").join("debug")).expect("create");
+        assert!(destinations(&scratch.0, "windows", "aarch64", MAC_ARM).is_empty());
+    }
+
+    #[test]
+    fn a_windows_host_defaults_to_windows_rows() {
+        let pins = pins_of_both_systems();
+        assert_eq!(
+            selected(&pins, &[], WINDOWS_X64),
+            Ok(["libmpv", "cef", "libvlc"]
+                .map(|name| row(name, "windows", "x86_64"))
+                .to_vec())
+        );
+        assert_eq!(
+            selected(&pins, &["--os", "macos", "--arch", "universal"], WINDOWS_X64),
+            Ok(vec![row("libmpv", "macos", "universal")])
+        );
+        assert_eq!(
+            selected(&pins, &["--os", "linux"], WINDOWS_X64),
+            Err("unknown os 'linux'; use windows or macos".to_owned())
+        );
+
+        // Asked for with --os, a macOS pin is only fetched: nothing is placed on a Windows machine.
+        let scratch = Scratch::new("windows-places-no-macos");
+        fs::create_dir_all(scratch.0.join("x86_64-apple-darwin").join("debug")).expect("create");
+        for arch in MACOS_ARCHES {
+            assert!(
+                destinations(&scratch.0, "macos", arch, WINDOWS_X64).is_empty(),
+                "{arch}"
+            );
+        }
+        assert_eq!(os_for("windows"), Some("windows"));
+        assert_eq!(os_for("macos"), Some("macos"));
+        assert_eq!(os_for("linux"), None);
+    }
+
+    #[test]
+    fn a_macos_row_needs_its_dylibs_fields() {
+        let refusal = |row: &str| parse_manifest(row).map(|pins| pins.len());
+        let libmpv = |what: &str| Err(format!("engines.toml: libmpv macos universal: {what}"));
+        let without = |key: &str| {
+            let needle = format!("\n{key} = ");
+            assert!(MACOS_ROW.contains(&needle), "the row has {key}");
+            MACOS_ROW.replacen(&needle, &format!("\nx_{key} = "), 1)
+        };
+        let with = |from: &str, to: &str| {
+            assert!(MACOS_ROW.contains(from), "the row has {from}");
+            MACOS_ROW.replacen(from, to, 1)
+        };
+
+        assert_eq!(refusal(MACOS_ROW), Ok(1));
+        assert_eq!(refusal(&without("layout")), libmpv("layout must be \"dylibs\""));
+        assert_eq!(
+            refusal(&without("file")),
+            libmpv("file must be a plain name ending in .dylib")
+        );
+        assert_eq!(refusal(&without("mpv_version")), libmpv("mpv_version is required"));
+        assert_eq!(
+            refusal(&without("snapshot")),
+            libmpv("snapshot must be a date (YYYY-MM-DD)")
+        );
+        assert_eq!(refusal(&without("source")), libmpv("source must be an https URL"));
+        assert_eq!(refusal(&without("files")), libmpv("files must be the number of dylibs"));
+        assert_eq!(
+            refusal(&with("files = 2", "files = 0")),
+            libmpv("files must be the number of dylibs")
+        );
+        assert_eq!(
+            refusal(&with("universal.7z\"", "universal.zip\"")),
+            libmpv("url must name a .7z archive")
+        );
+        assert_eq!(
+            refusal(&with("\"libmpv.2.dylib\"", "\"../libmpv.2.dylib\"")),
+            libmpv("file must be a plain name ending in .dylib")
+        );
+        assert_eq!(
+            refusal(&with("\"2026-11-13\"", "\"13.11.2026\"")),
+            libmpv("snapshot must be a date (YYYY-MM-DD)")
+        );
+        assert_eq!(
+            refusal(&with("source = \"https://", "source = \"http://")),
+            libmpv("source must be an https URL")
+        );
+        for name in ["cef", "libvlc"] {
+            assert_eq!(
+                refusal(&with("name = \"libmpv\"", &format!("name = \"{name}\""))),
+                Err(format!("engines.toml: {name} has no macos layout yet"))
+            );
+        }
+        assert_eq!(
+            refusal(&with("os = \"macos\"", "os = \"linux\"")),
+            Err("engines.toml: unknown os 'linux'".to_owned())
+        );
+        // universal is a macOS flavor only, and i686 a Windows one.
+        assert_eq!(
+            refusal(&with("os = \"macos\"", "os = \"windows\"")),
+            Err("engines.toml: unknown arch 'universal'".to_owned())
+        );
+        assert_eq!(
+            refusal(&with("arch = \"universal\"", "arch = \"i686\"")),
+            Err("engines.toml: unknown arch 'i686'".to_owned())
+        );
+        assert_eq!(
+            refusal(&format!("{MACOS_ROW}{MACOS_ROW}")),
+            Err("engines.toml: libmpv macos arch 'universal' is pinned twice".to_owned())
+        );
+        // One row per OS for one architecture is fine.
+        let both = [macos_pin("x86_64"), test_pin("x86_64")].map(|pin| pin.os().to_owned());
+        assert_eq!(both, ["macos", "windows"]);
+    }
+
+    fn sha_hex(data: &[u8]) -> String {
+        Sha256::digest(data).iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A `MANIFEST.sha256` of the given (name, bytes) dylibs.
+    fn dylib_list(dylibs: &[(&str, &[u8])]) -> String {
+        dylibs
+            .iter()
+            .map(|(name, data)| format!("{}  {name}\n", sha_hex(data)))
+            .collect()
+    }
+
+    const DYLIBS: [(&str, &[u8]); 2] = [("libass.9.dylib", b"ass"), ("libmpv.2.dylib", b"mpv")];
+
+    /// A 7z of the given flat files, built from a folder.
+    fn dylibs_archive(folder: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+        let content = folder.join("content");
+        let _ = fs::remove_dir_all(&content);
+        fs::create_dir_all(&content).expect("create");
+        for (name, data) in files {
+            let path = content.join(name);
+            fs::create_dir_all(path.parent().expect("parent")).expect("create");
+            fs::write(&path, data).expect("write");
+        }
+        let archive = folder.join("dylibs.7z");
+        sevenz_rust2::compress_to_path(&content, &archive).expect("build fixture archive");
+        archive
+    }
+
+    /// A 7z whose entries are written one by one, for names and kinds no folder can hold.
+    fn written_archive(folder: &Path, entries: Vec<(sevenz_rust2::ArchiveEntry, &[u8])>) -> PathBuf {
+        let archive = folder.join("written.7z");
+        let mut writer = sevenz_rust2::ArchiveWriter::create(&archive).expect("create archive");
+        for (entry, data) in entries {
+            let data = (!entry.is_directory).then_some(data);
+            writer.push_archive_entry(entry, data).expect("add entry");
+        }
+        writer.finish().expect("finish archive");
+        archive
+    }
+
+    /// The good archive's files: two dylibs, their manifest and the two texts.
+    fn good_dylib_files(list: &str) -> Vec<(&str, &[u8])> {
+        let mut files = DYLIBS.to_vec();
+        files.extend([
+            (DYLIB_MANIFEST, list.as_bytes()),
+            ("LICENSES.md", b"licenses".as_slice()),
+            ("SOURCE.txt", b"source".as_slice()),
+        ]);
+        files
+    }
+
+    #[test]
+    fn a_dylibs_archive_is_extracted_and_every_file_is_checked_against_its_manifest() {
+        let scratch = Scratch::in_target("dylibs-good");
+        let list = dylib_list(&DYLIBS);
+        let archive = dylibs_archive(&scratch.0, &good_dylib_files(&list));
+        let dist = scratch.0.join("dist");
+        fs::create_dir_all(&dist).expect("an older dist");
+        fs::write(dist.join("libold.dylib"), b"old").expect("write");
+
+        extract_dylibs(&archive, &macos_pin("universal"), &dist).expect("extracts");
+
+        for (name, data) in DYLIBS {
+            assert_eq!(fs::read(dist.join(name)).expect("dylib"), data, "{name}");
+        }
+        assert_eq!(fs::read_to_string(dist.join(DYLIB_MANIFEST)).expect("manifest"), list);
+        assert!(dist.join("LICENSES.md").is_file() && dist.join("SOURCE.txt").is_file());
+        assert!(!dist.join("libold.dylib").exists(), "the older set is replaced whole");
+        assert!(!dist.with_file_name("dist.new").exists());
+    }
+
+    #[test]
+    fn a_dylibs_archive_with_a_changed_file_or_an_unsafe_name_is_refused() {
+        let scratch = Scratch::in_target("dylibs-refused");
+        let dist = scratch.0.join("dist");
+        fs::create_dir_all(&dist).expect("an older dist");
+        fs::write(dist.join("keep"), b"kept").expect("write");
+        let pin = macos_pin("universal");
+        let refused = |archive: &Path, expected: &str| {
+            let error = extract_dylibs(archive, &pin, &dist).expect_err(expected);
+            assert_eq!(error, format!("{}{expected}", archive.display()));
+            assert_eq!(fs::read(dist.join("keep")).expect("untouched"), b"kept", "{expected}");
+            assert_eq!(fs::read_dir(&dist).expect("dist").count(), 1, "{expected}");
+            assert!(!dist.with_file_name("dist.new").exists(), "{expected}");
+        };
+        let good = dylib_list(&DYLIBS);
+
+        // One byte of one dylib.
+        let mut files = good_dylib_files(&good);
+        files[0].1 = b"asT";
+        refused(
+            &dylibs_archive(&scratch.0, &files),
+            &format!(
+                ": sha256 mismatch for libass.9.dylib: expected {}, got {}",
+                sha_hex(b"ass"),
+                sha_hex(b"asT")
+            ),
+        );
+        // A dylib the manifest lists is absent; one it does not list is there.
+        let mut files = good_dylib_files(&good);
+        files.remove(0);
+        refused(
+            &dylibs_archive(&scratch.0, &files),
+            ": libass.9.dylib is listed in MANIFEST.sha256 but not in the archive",
+        );
+        let mut files = good_dylib_files(&good);
+        files.push(("libextra.dylib", b"extra"));
+        refused(
+            &dylibs_archive(&scratch.0, &files),
+            ": libextra.dylib is in the archive but not listed in MANIFEST.sha256",
+        );
+        // The manifest itself: too short for the pin, without the pin's file, a bad line, a name twice.
+        for (list, expected) in [
+            (
+                dylib_list(&DYLIBS[1..]),
+                ": MANIFEST.sha256 lists 1 dylibs, the pin says 2".to_owned(),
+            ),
+            (
+                dylib_list(&[DYLIBS[0], ("libz.dylib", b"z")]),
+                ": MANIFEST.sha256 does not list libmpv.2.dylib".to_owned(),
+            ),
+            (
+                format!("{good}{}  ../libx.dylib\n", sha_hex(b"x")),
+                ": MANIFEST.sha256 line 3 is not '<sha256>  <name>.dylib'".to_owned(),
+            ),
+            (
+                format!("{good}{good}"),
+                ": MANIFEST.sha256 lists libass.9.dylib twice".to_owned(),
+            ),
+        ] {
+            refused(&dylibs_archive(&scratch.0, &good_dylib_files(&list)), &expected);
+        }
+
+        // A folder in the archive.
+        let mut files = good_dylib_files(&good);
+        files.push(("plugins/libx.dylib", b"x"));
+        let other = "is not a dylib, the manifest or a license text with a plain name";
+        refused(
+            &dylibs_archive(&scratch.0, &files),
+            &format!(": entry 'plugins/libx.dylib' {other}"),
+        );
+
+        // Names and kinds no folder can hold.
+        let file = sevenz_rust2::ArchiveEntry::new_file;
+        for name in [
+            "plugins/libx.dylib",
+            "../libx.dylib",
+            "..\\libx.dylib",
+            "/libx.dylib",
+            "C:libx.dylib",
+            "..",
+            "readme.txt",
+        ] {
+            refused(
+                &written_archive(&scratch.0, vec![(file(name), b"x")]),
+                &format!(": entry '{name}' {other}"),
+            );
+        }
+        // A Unix symbolic link: the mode in the upper bits of the attributes.
+        let mut link = file("libx.dylib");
+        link.has_windows_attributes = true;
+        link.windows_attributes = 0x8000 | (0o120_777 << 16);
+        refused(
+            &written_archive(&scratch.0, vec![(link, b"libmpv.2.dylib")]),
+            ": entry 'libx.dylib' is a link or a special file",
+        );
+        refused(
+            &written_archive(
+                &scratch.0,
+                vec![(sevenz_rust2::ArchiveEntry::new_directory("libx.dylib"), b"")],
+            ),
+            ": entry 'libx.dylib' is not a file with content",
+        );
+        refused(
+            &written_archive(&scratch.0, vec![(file("libx.dylib"), b"x"), (file("LIBX.dylib"), b"y")]),
+            " holds two entries named LIBX.dylib",
+        );
+    }
+
+    #[test]
+    fn the_macos_dylibs_are_placed_whole_in_an_mpv_folder_beside_the_executables() {
+        let scratch = Scratch::in_target("dylibs-placed");
+        let target = scratch.0.join("target");
+        let list = dylib_list(&DYLIBS);
+        let archive = dylibs_archive(&scratch.0, &good_dylib_files(&list));
+        let pinned = |arch: &str| {
+            let mut pin = macos_pin(arch);
+            pin.sha256 = file_sha256(&archive).expect("hash");
+            pin.size = fs::metadata(&archive).expect("size").len();
+            pin
+        };
+        for folder in ["release", "aarch64-apple-darwin/debug", "x86_64-apple-darwin/debug"] {
+            fs::create_dir_all(target.join(folder)).expect("create");
+        }
+        let placed = |folder: &str| -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(target.join(folder).join("mpv"))
+                .map(|entries| {
+                    entries
+                        .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            names
+        };
+        let both = ["libass.9.dylib", "libmpv.2.dylib"];
+
+        // On Windows the set is fetched and checked, and placed nowhere.
+        fetch_libmpv_dylibs(&pinned("aarch64"), Some(&archive), &target, WINDOWS_X64).expect("fetches");
+        let dist = target.join("engines").join("mpv-macos").join("aarch64").join("dist");
+        assert!(dist.join("libmpv.2.dylib").is_file());
+        assert!(!target.join("debug").exists() && placed("release").is_empty());
+
+        fetch_libmpv_dylibs(&pinned("aarch64"), None, &target, MAC_ARM).expect("places");
+        for folder in ["debug", "release", "aarch64-apple-darwin/debug"] {
+            assert_eq!(placed(folder), both, "{folder}");
+            assert!(!target.join(folder).join("mpv.new").exists(), "{folder}");
+        }
+        assert!(placed("x86_64-apple-darwin/debug").is_empty());
+
+        // A folder with the same dylibs is left alone; one that differs is replaced whole.
+        let debug = target.join("debug").join("mpv");
+        fs::write(debug.join("note"), b"survives a run that changes nothing").expect("write");
+        fetch_libmpv_dylibs(&pinned("aarch64"), None, &target, MAC_ARM).expect("up to date");
+        assert!(debug.join("note").is_file());
+        fs::write(debug.join("libass.9.dylib"), b"changed").expect("write");
+        fs::write(debug.join("libstale.dylib"), b"stale").expect("write");
+        fetch_libmpv_dylibs(&pinned("aarch64"), None, &target, MAC_ARM).expect("replaces");
+        assert_eq!(placed("debug"), both);
+        assert_eq!(fs::read(debug.join("libass.9.dylib")).expect("dylib"), b"ass");
+
+        // The universal set serves either architecture of a Mac; it has no target triple of its own.
+        let universal = Scratch::in_target("dylibs-universal");
+        fs::create_dir_all(universal.0.join("aarch64-apple-darwin").join("debug")).expect("create");
+        assert_eq!(
+            destinations(&universal.0, "macos", "universal", MAC_ARM),
+            [universal.0.join("debug")]
+        );
+    }
+
+    #[test]
+    fn the_windows_libmpv_rows_also_extract_the_render_headers() {
+        let pins = parse_manifest(MANIFEST).expect("manifest parses");
+        for pin in pins.iter().filter(|p| p.name == "libmpv" && p.os() == "windows") {
+            assert_eq!(
+                pin.render_headers(),
+                ["include/mpv/render.h", "include/mpv/render_gl.h"],
+                "{}",
+                pin.arch
+            );
+        }
+
+        let scratch = Scratch::in_target("render-headers");
+        let files: [(&str, &[u8]); 4] = [
+            ("libmpv-2.dll", b"dll"),
+            ("include/mpv/client.h", b"client"),
+            ("include/mpv/render.h", b"render"),
+            ("include/mpv/render_gl.h", b"render gl"),
+        ];
+        let archive = dylibs_archive(&scratch.0, &files);
+        let mut pin = test_pin("x86_64");
+        pin.sha256 = file_sha256(&archive).expect("hash");
+        pin.size = fs::metadata(&archive).expect("size").len();
+
+        // A cache of an older run: verified, with the DLL and client.h only.
+        let target = scratch.0.join("target");
+        let cache = target.join("engines").join("x86_64");
+        fs::create_dir_all(cache.join("include").join("mpv")).expect("create");
+        fs::write(cache.join(MARKER), &pin.sha256).expect("write");
+        fs::write(cache.join("libmpv-2.dll"), b"dll").expect("write");
+        fs::write(cache.join("include").join("mpv").join("client.h"), b"client").expect("write");
+        let no_placement = Host {
+            os: Some("windows"),
+            arch: None,
+        };
+
+        fetch_libmpv(&pin, Some(&archive), &target, no_placement).expect("extracted again");
+
+        for (name, data) in files {
+            assert_eq!(fs::read(cache.join(name)).expect("extracted"), data, "{name}");
+        }
+
+        let short = dylibs_archive(&scratch.0, &files[..3]);
+        let error = extract_pinned(&short, &pin, &scratch.0.join("out")).expect_err("no render_gl.h");
+        assert_eq!(
+            error,
+            format!("{} has no entry named include/mpv/render_gl.h", short.display())
+        );
     }
 }
