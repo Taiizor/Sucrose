@@ -329,6 +329,22 @@ impl Player {
     ) -> Result<Self, PlayerError> {
         Self::open_source(mpv, wid, source, options)
     }
+
+    /// The new frames of the file drawn into the parent view so far, for the macOS render test.
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn rendered_frames(&self) -> u64 {
+        self.presenter.as_ref().map_or(0, macos::Presenter::rendered_frames)
+    }
+
+    /// The size in pixels of the last frame put on the parent view, for the macOS render test.
+    #[cfg(all(target_os = "macos", feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn rendered_size(&self) -> (u32, u32) {
+        self.presenter.as_ref().map_or((0, 0), macos::Presenter::rendered_size)
+    }
 }
 
 impl std::fmt::Debug for Player {

@@ -21,13 +21,20 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use block2::RcBlock;
 use libloading::Library;
-use objc2::{AnyThread, MainThreadMarker, msg_send, rc::Retained, rc::autoreleasepool};
+use objc2::{
+    AnyThread, MainThreadMarker, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject},
+};
 use objc2_app_kit::{
     NSOpenGLContext, NSOpenGLContextParameter, NSOpenGLPFAAccelerated, NSOpenGLPFADoubleBuffer,
     NSOpenGLPFAOpenGLProfile, NSOpenGLPFARendererID, NSOpenGLPixelFormat, NSOpenGLPixelFormatAttribute,
-    NSOpenGLProfileVersion3_2Core, NSView,
+    NSOpenGLProfileVersion3_2Core, NSView, NSViewFrameDidChangeNotification,
+    NSWindowDidChangeBackingPropertiesNotification,
 };
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
 
 use crate::{
     loader::Mpv,
@@ -63,6 +70,8 @@ impl Renderer {
 struct Signal {
     /// mpv's update callback ran.
     update: bool,
+    /// The view has another size: the frame is drawn again, also while playback is paused.
+    resized: bool,
     /// The presenter is being stopped.
     stop: bool,
 }
@@ -74,19 +83,25 @@ struct Shared {
     renderer: Renderer,
     /// Held while the context is drawn with or updated.
     draw: Mutex<()>,
+    /// Held by the main thread while it waits for `draw`, and passed by the render thread before it takes `draw`, so
+    /// that a render thread that always has a frame to draw cannot keep the main thread waiting.
+    turnstile: Mutex<()>,
     signal: Mutex<Signal>,
     wake: Condvar,
     /// The view's size in backing pixels (see [`pack`]); a Retina view has more of them than points.
     backing: AtomicU64,
     /// The frames mpv asked for that were drawn.
     frames: AtomicU64,
+    /// The size of the last frame put on the view (see [`pack`]).
+    drawn: AtomicU64,
     /// How many files mpv has loaded, counted by the player's event thread: the first frame of each is logged.
     loads: Arc<AtomicU64>,
 }
 
 // SAFETY: `context` is the only member that is not thread safe by itself. It is set up on the main thread before the
-// render thread exists; from then on the render thread alone makes it current and draws, and every use of it, on either
-// thread, happens while `draw` is held.
+// render thread exists, and the render thread alone makes it current and draws. The main thread uses it again only
+// through `follow`, whose observers are registered once the render thread has answered; from then on both threads use it
+// only while `draw` is held.
 unsafe impl Send for Shared {}
 // SAFETY: see the Send impl.
 unsafe impl Sync for Shared {}
@@ -98,27 +113,76 @@ impl Shared {
         self.wake.notify_one();
     }
 
-    /// Sleeps until there is something to do; false when the thread has to end. No other lock is held meanwhile.
-    fn wait(&self) -> bool {
+    /// Sleeps until there is something to do and says whether the view was resized; `None` when the thread has to end.
+    /// No other lock is held meanwhile.
+    fn wait(&self) -> Option<bool> {
         let mut signal = self.signal.lock().unwrap_or_else(PoisonError::into_inner);
-        while !signal.update && !signal.stop {
+        while !signal.update && !signal.resized && !signal.stop {
             signal = self.wake.wait(signal).unwrap_or_else(PoisonError::into_inner);
         }
         signal.update = false;
-        !signal.stop
+        let resized = std::mem::take(&mut signal.resized);
+        (!signal.stop).then_some(resized)
     }
 
     fn lock_draw(&self) -> MutexGuard<'_, ()> {
         self.draw.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn lock_turnstile(&self) -> MutexGuard<'_, ()> {
+        self.turnstile.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The view has another size or another backing scale: tells the context, stores the new size and has the render
+    /// thread draw at it. AppKit posts the notifications that lead here on the main thread; elsewhere nothing happens.
+    fn follow(&self, view: &NSView) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        {
+            // Waits for the frame being drawn, never longer: `draw` is not held while the render thread sleeps.
+            let _turn = self.lock_turnstile();
+            let _draw = self.lock_draw();
+            self.context.update(mtm);
+            self.backing.store(backing_size(view), Ordering::SeqCst);
+        }
+        self.signal(|signal| signal.resized = true);
+    }
 }
 
-/// The render thread of one player. Dropping it (or [`Presenter::stop`]) frees mpv's render context, which has to
-/// happen before the mpv handle is destroyed (render.h).
+/// What NSNotificationCenter gives back for a block observer, and takes to remove it.
+type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+
+/// Has `shared` follow `view` whenever `sender` posts `name`.
+fn observer(name: &NSNotificationName, sender: &AnyObject, shared: &Arc<Shared>, view: &Retained<NSView>) -> Observer {
+    let shared = Arc::clone(shared);
+    let view = view.clone();
+    let block = RcBlock::new(move |_: NonNull<NSNotification>| autoreleasepool(|_| shared.follow(&view)));
+    // SAFETY: `sender` is the object that posts `name`. With no queue the block runs on the posting thread, which for
+    // the notifications of a view and its window is the main thread, the one that may use the view it holds.
+    unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+            Some(name),
+            Some(sender),
+            None,
+            &block,
+        )
+    }
+}
+
+/// The render thread of one player and the observers that follow its view. Dropping it (or [`Presenter::stop`]) frees
+/// mpv's render context, which has to happen before the mpv handle is destroyed (render.h).
 pub(crate) struct Presenter {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    observers: Vec<Observer>,
 }
+
+// SAFETY: the observer tokens are the only members that are not thread safe by type. They are only handed to
+// `removeObserver:`, which NSNotificationCenter accepts on any thread, and released.
+unsafe impl Send for Presenter {}
+// SAFETY: see the Send impl; no method that takes `&self` touches the tokens.
+unsafe impl Sync for Presenter {}
 
 impl Presenter {
     /// Puts an OpenGL context on the view `view` (the surface's native handle) and starts the render thread that draws
@@ -148,10 +212,12 @@ impl Presenter {
                 context,
                 renderer,
                 draw: Mutex::new(()),
+                turnstile: Mutex::new(()),
                 signal: Mutex::new(Signal::default()),
                 wake: Condvar::new(),
                 backing: AtomicU64::new(backing_size(&view)),
                 frames: AtomicU64::new(0),
+                drawn: AtomicU64::new(0),
                 loads,
             });
             let (ready, answer) = mpsc::channel();
@@ -164,20 +230,53 @@ impl Presenter {
                     .map_err(|error| refused(format!("cannot start the render thread: {error}")))?
             };
             // From here on dropping the presenter ends the thread, whatever it answers.
-            let presenter = Self {
+            let mut presenter = Self {
                 shared,
                 thread: Some(thread),
+                observers: Vec::new(),
             };
             match answer.recv() {
-                Ok(Ok(())) => Ok(presenter),
-                Ok(Err(message)) => Err(refused(message)),
-                Err(mpsc::RecvError) => Err(refused("the render thread ended before it was ready")),
+                Ok(Ok(())) => {}
+                Ok(Err(message)) => return Err(refused(message)),
+                Err(mpsc::RecvError) => return Err(refused("the render thread ended before it was ready")),
             }
+            presenter.observe(&view);
+            Ok(presenter)
         })
     }
 
-    /// Ends the render thread, which frees mpv's render context with the GL context current. Safe to call again.
+    /// Follows the view: a new frame of it (`DesktopSurface::set_rect`) or a new backing scale of its window.
+    fn observe(&mut self, view: &Retained<NSView>) {
+        view.setPostsFrameChangedNotifications(true);
+        // SAFETY: a constant of AppKit that is never written.
+        let resized = unsafe { NSViewFrameDidChangeNotification };
+        self.observers.push(observer(resized, view, &self.shared, view));
+        if let Some(window) = view.window() {
+            // SAFETY: a constant of AppKit that is never written.
+            let rescaled = unsafe { NSWindowDidChangeBackingPropertiesNotification };
+            self.observers.push(observer(rescaled, &window, &self.shared, view));
+        }
+    }
+
+    /// The frames drawn that mpv asked for.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn rendered_frames(&self) -> u64 {
+        self.shared.frames.load(Ordering::SeqCst)
+    }
+
+    /// The size in pixels of the last frame put on the view; zero before the first.
+    #[cfg(feature = "test-support")]
+    pub(crate) fn rendered_size(&self) -> (u32, u32) {
+        split(self.shared.drawn.load(Ordering::SeqCst))
+    }
+
+    /// Removes the observers and ends the render thread, which frees mpv's render context with the GL context current.
+    /// Safe to call again.
     pub(crate) fn stop(&mut self) {
+        for observer in self.observers.drain(..) {
+            // SAFETY: the token is the one `addObserverForName:object:queue:usingBlock:` gave.
+            unsafe { NSNotificationCenter::defaultCenter().removeObserver((*observer).as_ref()) };
+        }
         let Some(thread) = self.thread.take() else {
             return;
         };
@@ -250,9 +349,10 @@ fn pack(width: u32, height: u32) -> u64 {
     (u64::from(width) << 32) | u64::from(height)
 }
 
-fn unpack(size: u64) -> (c_int, c_int) {
-    let edge = |value: u64| c_int::try_from(value).unwrap_or(c_int::MAX);
-    (edge(size >> 32), edge(size & u64::from(u32::MAX)))
+/// The width and height [`pack`] put together.
+fn split(size: u64) -> (u32, u32) {
+    // The cast keeps the low 32 bits, which are the height.
+    ((size >> 32) as u32, size as u32)
 }
 
 /// The size of the view's framebuffer, at least one pixel each way (mpv has to get every frame it asks to draw).
@@ -435,12 +535,19 @@ struct Drawn {
 }
 
 /// One wake of the render thread.
-fn draw(shared: &Shared, context: &RenderContext<'_>, drawn: &mut Drawn) {
+fn draw(shared: &Shared, context: &RenderContext<'_>, resized: bool, drawn: &mut Drawn) {
+    // Lets a main thread that waits for `draw` have it first.
+    drop(shared.lock_turnstile());
     let _draw = shared.lock_draw();
-    if !context.frame_due() {
+    // Asked on every wake: mpv wants the call after its update callback.
+    let new_frame = context.frame_due();
+    if !new_frame && !resized {
         return;
     }
-    let (width, height) = unpack(shared.backing.load(Ordering::SeqCst));
+    let size = shared.backing.load(Ordering::SeqCst);
+    let edge = |length: u32| c_int::try_from(length).unwrap_or(c_int::MAX);
+    let (width, height) = split(size);
+    let (width, height) = (edge(width), edge(height));
     if let Err(error) = context.render(width, height) {
         if !drawn.failed {
             tracing::warn!(%error, "libmpv cannot render a frame");
@@ -450,6 +557,11 @@ fn draw(shared: &Shared, context: &RenderContext<'_>, drawn: &mut Drawn) {
     }
     shared.context.flushBuffer();
     context.report_swap();
+    shared.drawn.store(size, Ordering::SeqCst);
+    // A frame drawn again for a new size is not a new one of the file.
+    if !new_frame {
+        return;
+    }
     shared.frames.fetch_add(1, Ordering::SeqCst);
     let loads = shared.loads.load(Ordering::SeqCst);
     if loads != drawn.logged {
@@ -480,9 +592,9 @@ fn render_thread(shared: &Arc<Shared>, mpv: &Mpv, handle: Handle, ready: &mpsc::
     };
     let _ = ready.send(Ok(()));
     let mut drawn = Drawn::default();
-    while shared.wait() {
+    while let Some(resized) = shared.wait() {
         // A pool for every frame: what AppKit autoreleases on this thread would otherwise pile up until it ends.
-        autoreleasepool(|_| draw(shared, &context, &mut drawn));
+        autoreleasepool(|_| draw(shared, &context, resized, &mut drawn));
     }
     autoreleasepool(|_| {
         {

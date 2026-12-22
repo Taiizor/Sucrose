@@ -7730,6 +7730,7 @@ dependencies = [
 name = "sucrose-engine-mpv"
 version = "26.11.22+1"
 dependencies = [
+ "block2 0.6.2",
  "libloading 0.9.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -7739,8 +7740,10 @@ dependencies = [
  "sucrose-engine",
  "sucrose-engine-mpv",
  "sucrose-ipc",
+ "sucrose-platform",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

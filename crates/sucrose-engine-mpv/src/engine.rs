@@ -54,8 +54,9 @@ struct Released {
 
 /// Loads the bundled libmpv (only the renderer does, D-17) and starts the player embedded in the window `wid`, with
 /// the options the assignment's settings lead to, or the user's own mpv config when there is one (D-10). mpv follows
-/// its parent window by itself, so no [`SurfacePump`](sucrose_engine::SurfacePump) is returned. Must be called on the
-/// thread that pumps the surface's messages: mpv hooks that thread to resize its child.
+/// its parent window by itself (on macOS the player's render path follows the view, and `wid` is that view), so no
+/// [`SurfacePump`](sucrose_engine::SurfacePump) is returned. Must be called on the thread that pumps the surface's
+/// messages: mpv hooks that thread to resize its child, and on macOS only the main thread can give the view its context.
 pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> {
     let mpv = Arc::new(loader::load_default().map_err(load_failure)?);
     let shader_cache = shader_cache_dir();

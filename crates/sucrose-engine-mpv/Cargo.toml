@@ -17,7 +17,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# The NSOpenGL context and the view of the macOS video output; all already in Cargo.lock.
+# The NSOpenGL context, the view and its notifications of the macOS video output; all already in Cargo.lock.
+block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "std",
@@ -26,10 +27,15 @@ objc2-app-kit = { workspace = true, features = [
     "NSOpenGLView",
     "NSResponder",
     "NSView",
+    "NSWindow",
 ] }
 objc2-foundation = { workspace = true, features = [
     "std",
     "NSGeometry",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
     "objc2-core-foundation",
 ] }
 
@@ -39,6 +45,16 @@ test-support = []
 
 [dev-dependencies]
 sucrose-engine-mpv = { workspace = true, features = ["test-support"] }
+
+# The macOS render test: a desktop surface to draw into, and the log of the run.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+sucrose-platform = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# The player must be opened on the process main thread, which the default harness never gives a test.
+[[test]]
+name = "macos_render"
+harness = false
 
 [lints]
 workspace = true
