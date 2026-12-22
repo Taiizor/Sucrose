@@ -1,6 +1,6 @@
 //! The desktop surface and event loop on OSes that have no wallpaper support yet: every call reports
-//! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop of its own (`os_macos/event_loop.rs`)
-//! and takes only the other types from here.
+//! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop and a desktop surface of its own
+//! (`os_macos/`) and takes only the other types from here.
 
 use std::{
     io,
@@ -10,14 +10,15 @@ use std::{
 };
 
 use crate::{
-    AppWindow, AppWindowError, DpiAwareness, Placement, PlatformError, RectPx, TrayAction, TrayEntry,
+    AppWindow, AppWindowError, DpiAwareness, PlatformError, TrayAction, TrayEntry,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
-    input::{InputEvent, MouseButton, ShellPress},
+    input::{InputEvent, MouseButton},
 };
 #[cfg(not(target_os = "macos"))]
-use crate::{Flow, LoopEnd, LoopEvent};
+use crate::{Flow, LoopEnd, LoopEvent, Placement, RectPx, input::ShellPress};
 
+#[cfg(not(target_os = "macos"))]
 /// A surface behind the desktop icons. Not available on this OS.
 #[derive(Debug)]
 pub struct DesktopSurface;
@@ -25,10 +26,12 @@ pub struct DesktopSurface;
 // The native type releases its OS resource when dropped, and callers drop it on purpose (the engine before the
 // surface, the tray before the settings are saved). The stub owns nothing, but has a Drop too, so that code that
 // drops it explicitly (clippy::drop_non_drop) builds on every OS.
+#[cfg(not(target_os = "macos"))]
 impl Drop for DesktopSurface {
     fn drop(&mut self) {}
 }
 
+#[cfg(not(target_os = "macos"))]
 impl DesktopSurface {
     /// Always fails on this OS.
     pub fn attach(_rect: RectPx) -> Result<Self, PlatformError> {

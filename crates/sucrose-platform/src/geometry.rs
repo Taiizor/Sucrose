@@ -1,7 +1,15 @@
-//! Pixel geometry shared by every OS implementation. Everything here is physical pixels of the virtual desktop;
-//! nothing is ever scaled by DPI.
+//! Pixel geometry shared by every OS implementation: [`RectPx`] and what the OSes report in it. Windows and Linux use
+//! physical pixels of the virtual desktop and nothing is ever scaled by DPI. macOS places displays in points, so its
+//! rectangles are the CoreGraphics point space times the largest backing scale of the connected displays.
 
-/// A rectangle in physical pixels of the virtual desktop (never scaled by DPI), edges as in the Win32 `RECT`.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod mac;
+
+/// A rectangle in pixels of the virtual desktop, edges as in the Win32 `RECT`.
+///
+/// On Windows these are physical pixels, never scaled by DPI. On macOS they are the global CoreGraphics point space
+/// (origin at the top-left corner of the main display) times the largest backing scale of the connected displays:
+/// physical pixels when all displays share a scale, and never overlapping when a 2x display sits next to a 1x one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RectPx {
     /// Left edge.
@@ -58,20 +66,21 @@ impl RectPx {
 /// One display as the OS reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MonitorInfo {
-    /// Device name (`\\.\DISPLAY1` on Windows). It names the monitor for the slot map, the topology diff and the
+    /// Device name (`\\.\DISPLAY1` on Windows, `CGDisplay<id>` on macOS). It names the monitor for the slot map, the topology diff and the
     /// renderers; settings remember a monitor by [`MonitorInfo::stable_id`] instead (D-08).
     pub id: String,
-    /// The display path's `monitorDevicePath` (Windows), which carries the connection instance; `None` when the OS
-    /// reports none.
+    /// The display path's `monitorDevicePath` (Windows), which carries the connection instance, or the display's UUID
+    /// (macOS), which survives a reconnect; `None` when the OS reports none.
     pub device_path: Option<String>,
     /// The EDID key: the manufacturer's three PnP letters, a dash and the product code as four hex digits (for
     /// example `DEL-A0B1`); `None` when the OS did not report valid EDID ids.
     pub edid: Option<String>,
     /// The monitor's friendly name from the OS (EDID), when it reports one.
     pub friendly: Option<String>,
-    /// Full monitor rectangle in physical pixels.
+    /// Full monitor rectangle (see [`RectPx`]).
     pub rect: RectPx,
-    /// Work area (without the taskbar) in physical pixels.
+    /// Work area: without the taskbar (Windows), or without the menu bar and the Dock (macOS, where only the main thread
+    /// can read it: elsewhere it equals `rect`).
     pub work: RectPx,
     /// Effective DPI of the monitor (96 is 100 %).
     pub dpi: u32,
@@ -183,7 +192,8 @@ pub fn placement_verdict(target: RectPx, actual: RectPx, parent: RectPx) -> Plac
     }
 }
 
-/// What a move of a desktop surface did, read back from the OS.
+/// What a move of a desktop surface did, read back from the OS. macOS has no parent window: there `local` equals
+/// `target` and `parent` is the display that holds the target's centre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placement {
     /// The screen rectangle that was asked for.

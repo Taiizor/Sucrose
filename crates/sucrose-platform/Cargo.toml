@@ -26,14 +26,41 @@ objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSApplication",
+    "NSColor",
     "NSEvent",
+    "NSGraphics",
     "NSGraphicsContext",
     "NSResponder",
     "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
 ] }
-objc2-core-foundation = { workspace = true, features = ["std", "CFDate", "CFRunLoop", "CFString"] }
-objc2-core-graphics = { workspace = true, features = ["std", "CGSession"] }
-objc2-foundation = { workspace = true, features = ["std", "NSDate", "NSGeometry", "objc2-core-foundation"] }
+objc2-core-foundation = { workspace = true, features = [
+    "std",
+    "CFCGTypes",
+    "CFDate",
+    "CFRunLoop",
+    "CFString",
+    "CFUUID",
+] }
+objc2-core-graphics = { workspace = true, features = [
+    "std",
+    "CGDirectDisplay",
+    "CGError",
+    "CGSession",
+    "CGWindowLevel",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSDate",
+    "NSDictionary",
+    "NSGeometry",
+    "NSString",
+    "NSValue",
+    "objc2-core-foundation",
+] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { workspace = true }

@@ -1,10 +1,13 @@
-//! macOS implementation: the event loop and the identity of the user; the rest is still unsupported.rs.
+//! macOS implementation: the event loop, the identity of the user, the monitors and the desktop surface; the rest is
+//! still unsupported.rs.
 
+mod display;
 mod event_loop;
+mod surface;
 
-use crate::{Capabilities, Platform, PlatformError};
+use crate::{Capabilities, MonitorInfo, Platform, PlatformError};
 
-pub use crate::unsupported::{AppProcess, DesktopSurface, LoopSignals, RendererJob, Tray};
+pub use crate::unsupported::{AppProcess, LoopSignals, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, device_names, disable_autostart,
     enable_autostart, error_sound, init_dpi_awareness, legacy_entry, monotonic_ns, pick_save_path,
@@ -13,6 +16,7 @@ pub(crate) use crate::unsupported::{
     userinit_value, windows_ubr,
 };
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
+pub use surface::DesktopSurface;
 
 pub(crate) struct Current;
 
@@ -28,6 +32,10 @@ impl Platform for Current {
             system_window_buttons: true,
             ..Capabilities::default()
         }
+    }
+
+    fn monitors(&self) -> Vec<MonitorInfo> {
+        display::monitors()
     }
 
     fn user_key(&self) -> Result<String, PlatformError> {
