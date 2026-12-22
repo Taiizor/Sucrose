@@ -1,8 +1,8 @@
-//! macOS implementation: the event loop; the rest is still unsupported.rs.
+//! macOS implementation: the event loop and the identity of the user; the rest is still unsupported.rs.
 
 mod event_loop;
 
-use crate::{Capabilities, Platform};
+use crate::{Capabilities, Platform, PlatformError};
 
 pub use crate::unsupported::{AppProcess, DesktopSurface, LoopSignals, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
@@ -28,5 +28,9 @@ impl Platform for Current {
             system_window_buttons: true,
             ..Capabilities::default()
         }
+    }
+
+    fn user_key(&self) -> Result<String, PlatformError> {
+        Ok(crate::current_uid().to_string())
     }
 }

@@ -16,7 +16,15 @@ fn main() {
 #[allow(clippy::print_stderr, reason = "the run has to show what it checked")]
 #[allow(unsafe_code)]
 mod macos {
-    use std::{cell::Cell, process, thread, time::Duration};
+    use std::{
+        cell::Cell,
+        fs,
+        os::unix::fs::MetadataExt,
+        path::Path,
+        process::{self, Command},
+        thread,
+        time::Duration,
+    };
 
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use sucrose_platform::{EventLoop, Flow, LoopEnd, LoopEvent, PlatformError};
@@ -43,6 +51,23 @@ mod macos {
         });
         refused_off_the_main_thread();
         event_loop_checks();
+        identity_checks();
+    }
+
+    /// The user key is the uid, and the temporary folder is the one the OS keeps for this user, not the shared one.
+    fn identity_checks() {
+        let id = Command::new("id").arg("-u").output().expect("id runs");
+        assert!(id.status.success(), "{id:?}");
+        let key = sucrose_platform::current().user_key().expect("macOS names the user");
+        assert_eq!(key, String::from_utf8_lossy(&id.stdout).trim());
+
+        let folder = sucrose_platform::user_temp_dir();
+        assert!(folder.is_absolute(), "{}", folder.display());
+        let metadata = fs::metadata(&folder).expect("the folder exists");
+        assert!(metadata.is_dir(), "{}", folder.display());
+        assert_eq!(metadata.uid(), sucrose_platform::current_uid());
+        assert_ne!(folder, Path::new("/tmp"), "confstr names the folder of the user");
+        eprintln!("macos_main_thread: identity checks passed");
     }
 
     fn refused_off_the_main_thread() {

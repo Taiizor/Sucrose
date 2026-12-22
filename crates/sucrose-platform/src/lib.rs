@@ -21,6 +21,8 @@ mod os_macos;
 #[cfg(target_os = "windows")]
 mod os_windows;
 mod trash;
+#[cfg(unix)]
+mod unix;
 #[cfg(not(target_os = "windows"))]
 mod unsupported;
 
@@ -61,6 +63,8 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
+#[cfg(unix)]
+pub use unix::{current_uid, user_temp_dir};
 pub use userinit::ElevatedVerb;
 
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).
@@ -707,8 +711,8 @@ pub trait Platform: Send + Sync {
     /// Features this implementation provides.
     fn capabilities(&self) -> Capabilities;
 
-    /// A string that identifies the current user on this machine (the account SID on Windows), used to name the
-    /// per-user service endpoint and to restrict it to that user.
+    /// A string that identifies the current user on this machine (the account SID on Windows, the numeric uid on
+    /// macOS), used to name the per-user service endpoint and to restrict it to that user.
     fn user_key(&self) -> Result<String, PlatformError> {
         Err(PlatformError::Unsupported("user identity"))
     }
