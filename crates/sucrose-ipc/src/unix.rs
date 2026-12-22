@@ -2,8 +2,8 @@
 //!
 //! The socket is `<user temp>/sucrose-<uid>/<hash of the endpoint name>.sock`. The folder is 0700 and is used only when
 //! it is a real folder of that user, the socket is 0600, and a lock file beside it keeps one listener per endpoint, so
-//! the socket a crashed service left behind is replaced by the next one. The pure rules are also compiled into the tests
-//! of a Windows build.
+//! the socket a crashed service left behind is replaced by the next one. Each side of a connection also checks that the
+//! other runs as the same user. The pure rules are also compiled into the tests of a Windows build.
 
 use std::{io, path::Path};
 
@@ -15,7 +15,10 @@ use std::{
 };
 
 #[cfg(unix)]
-use interprocess::local_socket::{GenericFilePath, ListenerOptions, Stream, ToFsName as _, traits::Stream as _};
+use interprocess::local_socket::{
+    GenericFilePath, ListenerOptions, Stream, ToFsName as _,
+    traits::{Listener as _, Stream as _, StreamCommon as _},
+};
 
 #[cfg(unix)]
 use crate::IpcError;
@@ -72,6 +75,32 @@ fn folder_verdict(is_dir: bool, is_symlink: bool, owner: u32, mode: u32, uid: u3
         FolderVerdict::FixMode
     } else {
         FolderVerdict::Private
+    }
+}
+
+/// Whether the other end of a connection may be talked to: it runs as `own`. An end whose user the OS does not tell is
+/// refused.
+fn peer_allowed(peer_euid: Option<u32>, own: u32) -> bool {
+    peer_euid == Some(own)
+}
+
+/// The effective uid of the other end of a connection, `None` when the OS cannot say.
+#[cfg(unix)]
+fn peer_euid(stream: &Stream) -> Option<u32> {
+    stream.peer_creds().ok().and_then(|creds| creds.euid())
+}
+
+/// The next connection of a process of the user `uid`. One of another user is dropped and the wait goes on: it is not an
+/// error of the listener, so it cannot use up the error budget of an accept loop.
+#[cfg(unix)]
+pub(crate) fn accept_peer(listener: &interprocess::local_socket::Listener, uid: u32) -> Result<Stream, IpcError> {
+    loop {
+        let stream = listener.accept()?;
+        let euid = peer_euid(&stream);
+        if peer_allowed(euid, uid) {
+            return Ok(stream);
+        }
+        tracing::warn!(peer_euid = ?euid, "refused a connection from another user");
     }
 }
 
@@ -175,11 +204,17 @@ pub(crate) fn bind_at(
 }
 
 /// Connects to the listener of the endpoint under `base`. Nothing is created: without a listener the error is the OS's
-/// "not found" or "connection refused".
+/// "not found" or "connection refused". A listener of another user fails with [`IpcError::PeerRefused`] before anything
+/// is sent to it.
 #[cfg(unix)]
 pub(crate) fn connect_at(base: &Path, uid: u32, endpoint: &str) -> Result<Stream, IpcError> {
     let path = socket_path(base, uid, endpoint)?;
-    Ok(Stream::connect(path.as_path().to_fs_name::<GenericFilePath>()?)?)
+    let stream = Stream::connect(path.as_path().to_fs_name::<GenericFilePath>()?)?;
+    let euid = peer_euid(&stream);
+    if !peer_allowed(euid, uid) {
+        return Err(IpcError::PeerRefused { euid });
+    }
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -229,18 +264,31 @@ mod tests {
         assert!(error.to_string().contains("104 bytes"), "{error}");
     }
 
+    #[test]
+    fn only_the_same_user_is_allowed_as_peer() {
+        assert!(peer_allowed(Some(501), 501));
+        assert!(peer_allowed(Some(0), 0));
+        for other in [Some(0), Some(502), None] {
+            assert!(!peer_allowed(other, 501), "{other:?}");
+        }
+    }
+
     #[cfg(unix)]
     mod sockets {
         use std::{
-            os::unix::{fs::symlink, net::UnixListener},
+            io::Read as _,
+            os::unix::{
+                fs::{chown, symlink},
+                net::{UnixListener, UnixStream},
+            },
             sync::{
                 Barrier,
                 atomic::{AtomicU32, Ordering},
+                mpsc,
             },
             thread,
+            time::Duration,
         };
-
-        use interprocess::local_socket::traits::Listener as _;
 
         use super::*;
         use crate::Connection;
@@ -282,7 +330,7 @@ mod tests {
         fn talk(listener: interprocess::local_socket::Listener, base: &Path) {
             let server = thread::spawn(move || {
                 let mut connection = Connection {
-                    stream: listener.accept().expect("accept"),
+                    stream: accept_peer(&listener, uid()).expect("accept"),
                 };
                 let asked: String = connection.recv().expect("the question");
                 connection.send(&format!("{asked} pong")).expect("the answer");
@@ -417,6 +465,97 @@ mod tests {
             );
             assert_eq!(
                 fs::read_dir(&target).expect("the target").count(),
+                0,
+                "nothing is created"
+            );
+        }
+
+        #[test]
+        fn the_peer_of_one_user_is_accepted() {
+            let base = Scratch::new();
+            let (listener, _lock) = bind_at(&base.0, uid(), ENDPOINT).expect("bind");
+            let server = thread::spawn(move || {
+                let accepted = accept_peer(&listener, uid()).expect("the client is accepted");
+                (peer_euid(&accepted), listener)
+            });
+
+            let client = connect_at(&base.0, uid(), ENDPOINT).expect("the server is accepted");
+
+            assert_eq!(peer_euid(&client), Some(uid()));
+            assert_eq!(server.join().expect("the server thread").0, Some(uid()));
+        }
+
+        #[test]
+        fn a_peer_of_another_user_is_dropped_without_ending_accept() {
+            let base = Scratch::new();
+            let (listener, _lock) = bind_at(&base.0, uid(), ENDPOINT).expect("bind");
+            let path = socket_path(&base.0, uid(), ENDPOINT).expect("the path");
+            let (returned, accept_returned) = mpsc::channel();
+            // The listener is told it belongs to another user, so this process is a stranger to it. The thread waits for
+            // a peer it accepts until the test process ends.
+            thread::spawn(move || {
+                let _ = returned.send(accept_peer(&listener, uid().wrapping_add(1)).map(drop));
+            });
+
+            for _ in 0..2 {
+                let mut stranger = UnixStream::connect(&path).expect("connect");
+                stranger
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .expect("a read timeout");
+                assert_eq!(stranger.read(&mut [0; 1]).expect("the server hangs up"), 0);
+            }
+
+            let answer = accept_returned.recv_timeout(Duration::from_millis(100));
+            assert!(answer.is_err(), "accept returned: {answer:?}");
+        }
+
+        #[test]
+        fn a_server_of_another_user_is_refused() {
+            let base = Scratch::new();
+            let (_listener, _lock) = bind_at(&base.0, uid(), ENDPOINT).expect("bind");
+            // A client that runs as another user, led to this process's listener.
+            let other = uid().wrapping_add(1);
+            symlink(user_folder(&base.0, uid()), user_folder(&base.0, other)).expect("a link");
+
+            let result = connect_at(&base.0, other, ENDPOINT);
+
+            assert!(
+                matches!(result, Err(IpcError::PeerRefused { euid }) if euid == Some(uid())),
+                "{result:?}"
+            );
+        }
+
+        /// Only root can give a folder to another user; without it the test says so and checks the rule alone.
+        #[test]
+        #[allow(clippy::print_stderr, reason = "says why the part that needs root did not run")]
+        fn a_socket_folder_of_another_owner_is_refused() {
+            const OTHER: u32 = 12_345;
+            if uid() != 0 {
+                eprintln!("a_socket_folder_of_another_owner_is_refused: needs root to chown, checking the rule only");
+                assert_eq!(
+                    folder_verdict(true, false, uid().wrapping_add(1), 0o40700, uid()),
+                    FolderVerdict::Refuse("it belongs to another user")
+                );
+                return;
+            }
+            let base = Scratch::new();
+            let folder = private_dir(&base.0, uid()).expect("created");
+            chown(&folder, Some(OTHER), None).expect("root can give the folder away");
+
+            let result = bind_at(&base.0, uid(), ENDPOINT);
+
+            let Err(IpcError::Io(error)) = result else {
+                panic!("{result:?}");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            let text = error.to_string();
+            assert!(text.contains(&folder.display().to_string()), "{text}");
+            assert!(
+                text.contains("belongs to another user (owner uid 12345, mode 700)"),
+                "{text}"
+            );
+            assert_eq!(
+                fs::read_dir(&folder).expect("the folder").count(),
                 0,
                 "nothing is created"
             );

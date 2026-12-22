@@ -7810,6 +7810,7 @@ dependencies = [
  "sucrose-engine-web",
  "sucrose-platform",
  "thiserror 2.0.21",
+ "tracing",
  "widestring",
 ]
 

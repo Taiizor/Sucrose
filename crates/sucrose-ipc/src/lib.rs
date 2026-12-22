@@ -18,11 +18,11 @@ mod unix;
 use std::{ffi::OsStr, io};
 
 #[cfg(windows)]
-use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Name, ToNsName as _, traits::Stream as _};
-use interprocess::{
-    TryClone,
-    local_socket::{Stream, traits::Listener as _},
+use interprocess::local_socket::{
+    GenericNamespaced, ListenerOptions, Name, ToNsName as _,
+    traits::{Listener as _, Stream as _},
 };
+use interprocess::{TryClone, local_socket::Stream};
 use serde::{Serialize, de::DeserializeOwned};
 use sucrose_core::paths::DATA_DIR_ENV;
 use sucrose_platform::PlatformError;
@@ -54,6 +54,13 @@ pub enum IpcError {
     /// This OS does not provide the operation.
     #[error("{0} is not supported on this OS")]
     Unsupported(&'static str),
+    /// The process at the other end runs as another user (checked on Unix sockets; a Windows pipe keeps others out
+    /// with its DACL).
+    #[error("the other end of the connection belongs to another user (euid {euid:?})")]
+    PeerRefused {
+        /// Its effective uid, `None` when the OS cannot say.
+        euid: Option<u32>,
+    },
 }
 
 impl From<io::Error> for IpcError {
@@ -152,6 +159,9 @@ pub struct Listener {
     /// the socket file, never while the next service could already have made its own.
     #[cfg(unix)]
     _lock: std::fs::File,
+    /// The user whose processes are accepted.
+    #[cfg(unix)]
+    uid: u32,
 }
 
 impl Listener {
@@ -177,20 +187,23 @@ impl Listener {
         #[cfg(unix)]
         {
             let _ = owner_sid;
-            let (inner, lock) = unix::bind_at(
-                &sucrose_platform::user_temp_dir(),
-                sucrose_platform::current_uid(),
-                name,
-            )?;
-            Ok(Self { inner, _lock: lock })
+            let uid = sucrose_platform::current_uid();
+            let (inner, lock) = unix::bind_at(&sucrose_platform::user_temp_dir(), uid, name)?;
+            Ok(Self {
+                inner,
+                _lock: lock,
+                uid,
+            })
         }
     }
 
-    /// Waits for the next connection.
+    /// Waits for the next connection. On Unix a peer of another user is dropped here and the wait goes on.
     pub fn accept(&self) -> Result<Connection, IpcError> {
-        Ok(Connection {
-            stream: self.inner.accept()?,
-        })
+        #[cfg(windows)]
+        let stream = self.inner.accept()?;
+        #[cfg(unix)]
+        let stream = unix::accept_peer(&self.inner, self.uid)?;
+        Ok(Connection { stream })
     }
 }
 
@@ -218,7 +231,8 @@ fn is_endpoint_taken(error: &io::Error) -> bool {
 }
 
 /// Connects to the service at the endpoint `name`: the pipe of that name on Windows, elsewhere the socket of that name
-/// in the current user's socket folder.
+/// in the current user's socket folder. There a service that runs as another user fails with
+/// [`IpcError::PeerRefused`].
 pub fn connect(name: &str) -> Result<Connection, IpcError> {
     #[cfg(windows)]
     let stream = Stream::connect(socket_name(name)?)?;
