@@ -63,15 +63,20 @@ jobs:
             arch: x86_64
           - os: ubuntu-24.04-arm
             arch: aarch64
+          # tracer_screenshot: 06-PROBE.md (probe run 51064149715) found capture case `a` on all three macOS images, so the
+          # macOS tracer (06-08) takes one screenshot of the runner's desktop there.
           - os: macos-latest
             arch: aarch64
+            tracer_screenshot: true
           # D-40: clippy and the tests run natively on x86_64 too. `cache_key` separates these two legs' Rust caches.
           - os: macos-15-intel
             arch: x86_64
             cache_key: macos-15-intel
+            tracer_screenshot: true
           - os: macos-26-intel
             arch: x86_64
             cache_key: macos-26-intel
+            tracer_screenshot: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -218,6 +223,31 @@ jobs:
             target/engines/cef
             !target/engines/cef/downloads
           key: ${{ steps.cef-cache.outputs.cache-primary-key }}
+      # The macOS engine of Round A (06-08): the pinned libmpv dylibs, in the same three steps as CEF and below the rust-cache
+      # step for the same reason.
+      - name: Restore the pinned libmpv (macOS)
+        id: libmpv-cache
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@v6
+        with:
+          path: target/engines/mpv-macos
+          # Bump vN when what fetch-engines writes under target/engines/mpv-macos changes or how it decides a dist is up to
+          # date: an exact hit skips the save and keys never change.
+          key: libmpv-macos-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
+      # Runs on every macOS job, also after a cache hit, where it only places the dylibs in target/debug/mpv/: rust-cache
+      # deletes the files beside the executables before it saves. A failure here does not skip the rest of the job, so that
+      # one run still reports clippy and the tests; the engine test and the tracer below then fail and name this command.
+      - name: Fetch the pinned libmpv and place it (macOS)
+        id: libmpv-fetch
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: cargo xtask fetch-engines --engine libmpv
+      - name: Save the pinned libmpv (macOS)
+        if: runner.os == 'macOS' && steps.libmpv-fetch.outcome == 'success' && steps.libmpv-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/engines/mpv-macos
+          key: ${{ steps.libmpv-cache.outputs.cache-primary-key }}
       # --keep-going lints every crate a compile error does not block, so one red run lists all errors.
       - name: Clippy
         id: clippy
@@ -245,6 +275,13 @@ jobs:
         run: |
           rm -rf target/preview-fixtures
           cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force
+      # The macOS engine test and tracer (06-08) play the tone video and fail when it is missing. No folder first, as above.
+      - name: Make the tone video fixture (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          rm -rf target/tone-video
+          cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force
       # --no-fail-fast: one failing test binary no longer hides the later ones.
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
@@ -265,6 +302,47 @@ jobs:
             echo "::error::target/debug/sucrose does not have minos 14.2"
             exit 1
           fi
+      # Round A on a runner's desktop (06-08). Two steps, so that the tracer also runs when the engine test failed. Both use
+      # --workspace with --test, not -p: -p resolves features differently and would rebuild.
+      - name: macOS engine test (Round A)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        run: cargo test --workspace --test macos_render -- --ignored
+      # The real service plays the tone video. The test process reads SUCROSE_TRACER_SCREENSHOT, the app never does.
+      - name: macOS tracer (Round A)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          SUCROSE_TRACER_SCREENSHOT: ${{ matrix.tracer_screenshot && format('{0}/target/macos-tracer/desktop.png', github.workspace) || '' }}
+        run: |
+          mkdir -p target/macos-tracer
+          cargo test --workspace --test macos_tracer -- --ignored --test-threads=1 --nocapture
+      # What explains a failed macOS step besides the job log: the crash reports macOS wrote, the run paths of the program,
+      # the libmpv folder beside it and the tracer's scratch logs.
+      - name: Collect the macOS tracer evidence
+        if: ${{ always() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          mkdir -p target/macos-tracer
+          # macOS writes a crash report a few seconds after the process ended.
+          sleep 15
+          find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_tracer*' \
+            -o -name 'macos_render*' -o -name 'macos_main_thread*' \) -exec cp {} target/macos-tracer/ \; || true
+          if [ -f target/debug/sucrose ]; then
+            otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true
+          fi
+          ls -l target/debug/mpv 2>&1 | tee target/macos-tracer/mpv-folder.txt || true
+          if [ -d target/tmp/portal/macos-tracer/Log ]; then
+            cp -R target/tmp/portal/macos-tracer/Log target/macos-tracer/
+          fi
+          ls -lR target/macos-tracer
+      - name: Upload the macOS tracer evidence
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-tracer-${{ matrix.os }}
+          path: target/macos-tracer/
+          if-no-files-found: warn
       # D-054: the elevated helper is run with administrator rights from the per-user App folder, so its import table may name only
       # KnownDLLs, ntdll and API sets. A dependency that pulls another library into it turns this step red.
       - name: Check the elevated helper's imports
