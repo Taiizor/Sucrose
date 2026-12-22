@@ -93,6 +93,52 @@ created: "2026-12-17"
 | 06-08-T1 | 06-08 | 5 | MAC-01, MAC-02 | T-06-24 | no process left after the test | runner integration | cargo test -p sucrose --test macos_tracer -- --ignored --test-threads=1 (CI) | ❌ W0 | ⬜ pending |
 | 06-08-T2 | 06-08 | 5 | MAC-01, MAC-02 | T-06-26 | libmpv cache re-verified by fetch-engines | CI config | yaml parse (local) | ✅ | ⬜ pending |
 | 06-08-T3 | 06-08 | 5 | MAC-01, MAC-02 | T-06-25 | evidence recorded, docs from the record | CI record | 06-08-ci.txt checks | ❌ W0 | ⬜ pending |
+| 06-09-T1 | 06-09 | 6 | MAC-01, MAC-04 | T-06-27, T-06-28 | checks under a time limit, no window name read | CI config | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-09-T2 | 06-09 | 6 | MAC-01, MAC-04 | T-06-29 | the certificate is made in the job, no trust change | CI config | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-09-T3 | 06-09 | 6 | MAC-01, MAC-04 | — | verdict only from the artifacts | CI record | record check of target/vlog/06-09-ci.txt | ❌ W0 | ⬜ pending |
+| 06-10-T1 | 06-10 | 7 | MAC-01 | T-06-31 | a log out is never held up | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-10-T2 | 06-10 | 7 | MAC-01 | T-06-30 | signals observed only while a rule is armed | unit + container clippy; runner test | cargo test -p sucrose-platform; cargo test -p sucrose governor | ❌ W0 | ⬜ pending |
+| 06-11-T1 | 06-11 | 8 | MAC-01 | T-06-33 | no private API in shipped code | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-11-T2 | 06-11 | 8 | MAC-01 | T-06-32 | only the own window is copied | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-12-T1 | 06-12 | 9 | MAC-01 | T-06-34 | no window title is read | unit + container clippy; runner test | cargo test -p sucrose-platform --lib foreground_mac; cargo test -p sucrose -- fullscreen:: governor:: | ❌ W0 | ⬜ pending |
+| 06-12-T2 | 06-12 | 9 | MAC-01 | T-06-35 | the poll runs only while the rule is armed | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-13-T1 | 06-13 | 10 | MAC-01 | T-06-36 | no renderer outlives a killed service | unit; runner test | cargo test -p sucrose --test foundation -- --test-threads=1 | ❌ W0 | ⬜ pending |
+| 06-13-T2 | 06-13 | 10 | MAC-01 | — | rules act and recover | CI config | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-13-T3 | 06-13 | 10 | MAC-01 | T-06-37 | docs from the record | CI record | record check of target/vlog/06-13-ci.txt | ❌ W0 | ⬜ pending |
+| 06-14-T1 | 06-14 | 11 | MAC-01 | T-06-38 | Windows Span unchanged | unit + container clippy; runner test | cargo test -p sucrose -- placement:: service::; cargo test -p sucrose-ipc protocol | ❌ W0 | ⬜ pending |
+| 06-14-T2 | 06-14 | 11 | MAC-01 | — | two displays show one picture | script | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-15-T1 | 06-15 | 12 | MAC-01 | T-06-39 | the assertion ends with the wallpaper | unit + container clippy; runner test | cargo test -p sucrose keep_awake | ❌ W0 | ⬜ pending |
+| 06-15-T2 | 06-15 | 12 | MAC-01 | — | a GPU choice is reported only where there is one | unit + container clippy; runner test | cargo test -p sucrose-sysinfo power; cargo test -p sucrose-platform --lib gpu_mac | ❌ W0 | ⬜ pending |
+| 06-16-T1 | 06-16 | 13 | MAC-01, MAC-04 | T-06-40 | only https and one fixed pane are opened | unit + container clippy; runner test | cargo test -p sucrose-platform --lib; cargo test -p sucrose-core language | ❌ W0 | ⬜ pending |
+| 06-16-T2 | 06-16 | 13 | MAC-01, MAC-04 | T-06-41 | errors name no path | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-17-T1 | 06-17 | 14 | MAC-04 | T-06-42, T-06-43 | only the menu's own ids act; Windows tray unchanged | unit + container clippy; runner test | cargo test -p sucrose-platform; cargo test -p sucrose -- notices:: tray_menu:: service:: | ❌ W0 | ⬜ pending |
+| 06-17-T2 | 06-17 | 14 | MAC-04 | — | the item leaves nothing behind | unit + container clippy; runner test | cargo test -p sucrose-platform | ❌ W0 | ⬜ pending |
+| 06-17-T3 | 06-17 | 14 | MAC-04 | — | docs from the record | CI record | record check of target/vlog/06-17-ci.txt | ❌ W0 | ⬜ pending |
+| 06-18-T1 | 06-18 | 15 | MAC-01 | T-06-44, T-06-45 | the previous value is stored before the change | unit + container clippy; runner test | cargo test -p sucrose -- desktop_icons desktop_state; cargo test -p sucrose-platform --lib icons_mac | ❌ W0 | ⬜ pending |
+| 06-18-T2 | 06-18 | 15 | MAC-01 | — | quit and log out give it back | unit | cargo test -p sucrose -- desktop_icons service:: | ❌ W0 | ⬜ pending |
+| 06-19-T1 | 06-19 | 16 | MAC-01 | T-06-46 | the previous picture is never Sucrose's own | unit + container clippy; runner test | cargo test -p sucrose -- os_wallpaper desktop_state; cargo test -p sucrose-platform --lib picture_mac | ❌ W0 | ⬜ pending |
+| 06-19-T2 | 06-19 | 16 | MAC-01 | T-06-47 | a Space is restored when it is opened | unit + container clippy; runner test | cargo test -p sucrose -- os_wallpaper service:: | ❌ W0 | ⬜ pending |
+| 06-20-T1 | 06-20 | 17 | MAC-01 | T-06-48 | nothing is sent before the confirmation | unit | cargo test -p sucrose-portal -- icons i18n::; cargo test -p xtask localize | ❌ W0 | ⬜ pending |
+| 06-20-T2 | 06-20 | 17 | MAC-01 | — | no slideshow switch is claimed | unit + container clippy | cargo test -p sucrose-portal -- background_image lock_hint slideshow wallpaper_page lost_picture setting_rows; cargo test -p sucrose-platform --lib windows_reports_both | ❌ W0 | ⬜ pending |
+| 06-21-T1 | 06-21 | 18 | MAC-04 | T-06-49 | the button changes nothing | unit | cargo test -p sucrose-portal -- general row app i18n; cargo test -p xtask localize | ❌ W0 | ⬜ pending |
+| 06-21-T2 | 06-21 | 18 | MAC-04 | — | Windows texts unchanged | unit | cargo test -p sucrose-portal; cargo test -p xtask localize | ❌ W0 | ⬜ pending |
+| 06-22-T1 | 06-22 | 19 | MAC-04 | T-06-50, T-06-51 | no key material is read or printed | unit; runner test | cargo test -p xtask app_bundle; cargo test -p sucrose-platform autostart | ❌ W0 | ⬜ pending |
+| 06-22-T2 | 06-22 | 19 | MAC-04 | — | one Sucrose, whichever process gets the event | unit + container clippy; runner test | cargo test -p sucrose -- service::; cargo test -p sucrose --test portal a_launcher_that_passes_on_the_foreground_gets_the_open_portal_focused -- --test-threads=1 | ❌ W0 | ⬜ pending |
+| 06-23-T1 | 06-23 | 20 | MAC-04 | T-06-52 | one entry after every change | unit + container clippy; runner test | cargo test -p sucrose-platform; cargo test -p sucrose startup | ❌ W0 | ⬜ pending |
+| 06-23-T2 | 06-23 | 20 | MAC-04 | T-06-53 | a login start ends when Sucrose runs | unit + container clippy; runner test | cargo test -p sucrose -- login the_repair anything_else_is_refused startup | ❌ W0 | ⬜ pending |
+| 06-24-T1 | 06-24 | 21 | MAC-01, MAC-04 | T-06-54, T-06-55 | a link or foreign lock is refused | unit + container clippy; runner test | cargo test -p sucrose-ipc --lib | ❌ W0 | ⬜ pending |
+| 06-24-T2 | 06-24 | 21 | MAC-01, MAC-04 | — | the timer exists only on Unix | unit + container clippy | cargo test -p sucrose -- service:: | ❌ W0 | ⬜ pending |
+| 06-25-T1 | 06-25 | 22 | MAC-01, MAC-04 | T-06-56 | refuses to run outside CI | CI config | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-25-T2 | 06-25 | 22 | MAC-01, MAC-04 | T-06-57 | no secret, masked password | CI config | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-25-T3 | 06-25 | 22 | MAC-01, MAC-04 | T-06-58 | docs from the record | CI record | record check of target/vlog/06-25-ci.txt | ❌ W0 | ⬜ pending |
+| 06-26-T1 | 06-26 | 23 | MAC-01, MAC-04 | T-06-59 | every skipped test says why | unit; runner test | cargo test -p sucrose --test portal -- --test-threads=1; cargo test -p sucrose --test foundation -- --test-threads=1 | ❌ W0 | ⬜ pending |
+| 06-26-T2 | 06-26 | 23 | MAC-01, MAC-04 | — | nothing else ignored starts | unit; runner test | cargo test -p sucrose --test themes --test engines --no-run | ❌ W0 | ⬜ pending |
+| 06-27-T1 | 06-27 | 24 | MAC-04 | T-06-60 | placeholders unchanged, no bidi control | script + unit | cargo test -p sucrose-portal -- i18n::tests::every_language_resolves_the_required_keys | ❌ W0 | ⬜ pending |
+| 06-27-T2 | 06-27 | 24 | MAC-04 | T-06-60 | placeholders unchanged, no bidi control | script + unit | cargo test -p sucrose-portal -- i18n::tests::every_language_resolves_the_required_keys | ❌ W0 | ⬜ pending |
+| 06-28-T1 | 06-28 | 25 | MAC-04 | T-06-61 | placeholders unchanged, no bidi control | script + unit | cargo test -p sucrose-portal -- i18n::tests::every_language_resolves_the_required_keys | ❌ W0 | ⬜ pending |
+| 06-28-T2 | 06-28 | 25 | MAC-04 | T-06-61 | the awaited filter is gone | script + unit | cargo test -p sucrose-portal -- i18n::tests::every_language_resolves_the_required_keys; cargo test -p xtask localize | ❌ W0 | ⬜ pending |
+| 06-29-T1 | 06-29 | 26 | MAC-01, MAC-04 | T-06-62 | no unproven part marks a requirement | script | structure check in the plan | ❌ W0 | ⬜ pending |
+| 06-29-T2 | 06-29 | 26 | MAC-01, MAC-04 | — | one green run of the final tree | CI record | record check of target/vlog/06-29-ci.txt | ❌ W0 | ⬜ pending |
 
 *Status: ⬜ pending · ✅ green · ❌ red · ⚠️ flaky*
 

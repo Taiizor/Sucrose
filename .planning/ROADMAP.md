@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 8/8 plans executed so far (Round A, the tracer, of the six rounds of 06-CONTEXT D-38; Rounds B–F are planned after Round A executed)
+**Plans**: 8/29 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 planned, waves 6–26, one plan per wave; Rounds C–F are planned after Round B executed)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -939,6 +939,69 @@ Plans:
 
 **Wave 5** *(blocked on Wave 4 completion)*
 - [x] 06-08-PLAN.md — the end-to-end tracer on a GitHub macOS runner, the macOS CI steps, pushes 2–4, FEATURES and MEASUREMENTS
+
+**Wave 6** *(blocked on Wave 5 completion)*
+- [ ] 06-09-PLAN.md — the Round B probe (virtual display, Span over separate Spaces, fullscreen window lists, login item with a throwaway signature, temp folder cleaning) and the real-Mac list 06-REAL-MAC.md (push 1)
+
+**Wave 7** *(blocked on Wave 6 completion)*
+- [ ] 06-10-PLAN.md — display, session, power, screen saver and end-of-session events on macOS; performance_signals true
+
+**Wave 8** *(blocked on Wave 7 completion)*
+- [ ] 06-11-PLAN.md — the surface puts itself back after display and Space changes, the held frame of a Heavy pause, the macos_fixture test helper
+
+**Wave 9** *(blocked on Wave 8 completion)*
+- [ ] 06-12-PLAN.md — fullscreen per monitor from the permission-free window list; fullscreen_detection true
+
+**Wave 10** *(blocked on Wave 9 completion)*
+- [ ] 06-13-PLAN.md — monitors, rules, Heavy pause and orphaned renderers end to end on the hosted Macs (push 2), FEATURES and MEASUREMENTS
+
+**Wave 11** *(blocked on Wave 10 completion)*
+- [ ] 06-14-PLAN.md — Span as one part per monitor while displays have separate Spaces
+
+**Wave 12** *(blocked on Wave 11 completion)*
+- [ ] 06-15-PLAN.md — Stay Awake, battery and Low Power Mode, the GPU list and the GPU preference capability
+
+**Wave 13** *(blocked on Wave 12 completion)*
+- [ ] 06-16-PLAN.md — small OS services: language, addresses, one settings pane, known folders, save panel, thumbnail, device name, shared clock
+
+**Wave 14** *(blocked on Wave 13 completion)*
+- [ ] 06-17-PLAN.md — the menu bar icon with the shared menu model and the template image (push 3)
+
+**Wave 15** *(blocked on Wave 14 completion)*
+- [ ] 06-18-PLAN.md — hide desktop icons below the Portal: Finder preference, restart, crash-safe previous value, every way back
+
+**Wave 16** *(blocked on Wave 15 completion)*
+- [ ] 06-19-PLAN.md — the OS wallpaper on the open Space with a record per changed Space
+
+**Wave 17** *(blocked on Wave 16 completion)*
+- [ ] 06-20-PLAN.md — the Wallpaper page on macOS: Finder restart dialog, Background Image warning, slideshow capability split; both capabilities true
+
+**Wave 18** *(blocked on Wave 17 completion)*
+- [ ] 06-21-PLAN.md — General and Performance texts on macOS, the "Allow in the Background" note, the closing hint
+
+**Wave 19** *(blocked on Wave 18 completion)*
+- [ ] 06-22-PLAN.md — cargo xtask app-bundle (development Sucrose.app) and the reopen event that brings the Portal forward
+
+**Wave 20** *(blocked on Wave 19 completion)*
+- [ ] 06-23-PLAN.md — start at login: the item inside the app, else a LaunchAgent file (D-50); sucrose --login
+
+**Wave 21** *(blocked on Wave 20 completion)*
+- [ ] 06-24-PLAN.md — the Unix endpoint renews and repairs its socket and lock
+
+**Wave 22** *(blocked on Wave 21 completion)*
+- [ ] 06-25-PLAN.md — the app, data folder, login item with two signatures, icons and picture end to end on the hosted Macs (push 4)
+
+**Wave 23** *(blocked on Wave 22 completion)*
+- [ ] 06-26-PLAN.md — the existing service integration tests switched on for macOS per capability
+
+**Wave 24** *(blocked on Wave 23 completion)*
+- [ ] 06-27-PLAN.md — the 32 new Portal texts in ar, he, cs, da, de, el, es, fr, hi, id, it, ja
+
+**Wave 25** *(blocked on Wave 24 completion)*
+- [ ] 06-28-PLAN.md — the 32 new Portal texts in ko, ms, nb, nl, pl, pt, ro, ru, sv, tr, uk, zh; the awaited-translation filter removed
+
+**Wave 26** *(blocked on Wave 25 completion)*
+- [ ] 06-29-PLAN.md — the proof table for MAC-01 and MAC-04, the last run (push 5), the docs pass; both requirements wait for the real-Mac session
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-02 stay out of requirements-completed in Round A whatever the result

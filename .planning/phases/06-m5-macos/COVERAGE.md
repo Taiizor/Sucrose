@@ -20,3 +20,7 @@
 | MPV_RENDER_PARAM_ADVANCED_CONTROL | OPT-OUT | not needed: one view per renderer, mpv's default threading is enough |
 | MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME | OPT-OUT | not needed: the default (render blocks until the frame's time) is what a wallpaper wants |
 | MPV_RENDER_PARAM_DEPTH, ICC_PROFILE, AMBIENT_LIGHT | OPT-OUT | not needed in Round A: colour management on macOS is a real-Mac item, revisited with the real GPU |
+| SMAppService.agent(plistName:) register, unregister, status (Round B, 06-23) | INTEGRATE | |
+| SMAppService.statusForLegacyURL (Round B, 06-23) | INTEGRATE | |
+| SMAppService.openSystemSettingsLoginItems (Round B) | OPT-OUT | the login items pane is opened by the fixed address of SettingsPane (06-16), which has a fallback when it does not open |
+| SMAppService.mainApp, loginItem, daemon (Round B) | OPT-OUT | not needed: Sucrose starts through its own LaunchAgent label (D-07, D-34), needs no helper app and no root daemon |
