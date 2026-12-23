@@ -9210,6 +9210,9 @@ impl Fleet {
 
     /// Per display: starts (or starts again) the renderer of `monitor` for `job`; no other renderer is touched.
     fn start_target(&mut self, monitor: &MonitorInfo, job: Job, ctx: &Ctx<'_>) -> Applied {
+        // One monitor's wallpaper is never a part of a picture. A split Span can leave its union behind: once its jobs
+        // are gone (Remove wallpaper), the mode change that follows applies no snapshot that would clear it.
+        self.picture = None;
         self.targets.insert(monitor.id.clone(), job.folder());
         self.adopt_job(job);
         self.prune_jobs();
@@ -15851,6 +15854,34 @@ mod tests {
         }
         fleet.apply_snapshot(both_monitors(), &ctx);
         assert_eq!(newly_sent(&renderers, &logs, slots[0]), [ToRenderer::SetRect(LEFT)]);
+    }
+
+    #[test]
+    fn a_removed_split_span_leaves_no_picture_for_per_display() {
+        let (mut fleet, renderers, _logs, mut host, dir) =
+            per_display_fleet(&[(D1, "main"), (D9, "main")], &both_monitors(), "remove-split-span");
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        // Per display was never used: no theme is assigned to a monitor, so Remove wallpaper leaves no job.
+        fleet.placement.assignments = None;
+        fleet.one_window = false;
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        fleet.apply_snapshot(both_monitors(), &ctx);
+        assert_eq!(fleet.picture, UNION);
+        let job = fleet.job().expect("a job").clone();
+
+        handle_remove(None, &mut host, &mut fleet, &ctx);
+        fleet.placement.mode = DisplayScreenType::PerDisplay;
+        // Without a job the mode change places nothing again, so nothing else could have cleared the union.
+        assert_eq!(fleet.screen(), None);
+        fleet.start_target(&both_monitors()[0], job, &ctx);
+
+        let slot = fleet.slots.slot_of(D1).expect("a slot");
+        assert_eq!(stored(&fleet, slot).picture, None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
