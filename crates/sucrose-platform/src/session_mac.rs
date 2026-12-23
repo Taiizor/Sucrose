@@ -2,6 +2,8 @@
 //! notification names Sucrose listens to and the events they stand for, the session snapshot, what a quit request
 //! becomes and whether the screen saver runs.
 
+use std::time::Duration;
+
 use crate::{LoopEvent, PowerEvent, SessionEvent, SessionSnapshot};
 
 // Apple does not document the four distributed notifications below (06-CONTEXT D-52 item 6). A macOS that stops posting
@@ -60,11 +62,17 @@ pub(crate) fn snapshot_of(on_console: Option<bool>, locked: Option<bool>) -> Ses
     }
 }
 
-/// What a request to quit becomes, and whether AppKit may end the process at once. `power_off`: the workspace announced
-/// a log out, restart or shutdown before. Then the OS is waiting, so the answer is yes and the handler has only this
-/// call; else the request is refused and the handler closes what it owns first.
-pub(crate) fn on_terminate(power_off: bool) -> (LoopEvent, bool) {
-    if power_off {
+/// How long the workspace's notice of a log out, restart or shutdown is believed; the quit request it belongs to comes
+/// with it. Another application can cancel the log out and nothing announces that, so a quit asked for later has to
+/// close what the handler owns first, as any other.
+pub(crate) const POWER_OFF_BELIEVED: Duration = Duration::from_secs(60);
+
+/// What a request to quit becomes, and whether AppKit may end the process at once. `since_notice`: how long ago the
+/// workspace announced a log out, restart or shutdown, `None` when it did not. Within [`POWER_OFF_BELIEVED`] the OS is
+/// waiting, so the answer is yes and the handler has only this call; else the request is refused and the handler closes
+/// what it owns first.
+pub(crate) fn on_terminate(since_notice: Option<Duration>) -> (LoopEvent, bool) {
+    if since_notice.is_some_and(|since| since <= POWER_OFF_BELIEVED) {
         (LoopEvent::EndSession, true)
     } else {
         (LoopEvent::Quit, false)
@@ -256,8 +264,17 @@ mod tests {
 
     #[test]
     fn a_log_out_ends_now_and_any_other_quit_closes_first() {
-        assert_eq!(on_terminate(true), (LoopEvent::EndSession, true));
-        assert_eq!(on_terminate(false), (LoopEvent::Quit, false));
+        for since in [Duration::ZERO, POWER_OFF_BELIEVED] {
+            assert_eq!(on_terminate(Some(since)), (LoopEvent::EndSession, true), "{since:?}");
+        }
+        assert_eq!(on_terminate(None), (LoopEvent::Quit, false));
+    }
+
+    #[test]
+    fn a_quit_long_after_the_notice_of_a_cancelled_log_out_closes_first() {
+        let later = POWER_OFF_BELIEVED + Duration::from_millis(1);
+        assert_eq!(on_terminate(Some(later)), (LoopEvent::Quit, false));
+        assert_eq!(on_terminate(Some(Duration::from_secs(3600))), (LoopEvent::Quit, false));
     }
 
     #[test]
