@@ -169,9 +169,9 @@ pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
     })
 }
 
-/// Whether setting `picture` again brings back what a display showed with it ([`picture_mac::restorable`]).
+/// Whether setting `picture` again brings back what a display showed with it ([`picture_mac::comes_back`]).
 pub(super) fn picture_restorable(picture: &Path) -> bool {
-    picture_mac::restorable(Some(picture), picture.is_dir())
+    picture_mac::comes_back(picture, picture.is_dir())
 }
 
 /// Whether the public call can bring back what every display shows now ([`picture_mac::restorable`]): false too when

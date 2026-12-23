@@ -1,5 +1,6 @@
-//! The pure parts of the macOS desktop picture (D-24, D-25): which picture the public call cannot bring back, and the wait
-//! for a job of the main thread that may be given up. Built on every OS for its tests.
+//! The pure parts of the macOS desktop picture (D-24, D-25): which picture the public call cannot bring back (one rule
+//! for the question before the setting is turned on, a narrower one for giving a picture back), and the wait for a job of
+//! the main thread that may be given up. Built on every OS for its tests.
 
 use std::{
     path::Path,
@@ -11,8 +12,14 @@ use std::{
     time::Duration,
 };
 
-/// The extensions of pictures that change with the time or the appearance, which a path alone does not bring back.
-const DYNAMIC: [&str; 3] = ["heic", "heif", "madesktop"];
+/// The extensions of the format Apple keeps a changing picture in, which a camera also writes its photos in.
+const HEIF: [&str; 2] = ["heic", "heif"];
+
+/// The extension of a description of a changing picture.
+const DESKTOP_DESCRIPTION: &str = "madesktop";
+
+/// The folder of the system, whose `.heic` and `.heif` pictures change with the time or the appearance.
+const SYSTEM_LIBRARY: &str = "/System/Library";
 
 /// The folder of the system that holds the default desktop picture, `DefaultDesktop` with an extension: what macOS
 /// answers when the user never chose a picture and when it cannot tell (Aerial, dynamic, shuffle).
@@ -21,24 +28,38 @@ const CORE_SERVICES: &str = "/System/Library/CoreServices";
 /// The folder of the downloaded Aerial pictures and videos, wherever it lies.
 const IDLE_ASSETS: &str = "com.apple.idleassetsd";
 
-/// Whether setting `picture`, the path macOS answers for a display's desktop picture, brings back what the display shows
-/// now. `is_folder` says that the path is a folder, which macOS answers for a picture that rotates. The rule errs towards
-/// "no", which only makes Sucrose warn (D-25).
-pub(crate) fn restorable(picture: Option<&Path>, is_folder: bool) -> bool {
-    let Some(picture) = picture else {
-        return false;
-    };
-    if is_folder || picture.as_os_str().is_empty() {
-        return false;
-    }
-    let dynamic = picture
+fn has_extension(picture: &Path, known: &[&str]) -> bool {
+    picture
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| DYNAMIC.iter().any(|known| extension.eq_ignore_ascii_case(known)));
+        .is_some_and(|extension| known.iter().any(|known| extension.eq_ignore_ascii_case(known)))
+}
+
+/// Whether `picture` is one that no path brings back: no path at all, a folder (a picture that rotates), a description of
+/// a changing picture, the system's default desktop file or an Aerial.
+fn never_by_path(picture: &Path, is_folder: bool) -> bool {
     let default_desktop = picture.parent() == Some(Path::new(CORE_SERVICES))
         && picture.file_stem().is_some_and(|name| name == "DefaultDesktop");
     let idle_asset = picture.components().any(|part| part.as_os_str() == IDLE_ASSETS);
-    !(dynamic || default_desktop || idle_asset)
+    is_folder
+        || picture.as_os_str().is_empty()
+        || has_extension(picture, &[DESKTOP_DESCRIPTION])
+        || default_desktop
+        || idle_asset
+}
+
+/// Whether setting `picture`, the path macOS answers for a display's desktop picture, is sure to bring back what the
+/// display shows now. `is_folder` says that the path is a folder. The rule errs towards "no", which only makes Sucrose
+/// ask before it sets its own picture (D-25): every `.heic` and `.heif` counts as one that may change with the day.
+pub(crate) fn restorable(picture: Option<&Path>, is_folder: bool) -> bool {
+    picture.is_some_and(|picture| !never_by_path(picture, is_folder) && !has_extension(picture, &HEIF))
+}
+
+/// Whether setting `picture` again gives back what a display showed with it: the rule of the give-back, which refuses
+/// less than [`restorable`], because a refusal there keeps Sucrose's picture on the desktop. A `.heic` or `.heif` outside
+/// the system's folder is the person's own, a photo as a rule, and its path brings it back.
+pub(crate) fn comes_back(picture: &Path, is_folder: bool) -> bool {
+    !never_by_path(picture, is_folder) && !(has_extension(picture, &HEIF) && picture.starts_with(SYSTEM_LIBRARY))
 }
 
 const WAITING: u8 = 0;
@@ -113,6 +134,38 @@ mod tests {
             "/Users/someone/DefaultDesktop.jpg",
         ] {
             assert!(can(picture), "{picture}");
+        }
+    }
+
+    #[test]
+    fn a_photo_of_the_persons_own_is_given_back_whatever_its_format() {
+        for picture in [
+            "/Users/someone/Pictures/IMG_0001.HEIC",
+            "/Users/someone/Pictures/day.heif",
+            "/Library/Desktop Pictures/own.heic",
+            "/Users/someone/Pictures/holiday.jpg",
+            "/System/Library/Desktop Pictures/Solid Colors/Black.png",
+        ] {
+            assert!(comes_back(Path::new(picture), false), "{picture}");
+        }
+        // The question before the setting is turned on stays careful about the same photo.
+        assert!(!can("/Users/someone/Pictures/IMG_0001.HEIC"));
+    }
+
+    #[test]
+    fn what_no_path_brings_back_is_not_given_back() {
+        assert!(!comes_back(Path::new(""), false), "an empty answer");
+        assert!(!comes_back(Path::new("/Users/someone/Pictures"), true), "a folder");
+        for picture in [
+            "/System/Library/Desktop Pictures/Sonoma.heic",
+            "/System/Library/Desktop Pictures/Ventura Graphic.HEIF",
+            "/System/Library/Desktop Pictures/Sonoma.madesktop",
+            "/Users/someone/Pictures/own.madesktop",
+            "/System/Library/CoreServices/DefaultDesktop.heic",
+            "/System/Library/CoreServices/DefaultDesktop.jpg",
+            "/Library/Application Support/com.apple.idleassetsd/Customer/sea.jpg",
+        ] {
+            assert!(!comes_back(Path::new(picture), false), "{picture}");
         }
     }
 

@@ -1288,9 +1288,11 @@ pub trait Platform: Send + Sync {
         true
     }
 
-    /// Whether setting `picture`, one a monitor showed before, brings back what it showed then: the rule of
-    /// [`Platform::os_wallpaper_restorable`] for one path. False on macOS for the system's default desktop file, an
-    /// Aerial, a dynamic or a folder picture, which a path alone does not bring back (D-25).
+    /// Whether setting `picture`, one a monitor showed before, brings back what it showed then: the rule a restore
+    /// applies. False on macOS for the system's default desktop file, an Aerial, a folder, a `.madesktop` file and a
+    /// `.heic` or `.heif` of the system's own (D-25), which a path alone does not bring back. It refuses less than
+    /// [`Platform::os_wallpaper_restorable`], which only decides whether the person is asked first: a `.heic` photo of
+    /// their own is given back.
     fn os_picture_restorable(&self, picture: &Path) -> bool {
         let _ = picture;
         true
