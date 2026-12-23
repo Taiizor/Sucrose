@@ -3,7 +3,11 @@
 //! registered. The calls that ask macOS and touch the file are in `os_macos/login_item.rs`; this module is built into
 //! the tests of every OS.
 
-use std::{path::Path, time::Duration};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use crate::autostart::AutostartState;
 
@@ -94,6 +98,43 @@ pub(crate) fn register_with_retries(
     status
 }
 
+/// Why nothing is registered while the data folder is overridden (`SUCROSE_DATA_DIR`, `data_dir` is its value): neither
+/// entry carries an environment, so what it starts at login, and at once when it is registered, would be a second
+/// Sucrose on the person's own data. `None` without an override.
+pub(crate) fn data_override_refusal(data_dir: Option<&OsStr>) -> Option<&'static str> {
+    data_dir
+        .is_some_and(|folder| !folder.is_empty())
+        .then_some("SUCROSE_DATA_DIR is set, and a start at login would run without it on the default data folder")
+}
+
+/// Whose program the file in `~/Library/LaunchAgents` starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// This program: the file is exactly what would be written for it.
+    This,
+    /// A program that is there, or one that cannot be told from the file: another copy of Sucrose keeps its entry.
+    Another,
+    /// A program that is gone, as after the app was moved or renamed.
+    Gone,
+}
+
+/// The program a LaunchAgent plist of Sucrose's own starts: the first of its `ProgramArguments`, when that is an
+/// absolute path. `None` for a text that does not say.
+pub(crate) fn launch_agent_program(plist: &str) -> Option<PathBuf> {
+    let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+    let rest = rest.trim_start().strip_prefix("<array>")?;
+    let rest = rest.trim_start().strip_prefix("<string>")?;
+    let (text, _) = rest.split_once("</string>")?;
+    // `&amp;` last, so that an escaped entity name in a path stays as it is.
+    let text = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Some(PathBuf::from(text)).filter(|program| program.has_root())
+}
+
 /// What the service does to the file at its start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repair {
@@ -102,9 +143,9 @@ pub(crate) enum Repair {
     /// The item inside the app is registered too: the file goes.
     RemoveFile,
     /// The file stands where the item inside the app belongs: the item is asked for again, and the file goes when macOS
-    /// takes it. Otherwise the file stays, written again when it names a place the app has left.
+    /// takes it. Otherwise the file stays, written again when the program it names is gone.
     UseItem,
-    /// The file names a place the app has left while Normal is stored: it is written again.
+    /// The program the file names is gone while Normal is stored: it is written again.
     RewriteFile,
 }
 
@@ -112,19 +153,19 @@ pub(crate) enum Repair {
 pub(crate) fn plan_repair(
     status: Option<ItemStatus>,
     file: AutostartState,
-    file_names_this_exe: bool,
+    named: Named,
     normal_stored: bool,
 ) -> Repair {
     if !file.entry_present {
         Repair::Nothing
     } else if status.is_some_and(ItemStatus::is_registered) {
         Repair::RemoveFile
-    } else if !normal_stored {
+    } else if !normal_stored || named == Named::Another {
         Repair::Nothing
     } else if status.is_some() && !file.disabled_by_os {
         // Inside a bundle. A file the person turned off is left alone: the item would turn start at login on again.
         Repair::UseItem
-    } else if !file_names_this_exe {
+    } else if named == Named::Gone {
         Repair::RewriteFile
     } else {
         Repair::Nothing
@@ -227,29 +268,44 @@ mod tests {
     #[test]
     fn a_file_beside_a_working_item_is_removed_at_the_next_start() {
         for status in [ItemStatus::Enabled, ItemStatus::NeedsApproval] {
-            for names_this_exe in [false, true] {
+            for named in [Named::This, Named::Another, Named::Gone] {
                 for normal_stored in [false, true] {
                     assert_eq!(
-                        plan_repair(Some(status), FILE, names_this_exe, normal_stored),
+                        plan_repair(Some(status), FILE, named, normal_stored),
                         Repair::RemoveFile,
                         "{status:?}"
                     );
                 }
             }
-            assert_eq!(plan_repair(Some(status), NO_FILE, false, true), Repair::Nothing);
+            assert_eq!(plan_repair(Some(status), NO_FILE, Named::Gone, true), Repair::Nothing);
         }
     }
 
     #[test]
     fn a_file_with_an_old_path_is_written_again() {
         // Outside a bundle there is no item to go back to.
-        assert_eq!(plan_repair(None, FILE, false, true), Repair::RewriteFile);
-        // The file that names this program is right, and a stored mode that is not Normal asks for nothing.
-        assert_eq!(plan_repair(None, FILE, true, true), Repair::Nothing);
+        assert_eq!(plan_repair(None, FILE, Named::Gone, true), Repair::RewriteFile);
+        // The file that names this program is right.
+        assert_eq!(plan_repair(None, FILE, Named::This, true), Repair::Nothing);
         for status in [None, Some(ItemStatus::NotRegistered), Some(ItemStatus::NotFound)] {
-            assert_eq!(plan_repair(status, FILE, false, false), Repair::Nothing, "{status:?}");
+            // A stored mode that is not Normal asks for nothing.
+            assert_eq!(
+                plan_repair(status, FILE, Named::Gone, false),
+                Repair::Nothing,
+                "{status:?}"
+            );
+            // A program that is there keeps its entry: another copy of the app does not take it over.
+            assert_eq!(
+                plan_repair(status, FILE, Named::Another, true),
+                Repair::Nothing,
+                "{status:?}"
+            );
             // No file: nothing is made up at a start.
-            assert_eq!(plan_repair(status, NO_FILE, false, true), Repair::Nothing, "{status:?}");
+            assert_eq!(
+                plan_repair(status, NO_FILE, Named::Gone, true),
+                Repair::Nothing,
+                "{status:?}"
+            );
         }
     }
 
@@ -260,16 +316,52 @@ mod tests {
             ..FILE
         };
         for status in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
-            for names_this_exe in [false, true] {
+            for named in [Named::This, Named::Gone] {
                 assert_eq!(
-                    plan_repair(Some(status), FILE, names_this_exe, true),
+                    plan_repair(Some(status), FILE, named, true),
                     Repair::UseItem,
                     "{status:?}"
                 );
             }
             // What the person turned off stays off: only the place in the file may be put right.
-            assert_eq!(plan_repair(Some(status), turned_off, true, true), Repair::Nothing);
-            assert_eq!(plan_repair(Some(status), turned_off, false, true), Repair::RewriteFile);
+            assert_eq!(
+                plan_repair(Some(status), turned_off, Named::This, true),
+                Repair::Nothing
+            );
+            assert_eq!(
+                plan_repair(Some(status), turned_off, Named::Gone, true),
+                Repair::RewriteFile
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_is_registered_while_the_data_folder_is_overridden() {
+        assert_eq!(data_override_refusal(None), None);
+        // An empty value is no override, as for the data folder itself.
+        assert_eq!(data_override_refusal(Some(OsStr::new(""))), None);
+        assert!(
+            data_override_refusal(Some(OsStr::new("/tmp/scratch"))).is_some_and(|why| why.contains("SUCROSE_DATA_DIR"))
+        );
+    }
+
+    #[test]
+    fn the_program_of_the_fallback_file_is_read_back() {
+        for exe in [
+            "/Applications/Sucrose.app/Contents/MacOS/sucrose",
+            "/Users/a/My <Apps> & \"more\"/it's &amp; here/sucrose",
+        ] {
+            let plist = entry_text(EntryKind::LaunchAgent, Path::new(exe)).expect("a usable path");
+            assert_eq!(launch_agent_program(&plist), Some(PathBuf::from(exe)), "{plist}");
+        }
+        // A file that does not say, and one that names a program only by name.
+        for text in [
+            "",
+            "bplist00",
+            "<key>ProgramArguments</key>\n<array>\n</array>",
+            "<key>ProgramArguments</key><array><string>sucrose</string></array>",
+        ] {
+            assert_eq!(launch_agent_program(text), None, "{text}");
         }
     }
 

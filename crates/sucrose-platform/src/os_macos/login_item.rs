@@ -23,7 +23,7 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use crate::{
     PlatformError,
     autostart::{self, AutostartState, BUNDLED_AGENT_FILE, EntryKind},
-    login_mac::{self, ItemStatus, Keep, Repair},
+    login_mac::{self, ItemStatus, Keep, Named, Repair},
 };
 
 /// One change or repair at a time: each reads what is there and then writes.
@@ -110,9 +110,28 @@ fn read_only(path: &Path) -> bool {
     found.f_flag & libc::ST_RDONLY != 0
 }
 
+/// Why nothing may be registered while the data folder is overridden in this process.
+fn scratch_refusal() -> Option<&'static str> {
+    login_mac::data_override_refusal(std::env::var_os(sucrose_core::paths::DATA_DIR_ENV).as_deref())
+}
+
 /// Why nothing may be registered for `exe`.
 fn refusal(exe: &Path) -> Option<&'static str> {
-    login_mac::place_refusal(exe, read_only(exe))
+    scratch_refusal().or_else(|| login_mac::place_refusal(exe, read_only(exe)))
+}
+
+/// Whose program the file starts. Only a program that is known to be gone counts as gone.
+fn named_by_the_file(home: &Path, exe: &Path) -> Named {
+    if autostart::entry_state(EntryKind::LaunchAgent, home, exe).entry_present {
+        return Named::This;
+    }
+    let program = std::fs::read_to_string(autostart::entry_path(EntryKind::LaunchAgent, home))
+        .ok()
+        .and_then(|text| login_mac::launch_agent_program(&text));
+    match program {
+        Some(program) if matches!(program.try_exists(), Ok(false)) => Named::Gone,
+        _ => Named::Another,
+    }
 }
 
 /// Whether macOS says "Allow in the Background" is off for the file in the user's folder.
@@ -199,8 +218,13 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
 }
 
 /// At the service's start: a file beside a registered item goes; while Normal is stored, a file that stands in place of
-/// the item gives way to it when macOS takes it now, and a file that names a place the app has left is written again.
+/// the item gives way to it when macOS takes it now, and a file whose program is gone is written again. Nothing is done
+/// while the data folder is overridden: the entries belong to the person's own Sucrose.
 pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
+    if let Some(reason) = scratch_refusal() {
+        tracing::info!(reason, "start at login: the entries are not looked after");
+        return;
+    }
     let Ok(home) = home() else {
         return;
     };
@@ -214,15 +238,15 @@ pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
             disabled_by_os: file_turned_off(&home),
             legacy_entry: false,
         };
-        let names_this_exe = autostart::entry_state(EntryKind::LaunchAgent, &home, exe).entry_present;
-        match login_mac::plan_repair(bundled_status(exe), file, names_this_exe, normal_stored) {
+        let named = named_by_the_file(&home, exe);
+        match login_mac::plan_repair(bundled_status(exe), file, named, normal_stored) {
             Repair::Nothing => {}
             Repair::RemoveFile => report(
                 autostart::remove_entry(EntryKind::LaunchAgent, &home),
                 "start at login: the file beside the login item inside the app was removed",
             ),
             Repair::UseItem => {
-                if !use_item(exe, &home) && !names_this_exe {
+                if !use_item(exe, &home) && named == Named::Gone {
                     rewrite_file(exe, &home);
                 }
             }
@@ -261,7 +285,7 @@ fn use_item(exe: &Path, home: &Path) -> bool {
     true
 }
 
-/// Writes the file again for `exe`, which it does not name.
+/// Writes the file again for `exe`, in place of a program that is gone.
 fn rewrite_file(exe: &Path, home: &Path) {
     match refusal(exe) {
         Some(reason) => tracing::info!(

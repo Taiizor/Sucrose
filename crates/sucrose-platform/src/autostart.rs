@@ -361,7 +361,8 @@ pub fn entry_state(kind: EntryKind, base: &Path, exe: &Path) -> AutostartState {
 
 /// Turns Sucrose's own start entry on for `exe` (the running service's own path, never text from a client). On macOS
 /// that is the login item inside the app when macOS accepts it, else the file; from a disk image or a temporary copy of
-/// the app nothing is made and this fails. A call can take long there, so it belongs on a worker.
+/// the app, and while `SUCROSE_DATA_DIR` is set, nothing is made and this fails. A call can take long there, so it
+/// belongs on a worker.
 pub fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     crate::imp::enable_autostart(exe)
 }
@@ -378,9 +379,9 @@ pub fn autostart_state(exe: &Path) -> AutostartState {
 }
 
 /// macOS, at the service's start: removes a LaunchAgent file that stands beside a registered login item and, while
-/// Normal startup is stored (`normal_stored`), goes back from the file to the item when macOS takes it now, or writes a
-/// file that names a moved or renamed app again. A call can take long, so it belongs on a worker. Does nothing on
-/// Windows and Linux.
+/// Normal startup is stored (`normal_stored`), goes back from the file to the item when macOS takes it now, or writes
+/// again a file whose program is gone (a moved or renamed app). Does nothing while `SUCROSE_DATA_DIR` is set. A call can
+/// take long, so it belongs on a worker. Does nothing on Windows and Linux.
 pub fn repair_autostart(exe: &Path, normal_stored: bool) {
     #[cfg(target_os = "macos")]
     crate::imp::repair_autostart(exe, normal_stored);
