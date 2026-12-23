@@ -4,10 +4,10 @@ current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
 stopped_at: Phase 6 Round B planned (06-09..06-29)
-last_updated: "2026-12-22T23:45:40.074Z"
+last_updated: "2026-12-23T00:08:53.785Z"
 last_activity: 2026-12-23
-last_activity_desc: Planned Phase 6 Round B (06-09..06-29)
-state_head: bb21ca324cafb4d1f24e7cb4a96aecda7d1e9e81
+last_activity_desc: Phase 06 execution started
+state_head: 0df7d47231bfa187a9e3d5022509e5b935eedef8
 progress:
   total_phases: 8
   completed_phases: 5
@@ -23,14 +23,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-17)
 
 **Core value:** An existing user upgrades and loses nothing (themes, store, web wallpapers and their JavaScript API, settings migrated automatically) while the new app uses less memory and CPU than the C# one.
-**Current focus:** Phase 6 — M5 — macOS
+**Current focus:** Phase 06 — M5 — macOS
 
 ## Current Position
 
-Phase: 6 (M5 — macOS) — Round B planned, ready to execute; Round A executed; Rounds C–F not planned yet
-Plan: 8 of 29 planned plans done (Round A, 06-01..06-08); Round B = 06-09..06-29, not executed; Rounds C–F are planned one at a time (06-CONTEXT D-38)
-Status: Round B planned; ready to execute
-Last activity: 2026-12-23 - Planned Phase 6 Round B (06-09..06-29, 21 plans); 06-CONTEXT D-49..D-52 record the maintainer's answers (CI pushes approved for Round B, the login item fallback, the OS wallpaper on the open Space only, the ten planner choices)
+Phase: 06 (M5 — macOS) — EXECUTING
+Plan: 9 of 29
+Status: Executing Phase 06
+Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
