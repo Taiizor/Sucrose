@@ -3014,11 +3014,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // and what the workers last read. The C# entry is looked up only when the Portal asks (the General page opens).
     let startup_exe = std::env::current_exe().unwrap_or_default();
     let mut startup = StartupRequests::default();
-    // macOS only: a newly registered login item has to start Sucrose, else the file takes its place (D-079). A service
-    // that a login start made checks nothing.
-    let mut login_check = startup::LoginCheck::new(
-        std::env::args_os().any(|argument| argument == sucrose_platform::autostart::FROM_LOGIN_FLAG),
-    );
+    // macOS only: a newly registered login item has to start Sucrose, else the file takes its place (D-079).
+    let mut login_check = startup::LoginCheck::default();
     // macOS only: the start entry is put right once, on the worker that also reads it (06-23). Without that worker the
     // next start tries again, and no Portal is there yet to be told anything.
     if cfg!(target_os = "macos") {

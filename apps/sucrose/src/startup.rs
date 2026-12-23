@@ -480,11 +480,11 @@ fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs
 
 /// Whether the login item macOS newly took really starts Sucrose (macOS, D-079). Registering it runs `sucrose --login`
 /// at once, which tells the running service. macOS can call an item enabled that launchd cannot start: then no such
-/// word comes, and the LaunchAgent file takes the item's place. The service looks once for each registration.
+/// word comes, and the LaunchAgent file takes the item's place. The service looks once for each registration. A service
+/// that a login start made registers nothing at its start, so what it sees registered is what the person asked for, and
+/// that is checked like in any other.
 #[derive(Debug, Default)]
 pub struct LoginCheck {
-    /// A login start made this service: the entry that did works, nothing is checked.
-    started_by_login: bool,
     /// A login start reached the service since the last work that may register was ordered.
     reached: bool,
     state: LoginCheckState,
@@ -501,14 +501,6 @@ enum LoginCheckState {
 }
 
 impl LoginCheck {
-    /// The check of a service; `started_by_login` when a login start made it.
-    pub fn new(started_by_login: bool) -> Self {
-        Self {
-            started_by_login,
-            ..Self::default()
-        }
-    }
-
     /// Work that may register the item goes to its worker: a login start from now on counts for it, also one that comes
     /// before the worker's answer. `true` when the wait for an earlier registration ends by this and its timer has to
     /// stop.
@@ -525,7 +517,7 @@ impl LoginCheck {
 
     /// Work ended; `registered`: macOS newly took the item and called it enabled. `true` when the wait starts.
     pub fn registered(&mut self, registered: bool) -> bool {
-        if !registered || self.started_by_login || self.reached || self.state != LoginCheckState::Idle {
+        if !registered || self.reached || self.state != LoginCheckState::Idle {
             return false;
         }
         self.state = LoginCheckState::Waiting;
@@ -997,7 +989,7 @@ mod tests {
 
     #[test]
     fn an_item_that_starts_nothing_gives_way_to_the_file_once() {
-        let mut check = LoginCheck::new(false);
+        let mut check = LoginCheck::default();
         // Nothing was newly registered: nothing is waited for.
         check.ordered();
         assert!(!check.registered(false) && !check.holds_exit());
@@ -1032,14 +1024,6 @@ mod tests {
         assert!(check.registered(true));
         assert!(check.ordered());
         assert!(!check.waited(true));
-    }
-
-    #[test]
-    fn a_service_a_login_start_made_checks_nothing() {
-        let mut check = LoginCheck::new(true);
-        check.ordered();
-        assert!(!check.registered(true));
-        assert!(!check.waited(true) && !check.holds_exit());
     }
 
     #[test]
