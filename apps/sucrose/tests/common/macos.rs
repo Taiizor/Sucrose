@@ -1,6 +1,7 @@
-//! What the macOS tests of this package share (06-08, 06-13): the waits and readers of the logs, one screenshot of a
-//! display, and the driver of `macos_fixture`, the helper that makes a second display, another application's fullscreen
-//! windows and the lock notifications.
+//! What the macOS tests of this package share (06-08, 06-13, 06-25): the waits and readers of the logs, one screenshot
+//! of a display, the driver of `macos_fixture`, the helper that makes a second display, another application's fullscreen
+//! windows and the lock notifications, and [`AppUnderTest`], the installed `Sucrose.app` on a CI runner's own home
+//! folder.
 
 // What the helpers see is printed for the CI log. Every test target of the package that includes `common` compiles them,
 // not only the two macOS tests that call them.
@@ -10,11 +11,20 @@ use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{self, Child, ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
+
+use serde_json::{Value, json};
+use sucrose_ipc::{
+    connect,
+    portal::{Launch, LaunchReply, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalRequest},
+    protocol::ToService,
+    service_endpoint_for,
+};
+use sucrose_platform::autostart::LAUNCH_AGENT_LABEL;
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
@@ -295,6 +305,524 @@ impl Drop for Fixture {
         println!("macos desktop: the fixture did not end, ending it");
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// The app the tests open, a copy of what `cargo xtask app-bundle` made.
+pub const APP: &str = "/Applications/Sucrose.app";
+
+/// Where the programs of [`APP`] are.
+const APP_PROGRAMS: &str = "/Applications/Sucrose.app/Contents/MacOS/";
+
+/// The tool that tells LaunchServices about an app.
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/\
+                          Support/lsregister";
+
+/// rust.yml sets this beside the `CI=true` of GitHub; without both, [`AppUnderTest`] touches nothing.
+const APP_TEST: &str = "SUCROSE_APP_TEST";
+
+/// The video theme written into the library of the app under test.
+pub const APP_THEME: &str = "tone-video";
+
+/// How long a request of the app test waits for the service's answer. Wide: a change of Finder or of the login items
+/// takes seconds on a runner.
+const SESSION_LIMIT: Duration = Duration::from_secs(60);
+
+/// Waits until `read` answers, up to `seconds`; the error says what was waited for and what was seen last.
+pub fn wait_seen<T>(what: &str, seconds: u64, mut read: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        match read() {
+            Ok(found) => return Ok(found),
+            Err(seen) if Instant::now() >= deadline => {
+                return Err(format!("no {what} within {seconds} s; last seen: {seen}"));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// Runs a tool of macOS and answers whether it succeeded and what it wrote, standard error after standard output.
+pub fn run_tool(program: &str, args: &[&str]) -> (bool, String) {
+    match Command::new(program).args(args).stdin(Stdio::null()).output() {
+        Ok(output) => {
+            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            (output.status.success(), text.trim().to_owned())
+        }
+        Err(error) => (false, format!("{program} did not start: {error}")),
+    }
+}
+
+/// Which program of the bundle a process is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// `sucrose`, the service.
+    Service,
+    /// `sucrose --render <slot>`.
+    Renderer,
+    /// `sucrose-portal`.
+    Portal,
+    /// `sucrose --login`, the short helper launchd runs.
+    Login,
+}
+
+/// The program a command line of `ps` is, when it is one of the bundle. launchd names the program of the login item
+/// inside the app by its bare name.
+fn program_of(command: &str) -> Option<Program> {
+    let program = command
+        .strip_prefix(APP_PROGRAMS)
+        .or_else(|| command.starts_with("sucrose --").then_some(command))?;
+    if program.starts_with("sucrose-portal") {
+        Some(Program::Portal)
+    } else if program.contains(" --render") {
+        Some(Program::Renderer)
+    } else if program.contains(" --login") {
+        Some(Program::Login)
+    } else {
+        Some(Program::Service)
+    }
+}
+
+/// Every running process of the bundle as (id, which program, command line). A process that has ended and waits for its
+/// parent (state Z) is not running.
+pub fn bundle_processes() -> Vec<(u32, Program, String)> {
+    let (_, listed) = run_tool("/bin/ps", &["-axww", "-o", "pid=,stat=,command="]);
+    listed
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (state, command) = rest.trim_start().split_once(char::is_whitespace)?;
+            if state.starts_with('Z') {
+                return None;
+            }
+            let command = command.trim();
+            Some((pid.parse().ok()?, program_of(command)?, command.to_owned()))
+        })
+        .collect()
+}
+
+/// Sends `signal` (`-9`, `-TERM`) to the process `pid` of this test run.
+pub fn send_signal(pid: u32, signal: &str) {
+    let (sent, said) = run_tool("/bin/kill", &[signal, &pid.to_string()]);
+    if !sent {
+        println!("macos app: kill {signal} {pid}: {said}");
+    }
+}
+
+/// The first 160 characters of an event, its name and the start of what it holds.
+fn short(event: &PortalEvent) -> String {
+    format!("{event:?}").chars().take(160).collect()
+}
+
+/// One exchange on a connection of its own: the hello of a Portal, `request`, and every event until `done` holds for
+/// one. The connection closes when this returns, so the service sees this Portal leave.
+fn exchange(
+    endpoint: &str,
+    request: Option<PortalRequest>,
+    done: impl Fn(&PortalEvent) -> bool,
+    seen: &Mutex<Vec<String>>,
+) -> Result<Vec<PortalEvent>, String> {
+    let note = |event: &PortalEvent| seen.lock().unwrap_or_else(PoisonError::into_inner).push(short(event));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (mut connection, welcome) = loop {
+        let mut connection = connect(endpoint).map_err(|error| format!("cannot connect: {error}"))?;
+        connection
+            .send(&ToService::PortalHello {
+                portal_protocol_version: PORTAL_PROTOCOL_VERSION,
+                pid: process::id(),
+                page: None,
+            })
+            .map_err(|error| format!("cannot say hello: {error}"))?;
+        let first: PortalEvent = connection
+            .recv()
+            .map_err(|error| format!("no answer to hello: {error}"))?;
+        note(&first);
+        match first {
+            PortalEvent::Welcome { .. } => break (connection, first),
+            // The service has not seen the Portal before this one leave yet.
+            PortalEvent::AlreadyOpen { .. } if Instant::now() < deadline => thread::sleep(Duration::from_millis(200)),
+            other => return Err(format!("the hello was answered with {}", short(&other))),
+        }
+    };
+    let Some(request) = request else {
+        return Ok(vec![welcome]);
+    };
+    connection
+        .send(&request)
+        .map_err(|error| format!("cannot send the request: {error}"))?;
+    let mut events = Vec::new();
+    loop {
+        let event: PortalEvent = connection
+            .recv()
+            .map_err(|error| format!("the connection ended: {error}"))?;
+        note(&event);
+        let last = done(&event);
+        events.push(event);
+        if last {
+            return Ok(events);
+        }
+    }
+}
+
+/// The installed `Sucrose.app` on the runner's real home folder: no `SUCROSE_DATA_DIR`, opened the way a person opens
+/// it. It refuses to be made anywhere but on a CI runner that asked for it (`CI=true` and `SUCROSE_APP_TEST=1`), so it
+/// can never touch a person's Mac by accident. Dropping it ends every process of the bundle, keeps the logs beside the
+/// screenshots and removes the data folder and the start entry.
+pub struct AppUnderTest {
+    /// The test's name, in its lines and in the folder of its logs.
+    pub test: &'static str,
+    /// The runner's home folder.
+    pub home: PathBuf,
+    /// `~/Library/Application Support/Sucrose`.
+    pub data: PathBuf,
+    /// Where screenshots and logs go, from `SUCROSE_DESKTOP_EVIDENCE`.
+    pub evidence: Option<PathBuf>,
+    /// The proofs that did not hold. They are collected, so that one run shows every one.
+    failures: Vec<String>,
+}
+
+impl AppUnderTest {
+    /// Seeds the data folder so that the app talks to nobody (no update check, no Discord, the data question answered
+    /// with no), with the tray shown, every performance rule at Resume and the tone video theme in the library.
+    /// Screenshots and logs go to `evidence`, the [`evidence_dir`] of the run.
+    pub fn new(test: &'static str, evidence: Option<PathBuf>) -> Self {
+        assert!(
+            env::var("CI").is_ok_and(|value| value == "true") && env::var(APP_TEST).is_ok_and(|value| value == "1"),
+            "refused: this test changes the Mac's own Sucrose, Finder, desktop picture and login items; it runs only \
+             with CI=true and {APP_TEST}=1, which rust.yml sets on its runners"
+        );
+        assert!(
+            env::var_os("SUCROSE_DATA_DIR").is_none(),
+            "the app test works on the real data folder, without SUCROSE_DATA_DIR"
+        );
+        assert!(
+            Path::new(APP_PROGRAMS).join("sucrose").is_file(),
+            "no {APP}: build it with cargo xtask app-bundle and copy it there"
+        );
+        let home = PathBuf::from(env::var_os("HOME").expect("HOME is set"));
+        let data = home.join("Library").join("Application Support").join("Sucrose");
+        let app = Self {
+            test,
+            evidence,
+            home,
+            data,
+            failures: Vec::new(),
+        };
+        app.end_all();
+        app.remove_what_it_made();
+
+        let setting = app.data.join("Setting");
+        fs::create_dir_all(&setting).expect("the Setting folder can be made");
+        let settings = json!({
+            "General": {
+                "AppVisible": true,
+                "ConsentAnswered": true,
+                "TelemetryData": false,
+                "ExceptionData": false,
+            },
+            "Hook": { "DiscordConnect": false },
+            "Update": { "Auto": false },
+            "Backgroundog": super::rules_resume_except(&[]),
+        });
+        fs::write(
+            setting.join("Sucrose.json"),
+            serde_json::to_vec_pretty(&settings).expect("the settings encode"),
+        )
+        .expect("the settings can be written");
+        app.seed_theme();
+        let (registered, said) = run_tool(LSREGISTER, &["-f", APP]);
+        println!("macos app: lsregister registered={registered} {said}");
+        app
+    }
+
+    /// The tone video theme with its animated preview as the thumbnail, so that a desktop picture made from it has to be
+    /// converted into the Cache.
+    fn seed_theme(&self) {
+        let video = super::tone_video_file().unwrap_or_else(|| {
+            panic!(
+                "no tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures \
+                 --select tone-video --force"
+            )
+        });
+        let theme = self.data.join("Library").join(APP_THEME);
+        super::copy_tree(video.parent().expect("the theme folder"), &theme);
+        let info = theme.join("SucroseInfo.json");
+        let mut read: Value =
+            serde_json::from_slice(&fs::read(&info).expect("the theme info")).expect("the theme info is JSON");
+        read["Thumbnail"] = json!("Preview.gif");
+        fs::write(&info, serde_json::to_vec_pretty(&read).expect("the theme info encodes"))
+            .expect("the theme info can be written");
+    }
+
+    /// Opens the app as Finder does.
+    pub fn open(&self) {
+        let (opened, said) = run_tool("/usr/bin/open", &[APP]);
+        println!("macos app: open {APP} succeeded={opened} {said}");
+        assert!(opened, "open failed: {said}");
+    }
+
+    /// The ids of the running processes of `program`.
+    pub fn pids(&self, program: Program) -> Vec<u32> {
+        bundle_processes()
+            .into_iter()
+            .filter(|(_, running, _)| *running == program)
+            .map(|(pid, ..)| pid)
+            .collect()
+    }
+
+    /// Waits for one service and returns its id.
+    pub fn wait_service(&self) -> u32 {
+        wait_seen("one service", WAIT_SECONDS, || match self.pids(Program::Service)[..] {
+            [pid] => Ok(pid),
+            _ => Err(format!("processes {:?}", bundle_processes())),
+        })
+        .unwrap_or_else(|problem| panic!("{problem}"))
+    }
+
+    /// Waits until a Portal shows a window, and says which of "window shown", "process ended with", "no Portal
+    /// process" and "no window on screen" it saw. The id of the Portal with a window.
+    pub fn portal_window(&self, seconds: u64) -> Option<u32> {
+        let found = wait_seen("Portal window", seconds, || {
+            let portals = self.pids(Program::Portal);
+            for pid in &portals {
+                let shown = sucrose_platform::macos::window_server_windows(*pid)
+                    .into_iter()
+                    .find(|window| {
+                        window.layer == 0 && window.onscreen && window.bounds[2] > 300.0 && window.bounds[3] > 200.0
+                    });
+                if let Some(window) = shown {
+                    return Ok((*pid, window.bounds));
+                }
+            }
+            if portals.is_empty() {
+                let log = self.service_log();
+                let ended: Vec<&str> = log
+                    .lines()
+                    .filter(|line| line.contains("a program the service started has ended"))
+                    .collect();
+                Err(ended.last().map_or_else(
+                    || "no Portal process".to_owned(),
+                    |line| format!("process ended with: {line}"),
+                ))
+            } else {
+                Err(format!("Portal {portals:?} runs with no window on screen"))
+            }
+        });
+        match found {
+            Ok((pid, bounds)) => {
+                println!("macos app: portal: window shown pid={pid} bounds={bounds:?}");
+                Some(pid)
+            }
+            Err(problem) => {
+                println!("macos app: portal: {problem}");
+                None
+            }
+        }
+    }
+
+    /// Ends every Portal at once and waits until it is gone. Before a test connects as the Portal, and before the
+    /// service is ended: a Portal that loses its service starts another one.
+    pub fn end_portal(&self) {
+        for pid in self.pids(Program::Portal) {
+            send_signal(pid, "-9");
+        }
+        wait_seen("end of the Portal", 15, || match &self.pids(Program::Portal)[..] {
+            [] => Ok(()),
+            running => Err(format!("{running:?}")),
+        })
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    }
+
+    /// Waits until no process of the bundle runs, so that the next open starts the app and nothing races it.
+    pub fn wait_all_gone(&self, seconds: u64) -> Result<(), String> {
+        wait_seen("end of every Sucrose process", seconds, || {
+            let running = bundle_processes();
+            if running.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("{running:?}"))
+            }
+        })
+    }
+
+    /// Ends every process of the bundle, the Portal first.
+    pub fn end_all(&self) {
+        self.end_portal();
+        for _ in 0..3 {
+            for (pid, ..) in bundle_processes() {
+                send_signal(pid, "-9");
+            }
+            if self.wait_all_gone(5).is_ok() {
+                return;
+            }
+        }
+        println!("macos app: processes left: {:?}", bundle_processes());
+    }
+
+    /// The setup's close request: Sucrose closes its renderers, its Portal and itself. Waits until all are gone.
+    pub fn close(&self) {
+        let endpoint = service_endpoint_for(None).expect("the endpoint of the user").name;
+        let (sender, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let reply = connect(&endpoint).and_then(|mut connection| {
+                connection.send(&ToService::Launch(Launch::CloseForUpdate))?;
+                connection.recv::<LaunchReply>()
+            });
+            let _ = sender.send(reply.map_err(|error| error.to_string()));
+        });
+        let reply = answer.recv_timeout(SESSION_LIMIT);
+        println!("macos app: close request answered {reply:?}");
+        assert!(
+            matches!(reply, Ok(Ok(LaunchReply::Closing))),
+            "the close request: {reply:?}"
+        );
+        self.wait_all_gone(30)
+            .unwrap_or_else(|problem| panic!("after the close request: {problem}"));
+    }
+
+    /// Connects as the Portal, sends `request` (none: only the hello) and returns the events up to the first one `done`
+    /// holds for. The app's own Portal has to be ended first. The connection is closed again before this returns.
+    pub fn session(
+        &self,
+        what: &str,
+        request: Option<PortalRequest>,
+        done: impl Fn(&PortalEvent) -> bool + Send + 'static,
+    ) -> Result<Vec<PortalEvent>, String> {
+        let endpoint = service_endpoint_for(None).map_err(|error| error.to_string())?.name;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&seen);
+        let (sender, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = sender.send(exchange(&endpoint, request, done, &noted));
+        });
+        answer
+            .recv_timeout(SESSION_LIMIT)
+            .unwrap_or_else(|_| Err(format!("no answer within {SESSION_LIMIT:?}")))
+            .map_err(|problem| {
+                let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+                format!("{what}: {problem}; events seen: {seen:#?}")
+            })
+    }
+
+    /// The files of `Log` whose name starts with `prefix`, joined in name order.
+    pub fn log(&self, prefix: &str) -> String {
+        let Ok(entries) = fs::read_dir(self.data.join("Log")) else {
+            return String::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(prefix))
+            .map(|entry| entry.path())
+            .collect();
+        files.sort();
+        files.iter().filter_map(|file| fs::read_to_string(file).ok()).collect()
+    }
+
+    /// The Service log: the service's lines and those of the login start.
+    pub fn service_log(&self) -> String {
+        self.log("Service.")
+    }
+
+    /// Waits until the Service log holds `needle`.
+    pub fn wait_service_log(&self, needle: &str, seconds: u64) -> Result<(), String> {
+        wait_seen(&format!("'{needle}' in the Service log"), seconds, || {
+            let log = self.service_log();
+            if log.contains(needle) {
+                Ok(())
+            } else {
+                Err(log.lines().last().unwrap_or("an empty log").to_owned())
+            }
+        })
+    }
+
+    /// Takes a screenshot of the main display as `name` in the evidence folder.
+    pub fn screenshot(&self, name: &str) {
+        let Some(folder) = &self.evidence else {
+            println!("macos app: no screenshot {name}, no evidence folder");
+            return;
+        };
+        if let Some(problem) = screenshot_problem("macos app", 1, &folder.join(name)) {
+            println!("macos app: screenshot {name}: {problem}");
+        }
+    }
+
+    /// Records a proof that did not hold, and says it at once.
+    pub fn fail(&mut self, problem: impl Into<String>) {
+        let problem = problem.into();
+        println!("macos app: FAILED {}: {problem}", self.test);
+        self.failures.push(problem);
+    }
+
+    /// [`AppUnderTest::fail`] with `problem` unless `holds`.
+    pub fn check(&mut self, holds: bool, problem: impl FnOnce() -> String) {
+        if !holds {
+            self.fail(problem());
+        }
+    }
+
+    /// The end of a test: every proof held, and the line the CI record looks for is printed.
+    pub fn passed(&self) {
+        assert!(
+            self.failures.is_empty(),
+            "{}: {} proofs did not hold: {:#?}",
+            self.test,
+            self.failures.len(),
+            self.failures
+        );
+        println!("macos app: {} passed", self.test);
+    }
+
+    /// The path of Sucrose's LaunchAgent file in the user's folder.
+    pub fn agent_file(&self) -> PathBuf {
+        self.home
+            .join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LAUNCH_AGENT_LABEL}.plist"))
+    }
+
+    fn remove_what_it_made(&self) {
+        let (booted_out, said) = run_tool(
+            "/bin/launchctl",
+            &[
+                "bootout",
+                &format!("gui/{}/{LAUNCH_AGENT_LABEL}", sucrose_platform::current_uid()),
+            ],
+        );
+        println!("macos app: launchctl bootout succeeded={booted_out} {said}");
+        for path in [self.agent_file(), self.data.clone()] {
+            let removed = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(error) = removed
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                println!("macos app: cannot remove {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+impl Drop for AppUnderTest {
+    fn drop(&mut self) {
+        if thread::panicking() || !self.failures.is_empty() {
+            println!("macos app: processes at the end: {:?}", bundle_processes());
+            for prefix in ["Service.", "Renderer-", "Portal."] {
+                let log = self.log(prefix);
+                let lines: Vec<&str> = log.lines().collect();
+                let tail = lines[lines.len().saturating_sub(150)..].join("\n");
+                println!("----- {}: the last lines of {prefix}* -----\n{tail}", self.test);
+            }
+        }
+        self.end_all();
+        if let Some(evidence) = &self.evidence
+            && self.data.join("Log").is_dir()
+        {
+            super::copy_tree(&self.data.join("Log"), &evidence.join(self.test).join("Log"));
+        }
+        self.remove_what_it_made();
     }
 }
 
