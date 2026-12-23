@@ -141,6 +141,8 @@
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Turn On Priority Startup"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote": "Priority startup runs Sucrose before the desktop appears, for every user of this computer."
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Task Manager turned off the Sucrose startup entry, so Sucrose won't start at sign-in. Turn it on in Task Manager's Startup apps, or choose None and then Normal."
+"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS has Sucrose turned off under Allow in the Background, so Sucrose won't start at login. Turn it on in System Settings, General, Login Items."
+"Portal.Permission.OpenSettings": "Open System Settings"
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on."
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "The Sucrose startup task is turned off, so Sucrose won't start at sign-in. Choose Scheduler again to turn it on."
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "The Sucrose startup task is missing, so Sucrose won't start at sign-in. Choose Scheduler again to create it."

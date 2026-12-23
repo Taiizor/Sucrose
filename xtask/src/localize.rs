@@ -1711,6 +1711,9 @@ mod tests {
         "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow.Os",
         "Portal.WallpaperSettingPage.Slideshow.Os.Title",
         "Portal.WallpaperSettingPage.Slideshow.Os.Description",
+        // 06-21: the note about Allow in the Background on the General page.
+        "Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff",
+        "Portal.Permission.OpenSettings",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

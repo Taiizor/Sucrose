@@ -5,6 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _,
+    button::Button,
     input::InputState,
     select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
@@ -293,6 +294,87 @@ impl RenderOnce for FooterLine {
             )
             .child(div().flex_none().child(self.control))
     }
+}
+
+/// The room the text of a [`permission_note`] keeps beside its button; with less, the button moves below the text.
+const NOTE_TEXT_WIDTH: f32 = 240.0;
+/// The size of the note's icon, and the height of one line of its 12 px text, on which the icon is centered.
+const NOTE_ICON: f32 = 16.0;
+const NOTE_LINE: f32 = 18.0;
+/// The room between the note's icon and its text.
+const NOTE_ICON_GAP: f32 = 8.0;
+
+/// The note about something the OS does not allow (UI-SPEC "Permission note", the Warning look): the warning icon at the
+/// start edge, `text`, and one outline button labeled `button` at the end edge, which moves below the text where the text
+/// would get less than [`NOTE_TEXT_WIDTH`]. It has no state of its own: the caller draws it only while its cause holds,
+/// and its button works without the service.
+pub fn permission_note(
+    id: &'static str,
+    text: SharedString,
+    button: SharedString,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let colors = crate::theme::warning_colors(cx);
+    let words = crate::theme::row()
+        .flex_grow(1.)
+        .flex_shrink(1.)
+        .flex_basis(px(NOTE_ICON + NOTE_ICON_GAP + NOTE_TEXT_WIDTH))
+        .min_w_0()
+        .items_start()
+        .gap(px(NOTE_ICON_GAP))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(NOTE_LINE))
+                .debug_selector(move || format!("{id}-icon"))
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .with_size(px(NOTE_ICON))
+                        .text_color(colors.icon),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_start()
+                .text_xs()
+                .line_height(px(NOTE_LINE))
+                .text_color(cx.theme().foreground)
+                .debug_selector(move || format!("{id}-text"))
+                .child(text),
+        );
+    let note = crate::theme::row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap_x_4()
+        .gap_y_2()
+        .px_4()
+        .py_2()
+        .rounded(px(ROW_RADIUS))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.background)
+        .debug_selector(move || id.to_owned());
+    // Alone on its own line the button stands at the end edge: the right in LTR, the left in RTL.
+    gpui_kit::base::LogicalStyledExt::justify_flex_end(note)
+        .child(words)
+        .child(
+            div().flex_none().debug_selector(move || format!("{id}-button")).child(
+                Button::new(SharedString::from(format!("{id}-button")))
+                    .outline()
+                    .label(button)
+                    .h(px(32.))
+                    .min_w(px(96.))
+                    .on_click(on_click),
+            ),
+        )
+        .into_any_element()
 }
 
 /// What a test build notes in the localization log (`i18n::test_log`) for each text of a row of the settings completeness
@@ -666,7 +748,7 @@ mod tests {
 
     use super::{
         Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, commit_number, commit_port,
-        control_state, footer_line, label_text, select_box, slider_percent,
+        control_state, footer_line, label_text, permission_note, select_box, slider_percent,
     };
     use crate::i18n::{self, test_log};
 
@@ -836,6 +918,89 @@ mod tests {
             row.size.height > short_row.size.height,
             "the row grows with its texts: {row:?} against {short_row:?}"
         );
+    }
+
+    /// A permission note in a box of `width` px.
+    struct Noted {
+        width: f32,
+    }
+
+    impl Render for Noted {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().w(px(self.width)).child(permission_note(
+                "sample-note",
+                SharedString::from("The system turned Sucrose off, so it won't start at login. Turn it on again."),
+                SharedString::from("Open Settings"),
+                |_, _, _| {},
+                window,
+                cx,
+            ))
+        }
+    }
+
+    /// The bounds of the note, its icon, its text and its button, drawn `width` px wide in the language of `code`.
+    fn note_parts(width: f32, code: &str, cx: &mut TestAppContext) -> [Bounds<Pixels>; 4] {
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        cx.update(|cx| {
+            let language = Language::from_code(code).expect("one of the 25 languages");
+            i18n::apply_language(language, Source::Settings, cx);
+        });
+        let (_, window) = cx.add_window_view(move |_, _| Noted { width });
+        draw(window);
+        [
+            "sample-note",
+            "sample-note-icon",
+            "sample-note-text",
+            "sample-note-button",
+        ]
+        .map(|selector| {
+            window
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{code}: the note has {selector}"))
+        })
+    }
+
+    #[gpui_kit::test]
+    fn the_note_puts_its_button_below_a_narrow_text(cx: &mut TestAppContext) {
+        for code in ["EN", "AR"] {
+            let rtl = code == "AR";
+            // Wide: the button is beside the text, at the end edge, and the icon at the start edge.
+            let [note, icon, text, button] = note_parts(800.0, code, cx);
+            assert!(
+                button.top() < text.bottom() && text.top() < button.bottom(),
+                "{code}: the button {button:?} is beside the text {text:?}"
+            );
+            let (first, second, last) = if rtl {
+                (button, text, icon)
+            } else {
+                (icon, text, button)
+            };
+            assert!(
+                first.right() <= second.left() && second.right() <= last.left(),
+                "{code}: the icon at the start and the button at the end of {note:?}: {icon:?} {text:?} {button:?}"
+            );
+            assert!(text.size.width >= px(240.), "{code}: the text has its room: {text:?}");
+
+            // Narrow: the text would get less than 240 px beside the button, so the button stands below it, still at
+            // the end edge, and the text has the line to itself.
+            let [note, _, text, button] = note_parts(360.0, code, cx);
+            assert!(
+                button.top() >= text.bottom(),
+                "{code}: the button {button:?} is below the text {text:?}"
+            );
+            assert!(text.size.width >= px(240.), "{code}: the text keeps its room: {text:?}");
+            let padding = px(17.);
+            let from_end = if rtl {
+                button.left() - note.left()
+            } else {
+                note.right() - button.right()
+            };
+            assert!(
+                same(from_end, padding),
+                "{code}: the button {button:?} is at the end edge of {note:?}"
+            );
+        }
     }
 
     #[gpui_kit::test]

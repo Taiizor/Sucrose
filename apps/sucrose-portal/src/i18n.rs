@@ -515,6 +515,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm",
     "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote",
     "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs",
+    "Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff",
+    "Portal.Permission.OpenSettings",
     "Portal.GeneralSettingPage.ApplicationStartup.NoEntry",
     "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled",
     "Portal.GeneralSettingPage.ApplicationStartup.NoTask",

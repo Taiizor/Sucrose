@@ -133,6 +133,8 @@ pub struct PortalApp {
     _library_events: Subscription,
     /// Follows the OS light/dark setting while the theme mode is System.
     _appearance: Subscription,
+    /// The window became active: a permission note of the General page reads its state again.
+    _activation: Subscription,
     /// Whether this OS can show a window backdrop (read once at start; D-22).
     window_backdrop: bool,
     /// The appearance this view last set on the window; None until the first apply. GPUI's Window has no public getter
@@ -339,6 +341,13 @@ impl PortalApp {
             |this: &Self| this.theme_mode() == ThemeMode::System,
             |this, window, cx| this.apply_theme(window, cx),
         );
+        // Back from System Settings: while the General page shows a permission note, the state behind it is read again
+        // (RefreshStartup). At no other activation is anything sent, and nothing polls (D-19, D-008).
+        let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() && this.mode == Mode::Settings(SettingsTab::General) {
+                this.general.update(cx, |page, cx| page.on_window_active(cx));
+            }
+        });
         let background = cx.new(|cx| BackgroundImage::new(window, cx));
         // Read once, like the backdrop flag: where this OS has no Task Scheduler, or no Priority startup, the option of
         // that mode says so (D-002).
@@ -389,6 +398,7 @@ impl PortalApp {
             _page_events: page_events,
             _library_events: library_events,
             _appearance: appearance,
+            _activation: activation,
             window_backdrop,
             applied_appearance: None,
             background,
@@ -1430,14 +1440,15 @@ mod tests {
     };
     use sucrose_ipc::portal::{
         DisplayView, EngineReportView, FallbackView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState,
-        RuntimeState, SettingChange, UpdateStage, UpdateView,
+        RuntimeState, SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
     };
     use sucrose_platform::PlatformError;
 
     use std::time::Duration;
 
     use super::{
-        EDITOR_REQUEST_WAIT, PortalApp, TopPage, UnseenWindow, dwm_result_text, editor, should_quit, theme_on,
+        EDITOR_REQUEST_WAIT, Mode, PortalApp, SettingsTab, TopPage, UnseenWindow, dwm_result_text, editor, should_quit,
+        theme_on,
     };
     use crate::{
         close::HIDDEN_BEFORE_CLOSE,
@@ -2361,6 +2372,66 @@ mod tests {
         window.deactivate_window();
         assert!(!window.update(|window, _| window.is_window_active()));
         assert_eq!(active_window(window), None);
+    }
+
+    /// While the General page of a Mac shows that Sucrose may not start at login, coming back to the window (from System
+    /// Settings, say) reads the startup state again, once each time; without the note, on another page or on Windows an
+    /// activation sends nothing.
+    #[gpui_kit::test]
+    fn the_startup_state_is_read_again_when_the_window_becomes_active(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", Vec::new())];
+        let (app, window, events, requests) = portal_started_with(early, cx);
+        let general = app.read_with(window, |app, _| app.general.clone());
+        general.update(window, |page, _| page.as_on("macos"));
+        let open = |tab: SettingsTab, window: &mut VisualTestContext| {
+            app.update_in(window, |app, window, cx| app.set_mode(Mode::Settings(tab), window, cx));
+            window.run_until_parked();
+        };
+        let report = |disabled_by_os: bool, window: &mut VisualTestContext| {
+            let info = StartupInfo {
+                mode: StartupMode::Normal,
+                entry_present: true,
+                disabled_by_os,
+                legacy_entry: false,
+                refusal: None,
+            };
+            events
+                .try_send(LinkEvent::Event(PortalEvent::Startup(info)))
+                .expect("the app takes the event");
+            window.run_until_parked();
+        };
+        // What the Portal sends when the window, which was in the background, becomes the active one again.
+        let come_back = |window: &mut VisualTestContext| {
+            lose_the_foreground(window);
+            let _ = requests.try_iter().count();
+            window.update(|window, _| window.activate_window());
+            window.run_until_parked();
+            requests.try_iter().collect::<Vec<_>>()
+        };
+
+        open(SettingsTab::General, window);
+        assert_eq!(come_back(window), [], "nothing before the service answered");
+        report(true, window);
+        assert_eq!(come_back(window), [PortalRequest::RefreshStartup]);
+        assert_eq!(come_back(window), [PortalRequest::RefreshStartup], "each time");
+
+        report(false, window);
+        assert_eq!(come_back(window), [], "the note is gone");
+
+        report(true, window);
+        open(SettingsTab::Wallpaper, window);
+        assert!(
+            !come_back(window).contains(&PortalRequest::RefreshStartup),
+            "another page"
+        );
+
+        open(SettingsTab::General, window);
+        general.update(window, |page, _| page.as_on("windows"));
+        assert_eq!(
+            come_back(window),
+            [],
+            "Windows has its Task Manager sentence and no note"
+        );
     }
 
     /// A choice in the tray menu is the user's own action, made while the menu's window (the service's) is the active

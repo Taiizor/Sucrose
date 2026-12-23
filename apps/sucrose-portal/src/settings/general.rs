@@ -20,11 +20,12 @@ use sucrose_core::{
 use sucrose_ipc::portal::{
     MoveOutcome, MoveRefusal, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode, StartupRefusal,
 };
+use sucrose_platform::{PlatformError, SettingsPane};
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, select_box,
-    select_box_visible, set_choices, show_choice, slider_percent,
+    choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, permission_note,
+    select_box, select_box_visible, set_choices, show_choice, slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -346,7 +347,9 @@ pub fn startup_refusal_text(refusal: StartupRefusal, asked: StartupMode, stored:
 /// Scheduler and written again (and so turned on) by choosing Scheduler. `scheduler_startup` is the platform's
 /// `Capabilities::scheduler_startup`: where this OS has no Task Scheduler the Scheduler option cannot be chosen
 /// ([`startup_options`]), so a stored Scheduler gets the text that names Normal, the way that exists there.
-/// `priority_startup` is `Capabilities::priority_startup`, with the same rule for a stored Priority.
+/// `priority_startup` is `Capabilities::priority_startup`, with the same rule for a stored Priority. `os` is the value
+/// of `std::env::consts::OS`: on macOS an item the OS turned off has no sentence here, because the row's footer shows
+/// the note with its button ([`background_note_shown`]).
 pub fn startup_note(
     mode: StartupMode,
     entry_present: bool,
@@ -354,6 +357,7 @@ pub fn startup_note(
     disabled: bool,
     scheduler_startup: bool,
     priority_startup: bool,
+    os: &str,
 ) -> String {
     let mut notes: Vec<SharedString> = Vec::new();
     match mode {
@@ -369,7 +373,7 @@ pub fn startup_note(
         StartupMode::Normal if !entry_present => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         }
-        StartupMode::Normal if disabled => {
+        StartupMode::Normal if disabled && os != "macos" => {
             notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
         }
         // No Task Scheduler here (a setting carried over from Windows): "Choose Scheduler again" cannot be done.
@@ -389,6 +393,13 @@ pub fn startup_note(
         notes.push(tr("Portal.GeneralSettingPage.ApplicationStartup.LegacyEntry"));
     }
     notes.iter().map(|note| &**note).collect::<Vec<&str>>().join(" ")
+}
+
+/// Whether the Startup row's footer shows the permission note about Allow in the Background (D-19): on macOS, while
+/// Normal is the stored mode and its login item is there but turned off by the user. A missing item has the NoEntry
+/// sentence of [`startup_note`] instead.
+pub fn background_note_shown(mode: StartupMode, entry_present: bool, disabled: bool, os: &str) -> bool {
+    os == "macos" && mode == StartupMode::Normal && entry_present && disabled
 }
 
 /// Whether the Startup row's footer shows the Priority note: Priority is the stored mode, its Userinit token is there
@@ -473,6 +484,10 @@ pub struct GeneralPage {
     scheduler_startup: bool,
     /// Whether this OS has Priority startup (the Userinit value); read with `scheduler_startup` and used like it.
     priority_startup: bool,
+    /// The OS the page is on (`std::env::consts::OS`); a field, so the macOS page is tested on every machine.
+    os: &'static str,
+    /// Opens a pane of the OS's settings for the button of the permission note.
+    open_pane: fn(SettingsPane) -> Result<(), PlatformError>,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -586,6 +601,8 @@ impl GeneralPage {
             window_backdrop,
             scheduler_startup,
             priority_startup,
+            os: std::env::consts::OS,
+            open_pane: |pane| sucrose_platform::current().open_settings_pane(pane),
             background,
             language,
             language_shown,
@@ -623,6 +640,12 @@ impl GeneralPage {
             }
             cx.notify();
         }
+    }
+
+    /// The page as it is on the OS `os`, whatever machine the test runs on.
+    #[cfg(test)]
+    pub(crate) fn as_on(&mut self, os: &'static str) {
+        self.os = os;
     }
 
     /// The service says whether the library is being moved: the row shows the progress text and its controls rest.
@@ -864,6 +887,34 @@ impl GeneralPage {
         self.startup_info = Some(*info);
         show_choice(&self.startup, &info.mode, window, cx);
         cx.notify();
+    }
+
+    /// Whether the Startup row shows the permission note now: never before the service has answered.
+    fn shows_background_note(&self) -> bool {
+        self.startup_info
+            .is_some_and(|info| background_note_shown(info.mode, info.entry_present, info.disabled_by_os, self.os))
+    }
+
+    /// The window became the active one: while the permission note shows, the startup state is read again, so a person
+    /// who comes back from System Settings sees what they changed there. Without the note nothing is sent, and nothing
+    /// is polled (D-19, D-008).
+    pub fn on_window_active(&mut self, cx: &mut Context<Self>) {
+        if self.shows_background_note() {
+            self.on_opened(cx);
+        }
+    }
+
+    /// The button of the permission note: opens the login items pane off the UI thread. It changes nothing by itself and
+    /// needs no service; a pane that does not open is logged and the note stays.
+    fn open_login_items(&self, cx: &mut Context<Self>) {
+        let open = self.open_pane;
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(error) = open(SettingsPane::LoginItems) {
+                    tracing::warn!(%error, "the login items pane cannot be opened");
+                }
+            })
+            .detach();
     }
 
     /// A setting changed or its change was refused: `settings` holds the broadcast values, and the control of `change`
@@ -1125,7 +1176,7 @@ fn path_text(id: &'static str, path: &str, width: Option<f32>, cx: &App) -> AnyE
 }
 
 impl Render for GeneralPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state();
         let disabled = state.disabled();
         let settings = self.settings.clone();
@@ -1167,6 +1218,7 @@ impl Render for GeneralPage {
                 info.disabled_by_os,
                 self.scheduler_startup,
                 self.priority_startup,
+                self.os,
             )
         }));
         let priority_note = self
@@ -1183,6 +1235,17 @@ impl Render for GeneralPage {
             startup = startup.footer(Alert::info(
                 "priority-note",
                 tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityNote"),
+            ));
+        }
+        if self.shows_background_note() {
+            let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_login_items(cx));
+            startup = startup.footer(permission_note(
+                "startup-background-note",
+                tr("Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff"),
+                tr("Portal.Permission.OpenSettings"),
+                open,
+                window,
+                cx,
             ));
         }
         let startup = startup.state(state).build(cx);
@@ -1704,7 +1767,7 @@ mod tests {
 
     #[test]
     fn settings_startup_a_stored_scheduler_with_no_task_and_the_c_entry_gets_both_notes() {
-        let note = startup_note(StartupMode::Scheduler, false, true, false, true, true);
+        let note = startup_note(StartupMode::Scheduler, false, true, false, true, true, "windows");
 
         assert_eq!(note, format!("{NO_TASK} {BOTH_APPS}"));
         assert!(
@@ -1715,7 +1778,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_disabled_by_os() {
-        let note = startup_note(StartupMode::Scheduler, true, false, true, true, true);
+        let note = startup_note(StartupMode::Scheduler, true, false, true, true, true, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled"));
         assert_eq!(
@@ -1729,7 +1792,7 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_without_its_task_notes_no_entry() {
-        let note = startup_note(StartupMode::Scheduler, false, false, false, true, true);
+        let note = startup_note(StartupMode::Scheduler, false, false, false, true, true, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoTask"));
         assert_eq!(note, NO_TASK);
@@ -1741,7 +1804,10 @@ mod tests {
 
     #[test]
     fn startup_note_scheduler_with_its_task_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Scheduler, true, false, false, true, true), "");
+        assert_eq!(
+            startup_note(StartupMode::Scheduler, true, false, false, true, true, "windows"),
+            ""
+        );
     }
 
     const NO_ENTRY: &str = "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on.";
@@ -1750,7 +1816,7 @@ mod tests {
     fn startup_note_scheduler_without_a_task_scheduler_points_to_normal() {
         // RunStartup 3 in the settings of an OS without a Task Scheduler: the service reports no entry there, and
         // the Scheduler option is turned off, so "Choose Scheduler again" names a way that does not exist.
-        let note = startup_note(StartupMode::Scheduler, false, false, false, false, true);
+        let note = startup_note(StartupMode::Scheduler, false, false, false, false, true, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         assert_eq!(note, NO_ENTRY);
@@ -1758,7 +1824,7 @@ mod tests {
         assert!(!note.contains("Choose Scheduler"), "{note}");
 
         // An entry reported as turned off gets the same text there, not the one that says to choose Scheduler again.
-        let turned_off = startup_note(StartupMode::Scheduler, true, false, true, false, true);
+        let turned_off = startup_note(StartupMode::Scheduler, true, false, true, false, true, "windows");
         assert_eq!(turned_off, NO_ENTRY);
         assert_ne!(
             turned_off,
@@ -1767,7 +1833,7 @@ mod tests {
 
         // The C# entry is noted after it, as for every mode.
         assert_eq!(
-            startup_note(StartupMode::Scheduler, false, true, false, false, true),
+            startup_note(StartupMode::Scheduler, false, true, false, false, true, "windows"),
             format!("{NO_ENTRY} {BOTH_APPS}")
         );
     }
@@ -1783,8 +1849,8 @@ mod tests {
             (StartupMode::Priority, false, false, false),
         ] {
             assert_eq!(
-                startup_note(mode, entry_present, legacy, disabled, false, true),
-                startup_note(mode, entry_present, legacy, disabled, true, true),
+                startup_note(mode, entry_present, legacy, disabled, false, true, "windows"),
+                startup_note(mode, entry_present, legacy, disabled, true, true, "windows"),
                 "{mode:?}"
             );
         }
@@ -1794,7 +1860,7 @@ mod tests {
     fn startup_note_priority_without_priority_startup_points_to_normal() {
         // RunStartup 2 in the settings of an OS without Priority startup: the Priority option is turned off there for
         // good, so "isn't available yet" would promise a mode that never comes.
-        let note = startup_note(StartupMode::Priority, false, false, false, true, false);
+        let note = startup_note(StartupMode::Priority, false, false, false, true, false, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         assert_eq!(note, NO_ENTRY);
@@ -1806,24 +1872,24 @@ mod tests {
 
         // There is no entry of Priority on such an OS, whatever was reported about one.
         assert_eq!(
-            startup_note(StartupMode::Priority, true, false, true, true, false),
+            startup_note(StartupMode::Priority, true, false, true, true, false, "windows"),
             NO_ENTRY
         );
         // The C# entry is noted after it, as for every mode.
         assert_eq!(
-            startup_note(StartupMode::Priority, false, true, false, true, false),
+            startup_note(StartupMode::Priority, false, true, false, true, false, "windows"),
             format!("{NO_ENTRY} {BOTH_APPS}")
         );
         // Where Priority startup exists, a stored Priority without its token says the same (the way back is Normal).
         assert_eq!(
-            startup_note(StartupMode::Priority, false, false, false, true, true),
+            startup_note(StartupMode::Priority, false, false, false, true, true, "windows"),
             NO_ENTRY
         );
     }
 
     #[test]
     fn priority_without_its_entry_notes_no_entry() {
-        let note = startup_note(StartupMode::Priority, false, false, false, true, true);
+        let note = startup_note(StartupMode::Priority, false, false, false, true, true, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.NoEntry"));
         assert!(
@@ -1838,7 +1904,10 @@ mod tests {
     #[test]
     fn priority_with_its_entry_shows_its_info_note_in_the_footer_and_no_sentence() {
         // The note sits in the row's footer as an Info alert (UI-SPEC), so the description gets no sentence.
-        assert_eq!(startup_note(StartupMode::Priority, true, false, false, true, true), "");
+        assert_eq!(
+            startup_note(StartupMode::Priority, true, false, false, true, true, "windows"),
+            ""
+        );
         assert!(priority_note_shown(StartupMode::Priority, true, true));
         assert_eq!(
             &*tr("Portal.GeneralSettingPage.ApplicationStartup.PriorityNote"),
@@ -1851,7 +1920,7 @@ mod tests {
         assert!(!priority_note_shown(StartupMode::Priority, true, false));
         // The C# entry is noted after the Priority one, as for every mode.
         assert_eq!(
-            startup_note(StartupMode::Priority, true, true, false, true, true),
+            startup_note(StartupMode::Priority, true, true, false, true, true, "windows"),
             BOTH_APPS
         );
     }
@@ -1869,8 +1938,24 @@ mod tests {
         ] {
             for scheduler_startup in [false, true] {
                 assert_eq!(
-                    startup_note(mode, entry_present, legacy, disabled, scheduler_startup, false),
-                    startup_note(mode, entry_present, legacy, disabled, scheduler_startup, true),
+                    startup_note(
+                        mode,
+                        entry_present,
+                        legacy,
+                        disabled,
+                        scheduler_startup,
+                        false,
+                        "windows"
+                    ),
+                    startup_note(
+                        mode,
+                        entry_present,
+                        legacy,
+                        disabled,
+                        scheduler_startup,
+                        true,
+                        "windows"
+                    ),
                     "{mode:?}"
                 );
             }
@@ -2039,7 +2124,7 @@ mod tests {
 
     #[test]
     fn settings_startup_an_entry_task_manager_turned_off_says_so() {
-        let note = startup_note(StartupMode::Normal, true, false, true, true, true);
+        let note = startup_note(StartupMode::Normal, true, false, true, true, true, "windows");
 
         assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
         assert!(note.contains("Task Manager"), "{note}");
@@ -2048,13 +2133,19 @@ mod tests {
 
     #[test]
     fn settings_startup_normal_with_its_entry_and_nothing_else_has_no_note() {
-        assert_eq!(startup_note(StartupMode::Normal, true, false, false, true, true), "");
-        assert_eq!(startup_note(StartupMode::None, false, false, false, true, true), "");
+        assert_eq!(
+            startup_note(StartupMode::Normal, true, false, false, true, true, "windows"),
+            ""
+        );
+        assert_eq!(
+            startup_note(StartupMode::None, false, false, false, true, true, "windows"),
+            ""
+        );
     }
 
     #[test]
     fn settings_startup_normal_without_an_entry_says_it_will_not_start() {
-        let note = startup_note(StartupMode::Normal, false, false, false, true, true);
+        let note = startup_note(StartupMode::Normal, false, false, false, true, true, "windows");
 
         assert!(note.contains("isn't set to start at sign-in"), "{note}");
         assert!(note.contains("Choose Normal"), "{note}");
@@ -2064,12 +2155,12 @@ mod tests {
     fn settings_startup_the_c_entry_is_noted_for_every_mode() {
         for mode in [StartupMode::None, StartupMode::Normal] {
             assert!(
-                startup_note(mode, true, true, false, true, true).contains(BOTH_APPS),
+                startup_note(mode, true, true, false, true, true, "windows").contains(BOTH_APPS),
                 "{mode:?}"
             );
         }
         assert_eq!(
-            startup_note(StartupMode::None, false, true, false, true, true),
+            startup_note(StartupMode::None, false, true, false, true, true, "windows"),
             BOTH_APPS
         );
     }
@@ -2081,7 +2172,7 @@ mod tests {
         for locale in ["ar", "he"] {
             test_log::set_locale(locale);
             // Two notes. Each text is a run of its own; the notes themselves stay plain text joined by a space.
-            let note = startup_note(StartupMode::Normal, false, true, false, true, true);
+            let note = startup_note(StartupMode::Normal, false, true, false, true, true, "windows");
             assert_eq!(
                 note,
                 format!(
@@ -2186,9 +2277,10 @@ mod sound_tests {
     };
 
     use gpui_kit::component::{WindowExt as _, select::SelectEvent};
+    use sucrose_platform::{PlatformError, SettingsPane};
 
-    use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, volume_icon};
-    use crate::{background::BackgroundImage, ipc::ServiceLink};
+    use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, startup_note, volume_icon};
+    use crate::{background::BackgroundImage, i18n::tr, ipc::ServiceLink};
 
     fn settings() -> PortalSettings {
         PortalSettings {
@@ -2467,6 +2559,136 @@ mod sound_tests {
         });
         window.run_until_parked();
         (page, window, queue)
+    }
+
+    /// What the service reports for Normal startup whose login item macOS or Task Manager turned off, or left on.
+    fn normal_startup(disabled_by_os: bool) -> StartupInfo {
+        StartupInfo {
+            mode: StartupMode::Normal,
+            entry_present: true,
+            disabled_by_os,
+            legacy_entry: false,
+            refusal: None,
+        }
+    }
+
+    /// Whether the frame of `page` on the OS `os` has the permission note after the service reported `info`.
+    fn note_drawn(
+        page: &gpui_kit::Entity<GeneralPage>,
+        os: &'static str,
+        info: Option<StartupInfo>,
+        window: &mut gpui_kit::VisualTestContext,
+    ) -> bool {
+        page.update_in(window, |page, window, cx| {
+            page.as_on(os);
+            match info {
+                Some(info) => page.on_startup(&info, window, cx),
+                None => cx.notify(),
+            }
+        });
+        draw(window);
+        window.debug_bounds("startup-background-note").is_some()
+    }
+
+    fn draw(window: &mut gpui_kit::VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_background_note_shows_only_for_normal_startup_turned_off_on_macos(cx: &mut TestAppContext) {
+        assert!(background_note_shown(StartupMode::Normal, true, true, "macos"));
+        for (mode, entry_present, disabled, os) in [
+            (StartupMode::Normal, true, false, "macos"),
+            // A missing item has its own sentence.
+            (StartupMode::Normal, false, true, "macos"),
+            (StartupMode::None, true, true, "macos"),
+            (StartupMode::Priority, true, true, "macos"),
+            (StartupMode::Scheduler, true, true, "macos"),
+            (StartupMode::Normal, true, true, "windows"),
+            (StartupMode::Normal, true, true, "linux"),
+        ] {
+            assert!(
+                !background_note_shown(mode, entry_present, disabled, os),
+                "{mode:?} {entry_present} {disabled} {os}"
+            );
+        }
+        // The note says it all: the row gets no sentence beside it.
+        assert_eq!(
+            startup_note(StartupMode::Normal, true, false, true, true, true, "macos"),
+            ""
+        );
+        assert_eq!(
+            &*tr("Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff"),
+            "macOS has Sucrose turned off under Allow in the Background, so Sucrose won't start at login. Turn it on in \
+             System Settings, General, Login Items."
+        );
+        assert_eq!(&*tr("Portal.Permission.OpenSettings"), "Open System Settings");
+
+        let (page, window, _queue) = page(cx, &settings(), true);
+        assert!(
+            !note_drawn(&page, "macos", None, window),
+            "not before the state was read"
+        );
+        assert!(note_drawn(&page, "macos", Some(normal_startup(true)), window));
+        // It stays when the service is gone: its button needs no service.
+        page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
+        assert!(note_drawn(&page, "macos", None, window));
+        // And it goes with its cause.
+        assert!(!note_drawn(&page, "macos", Some(normal_startup(false)), window));
+    }
+
+    #[gpui_kit::test]
+    fn the_task_manager_sentence_stays_on_windows(cx: &mut TestAppContext) {
+        let note = startup_note(StartupMode::Normal, true, false, true, true, true, "windows");
+        assert_eq!(note, tr("Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs"));
+        assert!(note.contains("Task Manager"), "{note}");
+
+        let (page, window, _queue) = page(cx, &settings(), true);
+        assert!(!note_drawn(&page, "windows", Some(normal_startup(true)), window));
+    }
+
+    /// The panes the note's button asked for, in the test below alone.
+    static OPENED_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    #[gpui_kit::test]
+    fn the_note_button_opens_the_login_items_pane_and_sends_nothing(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &settings(), true);
+        page.update(window, |page, _| {
+            page.open_pane = |pane| {
+                OPENED_PANES.lock().expect("not poisoned").push(pane);
+                Ok(())
+            };
+        });
+        assert!(note_drawn(&page, "macos", Some(normal_startup(true)), window));
+        let _ = requests(&queue);
+        let press = |window: &mut gpui_kit::VisualTestContext| {
+            let button = window
+                .debug_bounds("startup-background-note-button")
+                .expect("the note has its button");
+            window.simulate_click(button.center(), gpui_kit::Modifiers::none());
+            draw(window);
+        };
+
+        press(window);
+        assert_eq!(*OPENED_PANES.lock().expect("not poisoned"), [SettingsPane::LoginItems]);
+        assert!(requests(&queue).is_empty(), "nothing is changed or asked");
+
+        // Also with the service gone.
+        page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
+        draw(window);
+        press(window);
+        assert_eq!(OPENED_PANES.lock().expect("not poisoned").len(), 2);
+
+        // A pane that does not open leaves the note where it is.
+        page.update(window, |page, _| {
+            page.open_pane = |_| Err(PlatformError::Unsupported("opening the system settings"));
+        });
+        press(window);
+        assert!(window.debug_bounds("startup-background-note").is_some());
+        assert!(requests(&queue).is_empty());
     }
 
     #[gpui_kit::test]

@@ -1348,6 +1348,8 @@ mod tests {
                 GeneralPage::new(link, true, true, true, background, window, cx)
             },
             |page, settings, window, cx| {
+                // The table holds the texts of Windows, the legacy ones: macOS names the menu bar in texts of its own.
+                page.as_on("windows");
                 page.set_connected(true, window, cx);
                 page.load(settings, window, cx);
             },
