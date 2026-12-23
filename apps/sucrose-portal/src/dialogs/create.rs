@@ -372,7 +372,7 @@ fn reason(failure: CreateFailure, folder: &str) -> SharedString {
         CreateFailure::Locked => tr("Portal.ThemeCreate.Lock.Message"),
         CreateFailure::Access => tr("Portal.ThemeCreate.Access.Message"),
         CreateFailure::Library => tr("Portal.ThemeImport.LocationError"),
-        CreateFailure::Guard(refusal) => guard_refused_text(refusal, folder),
+        CreateFailure::Guard(refusal) => guard_refused_text(refusal, folder, std::env::consts::OS),
     }
 }
 
@@ -387,9 +387,13 @@ pub enum GuardView {
     Unreadable,
 }
 
-/// The key of the reason a folder is refused, which finishes "Sucrose won't copy {path} because ...".
-fn guard_reason_key(refusal: GuardRefusal) -> &'static str {
+/// The key of the reason a folder is refused, which finishes "Sucrose won't copy {path} because ...". `os` is the value
+/// of `std::env::consts::OS`: macOS has no kinds of its own in the guard, so its Applications folders arrive as Program
+/// Files and /System and /Library as the Windows folder, and are named for what they are there.
+fn guard_reason_key(refusal: GuardRefusal, os: &str) -> &'static str {
     match refusal {
+        GuardRefusal::ProgramFiles if os == "macos" => "Portal.ThemeCreate.Guard.Reason.Applications",
+        GuardRefusal::Windows if os == "macos" => "Portal.ThemeCreate.Guard.Reason.System",
         GuardRefusal::Drive => "Portal.ThemeCreate.Guard.Reason.Drive",
         GuardRefusal::Profile => "Portal.ThemeCreate.Guard.Reason.Profile",
         GuardRefusal::Desktop => "Portal.ThemeCreate.Guard.Reason.Desktop",
@@ -403,23 +407,23 @@ fn guard_reason_key(refusal: GuardRefusal) -> &'static str {
 }
 
 /// The sentence of a refused folder: the reason (with the limit and what was counted when it is a size or a count) and the advice.
-fn guard_refused_text(refusal: GuardRefusal, folder: &str) -> SharedString {
+fn guard_refused_text(refusal: GuardRefusal, folder: &str, os: &str) -> SharedString {
     let reason = match refusal {
         GuardRefusal::TooLarge { bytes } => tr_with(
-            guard_reason_key(refusal),
+            guard_reason_key(refusal, os),
             &[
                 ("limit", &super::review::size_text(GuardLimits::DEFAULT.refuse_bytes)),
                 ("size", &super::review::size_text(bytes)),
             ],
         ),
         GuardRefusal::TooMany { files } => tr_with(
-            guard_reason_key(refusal),
+            guard_reason_key(refusal, os),
             &[
                 ("limit", &GuardLimits::DEFAULT.refuse_files.to_string()),
                 ("count", &files.to_string()),
             ],
         ),
-        _ => tr(guard_reason_key(refusal)),
+        _ => tr(guard_reason_key(refusal, os)),
     };
     tr_with(
         "Portal.ThemeCreate.Guard.Refused",
@@ -1727,7 +1731,7 @@ impl CreateDialog {
             ),
             GuardView::Answer(GuardOutcome::Refused(refusal)) => (
                 Icon::new(IconName::CircleAlert).with_size(px(16.)).into_any_element(),
-                guard_refused_text(refusal, &folder),
+                guard_refused_text(refusal, &folder, std::env::consts::OS),
                 danger,
                 danger,
             ),
@@ -2524,6 +2528,46 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_guard_names_the_macos_folders(cx: &mut TestAppContext) {
+        cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
+        let reason = |refusal, os| i18n::tr(super::guard_reason_key(refusal, os)).to_string();
+        for (refusal, mac, windows) in [
+            (
+                GuardRefusal::ProgramFiles,
+                "it is the Applications folder",
+                "it is a Program Files folder",
+            ),
+            (
+                GuardRefusal::Windows,
+                "it is a macOS system folder",
+                "it is the Windows folder",
+            ),
+        ] {
+            assert_eq!(reason(refusal, "macos"), mac);
+            assert_eq!(reason(refusal, "windows"), windows);
+            assert_eq!(reason(refusal, "linux"), windows);
+            let sentence = super::guard_refused_text(refusal, "A Folder", "macos");
+            assert!(sentence.contains(mac), "{sentence}");
+        }
+        // Every other reason is the same on every OS.
+        for refusal in [
+            GuardRefusal::Drive,
+            GuardRefusal::Profile,
+            GuardRefusal::Desktop,
+            GuardRefusal::Documents,
+            GuardRefusal::Downloads,
+            GuardRefusal::TooLarge { bytes: 2_147_483_649 },
+            GuardRefusal::TooMany { files: 20_001 },
+        ] {
+            assert_eq!(
+                super::guard_reason_key(refusal, "macos"),
+                super::guard_reason_key(refusal, "windows"),
+                "{refusal:?}"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
     fn create_guard_texts_resolve_for_every_reason(cx: &mut TestAppContext) {
         cx.update(|cx| i18n::apply_language(Language::from_code("EN").expect("English"), Source::Settings, cx));
         let refusals = [
@@ -2539,9 +2583,9 @@ mod tests {
         ];
         let mut reasons = std::collections::BTreeSet::new();
         for refusal in refusals {
-            let key = super::guard_reason_key(refusal);
+            let key = super::guard_reason_key(refusal, "windows");
             assert!(reasons.insert(key), "{key} belongs to one reason");
-            let sentence = super::guard_refused_text(refusal, "A Folder");
+            let sentence = super::guard_refused_text(refusal, "A Folder", "windows");
             assert!(
                 sentence.starts_with("Sucrose won't copy A Folder because it ")
                     && sentence.ends_with("Choose the file from a folder made for this wallpaper."),
@@ -2553,11 +2597,11 @@ mod tests {
             );
         }
         assert!(
-            super::guard_refused_text(GuardRefusal::TooMany { files: 20_001 }, "F")
+            super::guard_refused_text(GuardRefusal::TooMany { files: 20_001 }, "F", "windows")
                 .contains("it holds more than 20000 files (20001)")
         );
         assert!(
-            super::guard_refused_text(GuardRefusal::TooLarge { bytes: 2_147_483_649 }, "F")
+            super::guard_refused_text(GuardRefusal::TooLarge { bytes: 2_147_483_649 }, "F", "windows")
                 .contains("it is larger than 2.0 GB (2.0 GB)")
         );
         // The panel's other texts fill their placeholders.

@@ -1,6 +1,7 @@
 //! The tray hint dialog (UI-05, D-11): on the first close of the window, while the hint is on and the tray icon is
-//! visible, the Portal says it keeps running in the system tray. Close is disabled for a 5 second countdown; it turns the
-//! hint off through the service and then closes the window (see `PortalApp::finish_tray_hint`).
+//! visible, the Portal says it keeps running in the system tray, on macOS in the menu bar ([`hint_keys`]). Close is
+//! disabled for a 5 second countdown; it turns the hint off through the service and then closes the window (see
+//! `PortalApp::finish_tray_hint`).
 //!
 //! The dialog keeps Escape and a press on the backdrop off: the countdown is the point of it, and the Close button is the
 //! one way out. (The UI-SPEC lets Escape close the dialog after the countdown; the dialog layer fixes that setting when
@@ -40,13 +41,45 @@ pub fn should_hint(hint_tray_icon: bool, tray_visible: bool, already_shown: bool
     hint_tray_icon && tray_visible && !already_shown
 }
 
-/// The Close label with the seconds that remain; plain "Close" once the countdown is over.
-pub fn countdown_label(remaining: u32) -> String {
+/// The keys of the hint's texts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HintKeys {
+    pub title: &'static str,
+    pub message: &'static str,
+    /// The button once the countdown is over.
+    pub close: &'static str,
+    /// The button while it counts, with `%{seconds}`.
+    pub countdown: &'static str,
+}
+
+/// The texts of the hint on the OS `os` (the value of `std::env::consts::OS`): macOS names the menu bar and the window
+/// the button closes (D-32), every other OS keeps the system tray texts.
+pub fn hint_keys(os: &str) -> HintKeys {
+    if os == "macos" {
+        HintKeys {
+            title: "Portal.TrayIcon.Mac.Title",
+            message: "Portal.TrayIcon.Mac.Message",
+            close: "Portal.TrayIcon.Mac.Close",
+            countdown: "Portal.TrayIcon.Mac.CloseCountdown",
+        }
+    } else {
+        HintKeys {
+            title: "Portal.TrayIcon.Title",
+            message: "Portal.TrayIcon.Message",
+            close: "Portal.TrayIcon.Close",
+            countdown: "Portal.TrayIcon.CloseCountdown",
+        }
+    }
+}
+
+/// The label of the Close button on the OS `os`, with the seconds that remain while the countdown runs.
+pub fn countdown_label(remaining: u32, os: &str) -> String {
+    let keys = hint_keys(os);
     if remaining == 0 {
-        tr("Portal.TrayIcon.Close").to_string()
+        tr(keys.close).to_string()
     } else {
         let seconds = remaining.to_string();
-        tr_with("Portal.TrayIcon.CloseCountdown", &[("seconds", &seconds)]).to_string()
+        tr_with(keys.countdown, &[("seconds", &seconds)]).to_string()
     }
 }
 
@@ -107,7 +140,7 @@ impl Render for TrayHint {
         footer().child(
             Button::new("tray-hint-close")
                 .primary()
-                .label(countdown_label(self.remaining))
+                .label(countdown_label(self.remaining, std::env::consts::OS))
                 .disabled(!enabled)
                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     if this.closed {
@@ -157,14 +190,15 @@ fn illustration(cx: &App) -> AnyElement {
 /// Opens the dialog with `hint` as its footer.
 pub fn open(hint: Entity<TrayHint>, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
-        let message = div().text_sm().child(tr("Portal.TrayIcon.Message")).into_any_element();
+        let keys = hint_keys(std::env::consts::OS);
+        let message = div().text_sm().child(tr(keys.message)).into_any_element();
         let content = v_flex()
             .gap_4()
             .child(illustration(cx))
             .child(message)
             .into_any_element();
         dialog
-            .title(tr("Portal.TrayIcon.Title"))
+            .title(tr(keys.title))
             .w(px(DIALOG_WIDTH))
             .keyboard(false)
             .overlay_closable(false)
@@ -176,7 +210,8 @@ pub fn open(hint: Entity<TrayHint>, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::{COUNTDOWN_START, close_enabled, countdown_label, next_remaining, should_hint};
+    use super::{COUNTDOWN_START, close_enabled, countdown_label, hint_keys, next_remaining, should_hint};
+    use crate::i18n::tr;
 
     #[test]
     fn the_hint_shows_only_when_everything_allows_it() {
@@ -192,10 +227,52 @@ mod tests {
 
     #[test]
     fn the_countdown_counts_from_five_to_a_plain_close() {
-        let labels: Vec<String> = (0..=COUNTDOWN_START).rev().map(countdown_label).collect();
+        let labels: Vec<String> = (0..=COUNTDOWN_START)
+            .rev()
+            .map(|remaining| countdown_label(remaining, "windows"))
+            .collect();
         assert_eq!(
             labels,
             ["Close (5)", "Close (4)", "Close (3)", "Close (2)", "Close (1)", "Close"]
+        );
+    }
+
+    #[test]
+    fn the_closing_hint_names_the_menu_bar_on_macos() {
+        let mac = hint_keys("macos");
+        assert_eq!(&*tr(mac.title), "Menu Bar");
+        assert_eq!(
+            &*tr(mac.message),
+            "Sucrose keeps running in the menu bar. Click the Sucrose icon there to continue."
+        );
+        // Windows and Linux keep the system tray texts.
+        for os in ["windows", "linux"] {
+            let keys = hint_keys(os);
+            assert_eq!(&*tr(keys.title), "System Tray", "{os}");
+            assert_eq!(
+                &*tr(keys.message),
+                "Sucrose has been minimized to the system tray. Please right-click the Sucrose icon to continue.",
+                "{os}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_countdown_label_names_the_window_on_macos() {
+        let labels: Vec<String> = (0..=COUNTDOWN_START)
+            .rev()
+            .map(|remaining| countdown_label(remaining, "macos"))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Close Window (5)",
+                "Close Window (4)",
+                "Close Window (3)",
+                "Close Window (2)",
+                "Close Window (1)",
+                "Close Window"
+            ]
         );
     }
 

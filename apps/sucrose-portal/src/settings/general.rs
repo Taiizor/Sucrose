@@ -33,7 +33,7 @@ use crate::{
     i18n::{self, tr, tr_with},
     ipc::ServiceLink,
     library,
-    theme::own_direction_tooltip,
+    theme::{Mirror as _, own_direction_tooltip},
     toast,
 };
 
@@ -430,6 +430,37 @@ const REVIEWED_LANGUAGES: [&str; 2] = ["EN", "TR"];
 /// Whether the language row tells that the newer texts of `language` are machine translated.
 fn machine_note_shown(language: Language) -> bool {
     !REVIEWED_LANGUAGES.contains(&language.code())
+}
+
+/// The keys of the texts of the row that says whether Sucrose's icon is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotifyKeys {
+    pub title: &'static str,
+    pub description: &'static str,
+    /// The checkbox of its footer.
+    pub notify_exit: &'static str,
+    /// The line under the checkbox while the icon is Invisible, where the OS has one.
+    pub hidden: Option<&'static str>,
+}
+
+/// The texts of the Notification Area Icon row on the OS `os` (the value of `std::env::consts::OS`): macOS has its menu
+/// bar, and says how to get the window back while the icon is hidden (D-32); every other OS keeps the legacy texts.
+pub fn notify_keys(os: &str) -> NotifyKeys {
+    if os == "macos" {
+        NotifyKeys {
+            title: "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
+            description: "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
+            notify_exit: "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",
+            hidden: Some("Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden"),
+        }
+    } else {
+        NotifyKeys {
+            title: "Portal.GeneralSettingPage.NotifyIcon",
+            description: "Portal.GeneralSettingPage.NotifyIcon.Description",
+            notify_exit: "Portal.GeneralSettingPage.NotifyIcon.NotifyExit",
+            hidden: None,
+        }
+    }
 }
 
 pub(crate) fn notify_choices() -> Vec<Choice<bool>> {
@@ -1250,21 +1281,31 @@ impl Render for GeneralPage {
         }
         let startup = startup.state(state).build(cx);
 
-        let notify = SettingRow::new(
-            tr("Portal.GeneralSettingPage.NotifyIcon"),
-            Some(tr("Portal.GeneralSettingPage.NotifyIcon.Description")),
-        )
-        .control(select_box(&self.notify, disabled), SELECT_WIDTH)
-        .footer(self.checkbox(
-            "app-exit",
-            settings.as_ref().is_some_and(|s| s.app_exit),
-            tr("Portal.GeneralSettingPage.NotifyIcon.NotifyExit"),
-            disabled,
-            SettingChange::AppExit,
-            cx,
-        ))
-        .state(state)
-        .build(cx);
+        let keys = notify_keys(self.os);
+        let mut notify = SettingRow::new(tr(keys.title), Some(tr(keys.description)))
+            .control(select_box(&self.notify, disabled), SELECT_WIDTH)
+            .footer(self.checkbox(
+                "app-exit",
+                settings.as_ref().is_some_and(|s| s.app_exit),
+                tr(keys.notify_exit),
+                disabled,
+                SettingChange::AppExit,
+                cx,
+            ));
+        // The way back to a hidden icon stands there while the select shows Invisible.
+        if let Some(key) = keys.hidden
+            && self.notify.read(cx).selected_value() == Some(&false)
+        {
+            notify = notify.footer(
+                div()
+                    .text_start()
+                    .text_xs()
+                    .text_color(muted)
+                    .debug_selector(|| "notify-hidden-line".to_owned())
+                    .child(tr(key)),
+            );
+        }
+        let notify = notify.state(state).build(cx);
 
         // The background image: pick, remove and the path; a picked file that cannot be used, or a stored one that cannot
         // be decoded, says so in its row and changes nothing.
@@ -2279,7 +2320,9 @@ mod sound_tests {
     use gpui_kit::component::{WindowExt as _, select::SelectEvent};
     use sucrose_platform::{PlatformError, SettingsPane};
 
-    use super::{GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, startup_note, volume_icon};
+    use super::{
+        GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, notify_keys, startup_note, volume_icon,
+    };
     use crate::{background::BackgroundImage, i18n::tr, ipc::ServiceLink};
 
     fn settings() -> PortalSettings {
@@ -2648,6 +2691,61 @@ mod sound_tests {
 
         let (page, window, _queue) = page(cx, &settings(), true);
         assert!(!note_drawn(&page, "windows", Some(normal_startup(true)), window));
+    }
+
+    #[test]
+    fn the_menu_bar_row_has_its_macos_texts_and_windows_keeps_the_legacy_ones() {
+        let mac = notify_keys("macos");
+        assert_eq!(&*tr(mac.title), "Menu Bar Icon");
+        assert_eq!(
+            &*tr(mac.description),
+            "Visibility in the menu bar. Sucrose will continue to run discreetly."
+        );
+        assert_eq!(
+            &*tr(mac.notify_exit),
+            "Close all Sucrose applications when the menu bar icon is closed"
+        );
+        assert_eq!(
+            mac.hidden.map(|key| tr(key).to_string()).as_deref(),
+            Some("Open Sucrose from Applications or Launchpad to bring this window back.")
+        );
+        for os in ["windows", "linux"] {
+            let keys = notify_keys(os);
+            assert_eq!(&*tr(keys.title), "Notification Area Icon", "{os}");
+            assert_eq!(
+                &*tr(keys.description),
+                "Visibility in the system tray. Sucrose will continue to run discreetly.",
+                "{os}"
+            );
+            assert_eq!(
+                &*tr(keys.notify_exit),
+                "Close all Sucrose applications when the system tray is closed",
+                "{os}"
+            );
+            assert_eq!(keys.hidden, None, "{os}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_invisible_line_shows_on_macos_only(cx: &mut TestAppContext) {
+        let (page, window, _queue) = page(cx, &settings(), true);
+        let mut drawn = |os: &'static str, visible: bool| {
+            let settings = PortalSettings {
+                app_visible: visible,
+                ..settings()
+            };
+            page.update_in(window, |page, window, cx| {
+                page.as_on(os);
+                page.load(&settings, window, cx);
+            });
+            draw(window);
+            window.debug_bounds("notify-hidden-line").is_some()
+        };
+
+        assert!(drawn("macos", false));
+        assert!(!drawn("macos", true), "the icon is there");
+        assert!(!drawn("windows", false));
+        assert!(!drawn("linux", false));
     }
 
     /// The panes the note's button asked for, in the test below alone.

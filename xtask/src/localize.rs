@@ -1685,7 +1685,7 @@ mod tests {
     }
 
     /// The English keys (or key prefixes) that wait for their 24 translations: 06-20 adds the macOS texts of the Wallpaper
-    /// page, and 06-27 and 06-28 translate them (06-28 removes this filter again). Until then a Rust-only language file of
+    /// page, 06-21 those of the other pages and dialogs, and 06-27 and 06-28 translate them (06-28 removes this filter again). Until then a Rust-only language file of
     /// the Portal or of the setup that lacks one of these keys is expected (the app shows the English text), and `--check`
     /// still reports it.
     const AWAITING_TRANSLATION: &[&str] = &[
@@ -1714,6 +1714,19 @@ mod tests {
         // 06-21: the note about Allow in the Background on the General page.
         "Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff",
         "Portal.Permission.OpenSettings",
+        // 06-21: the menu bar texts of the General page and of the closing hint, the Low Power Mode line and the two
+        // macOS folders of the folder guard.
+        "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
+        "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
+        "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",
+        "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden",
+        "Portal.TrayIcon.Mac.Title",
+        "Portal.TrayIcon.Mac.Message",
+        "Portal.TrayIcon.Mac.Close",
+        "Portal.TrayIcon.Mac.CloseCountdown",
+        "Portal.PerformanceSettingPage.LowPowerHint",
+        "Portal.ThemeCreate.Guard.Reason.Applications",
+        "Portal.ThemeCreate.Guard.Reason.System",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

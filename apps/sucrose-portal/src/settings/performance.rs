@@ -20,7 +20,7 @@ use super::{
     },
     wallpaper::info_alert,
 };
-use crate::{app::AdapterLists, i18n::tr, ipc::ServiceLink};
+use crate::{app::AdapterLists, i18n::tr, ipc::ServiceLink, theme::Mirror as _};
 
 /// The width of the popup of an adapter select: wider than the 200 px select, so a long adapter name shows whole there
 /// while the closed select cuts it with an ellipsis.
@@ -146,6 +146,13 @@ pub fn rule_keys(condition: RuleCondition) -> (&'static str, &'static str) {
             "Portal.PerformanceSettingPage.Focus.Description",
         ),
     }
+}
+
+/// The key of the muted line under the row of `condition` on the OS `os` (the value of `std::env::consts::OS`), where
+/// the OS names what the rule follows in words of its own: macOS calls the Battery Saver rule's mode Low Power Mode
+/// (D-19).
+pub fn rule_hint_key(condition: RuleCondition, os: &str) -> Option<&'static str> {
+    (os == "macos" && condition == RuleCondition::BatterySaver).then_some("Portal.PerformanceSettingPage.LowPowerHint")
 }
 
 /// The title key of every row of the page, in the order the rows are drawn: the counters, the pause rule, then the rules
@@ -779,6 +786,15 @@ impl PerformancePage {
         for line in self.rule_footer(condition, cx) {
             row = row.footer(line);
         }
+        if let Some(key) = rule_hint_key(condition, std::env::consts::OS) {
+            row = row.footer(
+                div()
+                    .text_start()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(tr(key)),
+            );
+        }
         row.build(cx)
     }
 
@@ -877,7 +893,8 @@ mod tests {
     use sucrose_core::settings::{FullScreenAction, FullScreenScope, PauseKind, RuleCondition};
     use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
-    use super::{RULES, action_change, action_choices, action_of, pause_choices, rule_keys};
+    use super::{RULES, action_change, action_choices, action_of, pause_choices, rule_hint_key, rule_keys};
+    use crate::i18n::tr;
 
     fn settings() -> PortalSettings {
         PortalSettings {
@@ -893,6 +910,21 @@ mod tests {
             youtube_engine: sucrose_core::settings::EngineType::default(),
             application_engine: sucrose_core::settings::EngineType::default(),
             ..PortalSettings::default()
+        }
+    }
+
+    #[test]
+    fn the_battery_saver_hint_names_low_power_mode_on_macos_only() {
+        let key = rule_hint_key(RuleCondition::BatterySaver, "macos").expect("the row has its line");
+        assert_eq!(&*tr(key), "On macOS this follows Low Power Mode.");
+        for os in ["windows", "linux"] {
+            assert_eq!(rule_hint_key(RuleCondition::BatterySaver, os), None, "{os}");
+        }
+        // No other rule has a line of its own yet.
+        for rule in RULES {
+            if rule != RuleCondition::BatterySaver {
+                assert_eq!(rule_hint_key(rule, "macos"), None, "{rule:?}");
+            }
         }
     }
 
