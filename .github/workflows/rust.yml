@@ -330,6 +330,8 @@ jobs:
         env:
           SUCROSE_TRACER_SCREENSHOT: ${{ matrix.tracer_screenshot && format('{0}/target/macos-tracer/desktop.png', github.workspace) || '' }}
         run: |
+          # rust-cache can bring back the folders of an earlier run: what is uploaded is this run's only.
+          rm -rf target/macos-tracer
           mkdir -p target/macos-tracer
           cargo test --workspace --test macos_tracer -- --ignored --test-threads=1 --nocapture
       # Round B on a runner's desktop (06-13): a second (virtual) display that comes and goes, the fullscreen and lock
@@ -344,6 +346,7 @@ jobs:
           SUCROSE_TEST_SCREEN_SAVER: ${{ matrix.screen_saver && '1' || '' }}
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-desktop
         run: |
+          rm -rf target/macos-desktop
           mkdir -p target/macos-desktop
           cargo test --workspace --test macos_desktop -- --ignored --test-threads=1 --nocapture --skip the_screen_saver_pauses_the_wallpaper
       # Round B's bundle test (06-25): the development Sucrose.app, signed ad hoc, in /Applications. The test build makes
@@ -355,9 +358,10 @@ jobs:
         shell: bash
         run: |
           cargo build --workspace --bins
-          cargo xtask app-bundle --out target/app
+          # Outside target/: rust-cache restores that folder with its subfolders and without their files.
+          cargo xtask app-bundle --out "$RUNNER_TEMP/app"
           rm -rf /Applications/Sucrose.app
-          cp -R target/app/Sucrose.app /Applications/Sucrose.app
+          cp -R "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       # The app is opened as a person opens it and works on the runner's real data folder, its Finder, desktop picture and
       # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1.
       - name: macOS app tests (Round B)
@@ -368,6 +372,7 @@ jobs:
           SUCROSE_APP_SIGNATURE: adhoc
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app
         run: |
+          rm -rf target/macos-app
           mkdir -p target/macos-app
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture
       # D-50: the startup test once more with a self-signed certificate made here (the steps proven in macos-probe.yml). It
@@ -412,12 +417,12 @@ jobs:
           rm -f key.pem sign.p12
           security find-identity -p codesigning "$keychain"
           cd "$GITHUB_WORKSPACE"
-          SUCROSE_MAC_SIGN_IDENTITY="$identity" cargo xtask app-bundle --out target/app --sign identity
+          SUCROSE_MAC_SIGN_IDENTITY="$identity" cargo xtask app-bundle --out "$RUNNER_TEMP/app" --sign identity
           # The tests before ended what they started. A program that ran is never overwritten in place: macOS would end the
           # next start ("Code Signature Invalid"), so the old bundle goes first.
           pkill -9 -f /Applications/Sucrose.app/Contents/MacOS/ || true
           rm -rf /Applications/Sucrose.app
-          cp -R target/app/Sucrose.app /Applications/Sucrose.app
+          cp -R "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       - name: macOS login item, self-signed (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 10

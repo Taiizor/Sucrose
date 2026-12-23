@@ -322,15 +322,29 @@ fn carries_identifier(plist: &str) -> bool {
         .is_some_and(|(identifier, _)| identifier == IDENTIFIER)
 }
 
-/// Refuses anything at `bundle` that is not a folder with Sucrose's own identifier in it: it is never replaced or deleted.
+/// Whether `folder` holds only folders, at every depth: what a build cache brings back of a bundle whose files it left out,
+/// so replacing it loses nothing. A link counts as a file, and what it names is never looked into.
+fn holds_no_file(folder: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || !holds_no_file(&entry.path())? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Refuses anything at `bundle` that is neither a folder with Sucrose's own identifier in it nor a folder tree without a
+/// single file: it is never replaced or deleted.
 fn check_replaceable(bundle: &Path) -> Result<(), String> {
     match fs::symlink_metadata(bundle) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("cannot read {}: {error}", bundle.display())),
         Ok(found)
             if found.is_dir()
-                && fs::read_to_string(bundle.join("Contents").join("Info.plist"))
-                    .is_ok_and(|plist| carries_identifier(&plist)) =>
+                && (fs::read_to_string(bundle.join("Contents").join("Info.plist"))
+                    .is_ok_and(|plist| carries_identifier(&plist))
+                    || holds_no_file(bundle).unwrap_or(false)) =>
         {
             Ok(())
         }
@@ -596,6 +610,31 @@ mod tests {
             let elements = check(text).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(elements > 10, "{name}: {elements}");
         }
+    }
+
+    #[test]
+    fn a_folder_tree_without_a_file_is_replaced() {
+        let scratch = Scratch::new("emptied");
+        let bundle = scratch.0.join("out").join(BUNDLE_NAME);
+        let macos = bundle.join("Contents").join("MacOS");
+        fs::create_dir_all(&macos).expect("create");
+        fs::create_dir_all(bundle.join("Contents").join("Frameworks").join("mpv")).expect("create");
+        assert!(check_replaceable(&bundle).is_ok());
+
+        // One file anywhere makes it somebody's again.
+        fs::write(macos.join("keep"), "theirs").expect("write");
+        assert!(check_replaceable(&bundle).is_err());
+        fs::remove_file(macos.join("keep")).expect("remove");
+
+        let staged = scratch.0.join("staged").join(BUNDLE_NAME);
+        fs::create_dir_all(staged.join("Contents")).expect("create");
+        fs::write(
+            staged.join("Contents").join("Info.plist"),
+            info_plist("1.2.3", "1.2.3.4"),
+        )
+        .expect("write");
+        move_into_place(&staged, &bundle, &scratch.0.join("previous.app")).expect("the emptied tree gives way");
+        assert!(bundle.join("Contents").join("Info.plist").is_file());
     }
 
     #[test]
