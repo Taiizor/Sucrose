@@ -148,8 +148,13 @@ impl Platform for Current {
         os_wallpaper::set_wallpaper(monitor_path, file)
     }
 
-    fn set_os_wallpaper_over(&self, monitor_path: &str, file: &Path) -> Result<SpacePicture, PlatformError> {
-        os_wallpaper::set_wallpaper_over(monitor_path, file)
+    fn set_os_wallpaper_over(
+        &self,
+        monitor_path: &str,
+        file: &Path,
+        expected: &Path,
+    ) -> Result<SpacePicture, PlatformError> {
+        os_wallpaper::set_wallpaper_over(monitor_path, file, expected)
     }
 
     fn os_wallpaper_restorable(&self) -> bool {

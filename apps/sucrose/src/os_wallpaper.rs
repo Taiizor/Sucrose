@@ -71,6 +71,9 @@ impl fmt::Display for OsWallpaperError {
 
 impl std::error::Error for OsWallpaperError {}
 
+/// How often a display is looked at again when another Space came up before the picture could be written to it.
+const SPACE_TRIES: usize = 3;
+
 /// The OS took a picture and does not show it.
 fn not_kept() -> OsWallpaperError {
     OsWallpaperError::new("the OS kept another picture")
@@ -90,12 +93,19 @@ pub trait OsWallpaperOps {
     /// Sets `file` as the picture of one monitor (its shell path) or of every monitor (`None`).
     fn set_wallpaper(&mut self, monitor: Option<&str>, file: &Path) -> Result<(), OsWallpaperError>;
 
-    /// Sets `file` on one display where a picture holds only for the open Space, and tells a refusal from a call that was
-    /// taken without the picture being seen afterwards ([Platform::set_os_wallpaper_over]). Only [SpacedOps] asks for it.
+    /// Sets `file` on one display where a picture holds only for the open Space, only while that Space still shows
+    /// `expected`, and tells a refusal from a call that was taken without the picture being seen afterwards
+    /// ([Platform::set_os_wallpaper_over]). Only [SpacedOps] asks for it.
     ///
     /// # Errors
     /// When the OS refused the picture: the Space shows what it showed.
-    fn set_wallpaper_over(&mut self, monitor: &str, file: &Path) -> Result<SpacePicture, OsWallpaperError> {
+    fn set_wallpaper_over(
+        &mut self,
+        monitor: &str,
+        file: &Path,
+        expected: &Path,
+    ) -> Result<SpacePicture, OsWallpaperError> {
+        let _ = expected;
         self.set_wallpaper(Some(monitor), file).map(|()| SpacePicture::Shown)
     }
 
@@ -168,9 +178,14 @@ impl OsWallpaperOps for SystemOps {
             .map_err(|error| OsWallpaperError::new(error.to_string()))
     }
 
-    fn set_wallpaper_over(&mut self, monitor: &str, file: &Path) -> Result<SpacePicture, OsWallpaperError> {
+    fn set_wallpaper_over(
+        &mut self,
+        monitor: &str,
+        file: &Path,
+        expected: &Path,
+    ) -> Result<SpacePicture, OsWallpaperError> {
         self.0
-            .set_os_wallpaper_over(monitor, file)
+            .set_os_wallpaper_over(monitor, file, expected)
             .map_err(|error| OsWallpaperError::new(error.to_string()))
     }
 }
@@ -282,8 +297,46 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         }
     }
 
-    /// Sets a copy of `source` on the open Space of `display`, with the record of what that Space showed first.
-    fn set_copy(&mut self, open: &OsWallpaper, source: &Path) -> Result<(), OsWallpaperError> {
+    /// What the display `monitor` shows at this moment: the Space open on it can change at any time, so it is read right
+    /// before each write. `None` when the display is not there.
+    fn open_on(&mut self, monitor: &str) -> Result<Option<OsWallpaper>, OsWallpaperError> {
+        Ok(self.displays(Some(monitor))?.into_iter().next())
+    }
+
+    /// Drops a record whose copy was never set anywhere, and the copy.
+    fn drop_unused(&self, record: &PictureRecord) {
+        if self
+            .change(|state| {
+                state.drop_picture(record.id);
+            })
+            .is_ok()
+        {
+            self.remove_copy(record);
+        }
+    }
+
+    /// Sets a copy of `source` on the open Space of the display `monitor`, looking again when another Space came up before
+    /// the write.
+    fn set_copy(&mut self, monitor: &str, source: &Path) -> Result<(), OsWallpaperError> {
+        for _ in 0..SPACE_TRIES {
+            let Some(open) = self.open_on(monitor)? else {
+                return Err(OsWallpaperError::new("the display is not there"));
+            };
+            // A copy is set again only to undo a later one (the rollback of a failed apply). A Space that shows no copy
+            // has nothing to undo: it is another one, or the user chose its picture.
+            if self.in_folder(source) && !self.in_folder(&open.file) {
+                return Ok(());
+            }
+            if self.set_copy_over(&open, source)? {
+                return Ok(());
+            }
+        }
+        Err(OsWallpaperError::new("another Space is open"))
+    }
+
+    /// Sets a copy of `source` on the Space that `open` was read from, with the record of what that Space showed first.
+    /// `false` when another Space is open by now: nothing was written and nothing is recorded.
+    fn set_copy_over(&mut self, open: &OsWallpaper, source: &Path) -> Result<bool, OsWallpaperError> {
         let earlier = self.record_shown(&desktop_state::load(&self.folder), &open.file);
         let previous = match &earlier {
             Some(record) => record.previous.clone(),
@@ -310,8 +363,12 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             self.forget_unshown(&record);
             return Err(OsWallpaperError::new("the picture cannot be copied"));
         }
-        match self.inner.set_wallpaper_over(&open.monitor_path, &copy) {
+        match self.inner.set_wallpaper_over(&open.monitor_path, &copy, &open.file) {
             Ok(SpacePicture::Shown) => {}
+            Ok(SpacePicture::OtherSpace) => {
+                self.drop_unused(&record);
+                return Ok(false);
+            }
             // The OS took the call: the copy may be on that Space even though another Space answers now or the answer
             // came late, so its record and copy stay, like those of a Space that is not open.
             Ok(SpacePicture::Unconfirmed) => {
@@ -328,7 +385,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         if let Some(earlier) = earlier {
             self.forget_unshown(&earlier);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Gives each display `monitor` names that shows a recorded copy the picture of its record; how many got theirs.
@@ -337,7 +394,10 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         let state = desktop_state::load(&self.folder);
         let mut restored = 0;
         let mut refused = None;
-        for open in &displays {
+        for named in &displays {
+            let Some(open) = self.open_on(&named.monitor_path)? else {
+                continue;
+            };
             let Some(record) = self.record_shown(&state, &open.file) else {
                 continue;
             };
@@ -351,10 +411,17 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
                 );
                 continue;
             }
-            match self.inner.set_wallpaper_over(&open.monitor_path, &record.previous) {
+            match self
+                .inner
+                .set_wallpaper_over(&open.monitor_path, &record.previous, &open.file)
+            {
                 Ok(SpacePicture::Shown) => {
                     restored += 1;
                     self.forget_unshown(&record);
+                }
+                // Another Space came up between the look and the write: nothing was written, and the record waits.
+                Ok(SpacePicture::OtherSpace) => {
+                    tracing::info!(monitor = %open.monitor_path, record = record.id, "another Space is open, the picture waits");
                 }
                 // The record stays: the Space may still show the copy.
                 Ok(SpacePicture::Unconfirmed) => {
@@ -397,7 +464,7 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
             return Err(OsWallpaperError::new("the display is not there"));
         }
         for display in &displays {
-            self.set_copy(display, file)?;
+            self.set_copy(&display.monitor_path, file)?;
         }
         Ok(())
     }
@@ -1557,6 +1624,9 @@ mod tests {
         refused_sets: Vec<usize>,
         /// The set calls (counted from 0) whose picture lands but is not seen afterwards: the read-back fails or comes late.
         unconfirmed_sets: Vec<usize>,
+        /// Space switches, one before each write over a Space until none is left (the last first): the display then shows
+        /// the picture of the other Space.
+        switches: Vec<(String, PathBuf)>,
         /// Whether a refused set changed the picture all the same, as when the position is refused after the picture
         /// was taken.
         refused_changes: bool,
@@ -1581,6 +1651,7 @@ mod tests {
                 disable: Ok(true),
                 refused_sets: Vec::new(),
                 unconfirmed_sets: Vec::new(),
+                switches: Vec::new(),
                 refused_changes: true,
                 sets: 0,
             }
@@ -1612,7 +1683,27 @@ mod tests {
             self.disable.clone()
         }
 
-        fn set_wallpaper_over(&mut self, monitor: &str, file: &Path) -> Result<SpacePicture, OsWallpaperError> {
+        fn set_wallpaper_over(
+            &mut self,
+            monitor: &str,
+            file: &Path,
+            expected: &Path,
+        ) -> Result<SpacePicture, OsWallpaperError> {
+            if let Some((path, other)) = self.switches.pop() {
+                for shown in &mut self.monitors {
+                    if shown.monitor_path == path {
+                        shown.file.clone_from(&other);
+                    }
+                }
+            }
+            if !self
+                .monitors
+                .iter()
+                .any(|shown| shown.monitor_path == monitor && shown.file == expected)
+            {
+                self.log.borrow_mut().push(format!("other space {monitor}"));
+                return Ok(SpacePicture::OtherSpace);
+            }
             if self.unconfirmed_sets.contains(&self.sets) {
                 // The picture went to a Space that no longer answers: what is read stays as it was.
                 self.sets += 1;
@@ -3650,6 +3741,65 @@ mod tests {
         assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
         assert_eq!(copies(&scratch), ["picture-0.png"]);
         assert!(ran.owed_spaces);
+    }
+
+    #[test]
+    fn an_apply_over_a_space_that_changed_records_the_space_that_is_written() {
+        let scratch = Scratch::new("switch-apply");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let other = picture_file(&scratch.0.join("other.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        // Another Space comes up between the look and the write.
+        ops.inner.switches = vec![("m-a".to_owned(), PathBuf::from(&other))];
+
+        let (ran, _) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+
+        assert_eq!(ran.failed, None);
+        assert_eq!(records(&scratch), [record(1, "m-a", &other)]);
+        assert_eq!(copies(&scratch), ["picture-1.png"], "the unused copy is gone");
+        assert_eq!(writes(&log), ["set m-a"]);
+
+        // Spaces that never stay still: the apply fails and nothing is left behind.
+        ops.inner.switches = [&mine, &other, &mine]
+            .map(|picture| ("m-a".to_owned(), PathBuf::from(picture)))
+            .to_vec();
+        assert_eq!(ops.inner.switches.len(), SPACE_TRIES);
+        let (ran, _) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        assert!(ran.failed.is_some());
+        assert_eq!(records(&scratch), [record(1, "m-a", &other)]);
+        assert_eq!(copies(&scratch), ["picture-1.png"]);
+    }
+
+    #[test]
+    fn a_restore_over_a_space_that_changed_writes_nothing_and_keeps_the_record() {
+        let scratch = Scratch::new("switch-restore");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let other = picture_file(&scratch.0.join("other.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        ops.inner.switches = vec![("m-a".to_owned(), PathBuf::from(&other))];
+        log.borrow_mut().clear();
+
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(writes(&log), Vec::<String>::new(), "the other Space keeps its picture");
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&other)]);
+        assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
+        assert_eq!(copies(&scratch), ["picture-0.png"]);
+        assert!(ran.owed_spaces && !ran.previous_unknown);
     }
 
     #[test]

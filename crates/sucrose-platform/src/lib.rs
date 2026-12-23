@@ -526,6 +526,9 @@ pub struct OsWallpaper {
 pub enum SpacePicture {
     /// The display shows the picture.
     Shown,
+    /// The Space open on the display did not show the picture the caller read there: another Space is open, and nothing
+    /// was written.
+    OtherSpace,
     /// The OS took the call, but what it answers afterwards is not the picture: it may have landed on the Space all the
     /// same, so what it replaced must be kept.
     Unconfirmed,
@@ -1234,14 +1237,20 @@ pub trait Platform: Send + Sync {
     }
 
     /// Sets `file` on the display `monitor_path` where a picture holds only for the open Space
-    /// ([`Platform::os_wallpaper_is_per_space`]), and tells a call the OS refused from one it took without the display
-    /// showing the picture afterwards.
+    /// ([`Platform::os_wallpaper_is_per_space`]), only while the Space open there still shows `expected`, the picture the
+    /// caller read on it: the OS writes to whatever Space is open at that moment, so the look and the write are one step.
+    /// Tells a call the OS refused from one it took without the display showing the picture afterwards.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] where a picture does not hold per Space; an error when the OS refused the picture or
     /// the display is not there: the Space then shows what it showed.
-    fn set_os_wallpaper_over(&self, monitor_path: &str, file: &Path) -> Result<SpacePicture, PlatformError> {
-        let _ = (monitor_path, file);
+    fn set_os_wallpaper_over(
+        &self,
+        monitor_path: &str,
+        file: &Path,
+        expected: &Path,
+    ) -> Result<SpacePicture, PlatformError> {
+        let _ = (monitor_path, file, expected);
         Err(PlatformError::Unsupported("setting the picture of a Space"))
     }
 

@@ -94,9 +94,23 @@ pub(super) fn restorable() -> bool {
     .unwrap_or(false)
 }
 
-/// Asks macOS to show `file` on the display `named`, or on every one, filled to the display. Returns the displays asked
-/// for.
-fn ask(mtm: MainThreadMarker, named: Option<&str>, file: &str) -> Result<Vec<String>, PlatformError> {
+/// What [`ask`] did.
+enum Asked {
+    /// The displays macOS was asked for.
+    Displays(Vec<String>),
+    /// The Space open on the display shows another picture than the expected one: nothing was asked.
+    OtherSpace,
+}
+
+/// Asks macOS to show `file` on the display `named`, or on every one, filled to the display. With `expected`, a display
+/// is asked only while it shows that picture: this runs in one job on the main thread, so no other Space comes up between
+/// the look and the write.
+fn ask(
+    mtm: MainThreadMarker,
+    named: Option<&str>,
+    file: &str,
+    expected: Option<&Path>,
+) -> Result<Asked, PlatformError> {
     let workspace = NSWorkspace::sharedWorkspace();
     let url = NSURL::fileURLWithPath(&NSString::from_str(file));
     let scaling = NSNumber::numberWithUnsignedInteger(NSImageScaling::ScaleProportionallyUpOrDown.0);
@@ -116,6 +130,11 @@ fn ask(mtm: MainThreadMarker, named: Option<&str>, file: &str) -> Result<Vec<Str
         if named.is_some_and(|named| !named.eq_ignore_ascii_case(&uuid)) {
             continue;
         }
+        if let Some(expected) = expected
+            && !same_file(&shown(&workspace, &screen).unwrap_or_default(), expected)
+        {
+            return Ok(Asked::OtherSpace);
+        }
         // SAFETY: the options hold the types AppKit documents for their keys, numbers for the scaling and the clipping.
         let set = unsafe { workspace.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) };
         match set {
@@ -132,7 +151,7 @@ fn ask(mtm: MainThreadMarker, named: Option<&str>, file: &str) -> Result<Vec<Str
     match refused {
         Some(error) => Err(error),
         None if asked.is_empty() => Err(failed("the display is not there")),
-        None => Ok(asked),
+        None => Ok(Asked::Displays(asked)),
     }
 }
 
@@ -147,13 +166,17 @@ fn same_file(one: &Path, other: &Path) -> bool {
 ///
 /// An error means that no display was asked: the job did not run, or macOS refused the picture. Once macOS took the call,
 /// a picture that is not seen is [`SpacePicture::Unconfirmed`].
-fn set(named: Option<&str>, file: &Path) -> Result<SpacePicture, PlatformError> {
+fn set(named: Option<&str>, file: &Path, expected: Option<&Path>) -> Result<SpacePicture, PlatformError> {
     let path = file
         .to_str()
         .ok_or_else(|| failed("the file name is not text"))?
         .to_owned();
     let named = named.map(str::to_owned);
-    let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path))??;
+    let expected = expected.map(Path::to_path_buf);
+    let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path, expected.as_deref()))??;
+    let Asked::Displays(asked) = asked else {
+        return Ok(SpacePicture::OtherSpace);
+    };
     let wait = if MainThreadMarker::new().is_some() {
         Duration::ZERO
     } else {
@@ -179,13 +202,17 @@ fn set(named: Option<&str>, file: &Path) -> Result<SpacePicture, PlatformError> 
 
 /// [`set`] on the display `monitor_path`, or on every one; a picture that is not seen is a failure.
 pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
-    match set(monitor_path, file)? {
+    match set(monitor_path, file, None)? {
         SpacePicture::Shown => Ok(()),
-        SpacePicture::Unconfirmed => Err(failed("macOS kept another picture")),
+        SpacePicture::Unconfirmed | SpacePicture::OtherSpace => Err(failed("macOS kept another picture")),
     }
 }
 
-/// [`set`] on one display.
-pub(super) fn set_wallpaper_over(monitor_path: &str, file: &Path) -> Result<SpacePicture, PlatformError> {
-    set(Some(monitor_path), file)
+/// [`set`] on one display, only while the Space open on it shows `expected`.
+pub(super) fn set_wallpaper_over(
+    monitor_path: &str,
+    file: &Path,
+    expected: &Path,
+) -> Result<SpacePicture, PlatformError> {
+    set(Some(monitor_path), file, Some(expected))
 }
