@@ -362,7 +362,7 @@ jobs:
       # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1.
       - name: macOS app tests (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 25
+        timeout-minutes: 30
         env:
           SUCROSE_APP_TEST: "1"
           SUCROSE_APP_SIGNATURE: adhoc
@@ -370,6 +370,64 @@ jobs:
         run: |
           mkdir -p target/macos-app
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture
+      # D-50: the startup test once more with a self-signed certificate made here (the steps proven in macos-probe.yml). It
+      # is never trusted and never uploaded and dies with the runner; no secret of the project is used.
+      - name: Sign Sucrose.app with a throwaway certificate (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          password=$(openssl rand -hex 16)
+          keychain_password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          echo "::add-mask::$keychain_password"
+          cat > certificate.cnf <<'CNF'
+          [req]
+          distinguished_name = name
+          x509_extensions = extensions
+          prompt = no
+          [name]
+          CN = Sucrose Test Code Signing
+          [extensions]
+          basicConstraints = critical,CA:false
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          CNF
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out certificate.pem -days 2 -config certificate.cnf
+          # OpenSSL 3 needs -legacy for a file "security" can read; LibreSSL writes that form and has no such option.
+          legacy=""
+          case "$(openssl pkcs12 -help 2>&1 || true)" in
+            *-legacy*) legacy="-legacy" ;;
+          esac
+          openssl pkcs12 -export $legacy -inkey key.pem -in certificate.pem -out sign.p12 -passout "pass:$password"
+          keychain="$RUNNER_TEMP/app-test.keychain-db"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import sign.p12 -k "$keychain" -P "$password" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity=$(openssl x509 -in certificate.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')
+          rm -f key.pem sign.p12
+          security find-identity -p codesigning "$keychain"
+          cd "$GITHUB_WORKSPACE"
+          SUCROSE_MAC_SIGN_IDENTITY="$identity" cargo xtask app-bundle --out target/app --sign identity
+          # The tests before ended what they started. A program that ran is never overwritten in place: macOS would end the
+          # next start ("Code Signature Invalid"), so the old bundle goes first.
+          pkill -9 -f /Applications/Sucrose.app/Contents/MacOS/ || true
+          rm -rf /Applications/Sucrose.app
+          cp -R target/app/Sucrose.app /Applications/Sucrose.app
+      - name: macOS login item, self-signed (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          SUCROSE_APP_TEST: "1"
+          SUCROSE_APP_SIGNATURE: selfsigned
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/selfsigned
+        run: |
+          mkdir -p target/macos-app/selfsigned
+          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --exact normal_startup_leaves_one_entry_and_no_second_sucrose
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already.
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

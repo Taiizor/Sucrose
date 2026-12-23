@@ -1,5 +1,6 @@
-//! The test helper of the macOS runner checks (plan 06-11): a second display, and another application's fullscreen
-//! windows. It is not part of the product. The private classes of CoreGraphics that make a virtual display
+//! The test helper of the macOS runner checks (plan 06-11): a second display, another application's fullscreen windows
+//! and, for the app test (06-25), the desktop picture, which only a process with an AppKit main thread can reach. It is
+//! not part of the product. The private classes of CoreGraphics that make a virtual display
 //! (`CGVirtualDisplay` and its descriptor, settings and mode) are used here only, never in the library or in a program
 //! of Sucrose (06-CONTEXT D-52 item 5); they are looked up at run time.
 //!
@@ -13,6 +14,10 @@
 //!   every program of the session hears
 //! - `window borderless <display index>`, `window zoomed`, `window native` → `window shown pid=<pid>`
 //! - `window close` → `window closed`
+//! - `picture get` → `picture restorable=<true|false> <path>`: the desktop picture of the first display, through the calls
+//!   of `sucrose-platform`, and whether setting that path again brings it back
+//! - `picture set <path>` → `picture set <what the call answered>`: asks for `path` on every display; what is shown then
+//!   is for `picture get` to tell
 //! - `quit` → `quitting`
 //!
 //! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
@@ -37,6 +42,7 @@ mod imp {
         cell::Cell,
         ffi::CStr,
         io::{self, BufRead, Write},
+        path::Path,
         process,
         ptr::NonNull,
         rc::Rc,
@@ -215,6 +221,8 @@ mod imp {
                     self.close_window();
                     Ok("window closed".to_owned())
                 }
+                ["picture", "get"] => picture(),
+                ["picture", "set", path @ ..] if !path.is_empty() => Ok(set_picture(&path.join(" "))),
                 _ => Err("unknown command".to_owned()),
             }
         }
@@ -380,6 +388,27 @@ mod imp {
                 window.close();
                 pump(&self.app, Duration::from_secs(1));
             }
+        }
+    }
+
+    /// The desktop picture of the first display and whether its path brings it back.
+    fn picture() -> Result<String, String> {
+        let platform = sucrose_platform::current();
+        let shown = platform.os_wallpapers().map_err(|error| error.to_string())?;
+        let first = shown.first().ok_or("there is no display")?;
+        Ok(format!(
+            "picture restorable={} {}",
+            platform.os_picture_restorable(&first.file),
+            first.file.display()
+        ))
+    }
+
+    /// Asks for `path` on every display. On the main thread the library reads the answer back only once, so "kept
+    /// another picture" can also mean that macOS was not done yet.
+    fn set_picture(path: &str) -> String {
+        match sucrose_platform::current().set_os_wallpaper(None, Path::new(path)) {
+            Ok(()) => "picture set and shown".to_owned(),
+            Err(error) => format!("picture set answered: {error}"),
         }
     }
 

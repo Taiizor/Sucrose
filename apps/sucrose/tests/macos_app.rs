@@ -18,14 +18,19 @@
 mod common;
 
 use std::{
-    fs,
+    env, fs,
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
-use common::macos::{APP_THEME, AppUnderTest, Program, bundle_processes, evidence_dir, run_tool, wait_seen};
-use sucrose_ipc::portal::{PortalEvent, PortalRequest, UseOutcome};
+use common::macos::{
+    APP, APP_THEME, AppUnderTest, Fixture, Program, bundle_processes, evidence_dir, run_tool, send_signal, wait_seen,
+};
+use serde_json::Value;
+use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome};
+use sucrose_platform::{autostart::LAUNCH_AGENT_LABEL, current_uid, user_temp_dir};
 
 /// The lines of the three processes that can be told of a second open.
 const REOPEN_LINES: [(&str, &str, &str); 3] = [
@@ -47,11 +52,11 @@ fn reopened_by(before: [usize; 3], now: [usize; 3]) -> Option<&'static str> {
         .find_map(|((who, ..), (before, now))| (now > *before).then_some(*who))
 }
 
-/// Waits for the Portal the opening of the app shows and ends it, so that the test can connect in its place.
-fn end_the_portal_of_the_opening(app: &mut AppUnderTest) {
-    if app.portal_window(60).is_none() {
-        app.fail("the opening showed no Portal window");
-    }
+/// Waits for the Portal the opening of the app shows and ends it, so that the test can connect in its place. A Portal
+/// that shows no window is printed, not failed: what these tests prove does not depend on it, the two tests about the
+/// Portal check it themselves.
+fn end_the_portal_of_the_opening(app: &AppUnderTest) {
+    app.portal_window(45);
     app.end_portal();
 }
 
@@ -226,7 +231,7 @@ fn opening_it_again_brings_the_portal_forward() {
     let mut app = AppUnderTest::new("opening_it_again_brings_the_portal_forward", evidence_dir());
     app.open();
     let service = app.wait_service();
-    end_the_portal_of_the_opening(&mut app);
+    end_the_portal_of_the_opening(&app);
     use_the_theme(&mut app);
 
     // Without a Portal the second open has to start one.
@@ -268,5 +273,658 @@ fn opening_it_again_brings_the_portal_forward() {
     }
 
     app.screenshot("app-reopened.png");
+    app.passed();
+}
+
+/// Whether launchd has a job with Sucrose's label in the user's session, and what it says about it.
+fn launch_job() -> (bool, String) {
+    let label = format!("gui/{}/{LAUNCH_AGENT_LABEL}", current_uid());
+    run_tool("/bin/launchctl", &["print", &label])
+}
+
+/// Asks for the startup mode `mode` as the Portal does, and returns the service's answer about it.
+fn set_startup(app: &mut AppUnderTest, mode: StartupMode) -> Option<StartupInfo> {
+    // The one Startup event after the request is its answer: the mode asked for, or the stored one when it failed.
+    let answer = app.session(
+        &format!("SetStartup({mode:?})"),
+        Some(PortalRequest::SetStartup(mode)),
+        |event| matches!(event, PortalEvent::Startup(_)),
+    );
+    match answer {
+        Ok(events) => events.iter().rev().find_map(|event| match event {
+            PortalEvent::Startup(info) => Some(*info),
+            _ => None,
+        }),
+        Err(problem) => {
+            app.fail(problem);
+            None
+        }
+    }
+}
+
+/// What macOS said about the login item when the entry was kept, from the service's line (`status=Some(Enabled)`).
+fn kept_status(log: &str) -> String {
+    log.lines()
+        .rfind(|line| line.contains("start at login: ") && line.contains(" is kept"))
+        .and_then(|line| line.split("status=").nth(1))
+        .and_then(|word| word.trim_start_matches("Some(").split([')', ' ']).next())
+        .unwrap_or("unknown")
+        .to_owned()
+}
+
+#[test]
+#[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
+fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
+    const ALREADY: &str = "Sucrose already runs, the login start ends";
+    let signature = env::var("SUCROSE_APP_SIGNATURE").unwrap_or_else(|_| "adhoc".to_owned());
+    let mut app = AppUnderTest::new("normal_startup_leaves_one_entry_and_no_second_sucrose", evidence_dir());
+    let (_, signed) = run_tool("/usr/bin/codesign", &["-d", "-vv", "-r-", APP]);
+    println!("macos app: codesign of the app:\n{signed}");
+    app.check((signature == "adhoc") == signed.contains("Signature=adhoc"), || {
+        format!("the app is not signed as asked ({signature})")
+    });
+    app.open();
+    let service = app.wait_service();
+    end_the_portal_of_the_opening(&app);
+
+    let already = app.service_log().matches(ALREADY).count();
+    let info = set_startup(&mut app, StartupMode::Normal);
+    // Registering the item starts it at once; give launchd and the login start the time to do what they do.
+    thread::sleep(Duration::from_secs(10));
+    let (loaded, job) = launch_job();
+    let file = app.agent_file().is_file();
+    println!("macos app: launchctl print, loaded={loaded}:\n{job}");
+    let entry = match (loaded, file) {
+        (true, false) => "bundled",
+        (false, true) => "file",
+        (true, true) => "both",
+        (false, false) => "none",
+    };
+    println!(
+        "macos app: login item signature={signature} entry={entry} disabled_by_os={} status={}",
+        info.is_some_and(|info| info.disabled_by_os),
+        kept_status(&app.service_log())
+    );
+    app.check(matches!(entry, "bundled" | "file"), || {
+        format!("start entries: {entry}")
+    });
+    app.check(
+        info.is_some_and(|info| info.mode == StartupMode::Normal && info.entry_present),
+        || format!("the answer to Normal startup: {info:?}"),
+    );
+    let services = app.pids(Program::Service);
+    app.check(services == [service], || {
+        format!("services after startup on: {services:?}")
+    });
+    let portals = app.pids(Program::Portal);
+    app.check(portals.is_empty(), || {
+        format!("a Portal came up by itself: {portals:?}")
+    });
+    if entry == "bundled"
+        && let Err(problem) = wait_seen("login start of launchd", 30, || {
+            let count = app.service_log().matches(ALREADY).count();
+            if count > already {
+                Ok(())
+            } else {
+                Err(format!("{count} lines"))
+            }
+        })
+    {
+        app.fail(problem);
+    }
+
+    // The entry starts Sucrose when none runs, as at a login.
+    app.close();
+    let session = format!("gui/{}", current_uid());
+    let (started, said) = if entry == "file" {
+        let agent = app.agent_file().to_string_lossy().into_owned();
+        run_tool("/bin/launchctl", &["bootstrap", &session, &agent])
+    } else {
+        run_tool(
+            "/bin/launchctl",
+            &["kickstart", &format!("{session}/{LAUNCH_AGENT_LABEL}")],
+        )
+    };
+    println!("macos app: the entry was started succeeded={started} {said}");
+    app.check(started, || format!("launchctl could not start the entry: {said}"));
+    let again = app.wait_service();
+    if let Err(problem) = app.wait_service_log("Sucrose was started, the login start ends", 30) {
+        app.fail(problem);
+    }
+    // Nothing is selected, so this start shows the Portal, as every start of Sucrose does then.
+    app.portal_window(30);
+    app.end_portal();
+
+    let info = set_startup(&mut app, StartupMode::None);
+    app.check(info.is_some_and(|info| info.mode == StartupMode::None), || {
+        format!("the answer to startup off: {info:?}")
+    });
+    if entry == "file" {
+        // The job this test loaded stays loaded until it is booted out; the file is what a login would read.
+        let (removed, said) = run_tool(
+            "/bin/launchctl",
+            &["bootout", &format!("{session}/{LAUNCH_AGENT_LABEL}")],
+        );
+        println!("macos app: bootout of the job of the test succeeded={removed} {said}");
+    }
+    let agent = app.agent_file();
+    if let Err(problem) = wait_seen("end of the start entry", 30, || {
+        match (agent.is_file(), launch_job().0) {
+            (false, false) => Ok(()),
+            (file, loaded) => Err(format!("file={file} loaded={loaded}")),
+        }
+    }) {
+        app.fail(problem);
+    }
+    thread::sleep(Duration::from_secs(2));
+    let services = app.pids(Program::Service);
+    app.check(services == [again], || {
+        format!("services after startup off: {services:?}")
+    });
+    app.passed();
+}
+
+/// Finder's preference for the desktop icons, `None` while it is not set.
+fn create_desktop() -> Option<String> {
+    let (read, value) = run_tool("/usr/bin/defaults", &["read", "com.apple.finder", "CreateDesktop"]);
+    read.then_some(value)
+}
+
+/// The process id of Finder.
+fn finder_pid() -> Option<u32> {
+    let (_, listed) = run_tool("/usr/bin/pgrep", &["-x", "Finder"]);
+    listed.lines().next()?.trim().parse().ok()
+}
+
+/// What Finder had before the test: given back when this is dropped, so that a failed run does not leave the icons
+/// hidden for the steps after it.
+struct FinderAsItWas(Option<String>);
+
+impl Drop for FinderAsItWas {
+    fn drop(&mut self) {
+        if create_desktop() == self.0 {
+            return;
+        }
+        println!(
+            "macos app: the test left CreateDesktop changed, putting back {:?}",
+            self.0
+        );
+        let shown = match self.0.as_deref() {
+            None => None,
+            Some(value) => Some(if value == "0" { "false" } else { "true" }),
+        };
+        match shown {
+            None => run_tool("/usr/bin/defaults", &["delete", "com.apple.finder", "CreateDesktop"]),
+            Some(value) => run_tool(
+                "/usr/bin/defaults",
+                &["write", "com.apple.finder", "CreateDesktop", "-bool", value],
+            ),
+        };
+        run_tool("/usr/bin/killall", &["Finder"]);
+    }
+}
+
+/// A file of the test's own, so that the desktop has an icon to hide; removed when dropped.
+struct DesktopIcon(PathBuf);
+
+impl Drop for DesktopIcon {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_file(&self.0) {
+            println!("macos app: cannot remove the desktop file of the test: {error}");
+        }
+    }
+}
+
+/// Whether the state file holds a value of Finder to give back.
+fn holds_icons_value(app: &AppUnderTest) -> bool {
+    fs::read(app.data.join("Desktop").join("State.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .is_some_and(|state| state.get("icons_previous").is_some())
+}
+
+/// Whether the session is locked, as the I/O registry tells.
+fn session_locked() -> &'static str {
+    let (_, root) = run_tool("/usr/sbin/ioreg", &["-n", "Root", "-d1"]);
+    match root.lines().find(|line| line.contains("IOConsoleLocked")) {
+        Some(line) if line.ends_with("Yes") => "yes",
+        Some(line) if line.ends_with("No") => "no",
+        _ => "unknown",
+    }
+}
+
+/// Waits for a Finder that is not `before`.
+fn finder_restarted(app: &mut AppUnderTest, before: Option<u32>, after: &str) {
+    if let Err(problem) = wait_seen(&format!("new Finder after {after}"), 20, || match finder_pid() {
+        Some(pid) if Some(pid) != before => Ok(()),
+        pid => Err(format!("Finder {pid:?}, before {before:?}")),
+    }) {
+        app.fail(problem);
+    }
+}
+
+/// Shows or hides the icons as the Portal does, and checks Finder's preference and its restart. `wanted` is the value
+/// the preference has to have afterwards.
+fn set_icons(app: &mut AppUnderTest, visible: bool, wanted: Option<&str>) {
+    let finder = finder_pid();
+    let asked = Instant::now();
+    let answer = app.session(
+        &format!("SetDesktopIcons({visible})"),
+        Some(PortalRequest::SetDesktopIcons(visible)),
+        |event| matches!(event, PortalEvent::DesktopIcons { .. }),
+    );
+    let ms = asked.elapsed().as_millis();
+    match answer {
+        Ok(events) => {
+            let held = matches!(
+                events.last(),
+                Some(PortalEvent::DesktopIcons { visible: Some(shown), failed: false }) if *shown == visible
+            );
+            app.check(held, || {
+                format!("SetDesktopIcons({visible}) answered {:?}", events.last())
+            });
+        }
+        Err(problem) => app.fail(problem),
+    }
+    let value = create_desktop();
+    app.check(value.as_deref() == wanted, || {
+        format!("CreateDesktop after SetDesktopIcons({visible}) is {value:?}, wanted {wanted:?}")
+    });
+    finder_restarted(app, finder, "the toggle");
+    println!("macos app: finder restart ms={ms}");
+}
+
+/// Waits for the value from before and a new Finder once Sucrose ended by `way`.
+fn given_back(app: &mut AppUnderTest, before: Option<&str>, finder: Option<u32>, way: &str) {
+    let value = create_desktop();
+    app.check(value.as_deref() == before, || {
+        format!("CreateDesktop after {way} is {value:?}, before it was {before:?}")
+    });
+    finder_restarted(app, finder, way);
+    let held = holds_icons_value(app);
+    app.check(!held, || {
+        format!("the state file still holds Finder's value after {way}")
+    });
+}
+
+/// Opens the app and ends the Portal its opening shows.
+fn open_without_portal(app: &mut AppUnderTest) -> u32 {
+    app.open();
+    let service = app.wait_service();
+    end_the_portal_of_the_opening(app);
+    service
+}
+
+#[test]
+#[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
+fn hidden_icons_come_back_on_toggle_quit_and_after_a_kill() {
+    const HIDDEN: Option<&str> = Some("0");
+    // Declared first, so dropped after the app was ended.
+    let _finder = FinderAsItWas(create_desktop());
+    let mut app = AppUnderTest::new("hidden_icons_come_back_on_toggle_quit_and_after_a_kill", evidence_dir());
+    let before = create_desktop();
+    let before = before.as_deref();
+    println!(
+        "macos app: CreateDesktop before={before:?} session locked={}",
+        session_locked()
+    );
+    let icon = DesktopIcon(app.home.join("Desktop").join("Sucrose app test.txt"));
+    // macOS may keep the Desktop folder closed to the runner; the toggle is proven without the icon.
+    if let Err(error) = fs::write(&icon.0, b"a desktop icon of the app test") {
+        println!("macos app: no file on the desktop: {error}");
+    }
+
+    // The toggle.
+    open_without_portal(&mut app);
+    app.screenshot("icons-shown.png");
+    set_icons(&mut app, false, HIDDEN);
+    app.screenshot("icons-hidden.png");
+    set_icons(&mut app, true, before);
+
+    // Quit.
+    set_icons(&mut app, false, HIDDEN);
+    let finder = finder_pid();
+    app.close();
+    given_back(&mut app, before, finder, "quit");
+
+    // SIGTERM, as launchd and `kill` send it.
+    let service = open_without_portal(&mut app);
+    set_icons(&mut app, false, HIDDEN);
+    let finder = finder_pid();
+    send_signal(service, "-TERM");
+    if let Err(problem) = app.wait_all_gone(30) {
+        app.fail(format!("after SIGTERM: {problem}"));
+    }
+    given_back(&mut app, before, finder, "SIGTERM");
+
+    // A kill: the value from before is kept for the next service.
+    let service = open_without_portal(&mut app);
+    set_icons(&mut app, false, HIDDEN);
+    send_signal(service, "-9");
+    if let Err(problem) = app.wait_all_gone(20) {
+        app.fail(format!("after the kill: {problem}"));
+    }
+    let (value, held) = (create_desktop(), holds_icons_value(&app));
+    app.check(value.as_deref() == HIDDEN && held, || {
+        format!("after the kill CreateDesktop is {value:?} and the state file holds a value: {held}")
+    });
+    open_without_portal(&mut app);
+    if let Err(problem) = app.wait_service_log("the desktop icons are still hidden, the value from before is kept", 20)
+    {
+        app.fail(problem);
+    }
+    let (value, held) = (create_desktop(), holds_icons_value(&app));
+    app.check(value.as_deref() == HIDDEN && held, || {
+        format!("after the next start CreateDesktop is {value:?} and the state file holds a value: {held}")
+    });
+    let finder = finder_pid();
+    app.close();
+    given_back(&mut app, before, finder, "quit after a kill");
+    app.passed();
+}
+
+/// The desktop picture of the first display and whether its path brings it back, as the fixture reads them.
+fn desktop_picture(fixture: &mut Fixture) -> (bool, PathBuf) {
+    let answer = fixture.expect("picture get", "picture restorable=");
+    let (restorable, path) = answer.split_once(' ').unwrap_or((answer.as_str(), ""));
+    (restorable == "true", PathBuf::from(path))
+}
+
+/// Waits until the desktop picture's path is one `wanted` accepts.
+fn wait_picture(fixture: &mut Fixture, what: &str, wanted: impl Fn(&Path) -> bool) -> Result<PathBuf, String> {
+    wait_seen(what, 30, || {
+        let (_, path) = desktop_picture(fixture);
+        if wanted(&path) {
+            Ok(path)
+        } else {
+            thread::sleep(Duration::from_secs(1));
+            Err(path.display().to_string())
+        }
+    })
+}
+
+/// Switches Background Image as the Wallpaper page does.
+fn set_background_image(app: &mut AppUnderTest, on: bool) {
+    let answer = app.session(
+        &format!("Background Image {on}"),
+        Some(PortalRequest::Change(SettingChange::WallpaperBackgroundImage(on))),
+        |event| {
+            matches!(
+                event,
+                PortalEvent::Changed(SettingChange::WallpaperBackgroundImage(_))
+                    | PortalEvent::Rejected { .. }
+                    | PortalEvent::BackgroundImageFailed
+            )
+        },
+    );
+    match answer {
+        Ok(events) => {
+            let taken = matches!(
+                events.last(),
+                Some(PortalEvent::Changed(SettingChange::WallpaperBackgroundImage(value))) if *value == on
+            );
+            app.check(taken, || format!("Background Image {on} answered {:?}", events.last()));
+        }
+        Err(problem) => app.fail(problem),
+    }
+}
+
+/// Turns Background Image on and waits for a copy of Sucrose's own on the desktop, or off and waits for `before`.
+fn background_image(app: &mut AppUnderTest, fixture: &mut Fixture, on: bool, before: &Path) {
+    set_background_image(app, on);
+    let copies = app.data.join("Desktop");
+    let waited = if on {
+        wait_picture(fixture, "copy of Sucrose on the desktop", |path| {
+            path.starts_with(&copies)
+        })
+    } else {
+        wait_picture(fixture, "picture from before", |path| path == before)
+    };
+    match waited {
+        Ok(path) => println!("macos app: Background Image {on}: the desktop shows {}", path.display()),
+        Err(problem) => app.fail(problem),
+    }
+}
+
+#[test]
+#[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
+fn the_desktop_picture_is_set_and_comes_back_after_a_kill() {
+    const PICTURE_SET: &str = "a picture was set on the open Space";
+    let mut fixture = Fixture::start();
+    let (restorable, original) = desktop_picture(&mut fixture);
+    println!(
+        "macos app: desktop picture of the runner={} os_wallpaper_restorable={restorable} session locked={}",
+        original.display(),
+        session_locked()
+    );
+    let mut app = AppUnderTest::new("the_desktop_picture_is_set_and_comes_back_after_a_kill", evidence_dir());
+
+    // A plain picture file of the test's own: macOS brings such a path back, which it does not for its default.
+    let plain = app.home.join("Pictures").join("sucrose-app-test-plain.png");
+    image::RgbImage::from_pixel(640, 400, image::Rgb([160, 40, 40]))
+        .save(&plain)
+        .expect("the plain picture can be written");
+    fixture.send(&format!("picture set {}", plain.display()));
+    if let Err(problem) = wait_picture(&mut fixture, "plain picture of the test", |path| path == plain) {
+        app.fail(format!("{problem}; session locked={}", session_locked()));
+    }
+    let (restorable, before) = desktop_picture(&mut fixture);
+    println!(
+        "macos app: picture before Sucrose={} restorable={restorable}",
+        before.display()
+    );
+
+    open_without_portal(&mut app);
+    use_the_theme(&mut app);
+    background_image(&mut app, &mut fixture, true, &before);
+    app.screenshot("picture-set.png");
+    let converted = app
+        .data
+        .join("Cache")
+        .join("Wallpaper")
+        .join(format!("{APP_THEME}.png"));
+    println!("macos app: cache written under the data folder={}", converted.is_file());
+    app.check(converted.is_file(), || {
+        format!("no converted picture at {}", converted.display())
+    });
+    background_image(&mut app, &mut fixture, false, &before);
+
+    // A kill between the set and the give-back loses nothing.
+    background_image(&mut app, &mut fixture, true, &before);
+    let service = app.wait_service();
+    send_signal(service, "-9");
+    if let Err(problem) = app.wait_all_gone(20) {
+        app.fail(format!("after the kill: {problem}"));
+        app.end_all();
+    }
+    // Background Image is still on, so the next service sets a copy again: a line of its own, after the ones so far.
+    let set = app.service_log().matches(PICTURE_SET).count();
+    app.open();
+    app.wait_service();
+    app.end_portal();
+    if let Err(problem) = wait_seen("set of the next service", 30, || {
+        let now = app.service_log().matches(PICTURE_SET).count();
+        if now > set { Ok(()) } else { Err(format!("{now} lines")) }
+    }) {
+        app.fail(problem);
+    }
+    background_image(&mut app, &mut fixture, false, &before);
+    app.screenshot("picture-back.png");
+    app.close();
+
+    fixture.send(&format!("picture set {}", original.display()));
+    let given_back = wait_picture(&mut fixture, "runner's own picture", |path| path == original);
+    println!("macos app: the runner's picture given back={given_back:?}");
+    if let Err(error) = fs::remove_file(&plain) {
+        println!("macos app: cannot remove the plain picture: {error}");
+    }
+    app.passed();
+}
+
+/// Every file of `folder` with its times, one per line.
+fn listing(folder: &Path) -> String {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return format!("cannot read {}", folder.display());
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| match fs::symlink_metadata(entry.path()) {
+            Ok(found) => format!(
+                "{} inode={} accessed={} modified={} changed={} created={:?}",
+                entry.file_name().to_string_lossy(),
+                found.ino(),
+                found.atime(),
+                found.mtime(),
+                found.ctime(),
+                found
+                    .created()
+                    .ok()
+                    .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|time| time.as_secs())
+            ),
+            Err(error) => format!("{}: {error}", entry.file_name().to_string_lossy()),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The files of `folder` with the extension `extension`.
+fn files_with(folder: &Path, extension: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
+        .collect()
+}
+
+/// Sets the access and modification time of `path` ten days back, as `touch -h -t` does.
+fn age_ten_days(app: &mut AppUnderTest, path: &Path) {
+    let (_, stamp) = run_tool("/bin/date", &["-v-10d", "+%Y%m%d%H%M"]);
+    let (set, said) = run_tool("/usr/bin/touch", &["-h", "-t", &stamp, &path.to_string_lossy()]);
+    app.check(set, || format!("touch -h -t {stamp}: {said}"));
+}
+
+/// The step, the folder's files, the service and the end of its log: what explains a failed cleaning run.
+fn explain(app: &AppUnderTest, step: &str, folder: &Path) {
+    let log = app.service_log();
+    let lines: Vec<&str> = log.lines().collect();
+    println!(
+        "macos app: temp cleaning, {step}: services {:?}\n{}\n{}",
+        app.pids(Program::Service),
+        listing(folder),
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    );
+}
+
+#[test]
+#[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
+fn the_temp_cleaning_leaves_the_service_reachable() {
+    const JOB: &str = "system/com.apple.bsd.dirhelper";
+    let mut app = AppUnderTest::new("the_temp_cleaning_leaves_the_service_reachable", evidence_dir());
+    let folder = user_temp_dir().join(format!("sucrose-{}", current_uid()));
+    for path in ["lock", "sock"].iter().flat_map(|kind| files_with(&folder, kind)) {
+        if let Err(error) = fs::remove_file(&path) {
+            println!("macos app: cannot remove {}: {error}", path.display());
+        }
+    }
+
+    // 1. One run of the app leaves its lock file, which stays by design.
+    open_without_portal(&mut app);
+    app.close();
+    let locks = files_with(&folder, "lock");
+    println!("macos app: temp cleaning, after one run:\n{}", listing(&folder));
+    let [lock] = locks.as_slice() else {
+        explain(&app, "step 1", &folder);
+        app.fail(format!("lock files: {locks:?}"));
+        app.passed();
+        return;
+    };
+
+    // 2. While no service runs, the lock file gets old.
+    age_ten_days(&mut app, lock);
+
+    // 3. Only the service's own check renews it: opening and locking a file changes no time. The bind gives the socket
+    //    one creation and modification time, the check comes 5 s after the start.
+    open_without_portal(&mut app);
+    let renewed = wait_seen("renewed endpoint files", 60, || {
+        let lock_age = fs::metadata(lock)
+            .and_then(|found| found.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .ok_or("no lock file")?;
+        let sockets = files_with(&folder, "sock");
+        let socket = sockets.first().ok_or("no socket")?;
+        let found = fs::symlink_metadata(socket).map_err(|error| error.to_string())?;
+        let since_bind = match (found.modified(), found.created()) {
+            (Ok(modified), Ok(created)) => modified.duration_since(created).unwrap_or_default(),
+            _ => return Err("the socket has no times".to_owned()),
+        };
+        if lock_age < Duration::from_secs(120) && since_bind >= Duration::from_secs(3) {
+            Ok(socket.clone())
+        } else {
+            Err(format!(
+                "lock aged {lock_age:?}, socket modified {since_bind:?} after its creation"
+            ))
+        }
+    });
+    let socket = match renewed {
+        Ok(socket) => socket,
+        Err(problem) => {
+            explain(&app, "step 3", &folder);
+            app.fail(problem);
+            app.passed();
+            return;
+        }
+    };
+
+    // 4. The job that cleans the temporary folder, with an old plain file beside the folder to show what it did.
+    let control = user_temp_dir().join("sucrose-app-test-control");
+    fs::write(&control, b"an old plain file").expect("the control file can be written");
+    age_ten_days(&mut app, &control);
+    let inode = fs::symlink_metadata(&socket).map(|found| found.ino()).ok();
+    // Only ever on a CI runner: AppUnderTest was made, and `-n` never asks for a password.
+    let (kicked, said) = run_tool("/usr/bin/sudo", &["-n", "/bin/launchctl", "kickstart", "-k", JOB]);
+    app.check(kicked, || format!("the cleaning job was not started: {said}"));
+    // The job stays loaded after it cleaned (06-PROBE.md, `b_dirhelper`), so its work is waited for: the control file
+    // gone, or about the time the probe gave it.
+    let cleaned = wait_seen("removal of the old control file", 30, || {
+        if control.exists() {
+            Err("the control file is there".to_owned())
+        } else {
+            Ok(())
+        }
+    });
+    thread::sleep(Duration::from_secs(5));
+    let (_, job) = run_tool("/usr/bin/sudo", &["-n", "/bin/launchctl", "print", JOB]);
+    let state: Vec<&str> = job
+        .lines()
+        .filter(|line| line.contains("state =") || line.contains("runs =") || line.contains("last exit code"))
+        .map(str::trim)
+        .collect();
+    println!("macos app: temp cleaning job: {state:?} cleaned={cleaned:?}");
+    println!(
+        "macos app: temp cleaning removed the old control file={}",
+        if control.exists() { "no" } else { "yes" }
+    );
+    if control.exists()
+        && let Err(error) = fs::remove_file(&control)
+    {
+        println!("macos app: cannot remove the control file: {error}");
+    }
+    let now = fs::symlink_metadata(&socket).map(|found| found.ino()).ok();
+    let welcomed = app.session("a client after the cleaning", None, |_| true);
+    let reachable = now == inode && inode.is_some() && welcomed.is_ok();
+    if !reachable {
+        explain(&app, "step 4", &folder);
+    }
+    app.check(reachable, || {
+        format!(
+            "socket inode before {inode:?}, after {now:?}; client: {:?}",
+            welcomed.err()
+        )
+    });
     app.passed();
 }

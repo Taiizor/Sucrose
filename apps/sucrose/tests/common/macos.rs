@@ -646,9 +646,17 @@ impl AppUnderTest {
         })
     }
 
-    /// Ends every process of the bundle, the Portal first.
+    /// Ends every process of the bundle, the Portal first. Never panics: it also runs while a failed test unwinds.
     pub fn end_all(&self) {
-        self.end_portal();
+        for pid in self.pids(Program::Portal) {
+            send_signal(pid, "-9");
+        }
+        if let Err(problem) = wait_seen("end of the Portal", 15, || match &self.pids(Program::Portal)[..] {
+            [] => Ok(()),
+            running => Err(format!("{running:?}")),
+        }) {
+            println!("macos app: {problem}");
+        }
         for _ in 0..3 {
             for (pid, ..) in bundle_processes() {
                 send_signal(pid, "-9");
@@ -820,7 +828,12 @@ impl Drop for AppUnderTest {
         if let Some(evidence) = &self.evidence
             && self.data.join("Log").is_dir()
         {
-            super::copy_tree(&self.data.join("Log"), &evidence.join(self.test).join("Log"));
+            // `cp`, not a copy that panics: this also runs while a failed test unwinds.
+            let folder = evidence.join(self.test);
+            let logs = self.data.join("Log");
+            let copied = fs::create_dir_all(&folder).is_ok()
+                && run_tool("/bin/cp", &["-R", &logs.to_string_lossy(), &folder.to_string_lossy()]).0;
+            println!("macos app: logs kept={copied} in {}", folder.display());
         }
         self.remove_what_it_made();
     }
