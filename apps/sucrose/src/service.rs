@@ -11077,7 +11077,12 @@ mod tests {
             )
             .expect("a status change");
 
-        assert_eq!(failed.tooltip().encode_utf16().count(), 127);
+        let shown = failed.tooltip().encode_utf16().count();
+        match sucrose_platform::icon::tooltip_limit() {
+            Some(limit) => assert_eq!(shown, limit),
+            // macOS keeps a tooltip whole: what bounds it there is the limit on what a renderer sends, below.
+            None => assert!(shown > 2 * MAX_REPORT_CHARS, "{shown}"),
+        }
         // What a renderer sends is also limited before it reaches the log.
         let Status::Failed { reason, hint } = failed else {
             panic!("expected Failed");
