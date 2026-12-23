@@ -83,6 +83,9 @@ mod macos {
     const QUIET: Duration = Duration::from_secs(13);
     /// The argument that makes this binary run the power-off check instead of the whole run.
     pub(super) const POWER_OFF_CHILD: &str = "--power-off-child";
+    /// How long the power-off child may take. Well under [`WATCHDOG`], which the parent started first: with the same
+    /// limit the parent would end before it could print what a hanging child had said.
+    const CHILD_WATCHDOG: Duration = Duration::from_secs(30);
     /// What the power-off child prints when its handler got [`LoopEvent::EndSession`].
     const ENDED: &str = "macos_main_thread: the power-off child got EndSession";
     /// The variable that asks for the checks with a second, virtual display (the fixture's).
@@ -1099,8 +1102,8 @@ mod macos {
     /// ends the process, with exit code 0, as soon as the delegate has answered.
     pub(super) fn power_off_child() {
         thread::spawn(|| {
-            thread::sleep(WATCHDOG);
-            eprintln!("macos_main_thread: the power-off child timed out");
+            thread::sleep(CHILD_WATCHDOG);
+            eprintln!("macos_main_thread: the power-off child timed out after {CHILD_WATCHDOG:?}");
             process::exit(1);
         });
         let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
