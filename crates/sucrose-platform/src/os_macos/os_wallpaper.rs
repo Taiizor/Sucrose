@@ -17,7 +17,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
 use super::display::screens_by_uuid;
-use crate::{OsWallpaper, PlatformError, picture_mac};
+use crate::{OsWallpaper, PlatformError, SpacePicture, picture_mac};
 
 /// How long the main thread is waited for.
 const MAIN_WAIT: Duration = Duration::from_secs(10);
@@ -141,15 +141,18 @@ fn same_file(one: &Path, other: &Path) -> bool {
     one == other || matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// Sets `file` on the display `monitor_path`, or on every one, and reads it back: macOS can answer success and keep the
+/// Asks for `file` on the display `named`, or on every one, and reads it back: macOS can answer success and keep the
 /// picture it showed (06-PROBE.md `b_desktop_picture`). Off the main thread the answer is waited for, at most
 /// [`READ_BACK_WAIT`]; on it, where a wait would stop the loop, it is read once.
-pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+///
+/// An error means that no display was asked: the job did not run, or macOS refused the picture. Once macOS took the call,
+/// a picture that is not seen is [`SpacePicture::Unconfirmed`].
+fn set(named: Option<&str>, file: &Path) -> Result<SpacePicture, PlatformError> {
     let path = file
         .to_str()
         .ok_or_else(|| failed("the file name is not text"))?
         .to_owned();
-    let named = monitor_path.map(str::to_owned);
+    let named = named.map(str::to_owned);
     let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path))??;
     let wait = if MainThreadMarker::new().is_some() {
         Duration::ZERO
@@ -158,17 +161,31 @@ pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(
     };
     let started = Instant::now();
     loop {
-        let now = wallpapers()?;
-        let kept = asked.iter().all(|uuid| {
-            now.iter()
-                .any(|display| display.monitor_path == *uuid && same_file(&display.file, file))
+        let kept = wallpapers().is_ok_and(|now| {
+            asked.iter().all(|uuid| {
+                now.iter()
+                    .any(|display| display.monitor_path == *uuid && same_file(&display.file, file))
+            })
         });
         if kept {
-            return Ok(());
+            return Ok(SpacePicture::Shown);
         }
         if started.elapsed() >= wait {
-            return Err(failed("macOS kept another picture"));
+            return Ok(SpacePicture::Unconfirmed);
         }
         thread::sleep(POLL);
     }
+}
+
+/// [`set`] on the display `monitor_path`, or on every one; a picture that is not seen is a failure.
+pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+    match set(monitor_path, file)? {
+        SpacePicture::Shown => Ok(()),
+        SpacePicture::Unconfirmed => Err(failed("macOS kept another picture")),
+    }
+}
+
+/// [`set`] on one display.
+pub(super) fn set_wallpaper_over(monitor_path: &str, file: &Path) -> Result<SpacePicture, PlatformError> {
+    set(Some(monitor_path), file)
 }

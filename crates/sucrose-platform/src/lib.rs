@@ -520,6 +520,17 @@ pub struct OsWallpaper {
     pub file: std::path::PathBuf,
 }
 
+/// What became of a picture that was asked for on one display where a picture holds only for the open Space
+/// ([`Platform::set_os_wallpaper_over`]). A refusal is an error; these are the ways the OS took the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpacePicture {
+    /// The display shows the picture.
+    Shown,
+    /// The OS took the call, but what it answers afterwards is not the picture: it may have landed on the Space all the
+    /// same, so what it replaced must be kept.
+    Unconfirmed,
+}
+
 /// A processor architecture Sucrose is built for, as the prerequisites of the engines name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Arch {
@@ -1220,6 +1231,18 @@ pub trait Platform: Send + Sync {
     fn set_os_wallpaper(&self, monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
         let _ = (monitor_path, file);
         Err(PlatformError::Unsupported("setting the OS wallpaper"))
+    }
+
+    /// Sets `file` on the display `monitor_path` where a picture holds only for the open Space
+    /// ([`Platform::os_wallpaper_is_per_space`]), and tells a call the OS refused from one it took without the display
+    /// showing the picture afterwards.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where a picture does not hold per Space; an error when the OS refused the picture or
+    /// the display is not there: the Space then shows what it showed.
+    fn set_os_wallpaper_over(&self, monitor_path: &str, file: &Path) -> Result<SpacePicture, PlatformError> {
+        let _ = (monitor_path, file);
+        Err(PlatformError::Unsupported("setting the picture of a Space"))
     }
 
     /// Whether [`Platform::set_os_wallpaper`] can bring back what every monitor shows now. False on macOS where one shows
