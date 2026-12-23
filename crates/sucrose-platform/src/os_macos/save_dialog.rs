@@ -15,7 +15,10 @@ use std::{
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use objc2::{MainThreadMarker, rc::autoreleasepool};
+use objc2::{
+    ClassType, MainThreadMarker, msg_send,
+    rc::{Retained, autoreleasepool},
+};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSModalPanelWindowLevel, NSModalResponse, NSModalResponseOK,
     NSRunningApplication, NSSavePanel, NSWorkspace,
@@ -34,7 +37,7 @@ struct Request {
 }
 
 /// Shows the panel on the main thread and returns the chosen path, with the filter's extension on a name without it, or
-/// `None` when the person cancels, the panel cannot be shown or the caller is the main thread. The main thread's run loop
+/// `None` when the person cancels, macOS cannot make the panel (with a warning) or the caller is the main thread. The main thread's run loop
 /// has to be running, as it is in the service.
 pub(crate) fn pick_save_path(title: &str, filter: &str, default_name: &str) -> Option<PathBuf> {
     if MainThreadMarker::new().is_some() {
@@ -66,7 +69,15 @@ fn show(mtm: MainThreadMarker, request: Request, answer: mpsc::Sender<Option<Pat
         .filter(|application| *application != NSRunningApplication::currentApplication());
     // The service has no window of its own in front: ask to be the active application, or the panel may open behind.
     NSApplication::sharedApplication(mtm).activate();
-    let panel = NSSavePanel::savePanel(mtm);
+    let Some(panel) = new_panel(mtm) else {
+        tracing::warn!("macOS could not make the save panel");
+        // The receiver is gone only with its thread.
+        let _ = answer.send(None);
+        if let Some(previous) = &previous {
+            hand_back(previous);
+        }
+        return;
+    };
     panel.setMessage(Some(&NSString::from_str(&request.title)));
     panel.setNameFieldStringValue(&NSString::from_str(&request.default_name));
     panel.setCanCreateDirectories(true);
@@ -108,6 +119,16 @@ fn show(mtm: MainThreadMarker, request: Request, answer: mpsc::Sender<Option<Pat
     // ordinary windows.
     panel.setLevel(NSModalPanelWindowLevel);
     panel.beginWithCompletionHandler(&handler);
+}
+
+/// `+[NSSavePanel savePanel]`, which AppKit can answer with nil: it makes the panel with the help of a service of its
+/// own, and on a slow hosted Mac the call ended without one after a minute. The binding of `objc2-app-kit` panics on
+/// nil, and a panic inside a block of the main queue ends the process. It is not asked a second time: the call holds the
+/// main thread for as long as it takes.
+fn new_panel(_on_the_main_thread: MainThreadMarker) -> Option<Retained<NSSavePanel>> {
+    // SAFETY: the class method takes no argument and returns an autoreleased panel or nil. It is asked on the main
+    // thread, which the marker shows.
+    unsafe { msg_send![NSSavePanel::class(), savePanel] }
 }
 
 /// Gives the activation back to `previous`, the application that was in front before the panel. An accessory application

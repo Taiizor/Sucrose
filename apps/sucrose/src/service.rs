@@ -1385,7 +1385,7 @@ impl Notifier {
 }
 
 /// Opens the native save dialog of the tray's Create Log File on a thread of its own, so the service loop never waits for the person,
-/// and tells the loop the path they chose; a cancelled dialog sends nothing. `available` is `Capabilities::save_dialog`: an OS
+/// and tells the loop the path they chose; a cancelled dialog, or one the OS could not show, sends nothing. `available` is `Capabilities::save_dialog`: an OS
 /// without the dialog does nothing and says so once per click (D-002). Only one dialog is open at a time: a second click while it is
 /// open is ignored.
 fn open_log_file_dialog(available: bool, notifier: &Notifier, open: &Arc<AtomicBool>) {
@@ -1421,7 +1421,8 @@ fn open_log_file_dialog(available: bool, notifier: &Notifier, open: &Arc<AtomicB
             if let Some(path) = chosen {
                 notifier.send(Event::LogFile(path));
             } else {
-                tracing::info!("Create Log File: the save dialog was cancelled");
+                // Cancelled, or no dialog could be shown, which the platform has logged.
+                tracing::info!("Create Log File: the save dialog gave no file");
             }
         });
     if let Err(error) = spawned {
