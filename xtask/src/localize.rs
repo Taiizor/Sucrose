@@ -1699,6 +1699,18 @@ mod tests {
         "Portal.WallpaperSettingPage.DesktopIcons.Confirm.ShowBody",
         "Portal.WallpaperSettingPage.DesktopIcons.Confirm.ShowButton",
         "Portal.WallpaperSettingPage.DesktopIcons.Confirm.ShowKeep",
+        // 06-20: Background Image on macOS (the warning, the lock screen line, the lost picture) and the slideshow texts
+        // that name macOS or Linux.
+        "Portal.WallpaperSettingPage.BackgroundImage.Aerial.Title",
+        "Portal.WallpaperSettingPage.BackgroundImage.Aerial.Body",
+        "Portal.WallpaperSettingPage.BackgroundImage.Aerial.TurnOn",
+        "Portal.WallpaperSettingPage.BackgroundImage.Aerial.KeepOff",
+        "Portal.WallpaperSettingPage.BackgroundImage.LockHint",
+        "Portal.WallpaperSettingPage.BackgroundImage.PreviousUnknown",
+        "Portal.WallpaperSettingPage.BackgroundImage.Failed.Os",
+        "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow.Os",
+        "Portal.WallpaperSettingPage.Slideshow.Os.Title",
+        "Portal.WallpaperSettingPage.Slideshow.Os.Description",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

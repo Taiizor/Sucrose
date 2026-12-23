@@ -1260,6 +1260,10 @@ pub enum Hold {
 /// ([Driver::space_opened]) hands out one restore-only job, after the running job when there is one. A start that finds
 /// records ([Driver::records_found]) puts back what is on show at its first look when Background Image is off.
 ///
+/// **A picture that is lost** (the job says the picture from before is not known or gone) is told to the Portal once
+/// for each time Background Image goes off after it was on ([Next::tell_previous_unknown]): by the restore of that
+/// turn, or by the first later one of a Space opened after it. A stop, a start and every further restore say nothing.
+///
 /// **After a job** ([Driver::done]) the driver remembers, by the outcome of the apply:
 /// - *Set*: the files, as pictures of ours ([Ours]), next to the library folders used before the current one.
 /// - *Not ready* ([Applied::NotReady]): that the request is owed. Background Image stays on and the same look hands out
@@ -1301,6 +1305,9 @@ pub struct Driver {
     records_owed: bool,
     /// A Space was opened while a job ran: it is looked at when that job has ended.
     space_waits: bool,
+    /// The person turned Background Image off and no picture has been reported as lost for that yet
+    /// ([Next::tell_previous_unknown]).
+    tell_owed: bool,
 }
 
 /// Adds `path` to `list` unless it is empty or there already.
@@ -1317,6 +1324,8 @@ pub struct Next {
     pub job: Option<(u64, Job)>,
     /// Background Image is to be turned off (the apply failed and nothing newer was asked).
     pub turn_off: bool,
+    /// The Portal is to be told that the picture from before could not be brought back.
+    pub tell_previous_unknown: bool,
 }
 
 impl Driver {
@@ -1336,6 +1345,7 @@ impl Driver {
             nudged: false,
             records_owed: false,
             space_waits: false,
+            tell_owed: false,
         }
     }
 
@@ -1376,6 +1386,11 @@ impl Driver {
         }
         let ours = self.ours(&wanted);
         let was_on = self.last.as_ref().is_some_and(|last| last.background);
+        if wanted.background {
+            self.tell_owed = false;
+        } else if was_on {
+            self.tell_owed = true;
+        }
         let placed = !wanted.targets.is_empty();
         // The wallpaper stopped while Background Image stays on: the thumbnails go, the user's picture comes back.
         let stopped = wanted.background && !placed && self.last.as_ref().is_some_and(Wanted::applies);
@@ -1505,9 +1520,13 @@ impl Driver {
             return Next {
                 job: None,
                 turn_off: false,
+                tell_previous_unknown: false,
             };
         }
         self.running = None;
+        // Every later restore meets the same record, also at a start or a stop: it is said once, for the turn off.
+        let tell_previous_unknown = finished.previous_unknown && self.tell_owed;
+        self.tell_owed &= !tell_previous_unknown;
         self.records_owed = finished.owed_spaces;
         let waiting = self.pending.take();
         self.owed = finished.not_ready && waiting.is_none() && self.last.as_ref().is_some_and(Wanted::applies);
@@ -1546,6 +1565,7 @@ impl Driver {
         Next {
             job,
             turn_off: still_asked,
+            tell_previous_unknown,
         }
     }
 
@@ -4070,6 +4090,53 @@ mod tests {
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
         assert!(records(&scratch).iter().all(|record| record.done));
         assert!(!driver.watches_spaces());
+    }
+
+    #[test]
+    fn a_lost_picture_is_told_once_for_each_time_the_setting_goes_off() {
+        let scratch = Scratch::new("told");
+        let mut driver = Driver::new(true);
+        // Ends the job the driver handed out, which may have lost a picture, and says what is told.
+        let ends = |driver: &mut Driver, handed: Option<(u64, Job)>, lost: bool| {
+            let (generation, _) = handed.expect("a job");
+            let finished = Finished {
+                previous_unknown: lost,
+                owed_spaces: true,
+                ..finished(generation, Vec::new())
+            };
+            let next = driver.done(&finished, "");
+            assert!(next.job.is_none());
+            next.tell_previous_unknown
+        };
+        let on = |theme: Option<&str>| playing(&scratch, true, theme);
+        let off = || playing(&scratch, false, Some("A"));
+
+        let handed = driver.follow(on(Some("A")), "");
+        assert!(!ends(&mut driver, handed, false));
+        // The wallpaper stops while the setting stays on: a restore, but nobody turned anything off.
+        let handed = driver.follow(on(None), "");
+        assert!(!ends(&mut driver, handed, true), "a stop says nothing");
+        let handed = driver.follow(off(), "");
+        assert!(ends(&mut driver, handed, true), "the turn off");
+        let handed = driver.space_opened("");
+        assert!(!ends(&mut driver, handed, true), "said once");
+
+        // On and off again: it is said again, this time by the Space that is opened after the turn off.
+        let handed = driver.follow(on(Some("A")), "");
+        assert!(!ends(&mut driver, handed, false));
+        let handed = driver.follow(off(), "");
+        assert!(!ends(&mut driver, handed, false), "nothing lost on the open Space");
+        let handed = driver.space_opened("");
+        assert!(
+            ends(&mut driver, handed, true),
+            "the first restore that meets the lost picture"
+        );
+
+        // A start that finds the records with the setting off says nothing.
+        let mut driver = Driver::new(true);
+        driver.records_found();
+        let handed = driver.follow(off(), "");
+        assert!(!ends(&mut driver, handed, true), "a start");
     }
 
     #[test]

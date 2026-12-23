@@ -127,6 +127,7 @@ impl Platform for Current {
             desktop_icons: true,
             keep_awake: true,
             os_wallpaper: true,
+            os_slideshow: true,
             shell_thumbnail: true,
             known_folders: true,
             save_dialog: true,
@@ -792,6 +793,14 @@ mod tests {
     #[test]
     fn process_id_zero_is_never_a_root_of_the_audio_call() {
         assert!(Current.set_process_tree_volume(0, 0.5, false).is_err());
+    }
+
+    #[test]
+    fn windows_reports_both_the_picture_and_the_slideshow() {
+        let capabilities = Current.capabilities();
+
+        assert!(capabilities.os_wallpaper, "Background Image");
+        assert!(capabilities.os_slideshow, "the slideshow row and its checkbox");
     }
 
     #[test]

@@ -920,6 +920,10 @@ pub enum PortalEvent {
     /// How an Apply ended (Round F, DESK-10); a [`PortalEvent::LockScreen`] follows. Appended after
     /// [`PortalEvent::LockScreenProgress`] (protocol 19).
     LockScreenApplied(LockApplyOutcome),
+    /// Background Image was turned off and the picture from before could not be brought back (macOS: it is not known or its
+    /// file is gone), so the picture Sucrose set stays (DESK-09, D-25). Sent once for each time the setting is turned off.
+    /// The Portal says so. Appended after [`PortalEvent::LockScreenApplied`] (protocol 19).
+    BackgroundImagePreviousUnknown,
 }
 
 /// How a lock screen medium scales to the screen (Round F, DESK-10): the four modes of the dialog, in its order.
@@ -3188,6 +3192,19 @@ mod tests {
         for (expected, request) in requests.iter().enumerate() {
             assert_eq!(usize::from(index(request)), expected, "{request:?}");
         }
+    }
+
+    #[test]
+    fn background_image_previous_unknown_keeps_its_wire_index() {
+        let event = PortalEvent::BackgroundImagePreviousUnknown;
+
+        assert_eq!(index(&event), 47, "appended after LockScreenApplied");
+        assert_eq!(
+            index(&PortalEvent::LockScreenApplied(LockApplyOutcome::Applied)),
+            index(&event) - 1
+        );
+        let bytes = postcard::to_stdvec(&event).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
     }
 
     #[test]

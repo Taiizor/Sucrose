@@ -1,4 +1,4 @@
-//! The OS desktop picture and slideshow (DESK-09): the capability follows the OS on every runner, and the read-only probe
+//! The OS desktop picture and slideshow (DESK-09): both capabilities follow the OS on every runner, and the read-only probe
 //! lists what the shell reports on this machine. Nothing here writes the desktop picture or the slideshow: the write path
 //! is proven against a fake in the service's tests and on the real desktop by the maintainer (05-18 W1 and W2). macOS has
 //! the two picture calls, which no test thread makes: they wait for a main queue that nobody empties, and the second one
@@ -12,8 +12,13 @@ use sucrose_platform::current;
 fn os_wallpaper_capability_follows_the_os() {
     assert_eq!(
         current().capabilities().os_wallpaper,
+        cfg!(any(windows, target_os = "macos")),
+        "the OS desktop picture is set on Windows and macOS, on Linux from Phase 7"
+    );
+    assert_eq!(
+        current().capabilities().os_slideshow,
         cfg!(windows),
-        "the OS desktop picture is Windows only until Phases 6 and 7"
+        "only Windows has a call that turns the OS slideshow off"
     );
     if !cfg!(windows) {
         let platform = current();

@@ -28,6 +28,7 @@ use super::row::{
 };
 use crate::{
     dialogs::{
+        background_image::BackgroundImageDialog,
         desktop_icons::DesktopIconsDialog,
         install::open_install_dialog,
         restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
@@ -203,6 +204,21 @@ impl DesktopIcons {
     pub fn request(hide: bool) -> PortalRequest {
         PortalRequest::SetDesktopIcons(!hide)
     }
+}
+
+/// `element` under a mark the view tests press it by; outside the tests it is the element itself.
+#[cfg(not(test))]
+fn marked(_: &'static str, element: impl IntoElement) -> AnyElement {
+    element.into_any_element()
+}
+
+/// `element` under the mark `selector`, which the view tests press it by.
+#[cfg(test)]
+fn marked(selector: &'static str, element: impl IntoElement) -> AnyElement {
+    div()
+        .debug_selector(move || selector.to_string())
+        .child(element)
+        .into_any_element()
 }
 
 /// The key of the line under the Hide desktop icons checkbox on the OS `os` (a value of `std::env::consts::OS`): macOS also
@@ -670,8 +686,13 @@ pub struct WallpaperPage {
     icons_supported: bool,
     /// Whether this OS can keep the system awake (`Capabilities::keep_awake`).
     awake_supported: bool,
-    /// Whether this OS can set the desktop picture and turn its slideshow off (`Capabilities::os_wallpaper`).
+    /// Whether this OS can set the desktop picture (`Capabilities::os_wallpaper`).
     os_wallpaper_supported: bool,
+    /// Whether this OS can turn its desktop slideshow off (`Capabilities::os_slideshow`).
+    slideshow_supported: bool,
+    /// Whether the desktop picture that shows now can be brought back (`Platform::os_wallpaper_restorable`), asked when
+    /// Background Image is turned on.
+    restorable: fn() -> bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -732,19 +753,33 @@ impl WallpaperPage {
             icons_supported: capabilities.desktop_icons,
             awake_supported: capabilities.keep_awake,
             os_wallpaper_supported: capabilities.os_wallpaper,
+            slideshow_supported: capabilities.os_slideshow,
+            restorable: || sucrose_platform::current().os_wallpaper_restorable(),
             _subscriptions: subscriptions,
         }
     }
 
-    /// The page as it is on the OS `os`, whatever machine the test runs on: the capabilities that OS reports and whether it
-    /// asks before it hides the desktop icons.
+    /// The page as it is on the OS `os`, whatever machine the test runs on: the capabilities that OS reports, whether it
+    /// asks before it hides the desktop icons, and a desktop picture that can be brought back.
     #[cfg(test)]
     pub(crate) fn as_on(&mut self, os: &'static str) {
         self.os = os;
         self.icons_supported = os != "linux";
         self.awake_supported = os != "linux";
         self.os_wallpaper_supported = os != "linux";
+        self.slideshow_supported = os == "windows";
         self.icons_confirm = os == "macos";
+        self.restorable = || true;
+    }
+
+    /// A text that names the OS: Windows keeps the key it always had, macOS and Linux have one of their own that is
+    /// filled with the name of the OS (D-52 item 8).
+    pub fn os_text(&self, windows_key: &str, os_key: &str) -> SharedString {
+        if self.os == "windows" {
+            tr(windows_key)
+        } else {
+            tr_with(os_key, &[("os", &os_display(self.os))])
+        }
     }
 
     /// The line a row carries where this OS lacks its feature.
@@ -981,7 +1016,7 @@ impl WallpaperPage {
     /// Asks the service to turn Windows Slideshow (the legacy `DisableSlideshowLive`) on or off. The switch shows the
     /// broadcast value, so a refused change shows it off again.
     pub fn request_windows_slideshow(&self, on: bool) {
-        if self.os_wallpaper_supported {
+        if self.slideshow_supported {
             self.send(SettingChange::DisableSlideshowLive(on));
         }
     }
@@ -995,7 +1030,7 @@ impl WallpaperPage {
 
     /// Asks the service to store the Disable Windows slideshow checkbox of Background Image (its own key).
     pub fn request_disable_slideshow(&self, on: bool) {
-        if self.os_wallpaper_supported {
+        if self.slideshow_supported {
             self.send(SettingChange::DisableSlideshow(on));
         }
     }
@@ -1133,35 +1168,43 @@ impl WallpaperPage {
         }
     }
 
-    /// The Windows Slideshow row: a switch that saves at once. Where this OS cannot set the desktop picture the switch is
-    /// off and the row says so.
+    /// The slideshow row: a switch that saves at once. Where this OS has no call that turns its slideshow off the switch is
+    /// shown off and the row says so; the stored value stays.
     fn windows_slideshow_row(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
         let on = self.settings.as_ref().is_some_and(|s| s.disable_slideshow_live);
-        let title = "Portal.WallpaperSettingPage.DisableSlideshowLive";
+        let key = "Portal.WallpaperSettingPage.DisableSlideshowLive";
+        let title = self.os_text(key, "Portal.WallpaperSettingPage.Slideshow.Os.Title");
+        let description = self.os_text(
+            "Portal.WallpaperSettingPage.DisableSlideshowLive.Description",
+            "Portal.WallpaperSettingPage.Slideshow.Os.Description",
+        );
         let switch = Switch::new("wallpaper-windows-slideshow")
-            .checked(on && self.os_wallpaper_supported)
-            .disabled(state.disabled() || !self.os_wallpaper_supported)
-            .accessibility_label(label_text(title))
+            .checked(on && self.slideshow_supported)
+            .disabled(state.disabled() || !self.slideshow_supported)
+            .accessibility_label(if self.os == "windows" {
+                label_text(key)
+            } else {
+                title.clone()
+            })
             .on_click(cx.listener(|this, value: &bool, _, _| this.request_windows_slideshow(*value)));
-        let mut row = SettingRow::new(
-            tr(title),
-            Some(tr("Portal.WallpaperSettingPage.DisableSlideshowLive.Description")),
-        )
-        .control(switch, 40.)
-        .state(state);
-        if !self.os_wallpaper_supported {
+        let mut row = SettingRow::new(title, Some(description))
+            .control(marked("wallpaper-windows-slideshow", switch), 40.)
+            .state(state);
+        if !self.slideshow_supported {
             row = row.status(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child(not_supported_text()),
+                    .child(self.unsupported_text()),
             );
         }
         row.build(cx)
     }
 
-    /// The Background Image row: a switch that saves at once, with the Disable Windows slideshow checkbox in its footer
-    /// (a key of its own). Where this OS cannot set the desktop picture both are off and the row says so.
+    /// The Background Image row: a switch that saves at once, on macOS after a warning when the picture that shows cannot
+    /// be brought back, with the Disable slideshow checkbox in its footer (a key of its own). Where this OS cannot set the
+    /// desktop picture both are off and the row says so; where it only has no call for its slideshow the checkbox is off
+    /// with that line below it. macOS also says what its lock screen shows (D-24).
     fn background_image_row(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
         let settings = self.settings.as_ref();
         let on = settings.is_some_and(|s| s.wallpaper_background_image);
@@ -1170,32 +1213,56 @@ impl WallpaperPage {
             .checked(on && self.os_wallpaper_supported)
             .disabled(state.disabled() || !self.os_wallpaper_supported)
             .accessibility_label(label_text(title))
-            .on_click(cx.listener(|this, value: &bool, _, _| this.request_background_image(*value)));
-        let label = tr("Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow");
+            .on_click(cx.listener(|this, value: &bool, window, cx| this.choose_background_image(*value, window, cx)));
+        let label = self.os_text(
+            "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow",
+            "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow.Os",
+        );
         let checkbox = named(
             &label,
             Checkbox::new("wallpaper-background-disable-slideshow")
                 .label(label.clone())
-                .checked(settings.is_some_and(|s| s.disable_slideshow) && self.os_wallpaper_supported)
-                .disabled(state.disabled() || !self.os_wallpaper_supported)
+                .checked(settings.is_some_and(|s| s.disable_slideshow) && self.slideshow_supported)
+                .disabled(state.disabled() || !self.slideshow_supported)
+                .debug_selector(|| "wallpaper-background-disable-slideshow".to_string())
                 .on_click(cx.listener(|this, value: &bool, _, _| this.request_disable_slideshow(*value))),
         );
+        let muted = cx.theme().muted_foreground;
         let mut row = SettingRow::new(
             tr(title),
             Some(tr("Portal.WallpaperSettingPage.BackgroundImage.Description")),
         )
-        .control(switch, 40.)
+        .control(marked("wallpaper-background-image", switch), 40.)
         .footer(checkbox)
         .state(state);
         if !self.os_wallpaper_supported {
-            row = row.status(
+            row = row.status(div().text_xs().text_color(muted).child(self.unsupported_text()));
+        } else if !self.slideshow_supported {
+            row = row.footer(div().text_xs().text_color(muted).child(self.unsupported_text()));
+        }
+        if self.os == "macos" {
+            row = row.footer(
                 div()
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(not_supported_text()),
+                    .text_color(muted)
+                    .child(tr("Portal.WallpaperSettingPage.BackgroundImage.LockHint")),
             );
         }
         row.build(cx)
+    }
+
+    /// The user turned the Background Image switch. Turning it on over a picture the OS cannot bring back asks first
+    /// (D-25, [`BackgroundImageDialog`]); every other turn is sent at once.
+    fn choose_background_image(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let asks = on && self.os_wallpaper_supported && self.state() == ControlState::Enabled && !(self.restorable)();
+        if !asks {
+            self.request_background_image(on);
+            return;
+        }
+        let page = cx.weak_entity();
+        BackgroundImageDialog::open(window, cx, move |_, cx| {
+            page.update(cx, |page, _| page.request_background_image(true)).ok();
+        });
     }
 
     /// The Stay Awake row: a switch that saves at once. Where this OS cannot keep the system awake the switch is off and
@@ -2520,7 +2587,7 @@ mod desktop_tests {
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size,
     };
-    use sucrose_ipc::portal::{PortalRequest, PortalSettings};
+    use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
 
     use super::{WallpaperPage, icons_hint_key};
     use crate::{i18n::test_log, ipc::ServiceLink};
@@ -2713,6 +2780,213 @@ mod desktop_tests {
 
         assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(false)]);
         assert!(!dialog_open(window), "no question on Windows");
+    }
+
+    /// The change a switch of the Wallpaper group sends.
+    fn change(change: SettingChange) -> PortalRequest {
+        PortalRequest::Change(change)
+    }
+
+    /// The keys of one frame of the page, drawn again.
+    fn frame_keys(page: &Entity<WallpaperPage>, window: &mut VisualTestContext) -> Vec<String> {
+        test_log::start();
+        page.update_in(window, |_, _, cx| cx.notify());
+        frame(window);
+        keys()
+    }
+
+    /// Loads `settings` into the page, as a broadcast of the service does, and drops what the Arguments editors ask for
+    /// at that.
+    fn load(page: &Entity<WallpaperPage>, window: &mut VisualTestContext, settings: PortalSettings, queue: &Requests) {
+        page.update_in(window, |page, window, cx| page.load(&settings, window, cx));
+        window.run_until_parked();
+        let _ = sent(queue);
+    }
+
+    #[gpui_kit::test]
+    fn background_image_over_an_aerial_asks_and_keep_it_off_sends_nothing(cx: &mut TestAppContext) {
+        const ASK: &str = "Portal.WallpaperSettingPage.BackgroundImage.Aerial.";
+        let (page, window, queue) = page_on("macos", cx);
+        page.update_in(window, |page, _, _| page.restorable = || false);
+        let ask = |window: &mut VisualTestContext| {
+            test_log::start();
+            click(window, "wallpaper-background-image");
+            settle_dialog(window);
+            keys()
+        };
+        let nothing_happened = |window: &mut VisualTestContext, way: &str| {
+            assert!(!dialog_open(window), "{way} closes the dialog");
+            assert!(sent(&queue).is_empty(), "{way} sends nothing");
+            assert!(
+                !page.read_with(window, |page, _| page.background_image()),
+                "{way} leaves the switch off"
+            );
+        };
+
+        let drawn = ask(window);
+        for part in ["Title", "Body", "TurnOn", "KeepOff"] {
+            assert!(drawn.contains(&format!("{ASK}{part}")), "{part}: {drawn:?}");
+        }
+        assert!(sent(&queue).is_empty(), "nothing is sent before the answer");
+        // The focus starts on Keep It Off, so an Enter nobody aimed leaves the desktop alone.
+        window.simulate_keystrokes("enter");
+        nothing_happened(window, "Enter");
+
+        let _ = ask(window);
+        window.simulate_keystrokes("escape");
+        nothing_happened(window, "Escape");
+
+        let _ = ask(window);
+        click(window, "background-keep");
+        nothing_happened(window, "Keep It Off");
+
+        let _ = ask(window);
+        let surface = window.debug_bounds("dialog-0").expect("the dialog is drawn");
+        assert!(
+            surface.left() > px(16.),
+            "the window is wider than the dialog: {surface:?}"
+        );
+        click_at(window, point(surface.left() / 2., surface.center().y));
+        nothing_happened(window, "a click outside");
+
+        let _ = ask(window);
+        click(window, "background-confirm");
+        assert_eq!(sent(&queue), [change(SettingChange::WallpaperBackgroundImage(true))]);
+        assert!(!dialog_open(window));
+
+        // Turning it off asks nothing, whatever shows.
+        load(
+            &page,
+            window,
+            PortalSettings {
+                wallpaper_background_image: true,
+                ..PortalSettings::default()
+            },
+            &queue,
+        );
+        click(window, "wallpaper-background-image");
+        assert_eq!(sent(&queue), [change(SettingChange::WallpaperBackgroundImage(false))]);
+        assert!(!dialog_open(window));
+    }
+
+    #[gpui_kit::test]
+    fn background_image_over_a_plain_picture_acts_at_once(cx: &mut TestAppContext) {
+        let (_page, window, queue) = page_on("macos", cx);
+
+        click(window, "wallpaper-background-image");
+
+        assert_eq!(sent(&queue), [change(SettingChange::WallpaperBackgroundImage(true))]);
+        assert!(!dialog_open(window), "a picture that comes back needs no warning");
+    }
+
+    #[gpui_kit::test]
+    fn the_lock_hint_shows_on_macos_only(cx: &mut TestAppContext) {
+        const LOCK: &str = "Portal.WallpaperSettingPage.BackgroundImage.LockHint";
+        let (page, window, _queue) = page_on("macos", cx);
+
+        assert!(frame_keys(&page, window).iter().any(|key| key == LOCK));
+        for os in ["windows", "linux"] {
+            page.update_in(window, |page, _, _| page.as_on(os));
+            let drawn = frame_keys(&page, window);
+            assert!(!drawn.iter().any(|key| key == LOCK), "{os}: {drawn:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_slideshow_controls_are_off_and_say_why_without_the_capability(cx: &mut TestAppContext) {
+        let (page, window, queue) = page_on("macos", cx);
+        // Settings brought over from Windows: both slideshow wishes are stored.
+        load(
+            &page,
+            window,
+            PortalSettings {
+                disable_slideshow_live: true,
+                disable_slideshow: true,
+                ..PortalSettings::default()
+            },
+            &queue,
+        );
+
+        let drawn = frame_keys(&page, window);
+        for key in [
+            "Portal.WallpaperSettingPage.Slideshow.Os.Title",
+            "Portal.WallpaperSettingPage.Slideshow.Os.Description",
+            "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow.Os",
+        ] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        for key in [
+            "Portal.WallpaperSettingPage.DisableSlideshowLive",
+            "Portal.WallpaperSettingPage.DisableSlideshowLive.Description",
+            "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow",
+        ] {
+            assert!(!drawn.iter().any(|drawn| drawn == key), "no Windows wording: {key}");
+        }
+        // One line under the slideshow row and one under the checkbox, for each time the slideshow row was drawn.
+        let count = |wanted: &str| drawn.iter().filter(|key| *key == wanted).count();
+        assert_eq!(
+            count("Portal.WallpaperSettingPage.NotSupported"),
+            2 * count("Portal.WallpaperSettingPage.Slideshow.Os.Description"),
+            "{drawn:?}"
+        );
+
+        click(window, "wallpaper-windows-slideshow");
+        click(window, "wallpaper-background-disable-slideshow");
+        page.read_with(window, |page, _| {
+            page.request_windows_slideshow(false);
+            page.request_disable_slideshow(false);
+        });
+        assert!(sent(&queue).is_empty(), "both controls are off");
+        assert!(
+            page.read_with(window, |page, _| page.windows_slideshow()),
+            "the value stays"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_wallpaper_page_on_windows_draws_and_sends_as_before(cx: &mut TestAppContext) {
+        let (page, window, queue) = page_on("windows", cx);
+
+        let drawn = frame_keys(&page, window);
+        for key in [
+            "Portal.WallpaperSettingPage.DesktopIcons.Hint",
+            "Portal.WallpaperSettingPage.DisableSlideshowLive",
+            "Portal.WallpaperSettingPage.DisableSlideshowLive.Description",
+            "Portal.WallpaperSettingPage.BackgroundImage",
+            "Portal.WallpaperSettingPage.BackgroundImage.Description",
+            "Portal.WallpaperSettingPage.BackgroundImage.DisableSlideshow",
+        ] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        let new = |key: &&String| {
+            ["HintMac", ".Confirm.", ".Aerial.", ".LockHint", ".Os", "NotSupported"]
+                .iter()
+                .any(|part| key.contains(part))
+        };
+        assert_eq!(drawn.iter().filter(new).collect::<Vec<_>>(), Vec::<&String>::new());
+
+        let stored = PortalSettings::default();
+        for (control, request) in [
+            ("wallpaper-desktop-icons", PortalRequest::SetDesktopIcons(false)),
+            (
+                "wallpaper-windows-slideshow",
+                change(SettingChange::DisableSlideshowLive(!stored.disable_slideshow_live)),
+            ),
+            (
+                "wallpaper-background-image",
+                change(SettingChange::WallpaperBackgroundImage(
+                    !stored.wallpaper_background_image,
+                )),
+            ),
+            (
+                "wallpaper-background-disable-slideshow",
+                change(SettingChange::DisableSlideshow(!stored.disable_slideshow)),
+            ),
+        ] {
+            click(window, control);
+            assert_eq!(sent(&queue), [request], "{control}");
+            assert!(!dialog_open(window), "{control} asks nothing");
+        }
     }
 
     #[gpui_kit::test]

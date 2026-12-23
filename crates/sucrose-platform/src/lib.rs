@@ -465,11 +465,14 @@ pub struct Capabilities {
     /// Windows (the thread's execution state) and macOS (a power assertion); Linux has no call of its own until Phase 7.
     /// Where this is `false` the row is shown turned off with the reason, never faked (D-002).
     pub keep_awake: bool,
-    /// The OS desktop picture can be set from the theme's thumbnail and the OS slideshow turned off
-    /// ([`Platform::set_os_wallpaper`], [`Platform::disable_slideshow`]): the Windows Slideshow and Background Image rows
-    /// (DESK-09). Windows only until Phases 6 and 7 add their own calls ("partial" there); where this is `false` the rows
-    /// are shown turned off with the reason, never faked (D-002).
+    /// The OS desktop picture can be set from the theme's thumbnail ([`Platform::set_os_wallpaper`]): the Background Image
+    /// row (DESK-09). Windows and macOS (the open Space only, D-51); Linux has no call of its own until Phase 7. Where this
+    /// is `false` the row is shown turned off with the reason, never faked (D-002).
     pub os_wallpaper: bool,
+    /// The OS slideshow can be turned off ([`Platform::disable_slideshow`]): the slideshow row and the "disable slideshow"
+    /// checkbox of Background Image (DESK-09). Windows only: macOS has no public call for it (D-29). Where this is `false`
+    /// both are shown turned off with the reason, keeping their stored values (D-002).
+    pub os_slideshow: bool,
     /// The OS shell's thumbnail of a file can be asked for ([`Platform::shell_thumbnail`]): the cover of a Gif or Video theme
     /// made without a picked one (THEM-01). Windows (the shell) and macOS (Quick Look); where this is `false` the cover is the
     /// default picture, never faked (D-002).
@@ -1297,7 +1300,7 @@ pub trait Platform: Send + Sync {
     /// active or its state cannot be read.
     ///
     /// # Errors
-    /// [`PlatformError::Unsupported`] where [`Capabilities::os_wallpaper`] is false; an error when the OS refused a
+    /// [`PlatformError::Unsupported`] where [`Capabilities::os_slideshow`] is false; an error when the OS refused a
     /// picture or the background still is a slideshow afterwards.
     fn disable_slideshow(&self) -> Result<bool, PlatformError> {
         Err(PlatformError::Unsupported("turning the OS slideshow off"))

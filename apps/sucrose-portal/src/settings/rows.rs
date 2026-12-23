@@ -1377,9 +1377,11 @@ mod tests {
     #[gpui_kit::test]
     fn setting_rows_the_wallpaper_page_draws_its_keys_in_the_table_order(cx: &mut TestAppContext) {
         // Hide desktop icons, Stay Awake, Windows Slideshow, Background Image and Disable Windows slideshow are drawn
-        // whatever the OS offers: where it lacks the capability the row says so and its control is off. The page only
-        // reads the capabilities of this OS; nothing is written.
+        // whatever the OS offers: where it lacks the capability the row says so and its control is off. The page is put on
+        // Windows; nothing is written.
+        // The table holds the texts of Windows, the legacy ones: macOS and Linux name the slideshow in texts of their own.
         let log = frame_of(cx, WallpaperPage::new, |page, settings, window, cx| {
+            page.as_on("windows");
             page.set_connected(true, cx);
             page.load(settings, window, cx);
         });

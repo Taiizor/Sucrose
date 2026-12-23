@@ -333,6 +333,7 @@ fn os_picture_wanted(
     library: PathBuf,
     cache: PathBuf,
     closing: bool,
+    slideshow: bool,
 ) -> OsPictureWanted {
     let targets = if closing || os_picture_stopped(fleet) {
         Vec::new()
@@ -352,8 +353,11 @@ fn os_picture_wanted(
     };
     OsPictureWanted {
         background: settings.engine.background_image,
-        disable_slideshow: settings.engine.disable_slideshow,
-        live: settings.engine.disable_slideshow_live,
+        // Where the OS has no call for its slideshow (macOS) the two wishes are cut here, and the stored values stay: an
+        // apply stops at the first error of that call, so settings brought over from Windows would otherwise turn
+        // Background Image off at once (D-29).
+        disable_slideshow: slideshow && settings.engine.disable_slideshow,
+        live: slideshow && settings.engine.disable_slideshow_live,
         mode: fleet.placement.mode,
         targets,
         library,
@@ -421,12 +425,14 @@ fn follow_os_picture(
     data_root: Option<&Path>,
     notifier: &Notifier,
     quitting: bool,
+    slideshow: bool,
 ) {
     let (Some(root), Some(cache)) = (data_root, sucrose_core::paths::cache_dir()) else {
         return;
     };
     let settings = host.settings();
-    let wanted = os_picture_wanted(settings, fleet, settings.library_location(root), cache, quitting);
+    let library = settings.library_location(root);
+    let wanted = os_picture_wanted(settings, fleet, library, cache, quitting, slideshow);
     let saved = settings.engine.background_image_path.clone();
     if let Some((generation, job)) = driver.follow(wanted, &saved) {
         start_os_picture(driver, generation, job, &saved, notifier);
@@ -4629,6 +4635,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 portals.send(event);
                             }
                         }
+                        if next.tell_previous_unknown {
+                            portals.send(PortalEvent::BackgroundImagePreviousUnknown);
+                        }
                         if let Some((generation, job)) = next.job {
                             start_os_picture(&mut os_picture, generation, job, &saved, &notifier);
                         }
@@ -5488,7 +5497,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         crash::follow(host.settings());
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
-        follow_os_picture(&mut os_picture, &mut host, &fleet, data_root.as_deref(), &notifier, quitting);
+        follow_os_picture(
+            &mut os_picture,
+            &mut host,
+            &fleet,
+            data_root.as_deref(),
+            &notifier,
+            quitting,
+            platform.capabilities().os_slideshow,
+        );
         let watch = !quitting && os_picture.watches_spaces();
         if watch != watching_spaces {
             // A refused registration is logged by the platform; it is not retried on every event.
@@ -18128,10 +18145,38 @@ mod tests {
     }
 
     #[test]
+    fn the_slideshow_wishes_need_the_slideshow_capability() {
+        let mut settings = Settings::default();
+        settings.engine.background_image = true;
+        settings.engine.disable_slideshow = true;
+        settings.engine.disable_slideshow_live = true;
+        let mut fleet = fleet_of(&[("a", true)], &[]);
+        fleet.targets.insert("a".to_owned(), "main".to_owned());
+        let wanted = |slideshow: bool| {
+            let (library, cache) = (PathBuf::from("lib"), PathBuf::from("cache"));
+            os_picture_wanted(&settings, &fleet, library, cache, false, slideshow)
+        };
+
+        let with = wanted(true);
+        assert!(with.background && with.disable_slideshow && with.live);
+        // macOS: the settings brought over from Windows ask for nothing of the slideshow, and Background Image stays.
+        let without = wanted(false);
+        assert!(without.background && !without.disable_slideshow && !without.live);
+        assert_eq!(without.targets, with.targets);
+    }
+
+    #[test]
     fn the_default_settings_ask_nothing_of_the_windows_picture_at_start_while_running_at_a_tray_close_and_at_exit() {
         let settings = Settings::default();
         let wanted = |fleet: &Fleet, closing: bool| {
-            os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"), closing)
+            os_picture_wanted(
+                &settings,
+                fleet,
+                PathBuf::from("lib"),
+                PathBuf::from("cache"),
+                closing,
+                true,
+            )
         };
         let mut driver = OsPicture::new(true);
         // The start: a job, no monitor plays yet.
@@ -18175,7 +18220,14 @@ mod tests {
         let mut settings = Settings::default();
         settings.engine.background_image = true;
         let wanted = |fleet: &Fleet, closing: bool| {
-            os_picture_wanted(&settings, fleet, PathBuf::from("lib"), PathBuf::from("cache"), closing)
+            os_picture_wanted(
+                &settings,
+                fleet,
+                PathBuf::from("lib"),
+                PathBuf::from("cache"),
+                closing,
+                true,
+            )
         };
         let ended = |generation| os_wallpaper::Finished {
             generation,

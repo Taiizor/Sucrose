@@ -63,6 +63,7 @@ impl Platform for Current {
             fullscreen_detection: true,
             desktop_icons: true,
             keep_awake: true,
+            os_wallpaper: true,
             known_folders: true,
             save_dialog: true,
             shell_thumbnail: true,

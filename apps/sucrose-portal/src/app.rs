@@ -967,7 +967,20 @@ impl PortalApp {
                 PortalEvent::BackgroundImageFailed => {
                     // The service turned Background Image off (its Changed came first, so the switch already shows off) and
                     // the user hears why.
-                    toast::show_error(tr("Portal.WallpaperSettingPage.BackgroundImage.Failed"), window, cx);
+                    let why = self.wallpaper.read(cx).os_text(
+                        "Portal.WallpaperSettingPage.BackgroundImage.Failed",
+                        "Portal.WallpaperSettingPage.BackgroundImage.Failed.Os",
+                    );
+                    toast::show_error(why, window, cx);
+                }
+                PortalEvent::BackgroundImagePreviousUnknown => {
+                    // The setting went off and the picture from before is not known or gone: ours stays, and the user hears
+                    // where to choose their own (D-25, macOS).
+                    toast::show_info(
+                        tr("Portal.WallpaperSettingPage.BackgroundImage.PreviousUnknown"),
+                        window,
+                        cx,
+                    );
                 }
                 PortalEvent::Rejected { reason, change } => {
                     tracing::warn!(%reason, "the service did not apply a setting");
@@ -2002,11 +2015,14 @@ mod tests {
 
         /// A Windows Slideshow change the service refused (UI-SPEC E2: the slideshow could not be turned off): the switch
         /// shows the stored value, which is off, and exactly one toast, the `Portal.Setting.SaveFailed` one, tells the
-        /// user. Where this OS cannot set the desktop picture the switch sends nothing.
+        /// user. The page is put on Windows, the one OS with a call for its slideshow.
         #[gpui_kit::test]
         fn windows_slideshow_rejected_reverts_with_toast(cx: &mut TestAppContext) {
             let (app, window, events, requests) =
                 portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+            app.update_in(window, |app, _, cx| {
+                app.wallpaper.update(cx, |page, _| page.as_on("windows"));
+            });
             let shown = |window: &mut VisualTestContext| {
                 app.read_with(window, |app, cx| app.wallpaper.read(cx).windows_slideshow())
             };
@@ -2015,15 +2031,7 @@ mod tests {
             // The user turns the switch on.
             app.read_with(window, |app, cx| app.wallpaper.read(cx).request_windows_slideshow(true));
             window.run_until_parked();
-            let sent = changes(&requests);
-            if cfg!(windows) {
-                assert_eq!(sent, vec![SettingChange::DisableSlideshowLive(true)]);
-            } else {
-                assert!(
-                    sent.is_empty(),
-                    "an OS that cannot set the picture sends nothing: {sent:?}"
-                );
-            }
+            assert_eq!(changes(&requests), [SettingChange::DisableSlideshowLive(true)]);
             assert!(
                 !shown(window),
                 "the switch shows the stored value until the service answers"
@@ -2051,6 +2059,9 @@ mod tests {
         fn background_image_failure_reverts_with_toast(cx: &mut TestAppContext) {
             let (app, window, events, requests) =
                 portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+            app.update_in(window, |app, _, cx| {
+                app.wallpaper.update(cx, |page, _| page.as_on("windows"));
+            });
             let shown = |window: &mut VisualTestContext| {
                 app.read_with(window, |app, cx| app.wallpaper.read(cx).background_image())
             };
@@ -2058,12 +2069,7 @@ mod tests {
 
             app.read_with(window, |app, cx| app.wallpaper.read(cx).request_background_image(true));
             window.run_until_parked();
-            let sent = changes(&requests);
-            if cfg!(windows) {
-                assert_eq!(sent, vec![SettingChange::WallpaperBackgroundImage(true)]);
-            } else {
-                assert!(sent.is_empty(), "{sent:?}");
-            }
+            assert_eq!(changes(&requests), [SettingChange::WallpaperBackgroundImage(true)]);
 
             // The service accepts the value; the switch is on.
             events
@@ -2092,6 +2098,39 @@ mod tests {
             let log = i18n::test_log::take();
             assert_eq!(texts_of("Portal.WallpaperSettingPage.BackgroundImage.Failed", &log), 1);
             assert_eq!(texts_of("Portal.Setting.SaveFailed", &log), 0);
+        }
+
+        /// The previous picture could not be brought back when Background Image went off (UI-SPEC E6 partial): one info
+        /// toast says so. A failed apply names the OS in a text of its own outside Windows.
+        #[gpui_kit::test]
+        fn the_lost_picture_event_shows_an_info_toast(cx: &mut TestAppContext) {
+            let (app, window, events, _requests) =
+                portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+            app.update_in(window, |app, _, cx| {
+                app.wallpaper.update(cx, |page, _| page.as_on("macos"));
+            });
+            let send = |window: &mut VisualTestContext, event: PortalEvent| {
+                i18n::test_log::start();
+                events
+                    .try_send(LinkEvent::Event(event))
+                    .expect("the channel takes the event");
+                window.run_until_parked();
+                i18n::test_log::take()
+            };
+
+            let log = send(window, PortalEvent::BackgroundImagePreviousUnknown);
+            assert_eq!(toasts(window), 1);
+            assert_eq!(
+                texts_of("Portal.WallpaperSettingPage.BackgroundImage.PreviousUnknown", &log),
+                1
+            );
+
+            let log = send(window, PortalEvent::BackgroundImageFailed);
+            assert_eq!(
+                texts_of("Portal.WallpaperSettingPage.BackgroundImage.Failed.Os", &log),
+                1
+            );
+            assert_eq!(texts_of("Portal.WallpaperSettingPage.BackgroundImage.Failed", &log), 0);
         }
     }
 
