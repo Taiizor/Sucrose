@@ -220,6 +220,9 @@ impl OsWallpaperOps for SystemOps {
 /// default, an Aerial, a dynamic picture) stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says
 /// so: setting such a path would show another picture and call it restored.
 ///
+/// **A set that is not seen** keeps its record and copy. When the display then shows neither the copy nor what was
+/// there, another Space was opened right after the set, and the picture counts as set; else the set failed.
+///
 /// **A copy without a record** that a display shows (its record went at the limit) has the picture of the newest record
 /// of that display ([DesktopState::newest_of]), for a restore and as what a new record keeps; without one it stays and
 /// [OsWallpaperOps::previous_unknown] says so.
@@ -303,13 +306,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         let Ok(displays) = self.inner.monitors() else {
             return;
         };
-        let on_show = displays.iter().any(|display| {
-            self.in_folder(&display.file)
-                && display
-                    .file
-                    .file_name()
-                    .is_some_and(|name| name == record.file.as_str())
-        });
+        let on_show = displays.iter().any(|display| self.is_copy_of(&display.file, record));
         if on_show {
             return;
         }
@@ -340,6 +337,11 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         {
             self.remove_copy(record);
         }
+    }
+
+    /// Whether `picture` is the copy of `record`.
+    fn is_copy_of(&self, picture: &Path, record: &PictureRecord) -> bool {
+        self.in_folder(picture) && picture.file_name().is_some_and(|name| name == record.file.as_str())
     }
 
     /// Whether the picture from before of a record is there and setting it brings it back.
@@ -418,11 +420,22 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
                 return Ok(false);
             }
             // The OS took the call: the copy may be on that Space even though another Space answers now or the answer
-            // came late, so its record and copy stay, like those of a Space that is not open.
-            Ok(SpacePicture::Unconfirmed) => {
-                tracing::info!(monitor = %open.monitor_path, record = record.id, "the picture is not seen, its record stays");
-                return Err(not_kept());
-            }
+            // came late, so its record and copy stay, like those of a Space that is not open. One more look tells the
+            // cases apart: a display that shows neither the copy nor what was there has another Space open, which is
+            // no failure of the set.
+            Ok(SpacePicture::Unconfirmed) => match self.open_on(&open.monitor_path) {
+                // The answer came late: the picture is there.
+                Ok(Some(now)) if self.is_copy_of(&now.file, &record) => {}
+                Ok(Some(now)) if !now.file.as_os_str().is_empty() && !same_picture(&now.file, &open.file) => {
+                    tracing::info!(monitor = %open.monitor_path, record = record.id, "another Space is open, the picture counts as set");
+                    // What was on the Space that was left is not known, so the record of an earlier copy stays as it is.
+                    return Ok(true);
+                }
+                _ => {
+                    tracing::info!(monitor = %open.monitor_path, record = record.id, "the picture is not seen, its record stays");
+                    return Err(not_kept());
+                }
+            },
             Err(error) => {
                 // Nothing was set: the copy goes unless a display shows it.
                 self.forget_unshown(&record);
@@ -569,6 +582,11 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
     fn copies_left(&self) -> bool {
         self.copies_left
     }
+}
+
+/// Whether both answers of the OS name one picture, however the way there is spelled.
+fn same_picture(one: &Path, other: &Path) -> bool {
+    same_path(one, other) || matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Whether `picture` lies in `folder`, the folder of the copies, however macOS spells its way there.
@@ -1746,6 +1764,9 @@ mod tests {
         refused_sets: Vec<usize>,
         /// The set calls (counted from 0) whose picture lands but is not seen afterwards: the read-back fails or comes late.
         unconfirmed_sets: Vec<usize>,
+        /// What the display shows after such a set, where that is not what it showed: another Space, or the picture that
+        /// came late.
+        shows_after_unseen: Option<PathBuf>,
         /// Space switches, one before each write over a Space until none is left (the last first): the display then shows
         /// the picture of the other Space.
         switches: Vec<(String, PathBuf)>,
@@ -1774,6 +1795,7 @@ mod tests {
                 disable: Ok(true),
                 refused_sets: Vec::new(),
                 unconfirmed_sets: Vec::new(),
+                shows_after_unseen: None,
                 switches: Vec::new(),
                 refused_changes: true,
                 sets: 0,
@@ -1837,6 +1859,13 @@ mod tests {
                 // The picture went to a Space that no longer answers: what is read stays as it was.
                 self.sets += 1;
                 self.log.borrow_mut().push(format!("set {monitor}"));
+                if let Some(picture) = &self.shows_after_unseen {
+                    for shown in &mut self.monitors {
+                        if shown.monitor_path == monitor {
+                            shown.file.clone_from(picture);
+                        }
+                    }
+                }
                 return Ok(SpacePicture::Unconfirmed);
             }
             self.set_wallpaper(Some(monitor), file)?;
@@ -3872,6 +3901,40 @@ mod tests {
         let (ran, _) = run(&mut ops, &restore_job(&scratch));
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
         assert!(!ran.previous_unknown);
+    }
+
+    #[test]
+    fn a_space_switched_right_after_a_set_is_no_failure() {
+        let scratch = Scratch::new("switched-after");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let other = picture_file(&scratch.0.join("other.png"));
+        let log = new_log();
+        let apply = apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A");
+
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        ops.inner.unconfirmed_sets = vec![0];
+        ops.inner.shows_after_unseen = Some(PathBuf::from(&other));
+        let (ran, _) = run(&mut ops, &apply);
+        assert_eq!(ran.failed, None, "another Space is open");
+        assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
+        assert_eq!(copies(&scratch), ["picture-0.png"]);
+        assert!(ran.owed_spaces);
+        assert_eq!(writes(&log), ["set m-a"], "nothing is rolled back");
+
+        // A picture that only came late is set too.
+        let scratch = Scratch::new("came-late");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let mut ops = spaced(&scratch, &new_log(), &[("m-a", &mine)]);
+        ops.inner.unconfirmed_sets = vec![0];
+        ops.inner.shows_after_unseen = Some(scratch.desktop().join("picture-0.png"));
+        let (ran, _) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        assert_eq!(ran.failed, None);
+        assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
     }
 
     #[test]
