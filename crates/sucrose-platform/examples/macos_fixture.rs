@@ -51,15 +51,16 @@ mod imp {
     };
     use objc2_app_kit::{
         NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSScreen, NSWindow,
-        NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowStyleMask,
+        NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowStyleMask,
     };
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
         CGConfigureOption, CGDisplayMirrorsDisplay, CGError,
     };
     use objc2_foundation::{
-        NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSSize,
-        NSString, NSValue,
+        NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter, NSNotificationName, NSNumber,
+        NSPoint, NSRect, NSSize, NSString, NSValue,
     };
 
     /// How long a display may take to appear or to go, and a window to enter fullscreen.
@@ -337,7 +338,15 @@ mod imp {
 
         fn close_window(&mut self) {
             if let Some(window) = self.window.take() {
-                window.orderOut(None);
+                if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+                    // Out of fullscreen first and then only closed: ordering a fullscreen window out can leave macOS
+                    // on an empty black Space, where a test would see neither the desktop nor its wallpaper again.
+                    let left = leave_fullscreen(&self.app, &window);
+                    eprintln!("macos_fixture: left fullscreen: {left}");
+                    pump(&self.app, Duration::from_secs(1));
+                } else {
+                    window.orderOut(None);
+                }
                 window.close();
                 pump(&self.app, Duration::from_secs(1));
             }
@@ -347,16 +356,28 @@ mod imp {
     /// Asks for native fullscreen and waits for AppKit to say the window is there; `false` when it never does, which
     /// happens on an image (06-PROBE.md, `b_fullscreen_native`).
     fn enter_fullscreen(app: &NSApplication, window: &NSWindow) -> bool {
-        let entered = Rc::new(Cell::new(false));
-        let seen = Rc::clone(&entered);
+        // SAFETY: a constant of AppKit that is never written.
+        let entered = unsafe { NSWindowDidEnterFullScreenNotification };
+        toggle_fullscreen(app, window, entered)
+    }
+
+    /// Leaves native fullscreen and waits for AppKit to say the window is out; `false` when it never does.
+    fn leave_fullscreen(app: &NSApplication, window: &NSWindow) -> bool {
+        // SAFETY: a constant of AppKit that is never written.
+        let exited = unsafe { NSWindowDidExitFullScreenNotification };
+        toggle_fullscreen(app, window, exited)
+    }
+
+    /// Toggles native fullscreen and waits for the notification `done_name`.
+    fn toggle_fullscreen(app: &NSApplication, window: &NSWindow, done_name: &NSNotificationName) -> bool {
+        let posted = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&posted);
         let block = RcBlock::new(move |_: NonNull<NSNotification>| seen.set(true));
         let center = NSNotificationCenter::defaultCenter();
-        // SAFETY: a constant of AppKit that is never written.
-        let name = unsafe { NSWindowDidEnterFullScreenNotification };
         // SAFETY: no queue, so the block runs on the posting thread, which for a window's notification is this one.
-        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(done_name), None, None, &block) };
         window.toggleFullScreen(None);
-        let done = pump_until(app, FULLSCREEN_LIMIT, || entered.get());
+        let done = pump_until(app, FULLSCREEN_LIMIT, || posted.get());
         // SAFETY: the token is what this center returned and is removed once.
         unsafe { center.removeObserver((*token).as_ref()) };
         done
