@@ -184,6 +184,13 @@ missing: macos-26-intel the_desktop_picture_is_set_and_comes_back_after_a_kill
 
 All six login item lines (three legs, two signatures) are there. The record is `target/vlog/06-25-ci.txt` with its copy `06-25-ci-51390517975.txt` (not committed). Only the last run has a record file; the logs of the earlier runs 51362593716 and 51370611473 are under `target/macos-ci/`.
 
+### Addendum 2026-12-24 (debug session macos-start-at-login-fails)
+
+- **Defect 2 is fixed and proven** on macos-latest, macos-15-intel and macos-26-intel in run 51434798707 (commit `3591f3b6`): the item and the file have labels of their own (`88604c53`), a marked file stays (`2d26f3eb`), and an item turned on again after a login start is checked (`37423c13`). The new test `a_login_item_that_starts_nothing_gives_way_to_the_file` forces the fallback in every CI run.
+- **Defect 1 stays open and is watched** (the maintainer's decision). It did not occur in run 51416069991 and came back once in run 51434798707 on macos-15-intel; the file carried start at login there. Cause not known.
+- Run 51434798707 is red on macos-15-intel only by `upload_refuses_what_the_server_refuses` of `sucrose-http`, which has nothing to do with this plan (deferred-items.md).
+- The table and the text around this addendum describe run 51390517975 and are left as they were. MAC-01 and MAC-04 are still decided by 06-29.
+
 ## D-50 answered for macOS 15 and 26
 
 No image refused the registration of a self-signed or an ad hoc bundle: `SMAppService` answered enabled everywhere.
