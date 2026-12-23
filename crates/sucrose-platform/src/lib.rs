@@ -518,6 +518,24 @@ pub struct OsWallpaper {
     pub monitor_path: String,
     /// The picture the monitor shows now; empty when it shows none (a colour).
     pub file: std::path::PathBuf,
+    /// How that picture is laid on the display; `None` where the OS does not tell it with the picture (Windows).
+    pub layout: Option<PictureLayout>,
+}
+
+/// How a desktop picture is laid on its display (macOS: the options of the picture), kept so that a picture that is given
+/// back looks as it did. A value the OS did not answer is `None` and is not given to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PictureLayout {
+    /// The scaling of the picture (`NSImageScaling`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scaling: Option<u64>,
+    /// Whether the picture may be cut to fill the display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipping: Option<bool>,
+    /// The colour around a picture that does not fill the display: red, green, blue and alpha of sRGB, each from 0 to
+    /// 65535.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_color: Option<[u16; 4]>,
 }
 
 /// What became of a picture that was asked for on one display where a picture holds only for the open Space
@@ -1239,7 +1257,8 @@ pub trait Platform: Send + Sync {
     /// Sets `file` on the display `monitor_path` where a picture holds only for the open Space
     /// ([`Platform::os_wallpaper_is_per_space`]), only while the Space open there still shows `expected`, the picture the
     /// caller read on it: the OS writes to whatever Space is open at that moment, so the look and the write are one step.
-    /// Tells a call the OS refused from one it took without the display showing the picture afterwards.
+    /// Tells a call the OS refused from one it took without the display showing the picture afterwards. `layout` is how the
+    /// picture is laid; with `None` it fills the display.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] where a picture does not hold per Space; an error when the OS refused the picture or
@@ -1249,8 +1268,9 @@ pub trait Platform: Send + Sync {
         monitor_path: &str,
         file: &Path,
         expected: &Path,
+        layout: Option<&PictureLayout>,
     ) -> Result<SpacePicture, PlatformError> {
-        let _ = (monitor_path, file, expected);
+        let _ = (monitor_path, file, expected, layout);
         Err(PlatformError::Unsupported("setting the picture of a Space"))
     }
 

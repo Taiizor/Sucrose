@@ -10,14 +10,19 @@ use std::{
 };
 
 use dispatch2::DispatchQueue;
-use objc2::{MainThreadMarker, rc::autoreleasepool, runtime::AnyObject};
+use objc2::{
+    MainThreadMarker,
+    rc::{Retained, autoreleasepool},
+    runtime::AnyObject,
+};
 use objc2_app_kit::{
-    NSImageScaling, NSScreen, NSWorkspace, NSWorkspaceDesktopImageAllowClippingKey, NSWorkspaceDesktopImageScalingKey,
+    NSColor, NSColorSpace, NSImageScaling, NSScreen, NSWorkspace, NSWorkspaceDesktopImageAllowClippingKey,
+    NSWorkspaceDesktopImageFillColorKey, NSWorkspaceDesktopImageOptionKey, NSWorkspaceDesktopImageScalingKey,
 };
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
 use super::display::screens_by_uuid;
-use crate::{OsWallpaper, PlatformError, SpacePicture, picture_mac};
+use crate::{OsWallpaper, PictureLayout, PlatformError, SpacePicture, picture_mac};
 
 /// How long the main thread is waited for.
 const MAIN_WAIT: Duration = Duration::from_secs(10);
@@ -64,7 +69,92 @@ fn shown(workspace: &NSWorkspace, screen: &NSScreen) -> Option<PathBuf> {
     url.path().map(|path| PathBuf::from(path.to_string()))
 }
 
-/// Every display, named by its UUID, with the picture of the Space open on it.
+/// The keys of the options of a desktop picture: the scaling, the clipping and the fill colour.
+fn option_keys() -> [&'static NSWorkspaceDesktopImageOptionKey; 3] {
+    // SAFETY: constants of AppKit, set before any code of the process runs and never written again.
+    unsafe {
+        [
+            NSWorkspaceDesktopImageScalingKey,
+            NSWorkspaceDesktopImageAllowClippingKey,
+            NSWorkspaceDesktopImageFillColorKey,
+        ]
+    }
+}
+
+/// The colour as red, green, blue and alpha of sRGB; `None` for one that has no such form (a pattern).
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "each component is brought into 0 to 1 before it is scaled"
+)]
+fn components(color: &NSColor) -> Option<[u16; 4]> {
+    let rgb = color.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    Some(
+        [
+            rgb.redComponent(),
+            rgb.greenComponent(),
+            rgb.blueComponent(),
+            rgb.alphaComponent(),
+        ]
+        .map(|part| (part.clamp(0.0, 1.0) * f64::from(u16::MAX)).round() as u16),
+    )
+}
+
+/// How the picture of `screen` is laid, as macOS answers it.
+fn layout(workspace: &NSWorkspace, screen: &NSScreen) -> Option<PictureLayout> {
+    let options = workspace.desktopImageOptionsForScreen(screen)?;
+    let [scaling, clipping, fill] = option_keys();
+    let number = |key| {
+        options
+            .objectForKey(key)
+            .and_then(|value| value.downcast::<NSNumber>().ok())
+    };
+    Some(PictureLayout {
+        scaling: number(scaling).and_then(|value| u64::try_from(value.unsignedIntegerValue()).ok()),
+        clipping: number(clipping).map(|value| value.boolValue()),
+        fill_color: options
+            .objectForKey(fill)
+            .and_then(|value| value.downcast::<NSColor>().ok())
+            .and_then(|color| components(&color)),
+    })
+}
+
+/// The options that lay a picture as `layout` says; without one it fills the display.
+fn options(layout: Option<&PictureLayout>) -> Retained<NSDictionary<NSWorkspaceDesktopImageOptionKey, AnyObject>> {
+    let filled = PictureLayout {
+        scaling: u64::try_from(NSImageScaling::ScaleProportionallyUpOrDown.0).ok(),
+        clipping: Some(true),
+        fill_color: None,
+    };
+    let layout = layout.unwrap_or(&filled);
+    let [scaling_key, clipping_key, fill_key] = option_keys();
+    let scaling = layout
+        .scaling
+        .and_then(|value| usize::try_from(value).ok())
+        .map(NSNumber::numberWithUnsignedInteger);
+    let clipping = layout.clipping.map(NSNumber::numberWithBool);
+    let fill = layout.fill_color.map(|parts| {
+        let [red, green, blue, alpha] = parts.map(|part| f64::from(part) / f64::from(u16::MAX));
+        NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, alpha)
+    });
+    let mut keys = Vec::new();
+    let mut values: Vec<&AnyObject> = Vec::new();
+    if let Some(scaling) = &scaling {
+        keys.push(scaling_key);
+        values.push(scaling);
+    }
+    if let Some(clipping) = &clipping {
+        keys.push(clipping_key);
+        values.push(clipping);
+    }
+    if let Some(fill) = &fill {
+        keys.push(fill_key);
+        values.push(fill);
+    }
+    NSDictionary::from_slices(&keys, &values)
+}
+
+/// Every display, named by its UUID, with the picture of the Space open on it and how it is laid.
 pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
     on_main(|mtm| {
         let workspace = NSWorkspace::sharedWorkspace();
@@ -73,6 +163,7 @@ pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
             .map(|(uuid, screen)| OsWallpaper {
                 monitor_path: uuid,
                 file: shown(&workspace, &screen).unwrap_or_default(),
+                layout: layout(&workspace, &screen),
             })
             .collect()
     })
@@ -102,7 +193,7 @@ enum Asked {
     OtherSpace,
 }
 
-/// Asks macOS to show `file` on the display `named`, or on every one, filled to the display. With `expected`, a display
+/// Asks macOS to show `file` on the display `named`, or on every one, laid as `layout` says. With `expected`, a display
 /// is asked only while it shows that picture: this runs in one job on the main thread, so no other Space comes up between
 /// the look and the write.
 fn ask(
@@ -110,20 +201,11 @@ fn ask(
     named: Option<&str>,
     file: &str,
     expected: Option<&Path>,
+    layout: Option<&PictureLayout>,
 ) -> Result<Asked, PlatformError> {
     let workspace = NSWorkspace::sharedWorkspace();
     let url = NSURL::fileURLWithPath(&NSString::from_str(file));
-    let scaling = NSNumber::numberWithUnsignedInteger(NSImageScaling::ScaleProportionallyUpOrDown.0);
-    let clipping = NSNumber::numberWithBool(true);
-    // SAFETY: constants of AppKit, set before any code of the process runs and never written again.
-    let (scaling_key, clipping_key) = unsafe {
-        (
-            NSWorkspaceDesktopImageScalingKey,
-            NSWorkspaceDesktopImageAllowClippingKey,
-        )
-    };
-    let values: [&AnyObject; 2] = [&scaling, &clipping];
-    let options = NSDictionary::from_slices(&[scaling_key, clipping_key], &values);
+    let options = options(layout);
     let mut asked = Vec::new();
     let mut refused = None;
     for (uuid, screen) in screens_by_uuid(mtm) {
@@ -166,14 +248,20 @@ fn same_file(one: &Path, other: &Path) -> bool {
 ///
 /// An error means that no display was asked: the job did not run, or macOS refused the picture. Once macOS took the call,
 /// a picture that is not seen is [`SpacePicture::Unconfirmed`].
-fn set(named: Option<&str>, file: &Path, expected: Option<&Path>) -> Result<SpacePicture, PlatformError> {
+fn set(
+    named: Option<&str>,
+    file: &Path,
+    expected: Option<&Path>,
+    layout: Option<&PictureLayout>,
+) -> Result<SpacePicture, PlatformError> {
     let path = file
         .to_str()
         .ok_or_else(|| failed("the file name is not text"))?
         .to_owned();
     let named = named.map(str::to_owned);
     let expected = expected.map(Path::to_path_buf);
-    let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path, expected.as_deref()))??;
+    let layout = layout.cloned();
+    let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path, expected.as_deref(), layout.as_ref()))??;
     let Asked::Displays(asked) = asked else {
         return Ok(SpacePicture::OtherSpace);
     };
@@ -202,7 +290,7 @@ fn set(named: Option<&str>, file: &Path, expected: Option<&Path>) -> Result<Spac
 
 /// [`set`] on the display `monitor_path`, or on every one; a picture that is not seen is a failure.
 pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
-    match set(monitor_path, file, None)? {
+    match set(monitor_path, file, None, None)? {
         SpacePicture::Shown => Ok(()),
         SpacePicture::Unconfirmed | SpacePicture::OtherSpace => Err(failed("macOS kept another picture")),
     }
@@ -213,6 +301,7 @@ pub(super) fn set_wallpaper_over(
     monitor_path: &str,
     file: &Path,
     expected: &Path,
+    layout: Option<&PictureLayout>,
 ) -> Result<SpacePicture, PlatformError> {
-    set(Some(monitor_path), file, Some(expected))
+    set(Some(monitor_path), file, Some(expected), layout)
 }

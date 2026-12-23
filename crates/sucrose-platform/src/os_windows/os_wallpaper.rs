@@ -195,12 +195,17 @@ pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
             .into_iter()
             .map(|monitor_path| {
                 let file = picture_of(&desktop, &monitor_path)?;
-                Ok(OsWallpaper { monitor_path, file })
+                Ok(OsWallpaper {
+                    monitor_path,
+                    file,
+                    layout: None,
+                })
             })
             .collect(),
         _ => Ok(vec![OsWallpaper {
             monitor_path: String::new(),
             file: picture_from_parameters()?,
+            layout: None,
         }]),
     }
 }

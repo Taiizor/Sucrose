@@ -26,7 +26,8 @@ use sucrose_core::guard::KnownFolders;
 
 use crate::{
     Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, IconsSetting, MonitorInfo,
-    OsWallpaper, Platform, PlatformError, SessionSnapshot, SettingsPane, SpacePicture, Thumbnail, icons_mac, known_mac,
+    OsWallpaper, PictureLayout, Platform, PlatformError, SessionSnapshot, SettingsPane, SpacePicture, Thumbnail,
+    icons_mac, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob};
@@ -153,8 +154,9 @@ impl Platform for Current {
         monitor_path: &str,
         file: &Path,
         expected: &Path,
+        layout: Option<&PictureLayout>,
     ) -> Result<SpacePicture, PlatformError> {
-        os_wallpaper::set_wallpaper_over(monitor_path, file, expected)
+        os_wallpaper::set_wallpaper_over(monitor_path, file, expected, layout)
     }
 
     fn os_wallpaper_restorable(&self) -> bool {

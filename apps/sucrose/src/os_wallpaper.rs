@@ -26,7 +26,7 @@ use std::{
 
 use sucrose_core::{settings::DisplayScreenType, theme};
 use sucrose_ipc::portal::{PortalEvent, SettingChange};
-use sucrose_platform::{OsWallpaper, Platform, SpacePicture};
+use sucrose_platform::{OsWallpaper, PictureLayout, Platform, SpacePicture};
 
 use crate::{
     desktop_state::{self, DesktopState, PictureRecord},
@@ -94,8 +94,8 @@ pub trait OsWallpaperOps {
     fn set_wallpaper(&mut self, monitor: Option<&str>, file: &Path) -> Result<(), OsWallpaperError>;
 
     /// Sets `file` on one display where a picture holds only for the open Space, only while that Space still shows
-    /// `expected`, and tells a refusal from a call that was taken without the picture being seen afterwards
-    /// ([Platform::set_os_wallpaper_over]). Only [SpacedOps] asks for it.
+    /// `expected`, laid as `layout` says (`None`: filled), and tells a refusal from a call that was taken without the
+    /// picture being seen afterwards ([Platform::set_os_wallpaper_over]). Only [SpacedOps] asks for it.
     ///
     /// # Errors
     /// When the OS refused the picture: the Space shows what it showed.
@@ -104,8 +104,9 @@ pub trait OsWallpaperOps {
         monitor: &str,
         file: &Path,
         expected: &Path,
+        layout: Option<&PictureLayout>,
     ) -> Result<SpacePicture, OsWallpaperError> {
-        let _ = expected;
+        let _ = (expected, layout);
         self.set_wallpaper(Some(monitor), file).map(|()| SpacePicture::Shown)
     }
 
@@ -183,9 +184,10 @@ impl OsWallpaperOps for SystemOps {
         monitor: &str,
         file: &Path,
         expected: &Path,
+        layout: Option<&PictureLayout>,
     ) -> Result<SpacePicture, OsWallpaperError> {
         self.0
-            .set_os_wallpaper_over(monitor, file, expected)
+            .set_os_wallpaper_over(monitor, file, expected, layout)
             .map_err(|error| OsWallpaperError::new(error.to_string()))
     }
 }
@@ -338,11 +340,11 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
     /// `false` when another Space is open by now: nothing was written and nothing is recorded.
     fn set_copy_over(&mut self, open: &OsWallpaper, source: &Path) -> Result<bool, OsWallpaperError> {
         let earlier = self.record_shown(&desktop_state::load(&self.folder), &open.file);
-        let previous = match &earlier {
-            Some(record) => record.previous.clone(),
+        let (previous, layout) = match &earlier {
+            Some(record) => (record.previous.clone(), record.layout.clone()),
             // A copy without a record: what was there before is not known, and a copy is never kept as it.
-            None if self.in_folder(&open.file) => PathBuf::new(),
-            None => open.file.clone(),
+            None if self.in_folder(&open.file) => (PathBuf::new(), None),
+            None => (open.file.clone(), open.layout.clone()),
         };
         let extension = source
             .extension()
@@ -350,7 +352,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             .unwrap_or_default()
             .to_ascii_lowercase();
         let mut added = None;
-        self.change(|state| added = Some(state.add_picture(&open.monitor_path, &extension, previous)))?;
+        self.change(|state| added = Some(state.add_picture(&open.monitor_path, &extension, previous, layout)))?;
         let Some((record, dropped)) = added else {
             return Err(OsWallpaperError::new("the picture cannot be recorded"));
         };
@@ -363,7 +365,10 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             self.forget_unshown(&record);
             return Err(OsWallpaperError::new("the picture cannot be copied"));
         }
-        match self.inner.set_wallpaper_over(&open.monitor_path, &copy, &open.file) {
+        match self
+            .inner
+            .set_wallpaper_over(&open.monitor_path, &copy, &open.file, None)
+        {
             Ok(SpacePicture::Shown) => {}
             Ok(SpacePicture::OtherSpace) => {
                 self.drop_unused(&record);
@@ -411,9 +416,10 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
                 );
                 continue;
             }
+            let layout = record.layout.as_ref();
             match self
                 .inner
-                .set_wallpaper_over(&open.monitor_path, &record.previous, &open.file)
+                .set_wallpaper_over(&open.monitor_path, &record.previous, &open.file, layout)
             {
                 Ok(SpacePicture::Shown) => {
                     restored += 1;
@@ -1642,6 +1648,7 @@ mod tests {
                     .map(|(path, file)| OsWallpaper {
                         monitor_path: (*path).to_owned(),
                         file: PathBuf::from(file),
+                        layout: None,
                     })
                     .collect(),
                 unreadable: false,
@@ -1688,6 +1695,7 @@ mod tests {
             monitor: &str,
             file: &Path,
             expected: &Path,
+            layout: Option<&PictureLayout>,
         ) -> Result<SpacePicture, OsWallpaperError> {
             if let Some((path, other)) = self.switches.pop() {
                 for shown in &mut self.monitors {
@@ -1711,6 +1719,11 @@ mod tests {
                 return Ok(SpacePicture::Unconfirmed);
             }
             self.set_wallpaper(Some(monitor), file)?;
+            for shown in &mut self.monitors {
+                if shown.monitor_path == monitor {
+                    shown.layout = layout.cloned();
+                }
+            }
             Ok(SpacePicture::Shown)
         }
 
@@ -3634,6 +3647,7 @@ mod tests {
             display: display.to_owned(),
             file: format!("picture-{id}.png"),
             previous: PathBuf::from(previous),
+            layout: None,
         }
     }
 
@@ -3800,6 +3814,45 @@ mod tests {
         assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
         assert_eq!(copies(&scratch), ["picture-0.png"]);
         assert!(ran.owed_spaces && !ran.previous_unknown);
+    }
+
+    #[test]
+    fn a_picture_comes_back_laid_as_it_was() {
+        let scratch = Scratch::new("layout");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        // The user's own choice: not scaled, not cut, on a fill colour.
+        let centred = PictureLayout {
+            scaling: Some(2),
+            clipping: Some(false),
+            fill_color: Some([0, 0x8000, u16::MAX, u16::MAX]),
+        };
+        ops.inner.monitors[0].layout = Some(centred.clone());
+
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        assert_eq!(
+            ops.inner.monitors[0].layout, None,
+            "a picture of ours fills the display"
+        );
+        // A second theme keeps what was recorded first, not the layout of our own picture.
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "B"),
+        );
+        assert_eq!(records(&scratch)[0].layout, Some(centred.clone()));
+        let text = fs::read_to_string(scratch.desktop().join("State.json")).expect("the state");
+        assert!(text.contains("fill_color"), "the layout is on disk: {text}");
+
+        run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
+        assert_eq!(ops.inner.monitors[0].layout, Some(centred));
     }
 
     #[test]

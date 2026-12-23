@@ -13,7 +13,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sucrose_platform::IconsSetting;
+use sucrose_platform::{IconsSetting, PictureLayout};
 
 /// The folder of the data folder that holds the state.
 pub const FOLDER: &str = "Desktop";
@@ -40,6 +40,9 @@ pub struct PictureRecord {
     pub file: String,
     /// What the Space showed before; empty when that is not known. Never a copy of Sucrose's own.
     pub previous: PathBuf,
+    /// How that picture was laid; `None` when the OS did not tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<PictureLayout>,
 }
 
 /// What the state file records. A file of a version that knows fewer fields reads with the others empty, and a field a
@@ -67,13 +70,14 @@ fn is_zero(number: &u64) -> bool {
 }
 
 impl DesktopState {
-    /// Records a picture for `display` whose Space showed `previous`, and names its copy with `extension` (none when
-    /// empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies the caller removes.
+    /// Records a picture for `display` whose Space showed `previous` laid as `layout`, and names its copy with
+    /// `extension` (none when empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies the caller removes.
     pub fn add_picture(
         &mut self,
         display: &str,
         extension: &str,
         previous: PathBuf,
+        layout: Option<PictureLayout>,
     ) -> (PictureRecord, Vec<PictureRecord>) {
         let id = self.next_picture;
         self.next_picture = id.saturating_add(1);
@@ -87,6 +91,7 @@ impl DesktopState {
             display: display.to_owned(),
             file,
             previous,
+            layout,
         };
         self.pictures.push(record.clone());
         let over = self.pictures.len().saturating_sub(PICTURE_LIMIT);
@@ -271,7 +276,7 @@ mod tests {
 
         update(&folder, |state| {
             state.icons_previous = None;
-            let (record, gone) = state.add_picture("a", "png", PathBuf::from("/before.jpg"));
+            let (record, gone) = state.add_picture("a", "png", PathBuf::from("/before.jpg"), None);
             assert_eq!((record.id, record.file.as_str(), gone.len()), (0, "picture-0.png", 0));
         })
         .expect("a record");
@@ -300,7 +305,7 @@ mod tests {
             let mut ran = false;
             let refused = update(&folder, |state| {
                 ran = true;
-                state.add_picture("a", "png", PathBuf::new());
+                state.add_picture("a", "png", PathBuf::new(), None);
             })
             .expect_err("a change over an unread file");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
