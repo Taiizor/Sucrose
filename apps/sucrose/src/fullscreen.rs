@@ -262,6 +262,21 @@ mod tests {
     }
 
     #[test]
+    fn a_macos_fullscreen_app_covers_its_monitor_only() {
+        // On macOS the class name is the application's bundle identifier, which is no shell class.
+        let fg = window("com.apple.Safari", rect(1920, 0, 3840, 1080));
+        assert_eq!(covered_monitors(Some(&fg), &two_monitors(), &[]), vec!["D2".to_owned()]);
+    }
+
+    #[test]
+    fn sucrose_pids_are_skipped_whatever_the_class_name_is() {
+        for class in ["dev.sucrose.Sucrose", "com.apple.Safari", ""] {
+            let fg = window(class, rect(0, 0, 1920, 1080));
+            assert!(covered_monitors(Some(&fg), &two_monitors(), &[fg.process_id]).is_empty());
+        }
+    }
+
+    #[test]
     fn in_span_a_fullscreen_window_on_any_monitor_covers_the_one_surface() {
         let span = vec!["span:all".to_owned()];
         let monitors = vec!["D1".to_owned(), "D9".to_owned()];

@@ -37,6 +37,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "libc",
     "objc2-core-foundation",
     "objc2-quartz-core",
 ] }
@@ -56,6 +57,7 @@ objc2-core-graphics = { workspace = true, features = [
     "std",
     "CGDataProvider",
     "CGDirectDisplay",
+    "CGDisplayConfiguration",
     "CGError",
     "CGGeometry",
     "CGImage",

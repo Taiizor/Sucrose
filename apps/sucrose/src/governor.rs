@@ -152,7 +152,9 @@ fn is_polled(condition: RuleCondition) -> bool {
 
 /// Whether the desktop has the focus, given the class of the foreground window: the desktop is in front when the class is
 /// Progman, WorkerW or SHELLDLL_DefView, or when there is no foreground window at all (PERF-04). Any other class, the
-/// taskbar's Shell_TrayWnd included, is another window.
+/// taskbar's Shell_TrayWnd included, is another window. On macOS the class is the bundle identifier of the application
+/// in front, so none is the desktop's: the desktop is in front only when there is no foreground window, which is what
+/// Finder in front without a window gives (the approximation of 06-CONTEXT D-13).
 pub fn desktop_has_focus(foreground_class: Option<&str>) -> bool {
     foreground_class.is_none_or(sucrose_platform::input::is_desktop_class)
 }
@@ -1767,6 +1769,14 @@ mod tests {
             governor.evaluate(&upload_fine, &all, true);
         }
         assert_eq!(governor.state(), None, "only the remembered upload check decides");
+    }
+
+    #[test]
+    fn no_foreground_window_is_the_desktop_and_a_bundle_id_is_not() {
+        assert!(desktop_has_focus(None));
+        for bundle_id in ["com.apple.finder", "com.apple.Safari", ""] {
+            assert!(!desktop_has_focus(Some(bundle_id)), "{bundle_id}");
+        }
     }
 
     #[test]

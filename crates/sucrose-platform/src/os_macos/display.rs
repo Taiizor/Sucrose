@@ -7,14 +7,16 @@ use objc2::{MainThreadMarker, rc::autoreleasepool};
 use objc2_app_kit::NSScreen;
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID, CGRect};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGError, CGGetActiveDisplayList,
-    CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
-    kCGNullWindowID, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGError,
+    CGGetActiveDisplayList, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
+    CGWindowListOption, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer,
+    kCGWindowNumber, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSNumber, NSString};
 
 use crate::{
     MonitorInfo,
+    foreground_mac::Listed,
     geometry::mac::{DisplayGeom, PointRect, cocoa_frame, monitors_from},
 };
 
@@ -43,13 +45,16 @@ pub(crate) fn monitors() -> Vec<MonitorInfo> {
     monitors_from(&displays())
 }
 
-/// The active displays; empty when the process has no window server session.
+/// The active displays; empty when the process has no window server session. A display that mirrors another one shows
+/// that one's picture and is not listed: a mirrored pair is one monitor.
 pub(super) fn displays() -> Vec<DisplayGeom> {
     autoreleasepool(|_| {
         let main = CGMainDisplayID();
         let screens = MainThreadMarker::new().map_or_else(Vec::new, |mtm| screen_details(mtm, main_height()));
         active_displays()
             .into_iter()
+            // The display that is mirrored mirrors none (the null display, 0), so one of each set stays.
+            .filter(|&id| CGDisplayMirrorsDisplay(id) == 0)
             .map(|id| {
                 let screen = screens.iter().find(|screen| screen.id == id);
                 DisplayGeom {
@@ -152,16 +157,44 @@ pub struct WindowEntry {
 /// The windows of the process `owner_pid`, on screen or not. Numbers, levels and bounds need no permission.
 pub fn window_server_windows(owner_pid: u32) -> Vec<WindowEntry> {
     autoreleasepool(|_| {
-        let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionAll, kCGNullWindowID) else {
-            return Vec::new();
-        };
-        // SAFETY: the list holds Core Foundation objects; the type of each one is checked before it is used.
-        let list = unsafe { list.cast_unchecked::<CFType>() };
-        (0..list.len())
-            .filter_map(|index| list.get(index))
-            .filter_map(|window| window_entry(window.downcast_ref::<CFDictionary>()?))
-            .filter(|window| window.owner_pid == owner_pid)
-            .collect()
+        let mut windows = window_list(CGWindowListOption::OptionAll, window_entry);
+        windows.retain(|window| window.owner_pid == owner_pid);
+        windows
+    })
+}
+
+/// The windows on screen, the front one first, without the desktop's own (its icons and picture): who owns each, its
+/// level, its bounds and its opacity, and nothing else (T-06-34). Needs no permission.
+pub(super) fn on_screen_windows() -> Vec<Listed> {
+    let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    window_list(options, listed)
+}
+
+/// What `read` makes of each window description of the window server's list, in the list's order; a window it makes
+/// nothing of is left out.
+fn window_list<T>(option: CGWindowListOption, read: fn(&CFDictionary) -> Option<T>) -> Vec<T> {
+    let Some(list) = CGWindowListCopyWindowInfo(option, kCGNullWindowID) else {
+        return Vec::new();
+    };
+    // SAFETY: the list holds Core Foundation objects; the type of each one is checked before it is used.
+    let list = unsafe { list.cast_unchecked::<CFType>() };
+    (0..list.len())
+        .filter_map(|index| list.get(index))
+        .filter_map(|window| read(window.downcast_ref::<CFDictionary>()?))
+        .collect()
+}
+
+/// A window's description as a [`Listed`]; `None` when a value every window has is missing or of another type.
+fn listed(window: &CFDictionary) -> Option<Listed> {
+    // SAFETY: constants of CoreGraphics, set before any code of the process runs and never written again.
+    let (owner_key, layer_key, bounds_key, alpha_key) =
+        unsafe { (kCGWindowOwnerPID, kCGWindowLayer, kCGWindowBounds, kCGWindowAlpha) };
+    let [x, y, w, h] = rectangle(window, bounds_key)?;
+    Some(Listed {
+        owner_pid: u32::try_from(number(window, owner_key)?).ok()?,
+        layer: i32::try_from(number(window, layer_key)?).ok()?,
+        bounds: PointRect { x, y, w, h },
+        alpha: value(window, alpha_key)?.downcast_ref::<CFNumber>()?.as_f64()?,
     })
 }
 

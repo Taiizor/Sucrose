@@ -1,14 +1,16 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
-//! monitors and the desktop surface with the held frame of a Heavy pause; the rest is still unsupported.rs.
+//! monitors, the window in front and the desktop surface with the held frame of a Heavy pause; the rest is still
+//! unsupported.rs.
 
 mod display;
 mod event_loop;
+mod foreground;
 mod hold;
 mod observers;
 mod session;
 mod surface;
 
-use crate::{Capabilities, MonitorInfo, Platform, PlatformError, SessionSnapshot};
+use crate::{Capabilities, ForegroundWindow, MonitorInfo, Platform, PlatformError, SessionSnapshot};
 
 pub use crate::unsupported::{AppProcess, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
@@ -37,12 +39,17 @@ impl Platform for Current {
             recycle_bin: true,
             system_window_buttons: true,
             performance_signals: true,
+            fullscreen_detection: true,
             ..Capabilities::default()
         }
     }
 
     fn monitors(&self) -> Vec<MonitorInfo> {
         display::monitors()
+    }
+
+    fn foreground_window(&self) -> Option<ForegroundWindow> {
+        foreground::foreground_window()
     }
 
     fn session_snapshot(&self) -> Option<SessionSnapshot> {

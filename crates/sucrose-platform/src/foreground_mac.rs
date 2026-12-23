@@ -1,0 +1,342 @@
+//! Which window of the frontmost application is "the window in front" on macOS, free of OS calls so that every build
+//! host tests it. The OS side (`os_macos/foreground.rs`) reads the frontmost application, the window server's list of
+//! windows on screen and the displays; the choice is made here, for the fullscreen and focus rules.
+
+use crate::{
+    ForegroundWindow, RectPx,
+    geometry::mac::{DisplayGeom, PointRect, pixel_rect, virtual_factor},
+};
+
+/// One window on screen, as far as the choice needs it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Listed {
+    /// The process that owns the window.
+    pub(crate) owner_pid: u32,
+    /// The window level: 0 is an application's ordinary window.
+    pub(crate) layer: i32,
+    /// The window in CoreGraphics points.
+    pub(crate) bounds: PointRect,
+    /// How opaque the window is, 0 to 1.
+    pub(crate) alpha: f64,
+}
+
+/// The application in front.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Front {
+    pub(crate) pid: u32,
+    /// `None` for a program that is not in a bundle.
+    pub(crate) bundle_id: Option<String>,
+}
+
+/// The window level of the menu bar. The bar is not listed while a window is in native fullscreen on its display
+/// (`b_menu_bar_window` and `b_fullscreen_native`, run 51208480858).
+const MENU_BAR_LAYER: i32 = 24;
+
+/// The most a native fullscreen window may start below the top of its display: a notched display keeps it below the
+/// camera, about the height of the menu bar there. No hosted runner has a notch.
+const TOP_INSET_MAX: f64 = 44.0;
+
+/// How far apart two edges may be, in points, to count as the same edge.
+const TOLERANCE: f64 = 1.0;
+
+/// The application whose windowless presence in front means the desktop is in front.
+const FINDER: &str = "com.apple.finder";
+
+/// The window in front: one of the frontmost application's own windows of level 0 that can be seen, the front-most of
+/// those that cover a display, else the front-most one. The rectangle of a covering window holds every display it
+/// covers whole. `windows` is the list on screen, front to back.
+///
+/// `None` when no application is in front, and when Finder is in front without such a window: both are the desktop.
+/// Another application without one gives an invisible window with an empty rectangle, which is not the desktop.
+pub(crate) fn foreground_of(
+    front: Option<&Front>,
+    windows: &[Listed],
+    displays: &[DisplayGeom],
+) -> Option<ForegroundWindow> {
+    let front = front?;
+    let answer = |rect: RectPx, visible: bool| ForegroundWindow {
+        rect,
+        class_name: front.bundle_id.clone().unwrap_or_default(),
+        process_id: front.pid,
+        visible,
+        minimized: false,
+        cloaked: false,
+    };
+    // An application in native fullscreen also has a window of alpha 0 above its display, in front of the one that
+    // is seen (run 51208480858), so what cannot be seen is left out before anything is chosen.
+    let mut own = windows
+        .iter()
+        .filter(|window| window.owner_pid == front.pid && window.layer == 0 && window.alpha > 0.0)
+        .peekable();
+    let Some(first) = own.peek().map(|window| window.bounds) else {
+        if front.bundle_id.as_deref() == Some(FINDER) {
+            return None;
+        }
+        return Some(answer(RectPx::default(), false));
+    };
+    let chosen = own
+        .find_map(|window| covering(window.bounds, windows, displays))
+        .unwrap_or(first);
+    Some(answer(pixel_rect(chosen, virtual_factor(displays)), true))
+}
+
+/// `window` widened to the whole of every display it covers; `None` when it covers none.
+fn covering(window: PointRect, windows: &[Listed], displays: &[DisplayGeom]) -> Option<PointRect> {
+    displays
+        .iter()
+        .map(|display| display.bounds)
+        .filter(|display| covers(window, *display) || fills_below_the_notch(window, *display, windows))
+        .fold(None, |whole, display| Some(union(whole.unwrap_or(window), display)))
+}
+
+/// Whether `window` holds all of `display`.
+fn covers(window: PointRect, display: PointRect) -> bool {
+    window.x <= display.x + TOLERANCE
+        && window.y <= display.y + TOLERANCE
+        && window.x + window.w >= display.x + display.w - TOLERANCE
+        && window.y + window.h >= display.y + display.h - TOLERANCE
+}
+
+/// Whether `window` is a native fullscreen window that macOS draws below the notch: as wide as the display, down to its
+/// bottom edge, a small gap at the top, and no menu bar on that display (a zoomed window lies under the menu bar).
+fn fills_below_the_notch(window: PointRect, display: PointRect, windows: &[Listed]) -> bool {
+    let same = |one: f64, other: f64| (one - other).abs() <= TOLERANCE;
+    same(window.x, display.x)
+        && same(window.w, display.w)
+        && same(window.y + window.h, display.y + display.h)
+        && (0.0..=TOP_INSET_MAX).contains(&(window.y - display.y))
+        && !windows
+            .iter()
+            .any(|listed| listed.layer == MENU_BAR_LAYER && centre_within(listed.bounds, display))
+}
+
+fn centre_within(window: PointRect, display: PointRect) -> bool {
+    let (x, y) = (window.x + window.w / 2.0, window.y + window.h / 2.0);
+    (display.x..display.x + display.w).contains(&x) && (display.y..display.y + display.h).contains(&y)
+}
+
+/// The smallest rectangle that holds both.
+fn union(one: PointRect, other: PointRect) -> PointRect {
+    let (x, y) = (one.x.min(other.x), one.y.min(other.y));
+    PointRect {
+        x,
+        y,
+        w: (one.x + one.w).max(other.x + other.w) - x,
+        h: (one.y + one.h).max(other.y + other.h) - y,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::mac::monitors_from;
+
+    const APP: u32 = 700;
+    const OTHER: u32 = 701;
+    /// The window server, which owns the menu bar.
+    const SERVER: u32 = 88;
+
+    const fn points(x: f64, y: f64, w: f64, h: f64) -> PointRect {
+        PointRect { x, y, w, h }
+    }
+
+    const fn pixels(left: i32, top: i32, right: i32, bottom: i32) -> RectPx {
+        RectPx {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    fn display(id: u32, bounds: PointRect, scale: f64) -> DisplayGeom {
+        DisplayGeom {
+            id,
+            uuid: None,
+            name: None,
+            bounds,
+            work: None,
+            scale,
+            main: id == 1,
+        }
+    }
+
+    fn window(owner_pid: u32, layer: i32, bounds: PointRect) -> Listed {
+        Listed {
+            owner_pid,
+            layer,
+            bounds,
+            alpha: 1.0,
+        }
+    }
+
+    fn menu_bar(width: f64, height: f64) -> Listed {
+        window(SERVER, MENU_BAR_LAYER, points(0.0, 0.0, width, height))
+    }
+
+    fn front(bundle_id: &str) -> Front {
+        Front {
+            pid: APP,
+            bundle_id: Some(bundle_id.to_owned()),
+        }
+    }
+
+    fn seen(windows: &[Listed], displays: &[DisplayGeom]) -> ForegroundWindow {
+        foreground_of(Some(&front("dev.test.app")), windows, displays).expect("an application is in front")
+    }
+
+    /// The display of the runners of run 51208480858.
+    fn runner() -> [DisplayGeom; 1] {
+        [display(1, points(0.0, 0.0, 1024.0, 768.0), 1.0)]
+    }
+
+    #[test]
+    fn a_borderless_window_over_a_display_covers_it() {
+        let displays = runner();
+        let whole = points(0.0, 0.0, 1024.0, 768.0);
+        // The menu bar stays listed above a borderless window (the Dock's layer 20 and the control items' 25 too).
+        let windows = [
+            window(SERVER, 25, points(858.0, 0.0, 166.0, 30.0)),
+            menu_bar(1024.0, 30.0),
+            window(SERVER, 20, whole),
+            window(APP, 0, whole),
+        ];
+        assert_eq!(
+            seen(&windows, &displays),
+            ForegroundWindow {
+                rect: pixels(0, 0, 1024, 768),
+                class_name: "dev.test.app".to_owned(),
+                process_id: APP,
+                visible: true,
+                minimized: false,
+                cloaked: false,
+            }
+        );
+        // Within a point of the edges counts, and the rectangle holds the whole display then.
+        let short = [window(APP, 0, points(0.5, 0.5, 1023.0, 767.0))];
+        assert_eq!(seen(&short, &displays).rect, pixels(0, 0, 1024, 768));
+        let too_short = [window(APP, 0, points(0.0, 0.0, 1024.0, 766.0))];
+        assert_eq!(seen(&too_short, &displays).rect, pixels(0, 0, 1024, 766));
+    }
+
+    #[test]
+    fn a_native_fullscreen_window_below_the_notch_counts_as_the_whole_display() {
+        // A notched display, as no runner has one: the window starts below the camera and no menu bar is listed.
+        let notched = [display(1, points(0.0, 0.0, 1512.0, 982.0), 2.0)];
+        let below = [window(APP, 0, points(0.0, 38.0, 1512.0, 944.0))];
+        assert_eq!(seen(&below, &notched).rect, pixels(0, 0, 3024, 1964));
+        let at_the_limit = [window(APP, 0, points(0.0, 44.0, 1512.0, 938.0))];
+        assert_eq!(seen(&at_the_limit, &notched).rect, pixels(0, 0, 3024, 1964));
+        let too_low = [window(APP, 0, points(0.0, 45.0, 1512.0, 937.0))];
+        assert_eq!(seen(&too_low, &notched).rect, pixels(0, 90, 3024, 1964));
+        let narrower = [window(APP, 0, points(0.0, 38.0, 1500.0, 944.0))];
+        assert_eq!(seen(&narrower, &notched).rect, pixels(0, 76, 3000, 1964));
+
+        // Native fullscreen as run 51208480858 listed it on macOS 26 and on macOS 15: the first window, front to back,
+        // cannot be seen and lies above the display.
+        for above in [32.0, 44.0] {
+            let pair = [
+                Listed {
+                    alpha: 0.0,
+                    ..window(APP, 0, points(0.0, -above, 1024.0, above))
+                },
+                window(APP, 0, points(0.0, 0.0, 1024.0, 768.0)),
+            ];
+            assert_eq!(seen(&pair, &runner()).rect, pixels(0, 0, 1024, 768));
+        }
+    }
+
+    #[test]
+    fn a_zoomed_window_under_the_menu_bar_does_not_cover_the_display() {
+        let displays = runner();
+        // As run 51208480858 listed a zoomed window on macOS 26: below the menu bar, above the Dock.
+        let above_the_dock = [menu_bar(1024.0, 30.0), window(APP, 0, points(0.0, 31.0, 1024.0, 677.0))];
+        assert_eq!(seen(&above_the_dock, &displays).rect, pixels(0, 31, 1024, 708));
+        // With the Dock hidden it reaches the bottom edge, and only the menu bar tells it from a fullscreen window.
+        let to_the_bottom = [menu_bar(1024.0, 30.0), window(APP, 0, points(0.0, 31.0, 1024.0, 737.0))];
+        assert_eq!(seen(&to_the_bottom, &displays).rect, pixels(0, 31, 1024, 768));
+        // The menu bar of another display says nothing about this one.
+        let two = [
+            display(1, points(0.0, 0.0, 1024.0, 768.0), 1.0),
+            display(2, points(1024.0, 0.0, 1024.0, 768.0), 1.0),
+        ];
+        let on_the_second = [
+            menu_bar(1024.0, 30.0),
+            window(APP, 0, points(1024.0, 31.0, 1024.0, 737.0)),
+        ];
+        assert_eq!(seen(&on_the_second, &two).rect, pixels(1024, 0, 2048, 768));
+    }
+
+    #[test]
+    fn a_covering_window_behind_a_small_panel_of_the_same_app_is_found() {
+        let displays = runner();
+        let panel = window(APP, 0, points(100.0, 100.0, 300.0, 200.0));
+        let windows = [
+            // Another application's window is not looked at, wherever it lies in the list.
+            window(OTHER, 0, points(0.0, 0.0, 1024.0, 768.0)),
+            panel,
+            window(APP, 0, points(0.0, 0.0, 1024.0, 768.0)),
+        ];
+        assert_eq!(seen(&windows, &displays).rect, pixels(0, 0, 1024, 768));
+        // Without a covering one the front-most window is the answer.
+        let small = [panel, window(APP, 0, points(0.0, 0.0, 800.0, 600.0))];
+        assert_eq!(seen(&small, &displays).rect, pixels(100, 100, 400, 300));
+    }
+
+    #[test]
+    fn finder_without_a_window_is_the_desktop() {
+        let displays = runner();
+        let finder = front(FINDER);
+        let whole = points(0.0, 0.0, 1024.0, 768.0);
+        let windows = [
+            menu_bar(1024.0, 30.0),
+            window(OTHER, 0, whole),
+            window(APP, -2_147_483_603, whole),
+            Listed {
+                alpha: 0.0,
+                ..window(APP, 0, whole)
+            },
+        ];
+        assert_eq!(foreground_of(Some(&finder), &windows, &displays), None);
+        assert_eq!(foreground_of(None, &windows, &displays), None);
+        let folder = [window(APP, 0, points(100.0, 100.0, 300.0, 200.0))];
+        let open = foreground_of(Some(&finder), &folder, &displays).expect("a Finder window is in front");
+        assert_eq!((open.class_name.as_str(), open.visible), (FINDER, true));
+    }
+
+    #[test]
+    fn an_application_without_a_window_is_not_the_desktop() {
+        let windows = [window(OTHER, 0, points(0.0, 0.0, 1024.0, 768.0))];
+        assert_eq!(
+            seen(&windows, &runner()),
+            ForegroundWindow {
+                rect: RectPx::default(),
+                class_name: "dev.test.app".to_owned(),
+                process_id: APP,
+                visible: false,
+                minimized: false,
+                cloaked: false,
+            }
+        );
+        let unbundled = Front {
+            pid: APP,
+            bundle_id: None,
+        };
+        let answer = foreground_of(Some(&unbundled), &windows, &runner()).expect("an application is in front");
+        assert_eq!(answer.class_name, "");
+    }
+
+    #[test]
+    fn the_second_display_of_a_mixed_scale_pair_is_covered_in_rect_px() {
+        let displays = [
+            display(1, points(0.0, 0.0, 1512.0, 982.0), 2.0),
+            display(2, points(1512.0, 0.0, 1920.0, 1080.0), 1.0),
+        ];
+        let windows = [window(APP, 0, points(1512.0, 0.0, 1920.0, 1080.0))];
+        let rect = seen(&windows, &displays).rect;
+        assert_eq!(rect, pixels(3024, 0, 6864, 2160));
+        let monitors = monitors_from(&displays);
+        assert!(rect.covers(&monitors[1].rect));
+        assert!(!rect.covers(&monitors[0].rect));
+    }
+}

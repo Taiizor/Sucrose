@@ -15,6 +15,8 @@ use std::{
 #[cfg(any(target_os = "macos", test))]
 mod delivery;
 #[cfg(any(target_os = "macos", test))]
+mod foreground_mac;
+#[cfg(any(target_os = "macos", test))]
 mod held_frame;
 #[cfg(target_os = "linux")]
 mod os_linux;
@@ -273,12 +275,14 @@ pub struct SessionSnapshot {
 }
 
 /// The window the user is working in, as the OS reports it. Only what the fullscreen rule needs; the title is never
-/// read (T-02-28).
+/// read (T-02-28). On macOS it is a window of the frontmost application, and an application in front without any window
+/// is an invisible one with an empty rectangle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundWindow {
     /// The window rectangle in physical pixels, frame included.
     pub rect: RectPx,
-    /// The window class name (`Progman`, `Chrome_WidgetWin_1`, ...).
+    /// The window class name (`Progman`, `Chrome_WidgetWin_1`, ...); on macOS the application's bundle identifier,
+    /// empty for a program without one.
     pub class_name: String,
     /// The process that owns the window.
     pub process_id: u32,
