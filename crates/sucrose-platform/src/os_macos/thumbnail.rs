@@ -1,7 +1,7 @@
 //! The picture of a GIF or video file as Quick Look draws it (THEM-01): `QLThumbnailGenerator`, asked for a thumbnail only,
 //! so never the file's icon. It runs through the Objective-C runtime, since the workspace has no crate for the framework
 //! and this is its one call; the framework is loaded at the first call, not linked. Quick Look makes the picture in a process of its own and answers on a background queue; the
-//! caller, a worker thread, waits at most ten seconds.
+//! caller, a worker thread, waits at most thirty seconds.
 
 use std::{
     ffi::CStr,
@@ -30,8 +30,9 @@ use crate::{PlatformError, Thumbnail, fit_within, un_premultiply};
 /// The framework that holds the two classes below.
 const FRAMEWORK: &CStr = c"/System/Library/Frameworks/QuickLookThumbnailing.framework/QuickLookThumbnailing";
 
-/// How long Quick Look may take.
-const LIMIT: Duration = Duration::from_secs(10);
+/// How long Quick Look may take. Its first answer of a cold start can take long, above all on an Intel Mac, and giving
+/// up costs the theme its cover. Nothing waits for the calling thread when the service quits.
+const LIMIT: Duration = Duration::from_secs(30);
 
 /// The most pixels a side of the picture can have, whatever the caller asks for: a bound on the memory of one thumbnail.
 const MAX_SIDE: u32 = 4096;
@@ -106,7 +107,7 @@ pub(super) fn shell_thumbnail(path: &Path, max: u32) -> Result<Thumbnail, Platfo
             // SAFETY: cancels the request just made; one that already ended is ignored.
             let () = unsafe { msg_send![&*generator, cancelRequest: &*request] };
             Err(failed(match error {
-                RecvTimeoutError::Timeout => "Quick Look did not answer within 10 s",
+                RecvTimeoutError::Timeout => "Quick Look did not answer within 30 s",
                 RecvTimeoutError::Disconnected => "Quick Look dropped the request without an answer",
             }))
         })
@@ -118,7 +119,11 @@ fn picture_of(representation: *mut AnyObject, error: *mut NSError, side: u32) ->
     // SAFETY: Quick Look passes nil or a representation that lives for the call of the handler.
     let Some(representation) = (unsafe { representation.as_ref() }) else {
         // SAFETY: likewise nil or an error that lives for the call.
-        let code = unsafe { error.as_ref() }.map_or(0, NSError::code);
+        let error = unsafe { error.as_ref() };
+        let code = error.map_or(0, NSError::code);
+        // The code says little without its domain, which names no file.
+        let domain = error.map(|error| error.domain().to_string());
+        tracing::info!(?domain, code, "Quick Look gave no thumbnail");
         return Err(PlatformError::Os {
             context: "asking Quick Look for a thumbnail",
             code: i32::try_from(code).unwrap_or(i32::MIN),

@@ -1186,7 +1186,7 @@ pub trait Platform: Send + Sync {
     /// The OS shell's thumbnail of the file `path`, at most `max` by `max` pixels, as the shell's thumbnail cache or its
     /// thumbnail handler gives it (never the file's icon): the legacy `ShellObject.Thumbnail` with `ThumbnailOnly`. It is called
     /// from a worker thread, never the service loop. On Windows it enters and leaves its own COM apartment; on macOS it asks
-    /// Quick Look and waits at most 10 s. An error never names the path.
+    /// Quick Look and waits at most 30 s. An error never names the path.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] where [`Capabilities::shell_thumbnail`] is false; [`PlatformError::Os`] when the file
