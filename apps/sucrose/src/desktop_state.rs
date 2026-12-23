@@ -106,19 +106,24 @@ impl DesktopState {
     }
 }
 
-/// The state in `folder`. A file that is missing is an empty state; one that cannot be read or understood is an empty state
-/// with a warning, and stays where it is.
-pub fn load(folder: &Path) -> DesktopState {
+/// The state in `folder` as the file says it. A file that is missing is an empty state.
+///
+/// # Errors
+/// When the file is there but cannot be read or understood.
+fn read(folder: &Path) -> io::Result<DesktopState> {
     let text = match fs::read(folder.join(FILE)) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return DesktopState::default(),
-        Err(error) => {
-            tracing::warn!(%error, "the desktop state cannot be read");
-            return DesktopState::default();
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(DesktopState::default()),
+        Err(error) => return Err(error),
     };
-    serde_json::from_slice(&text).unwrap_or_else(|error| {
-        tracing::warn!(%error, "the desktop state cannot be understood");
+    serde_json::from_slice(&text).map_err(io::Error::from)
+}
+
+/// The state in `folder`, for a caller that only looks. A file that is missing is an empty state; one that cannot be read
+/// or understood is an empty state with a warning, and stays where it is ([`update`] writes nothing over it).
+pub fn load(folder: &Path) -> DesktopState {
+    read(folder).unwrap_or_else(|error| {
+        tracing::warn!(%error, "the desktop state cannot be read");
         DesktopState::default()
     })
 }
@@ -147,14 +152,15 @@ pub fn save(folder: &Path, state: &DesktopState) -> io::Result<()> {
 }
 
 /// Reads the state, applies `change` and saves it, one caller of this process at a time: every writer of the state goes
-/// through here. A change that changes nothing writes nothing, so a file that could not be read is not removed by it.
+/// through here. A change that changes nothing writes nothing. A file that is there but cannot be read or understood is
+/// never written over: its records and the value from before would be lost, and the numbers would start again.
 ///
 /// # Errors
-/// As [`save`].
+/// When the file cannot be read or understood (`change` is then not run), and as [`save`].
 pub fn update(folder: &Path, change: impl FnOnce(&mut DesktopState)) -> io::Result<()> {
     static WRITERS: Mutex<()> = Mutex::new(());
     let _one = WRITERS.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = load(folder);
+    let before = read(folder)?;
     let mut state = before.clone();
     change(&mut state);
     if state == before {
@@ -285,14 +291,26 @@ mod tests {
     }
 
     #[test]
-    fn a_desktop_state_that_cannot_be_understood_is_not_removed() {
+    fn a_desktop_state_that_cannot_be_understood_is_never_written_over() {
         let scratch = Scratch::new("unreadable");
         let folder = scratch.0.clone();
         for text in ["not JSON", r#"{"icons_previous":"Sideways"}"#] {
             fs::write(folder.join(FILE), text).expect("the file");
             assert_eq!(load(&folder), DesktopState::default());
-            update(&folder, |state| state.icons_previous = None).expect("a change of nothing");
+            let mut ran = false;
+            let refused = update(&folder, |state| {
+                ran = true;
+                state.add_picture("a", "png", PathBuf::new());
+            })
+            .expect_err("a change over an unread file");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+            assert!(!ran, "no number is given out");
             assert_eq!(fs::read_to_string(folder.join(FILE)).expect("still there"), text);
+            assert_eq!(names(&folder), [FILE]);
         }
+        // A file that cannot be read at all is left alone too.
+        fs::remove_file(folder.join(FILE)).expect("the file goes");
+        fs::create_dir(folder.join(FILE)).expect("a folder where the file should be");
+        assert!(update(&folder, |state| state.icons_previous = Some(IconsSetting::Shown)).is_err());
     }
 }
