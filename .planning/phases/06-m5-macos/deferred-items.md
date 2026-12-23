@@ -20,6 +20,7 @@
 - Two desktop tests time out on the slow Windows i686 runner
   status: open
   **What:** CI run 51231648717 (06-13, push 2): `a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once` and `an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen` failed on check (windows-latest, i686), each after waiting 30 s for renderers under load. Pre-existing and outside this plan; not investigated here.
+  **Again (06-17):** run 51282086036, attempt 1, the second of the two (`portal.rs:1071`, "1 slot(s) had to log 1 start(s) each, seen [(0, 0)]", a CEF start). It is the only failed job of that run; the orchestrator started a rerun of it.
 
 - A macOS renderer that closes logs a playback error from mpv
   status: open
@@ -28,3 +29,7 @@
 - The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
   status: open
   **What:** follows from 06-13's widening (a covering window of the frontmost application counts at level 0 or above, for fullscreen games), read from the code, not run. If `loginwindow` or `ScreenSaverEngine` is the frontmost application with a window covering a display, the FullScreen rule can act on it. Lock ranks above FullScreen, but FullScreen ranks above ScreenSaver, so with Screen saver set to Close and Full screen set to Pause the wallpaper could be paused instead of closed.
+
+- A save panel that macOS cannot make holds the service's main thread for a minute
+  status: open
+  **What:** run 51282086036 (06-17), check (macos-26-intel, x86_64): `+[NSSavePanel savePanel]` took 60 s and answered nil ("the save panel showed after None, answer Some(None) after 60.117014437s"); in run 51272336570 the same leg ended the process there. Since 06-17 Create Log File then gives no file and logs a warning, and Sucrose goes on. The call has to be made on the main thread, so while it blocks the menu bar icon does not answer and the service handles no rule, display or renderer event; the renderers are processes of their own and play on. The person gets no message. Seen on one hosted image only, never on a real Mac (06-REAL-MAC, the Create Log File row).
