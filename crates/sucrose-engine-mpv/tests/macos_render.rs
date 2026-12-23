@@ -36,10 +36,12 @@ mod macos {
     use sucrose_ipc::protocol::PlaybackSettings;
     use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx};
 
-    /// A run that never ends fails instead of hanging.
-    const WATCHDOG: Duration = Duration::from_secs(60);
-    /// How long the first frames may take, and then the first frame at the new size.
-    const LIMIT: Duration = Duration::from_secs(15);
+    /// A run that never ends fails instead of hanging. Longer than both waits of [`LIMIT`].
+    const WATCHDOG: Duration = Duration::from_secs(180);
+    /// How long the first frames may take, and then the first frame at the new size. Wide: the software renderer of a
+    /// loaded runner drew 9 frames in 15 s (CI run 51370611473, macOS 26 on Intel). A run that works goes on as soon as
+    /// the frames are there.
+    const LIMIT: Duration = Duration::from_secs(60);
     /// The frames that show that playback runs.
     const FRAMES: u64 = 10;
     /// The timer that looks at the player.
