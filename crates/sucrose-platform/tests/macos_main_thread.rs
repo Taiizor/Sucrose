@@ -230,8 +230,10 @@ mod macos {
             .borrow()
             .iter()
             .find(|menu| {
-                menu.itemAtIndex(0)
-                    .is_some_and(|item| item.title().to_string() == "Open Sucrose")
+                menu.numberOfItems() > 0
+                    && menu
+                        .itemAtIndex(0)
+                        .is_some_and(|item| item.title().to_string() == "Open Sucrose")
             })
             .cloned()
             .expect("AppKit posted no added item while the menu was filled");
