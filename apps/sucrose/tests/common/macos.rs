@@ -2,6 +2,10 @@
 //! display, and the driver of `macos_fixture`, the helper that makes a second display, another application's fullscreen
 //! windows and the lock notifications.
 
+// What the helpers see is printed for the CI log. Every test target of the package that includes `common` compiles them,
+// not only the two macOS tests that call them.
+#![allow(clippy::print_stdout)]
+
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
