@@ -432,6 +432,15 @@ impl DesktopSurface {
             }
             self.state.window.setFrame_display(target.frame, true);
             self.state.place_view();
+            let view = display::point_rect(self.state.view.frame());
+            tracing::info!(
+                view_x = view.x,
+                view_y = view.y,
+                view_width = view.w,
+                view_height = view.h,
+                picture = ?picture,
+                "the view of the desktop surface placed"
+            );
             if let Some(held) = self.state.held_window() {
                 held.setFrame_display(target.frame, true);
             }

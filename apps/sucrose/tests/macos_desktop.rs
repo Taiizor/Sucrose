@@ -1,6 +1,6 @@
-//! The desktop behaviour of Round B (06-13) on a macOS runner, end to end: the real service plays the tone video while
-//! displays come and go, another application covers one, the screen is locked, the screen saver starts and the service
-//! is killed. `macos_fixture` of `sucrose-platform` makes the second (virtual) display and the fullscreen windows and
+//! The desktop behaviour of Round B (06-13, 06-14) on a macOS runner, end to end: the real service plays the tone video
+//! while displays come and go, one picture spans two of them, another application covers one, the screen is locked, the
+//! screen saver starts and the service is killed. `macos_fixture` of `sucrose-platform` makes the second (virtual) display and the fullscreen windows and
 //! posts the lock notifications.
 //!
 //! `the_screen_saver_pauses_the_wallpaper` leaves a runner's session locked, so rust.yml runs it alone and last.
@@ -724,6 +724,191 @@ fn the_affected_monitor_scope_pauses_only_the_covered_display() {
     desktop.no_renderer_ended();
     desktop.stop();
     fixture.expect("display remove", "display removed");
+    passed(NAME);
+}
+
+/// The bounding box of the displays' bounds, in points: what one picture over all of them covers.
+fn union_bounds(displays: &[FixtureDisplay]) -> [f64; 4] {
+    let edge = |pick: fn(f64, f64) -> f64, of: fn(&[f64; 4]) -> f64| {
+        displays
+            .iter()
+            .map(|display| of(&display.bounds))
+            .reduce(pick)
+            .unwrap_or_default()
+    };
+    let left = edge(f64::min, |[x, ..]| *x);
+    let top = edge(f64::min, |[_, y, ..]| *y);
+    let right = edge(f64::max, |[x, _, width, _]| x + width);
+    let bottom = edge(f64::max, |[_, y, _, height]| y + height);
+    [left, top, right - left, bottom - top]
+}
+
+/// What follows `picture=` on the last attach line of `log`.
+fn attached_picture(log: &str) -> String {
+    let attached = lines_with(log, &["desktop surface attached"]);
+    let line = attached.last().unwrap_or_else(|| panic!("no attach line: {log}"));
+    line.split("picture=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("the attach line names no picture: {line}"))
+        .to_owned()
+}
+
+/// Waits until the view of the renderer of `slot` was last placed as large as all displays together are at that moment:
+/// the picture of a part, and the window itself while there is one display. It shows that a surface gained or lost its
+/// picture while it ran.
+fn wait_view(desktop: &Desktop, slot: u32, fixture: &mut Fixture) {
+    let what = format!("view as large as all displays in slot {slot}");
+    let line = wait_until(&what, DISPLAY_LIMIT, || {
+        let [_, _, width, height] = union_bounds(&fixture.displays());
+        let log = desktop.slot_log(slot);
+        let near =
+            |line: &str, name: &str, want: f64| field_number(line, name).is_some_and(|got| (got - want).abs() <= 1.0);
+        lines_with(&log, &["the view of the desktop surface placed"])
+            .last()
+            .filter(|line| near(line, "view_width", width) && near(line, "view_height", height))
+            .map(|line| (*line).to_owned())
+            .ok_or_else(|| format!("displays {width} x {height}, log: {log}"))
+    });
+    println!("macos desktop: slot {slot}: {line}");
+}
+
+#[test]
+#[ignore = "plays one picture over two displays on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn span_shows_one_picture_over_two_displays() {
+    const NAME: &str = "span_shows_one_picture_over_two_displays";
+    const CONDITION: RuleCondition = RuleCondition::FullScreen;
+    if !virtual_displays() {
+        not_tested(
+            NAME,
+            "no virtual display on this image (SUCROSE_TEST_VIRTUAL_DISPLAY is not 1)",
+        );
+        return;
+    }
+    let evidence = evidence_dir();
+    let mut fixture = Fixture::start();
+    let id = fixture.add_display(1920, 1080, 1);
+    let desktop = Desktop::start(
+        "span",
+        &json!({
+            "Backgroundog": rules_resume_except(&[
+                ("FullScreenPerformance", json!("Pause")),
+                ("FullScreenScope", json!("AffectedMonitor")),
+            ]),
+            "Engine": { "DisplayScreenType": "SpanAcross" },
+        }),
+    );
+    // The service says it when a window is shown on one display only ("Displays have separate Spaces").
+    let one_window = !desktop.log().contains("Span uses one renderer per monitor");
+    let renderers = desktop.playing(if one_window { 1 } else { 2 });
+    println!(
+        "macos desktop: span mode one_window={one_window} renderers={}",
+        renderers.len()
+    );
+    for line in lines_with(&desktop.log(), &["wallpaper placed"]) {
+        println!("macos desktop: {line}");
+    }
+    if one_window {
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(desktop.connected().len(), 1, "one renderer: {}", desktop.log());
+        desktop.stop();
+        fixture.expect("display remove", "display removed");
+        passed(NAME);
+        return;
+    }
+
+    let displays = fixture.displays();
+    let union = union_bounds(&displays);
+    println!("macos desktop: span displays {displays:?}, union {union:?}");
+    let monitor = format!("CGDisplay{id}");
+    let (second, first): (Vec<Renderer>, Vec<Renderer>) = renderers
+        .iter()
+        .partition(|renderer| desktop.monitor_of(renderer.slot) == monitor);
+    let (&[first], &[second]) = (first.as_slice(), second.as_slice()) else {
+        panic!("one renderer for {monitor} and one for the other display: {renderers:?}");
+    };
+
+    // Both show the same picture, each through a window as large as its own display.
+    let picture = attached_picture(&desktop.slot_log(first.slot));
+    println!("macos desktop: span picture {picture}");
+    assert!(picture.starts_with("Some("), "no picture: {picture}");
+    assert_eq!(attached_picture(&desktop.slot_log(second.slot)), picture);
+    for renderer in [first, second] {
+        desktop.wait_surface(renderer, &mut fixture, DISPLAY_LIMIT);
+        // The engine drew into a view as large as the union, at the backing scale of its window's display.
+        let monitor = desktop.monitor_of(renderer.slot);
+        let display = displays
+            .iter()
+            .find(|display| format!("CGDisplay{}", display.id) == monitor)
+            .unwrap_or_else(|| panic!("no display {monitor} among {displays:?}"));
+        let log = desktop.slot_log(renderer.slot);
+        let frames = lines_with(&log, &[FIRST_FRAME]);
+        let line = frames.last().expect("the first frame line");
+        for (name, points) in [("width", union[2]), ("height", union[3])] {
+            let pixels = field_number(line, name).unwrap_or_default();
+            assert!(
+                (pixels - display.scale * points).abs() <= 2.0,
+                "{name} {pixels} of {monitor} is not {} times the union's {points} points: {line}",
+                display.scale
+            );
+        }
+    }
+    let mut pictures = Vec::new();
+    if let Some(folder) = &evidence {
+        thread::sleep(Duration::from_secs(2));
+        pictures.extend(screenshot_problem("macos desktop", 1, &folder.join("span-1.png")));
+        pictures.extend(screenshot_problem("macos desktop", 2, &folder.join("span-2.png")));
+    }
+
+    // The fullscreen rule of the affected monitor acts on the part that is covered.
+    let index = displays
+        .iter()
+        .position(|display| display.id == id)
+        .unwrap_or_else(|| panic!("no display {id} among {displays:?}"));
+    fixture.expect(&format!("window borderless {index}"), "window shown");
+    let line = desktop.wait_rule("rule active", CONDITION, 0);
+    assert!(line.contains(&format!("\"{monitor}\"")), "{line}");
+    desktop.wait_pause(second.slot, true, 0);
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        desktop.pauses(first.slot, true),
+        0,
+        "the uncovered part paused: {}",
+        desktop.slot_log(first.slot)
+    );
+    fixture.expect("window close", "window closed");
+    desktop.wait_rule("rule recovered", CONDITION, 0);
+    desktop.wait_pause(second.slot, false, 0);
+
+    // The second display goes: the first renderer's view fills its window again, without a restart.
+    fixture.expect("display remove", "display removed");
+    wait_until_gone(second.pid, DISPLAY_LIMIT as f64)
+        .unwrap_or_else(|| panic!("the second renderer still runs: {}", desktop.log()));
+    wait_view(&desktop, first.slot, &mut fixture);
+    desktop.wait_surface(first, &mut fixture, DISPLAY_LIMIT);
+    assert_eq!(desktop.connected(), renderers, "no renderer was started again");
+
+    // It comes back: the first renderer's view grows to the picture while it plays.
+    let id = fixture.add_display(1920, 1080, 1);
+    let third = wait_until("a renderer for the display that came back", WAIT_SECONDS, || {
+        desktop
+            .connected()
+            .into_iter()
+            .find(|renderer| {
+                ![first.pid, second.pid].contains(&renderer.pid)
+                    && desktop
+                        .slot_log(renderer.slot)
+                        .contains(&format!("monitor=CGDisplay{id} "))
+            })
+            .ok_or_else(|| format!("service log: {}", desktop.log()))
+    });
+    wait_view(&desktop, first.slot, &mut fixture);
+    desktop.wait_surface(first, &mut fixture, DISPLAY_LIMIT);
+    desktop.wait_surface(third, &mut fixture, DISPLAY_LIMIT);
+    assert!(process_alive(first.pid), "the first renderer ended: {}", desktop.log());
+    desktop.stop();
+    fixture.expect("display remove", "display removed");
+
+    assert!(pictures.is_empty(), "{pictures:#?}");
     passed(NAME);
 }
 
