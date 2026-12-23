@@ -20,14 +20,16 @@ mod common;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
 
 use common::{
-    PortalClient, TestService, kill_process, process_alive, renderer_logs, service_log, tone_video_file, use_theme,
-    wait_for_renderer_log, wait_for_service_log, wait_until_gone, write_video_theme,
+    PortalClient, TestService, kill_process,
+    macos::{LogsOnFailure, WAIT_SECONDS, connected_renderer, frame_size, pid_of, screenshot_problem, wait_for},
+    process_alive, renderer_logs, service_log, tone_video_file, use_theme, wait_for_renderer_log, wait_for_service_log,
+    wait_until_gone, write_video_theme,
 };
 use serde_json::json;
 use sucrose_engine_mpv::loader::LIBRARY_NAMES;
@@ -40,74 +42,11 @@ const NAME: &str = "macos-tracer";
 /// The Video theme written into the scratch library.
 const THEME: &str = "tracer-video";
 
-/// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
-/// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
-const WAIT_SECONDS: u64 = 60;
-
-/// How long `screencapture` may take before it is stopped.
-const SCREENSHOT_LIMIT: Duration = Duration::from_secs(20);
-
 /// The length of one loop of the tone video, in seconds.
 const VIDEO_LOOP_SECONDS: f64 = 5.0;
 
 /// How many times the renderer's memory and processor use are read, one second apart.
 const SAMPLES: usize = 10;
-
-/// Prints every log of the service and its renderers when the test fails, so that one CI run explains itself. It is
-/// declared before the service, so it runs after the service was stopped.
-struct LogsOnFailure(PathBuf);
-
-impl Drop for LogsOnFailure {
-    fn drop(&mut self) {
-        if !thread::panicking() {
-            return;
-        }
-        let Ok(entries) = fs::read_dir(&self.0) else {
-            println!("macos tracer: no log folder at {}", self.0.display());
-            return;
-        };
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            let text = fs::read_to_string(&path).unwrap_or_else(|error| format!("cannot read it: {error}"));
-            println!("----- {} -----\n{text}", path.display());
-        }
-    }
-}
-
-/// Waits until `read` answers, up to [`WAIT_SECONDS`].
-fn wait_for<T>(what: &str, mut read: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(WAIT_SECONDS);
-    loop {
-        if let Some(found) = read() {
-            return found;
-        }
-        assert!(Instant::now() < deadline, "no {what} within {WAIT_SECONDS} s");
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// The number after `pid=` on a log line.
-fn pid_of(line: &str) -> Option<u32> {
-    line.split("pid=").nth(1)?.split_whitespace().next()?.parse().ok()
-}
-
-/// The process id of the renderer that connected last.
-fn connected_renderer(log: &str) -> Option<u32> {
-    pid_of(log.lines().rfind(|line| line.contains("renderer connected"))?)
-}
-
-/// The width and height of `frame_points` on the attach line, in CoreGraphics points.
-fn frame_size(line: &str) -> Option<(f64, f64)> {
-    let frame = line.split("frame_points=PointRect {").nth(1)?.split('}').next()?;
-    let value = |name: &str| -> Option<f64> {
-        frame
-            .split(',')
-            .find_map(|part| part.trim().strip_prefix(name)?.strip_prefix(':'))?
-            .trim()
-            .parse()
-            .ok()
-    };
-    Some((value("w")?, value("h")?))
-}
 
 /// Why the window server does not list the surface of the renderer `pid` as expected, after up to 5 s; `None` when it
 /// does: a window on screen at the desktop surface's level, `size` points large.
@@ -133,44 +72,6 @@ fn surface_problem(pid: u32, size: (f64, f64)) -> Option<String> {
     }
 }
 
-/// Takes one screenshot of the main display into `path` under a watchdog; why it could not, or `None`.
-fn screenshot_problem(path: &Path) -> Option<String> {
-    if let Some(folder) = path.parent()
-        && let Err(error) = fs::create_dir_all(folder)
-    {
-        return Some(format!("cannot create {}: {error}", folder.display()));
-    }
-    let mut child = match Command::new("/usr/sbin/screencapture")
-        .args(["-x", "-D", "1"])
-        .arg(path)
-        .stdin(Stdio::null())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(error) => return Some(format!("screencapture did not start: {error}")),
-    };
-    let deadline = Instant::now() + SCREENSHOT_LIMIT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
-            other => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Some(format!(
-                    "screencapture did not end within {SCREENSHOT_LIMIT:?}: {other:?}"
-                ));
-            }
-        }
-    };
-    let bytes = fs::metadata(path).map_or(0, |metadata| metadata.len());
-    println!(
-        "macos tracer: screencapture {status}, {bytes} bytes at {}",
-        path.display()
-    );
-    (!status.success() || bytes == 0).then(|| format!("screencapture ended with {status} and {bytes} bytes"))
-}
-
 /// Takes a second screenshot beside `first`, which was started at `first_taken`, when the video is half a loop away from
 /// what it showed then, so that the two show different counter values; why it could not or why the files are the same,
 /// or `None`.
@@ -183,7 +84,7 @@ fn later_screenshot_problem(first: &Path, first_taken: Instant) -> Option<String
         "macos tracer: second screenshot {:.1} s after the first",
         first_taken.elapsed().as_secs_f64()
     );
-    if let Some(problem) = screenshot_problem(&later) {
+    if let Some(problem) = screenshot_problem("macos tracer", 1, &later) {
         return Some(problem);
     }
     let same = matches!((fs::read(first), fs::read(&later)), (Ok(a), Ok(b)) if a == b);
@@ -245,12 +146,13 @@ fn a_video_theme_plays_on_the_macos_desktop() {
         library.display()
     );
 
-    let _logs = LogsOnFailure(
-        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+    let _logs = LogsOnFailure {
+        folder: PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("portal")
             .join(NAME)
             .join("Log"),
-    );
+        who: "macos tracer",
+    };
     let service = TestService::start_logging(NAME, &json!({}), "info,sucrose=debug");
     write_video_theme(&service, THEME, &tone);
     let (mut portal, _) = PortalClient::hello(&service, None);
@@ -290,7 +192,7 @@ fn a_video_theme_plays_on_the_macos_desktop() {
         .map(PathBuf::from);
     let first_taken = Instant::now();
     match &screenshot {
-        Some(path) => problems.extend(screenshot_problem(path)),
+        Some(path) => problems.extend(screenshot_problem("macos tracer", 1, path)),
         None => println!("macos tracer: no screenshot asked for"),
     }
     problems.extend(measurement_problem(pid));

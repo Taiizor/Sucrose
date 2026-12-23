@@ -7,6 +7,10 @@
 //!
 //! - `display add <width> <height> <scale>` (points, and 1 or 2) → `display added <CGDirectDisplayID>`
 //! - `display remove` → `display removed`
+//! - `display list` → `displays <id>:<x>,<y>,<w>,<h>,<scale> ...`, one entry per screen in AppKit's order (the order
+//!   `window borderless` counts in), with the bounds in CoreGraphics points
+//! - `post lock`, `post unlock` → `posted <name>`: the distributed notification macOS posts for the screen lock, which
+//!   every program of the session hears
 //! - `window borderless <display index>`, `window zoomed`, `window native` → `window shown pid=<pid>`
 //! - `window close` → `window closed`
 //! - `quit` → `quitting`
@@ -56,11 +60,11 @@ mod imp {
     };
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
-        CGConfigureOption, CGDisplayMirrorsDisplay, CGError,
+        CGConfigureOption, CGDisplayBounds, CGDisplayMirrorsDisplay, CGError,
     };
     use objc2_foundation::{
-        NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter, NSNotificationName, NSNumber,
-        NSPoint, NSRect, NSSize, NSString, NSValue,
+        NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+        NSNotificationName, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue,
     };
 
     /// How long a display may take to appear or to go, and a window to enter fullscreen.
@@ -198,6 +202,9 @@ mod imp {
                     self.remove_display()?;
                     Ok("display removed".to_owned())
                 }
+                ["display", "list"] => Ok(self.list_displays()),
+                ["post", "lock"] => Ok(post("com.apple.screenIsLocked")),
+                ["post", "unlock"] => Ok(post("com.apple.screenIsUnlocked")),
                 ["window", "borderless", index] => {
                     let index = index.parse().map_err(|error| format!("{index}: {error}"))?;
                     self.show_window(Kind::Borderless(index))
@@ -254,6 +261,29 @@ mod imp {
             } else {
                 Err(format!("display {id} did not go away"))
             }
+        }
+
+        /// Every screen as `id:x,y,w,h,scale`, read after the events that change the displays have been served.
+        fn list_displays(&self) -> String {
+            let key = NSString::from_str("NSScreenNumber");
+            let screens: Vec<String> = NSScreen::screens(self.mtm)
+                .to_vec()
+                .into_iter()
+                .filter_map(|screen| {
+                    let number = screen.deviceDescription().objectForKey(&key)?;
+                    let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
+                    let bounds = CGDisplayBounds(id);
+                    Some(format!(
+                        "{id}:{},{},{},{},{}",
+                        bounds.origin.x,
+                        bounds.origin.y,
+                        bounds.size.width,
+                        bounds.size.height,
+                        screen.backingScaleFactor()
+                    ))
+                })
+                .collect();
+            format!("displays {}", screens.join(" "))
         }
 
         fn show_window(&mut self, kind: Kind) -> Result<String, String> {
@@ -351,6 +381,16 @@ mod imp {
                 pump(&self.app, Duration::from_secs(1));
             }
         }
+    }
+
+    /// Posts `name` to every program of the session, delivered at once also to one that is not the active one.
+    fn post(name: &str) -> String {
+        let center = NSDistributedNotificationCenter::defaultCenter();
+        // SAFETY: a notification without an object or user info.
+        unsafe {
+            center.postNotificationName_object_userInfo_deliverImmediately(&NSString::from_str(name), None, None, true);
+        }
+        format!("posted {name}")
     }
 
     /// Asks for native fullscreen and waits for AppKit to say the window is there; `false` when it never does, which

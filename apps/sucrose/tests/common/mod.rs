@@ -30,6 +30,10 @@ use sucrose_ipc::{
     service_endpoint_for,
 };
 
+/// The waits, screenshots and fixture driver of the macOS tests.
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 /// How long the service gets to open its endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
