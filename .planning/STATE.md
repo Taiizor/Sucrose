@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-19-PLAN.md
-last_updated: "2026-12-23T10:02:04.454Z"
+stopped_at: Completed 06-20-PLAN.md
+last_updated: "2026-12-23T11:31:42.923Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 469ac96c93b752d3768b630c7ca962e31bb214fa
+state_head: 27bc4ee89bdbd7a2a2cf4568e524e6cc8f0c57e9
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 311
+  completed_plans: 312
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 20 of 29
+Plan: 21 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -368,6 +368,7 @@ Progress: [██████░░░░] 63%
 | Phase 6 P17 | 2h 25m | 3 tasks | 28 files |
 | Phase 06 P18 | 18 min | 2 tasks | 13 files |
 | Phase 06 P19 | 28 min | 2 tasks | 15 files |
+| Phase 06 P20 | 70min | 2 tasks | 25 files |
 
 ## Accumulated Context
 
@@ -836,6 +837,10 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-18: with Finder not running only its preference changes and the Portal gets a failed answer (D-076)
 - [Phase 06]: 06-19: on macOS a restore goes by the records of Desktop/State.json, not by Engine.BackgroundImagePath (D-077)
 - [Phase 06]: 06-19: a record whose earlier picture is unknown or gone stays with its copy on show and does not by itself keep the Space watch on
+- [Phase 06]: 06-20: the service ignores the stored slideshow wishes where os_slideshow is false (macOS); the stored values stay
+- [Phase 06]: 06-20: the lost-picture toast is sent once for each time Background Image goes off after it was on, never by a stop or a start
+- [Phase 06]: 06-20: a Desktop/State.json that cannot be read is never written over; a change that needs a record is refused (D-076 addendum)
+- [Phase 06]: 06-20: a macOS picture record is marked done and kept with its copy until the 32-record limit, because other Spaces can show the same copy (D-077 addendum)
 
 ### Pending Todos
 
@@ -954,6 +959,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T10:01:08.030Z
-Stopped at: Completed 06-19-PLAN.md
+Last session: 2026-12-23T11:30:45.915Z
+Stopped at: Completed 06-20-PLAN.md
 Resume file: None
