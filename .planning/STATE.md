@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-16-PLAN.md
-last_updated: "2026-12-23T06:12:58.694Z"
+stopped_at: Completed 06-17-PLAN.md
+last_updated: "2026-12-23T08:52:33.080Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 579c5fa89f972c62585a1e35c09eed8837f66928
+state_head: 38d73c404c14badfbde9beaeff8c55f32c792252
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 308
+  completed_plans: 309
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 17 of 29
+Plan: 18 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -365,6 +365,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P14 | 15 min | 2 tasks | 19 files |
 | Phase 06 P15 | 23 min | 2 tasks | 18 files |
 | Phase 06 P16 | 16min | 2 tasks | 13 files |
+| Phase 6 P17 | 2h 25m | 3 tasks | 28 files |
 
 ## Accumulated Context
 
@@ -824,6 +825,10 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-15: a missing GPU preference is logged at info once per process with Platform::gpu_preference_reason
 - [Phase 06]: 06-16: the macOS save panel gets the filter's extensions as allowed file types (deprecated setAllowedFileTypes), so its replace question is about the written name
 - [Phase 06]: 06-16: Quick Look is bound through the Objective-C runtime (no new crate); the CGImage becomes pixels inside the completion handler
+- [Phase 6]: 06-17: the macOS tray menu stays on the NSStatusItem (tray-icon's click view is taken off), so AppKit opens it for the mouse, the keyboard and VoiceOver
+- [Phase 6]: 06-17: macOS closes an open menu when the loop is asked to stop and builds the first tray on the loop's first turn; Windows is unchanged
+- [Phase 6]: 06-17: a save panel macOS cannot make gives no file and is logged only, without a second attempt (the call held the main thread for a minute on one hosted image)
+- [Phase 6]: 06-17: AppKit factories that can answer nil are asked as Options, because a binding panic inside a callback ends the process
 
 ### Pending Todos
 
@@ -942,6 +947,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T06:12:01.602Z
-Stopped at: Completed 06-16-PLAN.md
+Last session: 2026-12-23T08:51:45.382Z
+Stopped at: Completed 06-17-PLAN.md
 Resume file: None
