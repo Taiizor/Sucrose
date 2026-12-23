@@ -42,12 +42,15 @@ const TOLERANCE: f64 = 1.0;
 /// The application whose windowless presence in front means the desktop is in front.
 const FINDER: &str = "com.apple.finder";
 
-/// The window in front: one of the frontmost application's own windows of level 0 that can be seen, the front-most of
-/// those that cover a display, else the front-most one. The rectangle of a covering window holds every display it
-/// covers whole. `windows` is the list on screen, front to back.
+/// The window in front, one of the frontmost application's own windows that can be seen: the front-most of those that
+/// cover a display, at the ordinary level (0) or above it, else the front-most one of level 0. A fullscreen game draws
+/// above the menu bar at a level of its own (GLFW one above the menu bar, SDL and winit in exclusive mode at the
+/// shielding level); a smaller window up there, a panel or a menu, is not the answer. The rectangle of a covering window
+/// holds every display it covers whole. `windows` is the list on screen, front to back.
 ///
-/// `None` when no application is in front, and when Finder is in front without such a window: both are the desktop.
-/// Another application without one gives an invisible window with an empty rectangle, which is not the desktop.
+/// `None` when no application is in front, and when Finder is in front without a covering window or one of level 0: both
+/// are the desktop. Another application without one gives an invisible window with an empty rectangle, which is not the
+/// desktop.
 pub(crate) fn foreground_of(
     front: Option<&Front>,
     windows: &[Listed],
@@ -64,19 +67,21 @@ pub(crate) fn foreground_of(
     };
     // An application in native fullscreen also has a window of alpha 0 above its display, in front of the one that
     // is seen (run 51208480858), so what cannot be seen is left out before anything is chosen.
-    let mut own = windows
+    let own = windows
         .iter()
-        .filter(|window| window.owner_pid == front.pid && window.layer == 0 && window.alpha > 0.0)
-        .peekable();
-    let Some(first) = own.peek().map(|window| window.bounds) else {
+        .filter(|window| window.owner_pid == front.pid && window.alpha > 0.0);
+    // Below level 0 lies the desktop with its own windows, which cover every display without being in front.
+    let covered = own
+        .clone()
+        .filter(|window| window.layer >= 0)
+        .find_map(|window| covering(window.bounds, windows, displays));
+    let ordinary = || own.clone().find(|window| window.layer == 0).map(|window| window.bounds);
+    let Some(chosen) = covered.or_else(ordinary) else {
         if front.bundle_id.as_deref() == Some(FINDER) {
             return None;
         }
         return Some(answer(RectPx::default(), false));
     };
-    let chosen = own
-        .find_map(|window| covering(window.bounds, windows, displays))
-        .unwrap_or(first);
     Some(answer(pixel_rect(chosen, virtual_factor(displays)), true))
 }
 
@@ -281,6 +286,46 @@ mod tests {
         // Without a covering one the front-most window is the answer.
         let small = [panel, window(APP, 0, points(0.0, 0.0, 800.0, 600.0))];
         assert_eq!(seen(&small, &displays).rect, pixels(100, 100, 400, 300));
+    }
+
+    /// The level one above the menu bar, where GLFW puts a fullscreen window.
+    const ABOVE_THE_MENU_BAR: i32 = MENU_BAR_LAYER + 1;
+    /// `CGShieldingWindowLevel`, where SDL and winit put an exclusive fullscreen window.
+    const SHIELDING: i32 = 2_147_483_628;
+
+    #[test]
+    fn a_covering_window_above_the_ordinary_level_counts() {
+        let displays = runner();
+        let whole = points(0.0, 0.0, 1024.0, 768.0);
+        for layer in [ABOVE_THE_MENU_BAR, SHIELDING] {
+            let game = [window(APP, layer, whole), menu_bar(1024.0, 30.0)];
+            let front = seen(&game, &displays);
+            assert_eq!((front.rect, front.visible), (pixels(0, 0, 1024, 768), true), "{layer}");
+            // Also behind the application's own ordinary window, as a launcher behind its game would be listed.
+            let behind = [
+                window(APP, 0, points(100.0, 100.0, 300.0, 200.0)),
+                window(APP, layer, whole),
+            ];
+            assert_eq!(seen(&behind, &displays).rect, pixels(0, 0, 1024, 768), "{layer}");
+        }
+        // Another application's window up there says nothing about the one in front.
+        let other = [
+            window(OTHER, SHIELDING, whole),
+            window(APP, 0, points(100.0, 100.0, 300.0, 200.0)),
+        ];
+        assert_eq!(seen(&other, &displays).rect, pixels(100, 100, 400, 300));
+    }
+
+    #[test]
+    fn a_small_window_above_the_ordinary_level_is_not_the_answer() {
+        let displays = runner();
+        let panel = window(APP, ABOVE_THE_MENU_BAR, points(10.0, 40.0, 200.0, 100.0));
+        let ordinary = window(APP, 0, points(100.0, 100.0, 300.0, 200.0));
+        assert_eq!(seen(&[panel, ordinary], &displays).rect, pixels(100, 100, 400, 300));
+        // Alone it is no window in front: the application has none.
+        let alone = seen(&[panel], &displays);
+        assert_eq!((alone.rect, alone.visible), (RectPx::default(), false));
+        assert_eq!(foreground_of(Some(&front(FINDER)), &[panel], &displays), None);
     }
 
     #[test]
