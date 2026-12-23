@@ -80,6 +80,8 @@ objc2-core-foundation = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 # D-011: Foundation value types for the macOS platform layer.
 objc2-foundation = { version = "0.3.2", default-features = false }
+# D-011: the layer that shows the held picture of a Heavy pause on macOS; already in Cargo.lock through gpui-pre-macos, so no new package.
+objc2-quartz-core = { version = "0.3.2", default-features = false }
 # Decodes request paths once in the web origin resolver (D-14, SEC-02); the same crate the url crate uses.
 percent-encoding = "2.3.2"
 postcard = { version = "1.2.0", features = ["use-std"] }

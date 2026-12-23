@@ -1,8 +1,9 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
-//! monitors and the desktop surface; the rest is still unsupported.rs.
+//! monitors and the desktop surface with the held frame of a Heavy pause; the rest is still unsupported.rs.
 
 mod display;
 mod event_loop;
+mod hold;
 mod observers;
 mod session;
 mod surface;

@@ -46,6 +46,7 @@ mod macos {
         NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+    use objc2_core_graphics::{CGColor, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
     use objc2_foundation::{
         NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize, NSString,
     };
@@ -102,6 +103,7 @@ mod macos {
         identity_checks();
         surface_checks();
         display_checks();
+        held_frame_checks();
     }
 
     /// The displays, one desktop surface on the main one and what the window server says about its window.
@@ -303,6 +305,124 @@ mod macos {
             before,
             "windows left behind by five attach and drop cycles: {left:?}"
         );
+    }
+
+    /// The windows of this process that are on screen at the surface's level, the front one first.
+    fn surface_windows() -> Vec<WindowEntry> {
+        window_server_windows(process::id())
+            .into_iter()
+            .filter(|window| window.onscreen && window.layer == surface_level())
+            .collect()
+    }
+
+    /// Runs the loop until the server lists `count` windows on screen at the surface's level.
+    fn wait_for_surface_windows(count: usize) -> Vec<WindowEntry> {
+        let started = Instant::now();
+        loop {
+            run_loop_for(Duration::from_millis(300));
+            let windows = surface_windows();
+            if windows.len() == count {
+                return windows;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "expected {count} windows at the surface's level: {windows:?}"
+            );
+        }
+    }
+
+    /// The numbers of all windows on screen in the window server's order, the front one first (which the list of
+    /// [`window_server_windows`], off-screen ones included, does not promise).
+    fn front_to_back() -> Vec<u32> {
+        let Some(list) = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID) else {
+            return Vec::new();
+        };
+        (0..list.count())
+            .map(|index| {
+                // SAFETY: the index is in range. The values of this list are window numbers, not pointers to read.
+                let value = unsafe { list.value_at_index(index) };
+                u32::try_from(value.addr()).unwrap_or(0)
+            })
+            .collect()
+    }
+
+    /// The held frame of `surface` is the other window at its level, in front of it and with its bounds.
+    fn held_window_above(surface: &DesktopSurface, what: &str) {
+        let windows = wait_for_surface_windows(2);
+        let order = front_to_back();
+        eprintln!("macos_main_thread: {what}: {windows:?}");
+        let (own, held): (Vec<&WindowEntry>, Vec<&WindowEntry>) = windows
+            .iter()
+            .partition(|window| window.number == surface.window_number());
+        assert_eq!((own.len(), held.len()), (1, 1), "{what}: {windows:?}");
+        let place = |number: u32| {
+            order
+                .iter()
+                .position(|listed| *listed == number)
+                .unwrap_or_else(|| panic!("{what}: window {number} is not in {order:?}"))
+        };
+        assert!(
+            place(held[0].number) < place(own[0].number),
+            "{what}: the held frame is not in front: {order:?}"
+        );
+        assert!(at(held[0], own[0].bounds), "{what}: {windows:?}");
+    }
+
+    /// A picture that is not black is held above the surface and released again; a black one is not held.
+    fn held_frame_checks() {
+        let platform = sucrose_platform::current();
+        let monitors = platform.monitors();
+        let primary = monitors.first().expect("the OS reports a monitor");
+
+        let surface = DesktopSurface::attach(primary.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+        assert!(!surface.holds_frame());
+        assert!(!surface.raise_held_frame(), "nothing is held yet");
+        // What an engine would draw.
+        let view = view_of(&surface);
+        view.setWantsLayer(true);
+        let layer = view.layer().expect("a view that wants a layer has one");
+        layer.setBackgroundColor(Some(&CGColor::new_srgb(1.0, 0.0, 0.0, 1.0)));
+        run_loop_for(Duration::from_secs(1));
+
+        let share = surface
+            .hold_frame()
+            .unwrap_or_else(|error| panic!("cannot hold the frame: {error}"));
+        eprintln!("macos_main_thread: held frame share of a red surface {share}");
+        assert!(share > 0.9, "share {share}");
+        assert!(surface.holds_frame());
+        assert!(surface.raise_held_frame());
+        held_window_above(&surface, "held");
+
+        // It moves with the surface and stays in front when the surface is put back.
+        surface
+            .set_rect(primary.work)
+            .unwrap_or_else(|error| panic!("cannot move to the work area: {error}"));
+        held_window_above(&surface, "held after a move");
+        post_screen_change();
+        run_loop_for(Duration::from_millis(500));
+        held_window_above(&surface, "held after a display change");
+
+        surface.release_frame();
+        assert!(!surface.holds_frame());
+        assert!(!surface.raise_held_frame());
+        let left = wait_for_surface_windows(1);
+        assert_eq!(left[0].number, surface.window_number(), "{left:?}");
+        drop(surface);
+        wait_for_surface_windows(0);
+
+        // The surface alone is black.
+        let surface = DesktopSurface::attach(primary.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+        run_loop_for(Duration::from_secs(1));
+        let black = surface
+            .hold_frame()
+            .unwrap_or_else(|error| panic!("cannot capture the black surface: {error}"));
+        eprintln!("macos_main_thread: held frame share of a black surface {black}");
+        assert!(black < 0.01, "share {black}");
+        assert!(!surface.holds_frame());
+        wait_for_surface_windows(1);
+        drop(surface);
+
+        eprintln!("macos_main_thread: held frame checks passed share={share}");
     }
 
     /// The test helper beside this binary (`examples/macos_fixture.rs`), driven over its stdin.

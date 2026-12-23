@@ -14,6 +14,8 @@ use std::{
 
 #[cfg(any(target_os = "macos", test))]
 mod delivery;
+#[cfg(any(target_os = "macos", test))]
+mod held_frame;
 #[cfg(target_os = "linux")]
 mod os_linux;
 #[cfg(target_os = "macos")]

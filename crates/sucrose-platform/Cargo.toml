@@ -38,11 +38,13 @@ objc2-app-kit = { workspace = true, features = [
     "NSWindow",
     "NSWorkspace",
     "objc2-core-foundation",
+    "objc2-quartz-core",
 ] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
     "CFArray",
     "CFCGTypes",
+    "CFData",
     "CFDate",
     "CFDictionary",
     "CFNumber",
@@ -52,9 +54,11 @@ objc2-core-foundation = { workspace = true, features = [
 ] }
 objc2-core-graphics = { workspace = true, features = [
     "std",
+    "CGDataProvider",
     "CGDirectDisplay",
     "CGError",
     "CGGeometry",
+    "CGImage",
     "CGSession",
     "CGWindow",
     "CGWindowLevel",
@@ -71,6 +75,12 @@ objc2-foundation = { workspace = true, features = [
     "NSString",
     "NSValue",
     "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { workspace = true, features = [
+    "std",
+    "CALayer",
+    "CATransaction",
     "objc2-core-foundation",
 ] }
 
@@ -133,10 +143,11 @@ windows = { workspace = true, features = [
 image = { workspace = true }
 
 # What only the macOS test helper (examples/macos_fixture.rs) and the runner test (tests/macos_main_thread.rs) call:
-# taking a display out of a mirror set, the run loop mode of an event read.
+# taking a display out of a mirror set, a coloured layer, the run loop mode of an event read.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-core-graphics = { workspace = true, features = ["CGDisplayConfiguration"] }
+objc2-core-graphics = { workspace = true, features = ["CGColor", "CGDisplayConfiguration"] }
 objc2-foundation = { workspace = true, features = ["NSObjCRuntime", "NSRunLoop"] }
+objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
 
 # AppKit needs the process main thread, which the default harness never gives a test.
 [[test]]
