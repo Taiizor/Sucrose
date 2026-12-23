@@ -25,9 +25,12 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use common::macos::{
-    APP, APP_THEME, AppUnderTest, Fixture, Program, TIMED_OUT, bundle_processes, evidence_dir, run_tool, send_signal,
-    wait_seen,
+use common::{
+    log_instant, log_span,
+    macos::{
+        APP, APP_THEME, AppUnderTest, Fixture, Program, TIMED_OUT, bundle_processes, evidence_dir, run_tool,
+        send_signal, wait_seen,
+    },
 };
 use serde_json::Value;
 use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome};
@@ -165,6 +168,21 @@ fn new_outside_the_data_folder(app: &AppUnderTest, marker: &Path) -> Result<Vec<
         .collect())
 }
 
+/// The time of day now in UTC, in seconds: the clock of the log lines ([`log_instant`]).
+fn day_seconds() -> f64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64() % 86_400.0)
+}
+
+/// The milliseconds from `from` to the first line of `log` that holds `needle`, `?` when no line says.
+fn ms_until(log: &str, from: f64, needle: &str) -> String {
+    log.lines()
+        .find(|line| line.contains(needle))
+        .and_then(log_instant)
+        .map_or_else(|| "?".to_owned(), |to| format!("{:.0}", log_span(from, to) * 1000.0))
+}
+
 #[test]
 #[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
 fn opening_the_app_starts_one_service_and_the_portal() {
@@ -174,14 +192,19 @@ fn opening_the_app_starts_one_service_and_the_portal() {
     // The file times of the marker and of what is made next have to differ.
     thread::sleep(Duration::from_secs(1));
 
-    let opened = Instant::now();
+    // Both times are read from the service's log: a poll would only tell when the test looked.
+    let opened = day_seconds();
     app.open();
     let service = app.wait_service();
-    let service_ms = opened.elapsed().as_millis();
-    let connected = app.wait_service_log("portal registered", 60);
-    let portal_ms = opened.elapsed().as_millis();
-    match connected {
-        Ok(()) => println!("macos app: start service_ms={service_ms} portal_connected_ms={portal_ms}"),
+    match app.wait_service_log("portal registered", 60) {
+        Ok(()) => {
+            let log = app.service_log();
+            println!(
+                "macos app: start service_ms={} portal_connected_ms={}",
+                ms_until(&log, opened, "the service is starting"),
+                ms_until(&log, opened, "portal registered")
+            );
+        }
         Err(problem) => app.fail(format!("no Portal connected: {problem}")),
     }
     let portal = app.portal_window(60);
@@ -194,6 +217,10 @@ fn opening_the_app_starts_one_service_and_the_portal() {
     if let Err(problem) = app.wait_service_log("tray menu built", 30) {
         app.fail(problem);
     }
+    let warned = app
+        .service_log()
+        .contains("cannot make the process an accessory application");
+    app.check(!warned, || "the service warns about a Dock icon".to_owned());
 
     // No Dock icon: LaunchServices calls the activation policy Accessory "UIElement".
     match launch_services_block(service) {
