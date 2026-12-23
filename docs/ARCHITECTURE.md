@@ -174,6 +174,27 @@ pub trait Engine {
 - The settings keep the legacy engine names (D-10): `VexanaLive` and `XavierLive` both mean the built-in GIF renderer, `NebulaLive` the built-in video player, `AuroraLive` the application embedder, `WebViewLive` WebView2, `CefSharpLive` CEF, `MpvPlayerLive` mpv and `VlcPlayerLive` libVLC. An engine a type does not allow (a hand-edited file) counts as the type's default before the choice. The `Engine` trait above lands with its first two engines in plan 05 of Phase 4.
 - All web engines expose the same JavaScript API (compatible with the C# one, see `FEATURES.md`).
 
+## Sucrose.app (macOS)
+
+`cargo xtask app-bundle [--profile debug|release] [--out <folder>] [--sign adhoc|identity]` makes a development bundle from already built programs and the libmpv set `fetch-engines` placed beside them (`target/app/Sucrose.app` by default; macOS only). The layout and both property lists are pure functions with tests on every OS.
+
+```
+Sucrose.app/Contents/
+  Info.plist                 dev.sucrose.Sucrose, executable sucrose, LSUIElement, minimum macOS 14.2
+  MacOS/sucrose              the service, and every renderer (the same program)
+  MacOS/sucrose-portal       the Portal
+  Frameworks/mpv/            the pinned libmpv dylib set
+  Library/LaunchAgents/dev.sucrose.Sucrose.plist
+                             starts `sucrose --login` at login (the argument's code comes with the login item)
+  Resources/sucrose.icns     the icon (Brand kit 04-sunrise-warm)
+  Resources/licenses/        Sucrose's GPL-3.0, the libmpv source offer and the license of each library
+```
+
+- **Which process is which:** opening the app starts `Contents/MacOS/sucrose`, the service, which has no Dock icon (`LSUIElement`, D-31 of phase 6) and starts the Portal by its usual start rule. The renderers are the same program in renderer mode; the Portal is its own program in the same folder.
+- **Libraries:** `sucrose` carries the run path `@executable_path/../Frameworks/mpv` (`apps/sucrose/build.rs`), through which the dylibs also find each other; vendor files are not edited.
+- **Signing:** every Mach-O is signed inside out (dylibs, Portal, service, bundle), ad hoc by default, or with the identity whose SHA-1 is in `SUCROSE_MAC_SIGN_IDENTITY`; xtask reads no certificate, password or keychain. An existing folder is replaced only when its `Info.plist` carries the identifier.
+- **Not yet:** the disk image, universal binaries, the release certificate and notarization come with the package (Round E of phase 6), and the permission texts of `Info.plist` with the features that ask for them (Rounds D and E).
+
 ## Data and paths
 
 - Settings, cache, logs and showcase live in the same places as the C# app on Windows (`%APPDATA%\Sucrose\…`) and in the platform config directory elsewhere (`dirs::config_dir()/Sucrose`).

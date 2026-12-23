@@ -29,6 +29,10 @@ const SCHEDULER_TEST_MARK: &str = ".Test-";
 pub const SCHEDULER_TASK_DESCRIPTION: &str = "Sucrose Wallpaper Engine";
 /// The label of the macOS LaunchAgent (D-034).
 pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
+/// The file of the LaunchAgent inside `Sucrose.app` (`Contents/Library/LaunchAgents`), named after its label.
+pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.plist";
+/// The one argument of the start at login on macOS, `sucrose --login` (06-CONTEXT D-52 item 4).
+pub const LOGIN_FLAG: &str = "--login";
 /// The file name of the XDG autostart entry (D-034).
 pub const DESKTOP_FILE_NAME: &str = "sucrose.desktop";
 /// The name the desktop entry shows.
@@ -175,6 +179,38 @@ pub fn launch_agent_plist(label: &str, exe: &str) -> String {
 \t</array>\n\
 \t<key>RunAtLoad</key>\n\
 \t<true/>\n\
+</dict>\n\
+</plist>\n"
+    )
+}
+
+/// The LaunchAgent `Sucrose.app` carries ([`BUNDLED_AGENT_FILE`]): the program is named inside the bundle, so it follows the
+/// app wherever it is moved. It starts `sucrose --login` in a graphical session, and `AbandonProcessGroup` keeps launchd
+/// from ending what that start leaves running.
+pub fn bundled_agent_plist(label: &str) -> String {
+    let label = xml_escape(label);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+\t<key>Label</key>\n\
+\t<string>{label}</string>\n\
+\t<key>BundleProgram</key>\n\
+\t<string>Contents/MacOS/sucrose</string>\n\
+\t<key>ProgramArguments</key>\n\
+\t<array>\n\
+\t\t<string>sucrose</string>\n\
+\t\t<string>{LOGIN_FLAG}</string>\n\
+\t</array>\n\
+\t<key>RunAtLoad</key>\n\
+\t<true/>\n\
+\t<key>AbandonProcessGroup</key>\n\
+\t<true/>\n\
+\t<key>LimitLoadToSessionType</key>\n\
+\t<string>Aqua</string>\n\
+\t<key>ProcessType</key>\n\
+\t<string>Interactive</string>\n\
 </dict>\n\
 </plist>\n"
     )
@@ -379,4 +415,28 @@ pub fn userinit_exists(exe: &Path) -> Result<bool, PlatformError> {
 /// Read-only, and it may start a short-lived process, so the caller runs it off the UI thread and only when asked.
 pub fn legacy_entry() -> bool {
     crate::imp::legacy_entry()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bundled_agent_names_the_program_inside_the_bundle_and_the_login_flag() {
+        assert_eq!(BUNDLED_AGENT_FILE, format!("{LAUNCH_AGENT_LABEL}.plist"));
+        let plist = bundled_agent_plist(LAUNCH_AGENT_LABEL);
+        for entry in [
+            "<key>Label</key>\n\t<string>dev.sucrose.Sucrose</string>",
+            "<key>BundleProgram</key>\n\t<string>Contents/MacOS/sucrose</string>",
+            "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>sucrose</string>\n\t\t<string>--login</string>\n\t</array>",
+            "<key>RunAtLoad</key>\n\t<true/>",
+            "<key>AbandonProcessGroup</key>\n\t<true/>",
+            "<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>",
+            "<key>ProcessType</key>\n\t<string>Interactive</string>",
+        ] {
+            assert!(plist.contains(entry), "{entry}");
+        }
+        assert!(!plist.contains("KeepAlive"), "a Sucrose that was closed stays closed");
+        assert!(bundled_agent_plist("a<b").contains("<string>a&lt;b</string>"));
+    }
 }

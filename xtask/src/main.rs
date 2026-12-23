@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+mod app_bundle;
 mod audio_probe;
 mod bindgen_mpv;
 mod bindgen_vlc;
@@ -25,6 +26,7 @@ mod update_keys;
 const USAGE: &str = "usage: cargo xtask <task>
 
 tasks:
+  app-bundle     build the development Sucrose.app from already built programs and the placed libmpv set, signed ad hoc (--profile debug|release, --out <folder>, --sign adhoc|identity with SUCROSE_MAC_SIGN_IDENTITY; macOS only)
   audio-probe    read the audio sessions of the Sucrose process tree: level, peak, audible (read-only; --label, --duration-ms, --interval-ms, --out)
   bindgen-mpv    regenerate the libmpv bindings from client.h and render*.h (needs --features bindgen)
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
@@ -52,6 +54,7 @@ tasks:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("app-bundle") => app_bundle::run(&args[2..]),
         Some("audio-probe") => audio_probe::run(&args[2..]),
         Some("bindgen-mpv") => bindgen_mpv::run(&args[2..]),
         Some("bindgen-vlc") => bindgen_vlc::run(&args[2..]),
