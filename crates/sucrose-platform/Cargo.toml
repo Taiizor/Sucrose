@@ -31,12 +31,15 @@ objc2-app-kit = { workspace = true, features = [
     "NSEvent",
     "NSGraphics",
     "NSGraphicsContext",
+    "NSPanel",
     "NSResponder",
     "NSRunningApplication",
+    "NSSavePanel",
     "NSScreen",
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "block2",
     "libc",
     "objc2-core-foundation",
     "objc2-quartz-core",
@@ -56,6 +59,9 @@ objc2-core-foundation = { workspace = true, features = [
 ] }
 objc2-core-graphics = { workspace = true, features = [
     "std",
+    "CGBitmapContext",
+    "CGColorSpace",
+    "CGContext",
     "CGDataProvider",
     "CGDirectDisplay",
     "CGDisplayConfiguration",
@@ -65,6 +71,7 @@ objc2-core-graphics = { workspace = true, features = [
     "CGSession",
     "CGWindow",
     "CGWindowLevel",
+    "objc2",
 ] }
 objc2-foundation = { workspace = true, features = [
     "std",
@@ -72,6 +79,7 @@ objc2-foundation = { workspace = true, features = [
     "NSDate",
     "NSDictionary",
     "NSDistributedNotificationCenter",
+    "NSError",
     "NSGeometry",
     "NSNotification",
     "NSOperation",

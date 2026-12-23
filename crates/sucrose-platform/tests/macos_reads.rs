@@ -3,10 +3,37 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::print_stdout)]
 
-use std::{path::Path, process::Command, thread};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+};
 
+use image::{
+    Delay, Frame, Rgba, RgbaImage,
+    codecs::gif::{GifEncoder, Repeat},
+};
 use sucrose_core::language::Language;
 use sucrose_platform::{PlatformError, SettingsPane, monotonic_ns};
+
+/// A scratch folder of this test process under the system temp folder, removed when it drops.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("sucrose-platform-{name}-{}", std::process::id()));
+        fs::create_dir_all(&path).expect("the scratch folder");
+        Self(path)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Set for the child process of the clock test.
 const CLOCK_CHILD: &str = "SUCROSE_TEST_CLOCK_CHILD";
@@ -177,6 +204,75 @@ fn system_settings_is_where_the_fallback_looks() {
     let found = Path::new(&path).is_dir();
     println!("macos_reads: {path} is a folder: {found}");
     assert!(found, "{path}");
+}
+
+/// The top half red, the bottom half blue: the thumbnail shows the channel order and which row comes first.
+#[test]
+fn a_gif_gets_a_thumbnail_and_a_missing_file_an_error() {
+    let scratch = Scratch::new("thumbnail");
+    let path = scratch.0.join("sample.gif");
+    let picture = RgbaImage::from_fn(96, 64, |_, y| {
+        if y < 32 {
+            Rgba([220, 20, 20, 255])
+        } else {
+            Rgba([20, 20, 220, 255])
+        }
+    });
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
+        encoder.set_repeat(Repeat::Infinite).expect("repeat");
+        encoder
+            .encode_frame(Frame::from_parts(picture, 0, 0, Delay::from_numer_denom_ms(100, 1)))
+            .expect("frame");
+    }
+    fs::write(&path, bytes).expect("the gif");
+
+    let platform = sucrose_platform::current();
+    assert!(platform.capabilities().shell_thumbnail);
+    let thumbnail = platform
+        .shell_thumbnail(&path, 1024)
+        .expect("Quick Look gives a thumbnail of a GIF");
+    let (width, height) = (thumbnail.width as usize, thumbnail.height as usize);
+    let pixel = |x: usize, y: usize| {
+        let at = (y * width + x) * 4;
+        thumbnail.rgba[at..at + 4].to_vec()
+    };
+    assert!(
+        width > 0 && height > 0 && width <= 1024 && height <= 1024,
+        "{width}x{height}"
+    );
+    assert_eq!(thumbnail.rgba.len(), width * height * 4);
+    let (top, bottom) = (pixel(width / 2, height / 4), pixel(width / 2, height * 3 / 4));
+    println!("macos_reads: GIF thumbnail {width}x{height}, top {top:?}, bottom {bottom:?}");
+    assert!(
+        top[0] > 150 && top[2] < 100 && top[3] == 255,
+        "the top is not red: {top:?}"
+    );
+    assert!(
+        bottom[2] > 150 && bottom[0] < 100 && bottom[3] == 255,
+        "the bottom is not blue: {bottom:?}"
+    );
+
+    let missing = platform.shell_thumbnail(&scratch.0.join("missing.gif"), 1024);
+    println!("macos_reads: thumbnail of a missing file: {missing:?}");
+    assert!(matches!(missing, Err(PlatformError::Os { .. })), "{missing:?}");
+}
+
+/// Reported only: an AVI may have no thumbnail on a Mac. rust.yml writes the tone video before the tests.
+#[test]
+fn the_tone_video_thumbnail_is_reported() {
+    let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tone-video/Library/tone-video/tone.avi");
+    let answer = if video.is_file() {
+        match sucrose_platform::current().shell_thumbnail(&video, 1024) {
+            Ok(thumbnail) => format!("{}x{}", thumbnail.width, thumbnail.height),
+            Err(error) => format!("none ({error})"),
+        }
+    } else {
+        "no fixture".to_owned()
+    };
+    // Straight to the handle, which the harness does not capture.
+    writeln!(std::io::stderr(), "macos_reads: tone video thumbnail {answer}").expect("stderr is writable");
 }
 
 /// A hosted Mac has one GPU: no choice, and nothing to write.

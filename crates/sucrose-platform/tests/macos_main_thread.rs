@@ -40,7 +40,7 @@ mod macos {
     use dispatch2::DispatchQueue;
     use objc2::{MainThreadMarker, rc::Retained};
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSView, NSWindow, NSWorkspace,
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSSavePanel, NSView, NSWindow, NSWorkspace,
         NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
         NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
         NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
@@ -54,6 +54,7 @@ mod macos {
         DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
         PlacementVerdict, PlatformError, PowerEvent, RectPx, SessionEvent, SessionSnapshot,
         macos::{WindowEntry, foreground_description, surface_level, window_server_windows},
+        pick_save_path,
     };
 
     /// A loop that never ends fails the run instead of hanging it.
@@ -71,6 +72,8 @@ mod macos {
     const NESTED: u32 = 11;
     /// Ends a run of the loop that only lets AppKit and the window server catch up.
     const SETTLED: u32 = 12;
+    /// How long the save panel may take to show, and then to answer its cancel.
+    const PANEL_LIMIT: Duration = Duration::from_secs(10);
     /// Drives the steps of the notification checks.
     const STEP: u32 = 13;
     /// How often [`STEP`] fires.
@@ -108,6 +111,99 @@ mod macos {
         display_checks();
         held_frame_checks();
         foreground_checks();
+        // Last: it makes this process the active application.
+        save_panel_checks();
+    }
+
+    /// The save panel asked for by another thread: the main loop shows it, it is cancelled here, and the thread gets
+    /// nothing. The panel is closed again, so no window is left over the later tests.
+    fn save_panel_checks() {
+        const TITLE: &str = "Sucrose test";
+        const FILTER: &str = "Zip Files|*.zip";
+        const NAME: &str = "sucrose-test.zip";
+
+        assert!(sucrose_platform::current().capabilities().save_dialog);
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        // A call from the main thread would wait for itself: it answers at once.
+        assert_eq!(pick_save_path(TITLE, FILTER, NAME), None);
+
+        let (answer, answered) = mpsc::channel();
+        let asking = thread::spawn(move || {
+            let _ = answer.send(pick_save_path(TITLE, FILTER, NAME));
+        });
+        let panels = move || -> Vec<Retained<NSWindow>> {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            (0..windows.count())
+                .map(|index| windows.objectAtIndex(index))
+                .filter(|window| window.downcast_ref::<NSSavePanel>().is_some() && window.isVisible())
+                .collect()
+        };
+
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let timers = event_loop.timers();
+        timers.set(STEP, STEP_MS);
+        let started = Instant::now();
+        let (mut shown, mut cancelled, mut chosen) = (None::<Duration>, None::<Instant>, None);
+        let end = event_loop.run(|event| {
+            if event != LoopEvent::Timer(STEP) {
+                return Flow::Continue;
+            }
+            if let Ok(path) = answered.try_recv() {
+                chosen = Some(path);
+            } else if started.elapsed() < 2 * PANEL_LIMIT {
+                for window in panels() {
+                    let Some(panel) = window.downcast_ref::<NSSavePanel>() else {
+                        continue;
+                    };
+                    let after = *shown.get_or_insert_with(|| {
+                        eprintln!(
+                            "macos_main_thread: the save panel after {:?}: message {}, name {}, folder {:?}",
+                            started.elapsed(),
+                            panel.message(),
+                            panel.nameFieldStringValue(),
+                            panel.directoryURL().and_then(|url| url.to_file_path())
+                        );
+                        started.elapsed()
+                    });
+                    // A moment after it shows, and again each second while it has not answered.
+                    if started.elapsed() >= after + Duration::from_millis(500)
+                        && cancelled.is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+                    {
+                        // SAFETY: the panel's own cancel action, which takes any sender, nil included.
+                        unsafe { panel.cancel(None) };
+                        cancelled = Some(Instant::now());
+                    }
+                }
+                return Flow::Continue;
+            }
+            timers.kill(STEP);
+            Flow::Exit
+        });
+        assert_eq!(end, LoopEnd::Quit);
+
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        let windows: Vec<(String, bool)> = (0..windows.count())
+            .map(|index| windows.objectAtIndex(index))
+            .map(|window| (window.class().name().to_string_lossy().into_owned(), window.isVisible()))
+            .collect();
+        eprintln!(
+            "macos_main_thread: the save panel showed after {shown:?}, answer {chosen:?} after {:?}; windows (class, visible) {windows:?}",
+            started.elapsed()
+        );
+        assert!(
+            shown.is_some_and(|after| after <= PANEL_LIMIT),
+            "waited for a visible NSSavePanel among the application's windows: {shown:?}, answer {chosen:?}"
+        );
+        assert_eq!(
+            chosen,
+            Some(None),
+            "waited for the cancelled panel to answer the asking thread with nothing"
+        );
+        // Only now: a thread without an answer would never join.
+        asking.join().expect("the asking thread ends");
+        run_loop_for(Duration::from_millis(500));
+        assert!(panels().is_empty(), "the save panel is still on screen");
+        eprintln!("macos_main_thread: save panel checks passed");
     }
 
     /// The displays, one desktop surface on the main one and what the window server says about its window.

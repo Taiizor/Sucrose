@@ -124,6 +124,7 @@ impl EventLoop {
 }
 
 /// The native save dialog. Not available on this OS: the person is never asked ([`crate::Capabilities::save_dialog`] is false).
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn pick_save_path(_title: &str, _filter: &str, _default_name: &str) -> Option<PathBuf> {
     None
 }

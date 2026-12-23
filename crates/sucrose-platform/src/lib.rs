@@ -29,6 +29,8 @@ mod os_macos;
 #[cfg(target_os = "windows")]
 mod os_windows;
 #[cfg(any(target_os = "macos", test))]
+mod save_name;
+#[cfg(any(target_os = "macos", test))]
 mod session_mac;
 mod trash;
 #[cfg(unix)]
@@ -162,8 +164,9 @@ impl TrayEntry {
 /// Shows the native save dialog and returns the path the person chose, or `None` when they cancel or the dialog cannot be shown
 /// ([`Capabilities::save_dialog`] is false). `filter` is in the legacy form `Text|*.ext|Text|*.ext` (the Launcher's
 /// `SaveDialogFilter`); the dialog starts in the Desktop folder with `default_name` in the name field, as the legacy dialog did. It
-/// enters a COM apartment of its own and blocks until the person answers, so the caller is a thread made for it, never the service
-/// loop or a UI thread.
+/// blocks until the person answers, so the caller is a thread made for it, never the service loop or a UI thread. On Windows
+/// it enters a COM apartment of its own. On macOS the panel is shown by the main thread, whose run loop has to be running,
+/// and a call from the main thread returns `None` at once.
 #[must_use]
 pub fn pick_save_path(title: &str, filter: &str, default_name: &str) -> Option<std::path::PathBuf> {
     imp::pick_save_path(title, filter, default_name)
@@ -224,6 +227,41 @@ impl SettingsPane {
 #[cfg(any(target_os = "macos", test))]
 fn open_first(targets: &[&'static str], mut open: impl FnMut(&str) -> bool) -> Option<&'static str> {
     targets.iter().copied().find(|target| open(target))
+}
+
+/// The size of a `width` by `height` picture made to fit in `side` by `side`, its shape kept; a smaller one keeps its
+/// size. `None` for a picture without a size.
+#[cfg(any(target_os = "macos", test))]
+fn fit_within(width: usize, height: usize, side: u32) -> Option<(u32, u32)> {
+    let (width, height) = (u64::try_from(width).ok()?, u64::try_from(height).ok()?);
+    let (longer, side) = (width.max(height), u64::from(side));
+    if width == 0 || height == 0 || side == 0 {
+        return None;
+    }
+    let scaled = |edge: u64| {
+        let edge = if longer > side {
+            (edge.saturating_mul(side) / longer).max(1)
+        } else {
+            edge
+        };
+        u32::try_from(edge).ok()
+    };
+    Some((scaled(width)?, scaled(height)?))
+}
+
+/// Turns RGBA pixels whose colors are premultiplied by their alpha into straight RGBA, as [`Thumbnail`] holds them.
+#[cfg(any(target_os = "macos", test))]
+fn un_premultiply(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let alpha = u32::from(pixel[3]);
+        if alpha == 0 || alpha == 255 {
+            continue;
+        }
+        for channel in &mut pixel[..3] {
+            let straight = (u32::from(*channel) * 255 + alpha / 2) / alpha;
+            *channel = u8::try_from(straight).unwrap_or(255);
+        }
+    }
 }
 
 /// A clock in nanoseconds that every process on this machine reads the same way, for comparing moments across
@@ -411,16 +449,16 @@ pub struct Capabilities {
     /// are shown turned off with the reason, never faked (D-002).
     pub os_wallpaper: bool,
     /// The OS shell's thumbnail of a file can be asked for ([`Platform::shell_thumbnail`]): the cover of a Gif or Video theme
-    /// made without a picked one (THEM-01). Windows only; where this is `false` the cover is the default picture, never faked
-    /// (D-002).
+    /// made without a picked one (THEM-01). Windows (the shell) and macOS (Quick Look); where this is `false` the cover is the
+    /// default picture, never faked (D-002).
     pub shell_thumbnail: bool,
     /// The folders the folder guard refuses by name can be listed ([`Platform::known_folders`]): the profile, Desktop, Documents,
     /// Downloads, Program Files and Windows folders (on macOS the home folder, Desktop, Documents, Downloads, the two
     /// Applications folders, /System and /Library). Windows and macOS; Linux has no list until Phase 7, and where this is
     /// `false` only a filesystem root and the size and count limits refuse a Web or Application theme's folder (D-002, D-25).
     pub known_folders: bool,
-    /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows only until Phases 6 and 7
-    /// add their own; where this is `false` the item does nothing and says so in the log, never faked (D-002).
+    /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows and macOS; Linux has
+    /// none until Phase 7, and where this is `false` the item does nothing and says so in the log, never faked (D-002).
     pub save_dialog: bool,
     /// The live lock screen (a credential-provider DLL that plays the theme inside LogonUI, DESK-10) can run in this process's
     /// package: Windows when the process is not WOW64 (an x86 package on 64-bit Windows cannot serve LogonUI a DLL of its own
@@ -1147,8 +1185,8 @@ pub trait Platform: Send + Sync {
 
     /// The OS shell's thumbnail of the file `path`, at most `max` by `max` pixels, as the shell's thumbnail cache or its
     /// thumbnail handler gives it (never the file's icon): the legacy `ShellObject.Thumbnail` with `ThumbnailOnly`. It is called
-    /// from a worker thread, never the service loop, and it enters and leaves its own COM apartment. An error never names the
-    /// path.
+    /// from a worker thread, never the service loop. On Windows it enters and leaves its own COM apartment; on macOS it asks
+    /// Quick Look and waits at most 10 s. An error never names the path.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] where [`Capabilities::shell_thumbnail`] is false; [`PlatformError::Os`] when the file
@@ -1256,6 +1294,28 @@ mod tests {
     #[test]
     fn memory_detail_is_empty_where_the_os_has_no_reading() {
         assert_eq!(super::memory_detail(), super::MemoryDetail::default());
+    }
+
+    #[test]
+    fn a_picture_is_scaled_down_to_the_side_it_may_have() {
+        use super::fit_within;
+
+        assert_eq!(fit_within(96, 64, 1024), Some((96, 64)));
+        assert_eq!(fit_within(1920, 1080, 1024), Some((1024, 576)));
+        assert_eq!(fit_within(1080, 1920, 1024), Some((576, 1024)));
+        assert_eq!(fit_within(5000, 1, 1024), Some((1024, 1)));
+        assert_eq!(fit_within(0, 64, 1024), None);
+        assert_eq!(fit_within(64, 0, 1024), None);
+    }
+
+    #[test]
+    fn premultiplied_colors_become_straight() {
+        // Opaque and clear pixels stay; half alpha doubles the color and never passes 255.
+        let mut pixels = [10, 20, 30, 255, 0, 0, 0, 0, 64, 32, 200, 128];
+
+        super::un_premultiply(&mut pixels);
+
+        assert_eq!(pixels, [10, 20, 30, 255, 0, 0, 0, 0, 128, 64, 255, 128]);
     }
 
     #[test]

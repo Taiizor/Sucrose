@@ -1,7 +1,7 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
-//! Awake, the GPUs, and the language, addresses, known folders, device name and clock (shell.rs); the rest is still
-//! unsupported.rs.
+//! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel and the
+//! thumbnail of a file; the rest is still unsupported.rs.
 
 mod awake;
 mod display;
@@ -10,9 +10,11 @@ mod foreground;
 mod gpu;
 mod hold;
 mod observers;
+mod save_dialog;
 mod session;
 mod shell;
 mod surface;
+mod thumbnail;
 
 use std::path::Path;
 
@@ -20,19 +22,20 @@ use sucrose_core::guard::KnownFolders;
 
 use crate::{
     Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
-    PlatformError, SessionSnapshot, SettingsPane, known_mac,
+    PlatformError, SessionSnapshot, SettingsPane, Thumbnail, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, disable_autostart, enable_autostart,
-    error_sound, init_dpi_awareness, legacy_entry, pick_save_path, press_lands_on_desktop, primary_button,
-    program_files_dir, provider_registered, read_current_picture, receive_medium, refresh_desktop, run_verb,
-    serve_medium, set_lock_picture, show_error_box, spawn_detached, userinit_value, windows_ubr,
+    error_sound, init_dpi_awareness, legacy_entry, press_lands_on_desktop, primary_button, program_files_dir,
+    provider_registered, read_current_picture, receive_medium, refresh_desktop, run_verb, serve_medium,
+    set_lock_picture, show_error_box, spawn_detached, userinit_value, windows_ubr,
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
+pub(crate) use save_dialog::pick_save_path;
 pub use session::LoopSignals;
 pub(crate) use shell::{device_names, monotonic_ns};
 pub use surface::{DesktopSurface, surface_level};
@@ -54,6 +57,8 @@ impl Platform for Current {
             fullscreen_detection: true,
             keep_awake: true,
             known_folders: true,
+            save_dialog: true,
+            shell_thumbnail: true,
             gpu_preference: gpu::has_gpu_choice(),
             ..Capabilities::default()
         }
@@ -97,6 +102,10 @@ impl Platform for Current {
 
     fn known_folders(&self) -> KnownFolders {
         shell::home_folder().map_or_else(known_mac::without_home, |home| known_mac::folders(&home))
+    }
+
+    fn shell_thumbnail(&self, path: &Path, max: u32) -> Result<Thumbnail, PlatformError> {
+        thumbnail::shell_thumbnail(path, max)
     }
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
