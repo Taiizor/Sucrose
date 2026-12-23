@@ -816,11 +816,8 @@ fn themes_delete_of_a_missing_folder_answers_missing() {
         "a staging folder is never touched"
     );
     assert!(service.dir.join("Library").join("kept").is_dir(), "another theme stays");
-    assert!(
-        service_log(&service).contains("reason=\"not a library folder\""),
-        "the refusal is logged with its reason: {}",
-        service_log(&service)
-    );
+    // The service logs before it answers, but the log file is written by a thread of its own and can lag behind.
+    wait_for_service_log(&service, "reason=\"not a library folder\"", 10);
 }
 
 /// A selected and running theme is never deleted (D-27): the service answers Playing from its own runtime view, queues
