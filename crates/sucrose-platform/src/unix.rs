@@ -4,9 +4,14 @@
 //! can be started with different environments and must still come to the same folder (06-CONTEXT D-48).
 
 #[cfg(not(target_os = "macos"))]
-use std::{fs, os::unix::fs::MetadataExt, path::Path};
+use std::{fs, os::unix::fs::MetadataExt};
 
-use std::path::PathBuf;
+use std::{
+    ffi::CString,
+    io,
+    os::unix::ffi::OsStrExt as _,
+    path::{Path, PathBuf},
+};
 
 /// The numeric uid of the user this process runs as, the key of that user on macOS.
 pub fn current_uid() -> u32 {
@@ -22,11 +27,33 @@ pub fn user_temp_dir() -> PathBuf {
     own_folder().unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+/// Sets the access and modification time of `path` itself to now: of a link and not of what it names, and also of a
+/// socket, which cannot be opened. macOS cleans its temporary folder by these times (06-PROBE.md, `b_dirhelper`).
+///
+/// # Errors
+/// When the OS refuses, as for a path that is not there; [`io::ErrorKind::InvalidInput`] for a path with a NUL.
+pub fn touch(path: &Path) -> io::Result<()> {
+    let name = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the path holds a NUL"))?;
+    let now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: libc::UTIME_NOW,
+    };
+    let times = [now, now];
+    // SAFETY: the path is a NUL-terminated CString and the times are the array of two that utimensat reads; both live
+    // until the call returns, and the call writes through neither.
+    let result = unsafe { libc::utimensat(libc::AT_FDCWD, name.as_ptr(), times.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn own_folder() -> Option<PathBuf> {
     use std::{
         ffi::{CStr, OsStr},
-        os::unix::ffi::OsStrExt,
         ptr,
     };
 
@@ -87,6 +114,54 @@ mod tests {
             assert_eq!(metadata.uid(), current_uid(), "{}", folder.display());
             assert_eq!(metadata.mode() & 0o077, 0, "{}", folder.display());
         }
+    }
+
+    #[test]
+    fn touch_renews_the_times_of_a_link_itself_and_not_of_its_target() {
+        use std::os::unix::fs::symlink;
+
+        /// A folder of this test process, removed on drop.
+        struct Scratch(PathBuf);
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let scratch = Scratch(std::env::temp_dir().join(format!("sucrose-platform-touch-{}", std::process::id())));
+        fs::create_dir_all(&scratch.0).expect("the scratch folder");
+        let file = scratch.0.join("file");
+        let link = scratch.0.join("link");
+        fs::write(&file, b"").expect("a file");
+        symlink(&file, &link).expect("a link");
+        let age = |path: &Path| {
+            let status = Command::new("touch")
+                .args(["-h", "-t", "202601010000"])
+                .arg(path)
+                .status()
+                .expect("touch runs");
+            assert!(status.success(), "{status}");
+        };
+        let changed = |path: &Path| fs::symlink_metadata(path).expect("metadata").mtime();
+        age(&file);
+        age(&link);
+        let old = changed(&file);
+
+        touch(&link).expect("the link's times");
+        assert!(changed(&link) > old, "the link is young");
+        assert_eq!(changed(&file), old, "its target is left");
+
+        touch(&file).expect("the file's times");
+        assert!(changed(&file) > old);
+        assert_eq!(
+            touch(&scratch.0.join("missing")).map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        assert_eq!(
+            touch(Path::new("a\0b")).map_err(|error| error.kind()),
+            Err(io::ErrorKind::InvalidInput)
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

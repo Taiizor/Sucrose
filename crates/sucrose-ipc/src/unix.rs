@@ -3,7 +3,9 @@
 //! The socket is `<user temp>/sucrose-<uid>/<hash of the endpoint name>.sock`. The folder is 0700 and is used only when
 //! it is a real folder of that user, the socket is 0600, and a lock file beside it keeps one listener per endpoint, so
 //! the socket a crashed service left behind is replaced by the next one. Each side of a connection also checks that the
-//! other runs as the same user. The pure rules are also compiled into the tests of a Windows build.
+//! other runs as the same user. A listener that runs for long keeps its files with an [`EndpointKeeper`], so that the
+//! cleaning of the temporary folder finds nothing old and a lost socket comes back. The pure rules are also compiled
+//! into the tests of a Windows build.
 
 use std::{io, path::Path};
 
@@ -20,9 +22,9 @@ use interprocess::local_socket::{
     traits::{Listener as _, Stream as _, StreamCommon as _},
 };
 
-#[cfg(unix)]
-use crate::IpcError;
 use crate::fnv1a64;
+#[cfg(unix)]
+use crate::{Checked, IpcError, Listener};
 
 /// The longest socket path of macOS (`sun_path` holds 104 bytes, the NUL included). Linux allows a few more, one limit
 /// serves both.
@@ -159,6 +161,44 @@ fn private_dir(base: &Path, uid: u32) -> io::Result<PathBuf> {
     ))
 }
 
+/// What a check finds of the lock of an endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockFound {
+    /// The file at the lock's path is the one this listener holds.
+    Held,
+    /// No file is there, or one this listener does not hold.
+    Gone,
+    /// Another file is there and another listener holds it.
+    Others,
+}
+
+/// What a check does next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// The socket folder is made again.
+    MakeFolder,
+    /// A lock file is made and locked.
+    TakeLock,
+    /// The socket is bound again, under the lock that is held.
+    Bind,
+    /// Nothing is missing: the times of the files are renewed.
+    Touch,
+    /// The endpoint is another listener's: nothing of it is touched.
+    Leave,
+}
+
+/// What a check does next, by whether the folder is there, what it finds of the lock and whether the socket at its path
+/// is the listener's own. The lock comes before the socket: only its holder may replace what is at the socket's path.
+fn next_step(folder: bool, lock: LockFound, socket: bool) -> Step {
+    match lock {
+        LockFound::Others => Step::Leave,
+        _ if !folder => Step::MakeFolder,
+        LockFound::Gone => Step::TakeLock,
+        LockFound::Held if !socket => Step::Bind,
+        LockFound::Held => Step::Touch,
+    }
+}
+
 /// Takes the lock that says "this endpoint has a listener". The file stays: removing it would let two listeners lock two
 /// different files.
 #[cfg(unix)]
@@ -176,21 +216,66 @@ fn take_lock(path: &Path) -> Result<File, IpcError> {
     }
 }
 
+/// Which file a path or an open handle is: its device and inode. The number of an inode is not given out again while the
+/// file is open or a socket is bound to it, so what is held here cannot be mistaken for a later file.
+#[cfg(unix)]
+fn identity(found: &fs::Metadata) -> (u64, u64) {
+    (found.dev(), found.ino())
+}
+
+/// What is at `path` itself: `None` for nothing. A link is refused, so that no check ever follows one.
+#[cfg(unix)]
+fn found_at(path: &Path) -> io::Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.file_type().is_symlink() => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} is not used: it is a link", path.display()),
+        )),
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// A bound socket with its file. Dropping it removes the file only while it is still this socket's own: after the file
+/// was lost and bound again, by this service or another, the path names another socket, which stays.
+#[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct Socket {
+    pub(crate) listener: interprocess::local_socket::Listener,
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+#[cfg(unix)]
+impl Drop for Socket {
+    fn drop(&mut self) {
+        // The listener is still bound here, so no later file can have its inode.
+        if fs::symlink_metadata(&self.path).is_ok_and(|found| identity(&found) == self.id) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Listens for the endpoint under `base`. The returned file holds the lock and must live as long as the listener, and be
 /// dropped after it.
 #[cfg(unix)]
-pub(crate) fn bind_at(
-    base: &Path,
-    uid: u32,
-    endpoint: &str,
-) -> Result<(interprocess::local_socket::Listener, File), IpcError> {
+pub(crate) fn bind_at(base: &Path, uid: u32, endpoint: &str) -> Result<(Socket, File), IpcError> {
     let folder = private_dir(base, uid)?;
     let path = socket_path(base, uid, endpoint)?;
     let lock = take_lock(&folder.join(lock_file_name(endpoint)))?;
-    // Only the holder of the lock gets here, so a socket file that is in the way was left by a listener that is gone.
+    Ok((listen_on(path)?, lock))
+}
+
+/// Binds the socket at `path`. Only the holder of the endpoint's lock calls this, so a socket file that is in the way was
+/// left by a listener that is gone.
+#[cfg(unix)]
+fn listen_on(path: PathBuf) -> Result<Socket, IpcError> {
     let options = ListenerOptions::new()
         .name(path.as_path().to_fs_name::<GenericFilePath>()?)
-        .try_overwrite(true);
+        .try_overwrite(true)
+        // [`Socket`] removes its file itself: the crate's own removal would take whatever is at the path by then.
+        .reclaim_name(false);
     // Linux takes the mode before the socket file exists. interprocess refuses the option on macOS, where the mode is
     // only set below and the 0700 folder covers the moment in between.
     #[cfg(target_os = "linux")]
@@ -200,7 +285,112 @@ pub(crate) fn bind_at(
     };
     let listener = options.create_sync()?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-    Ok((listener, lock))
+    let id = identity(&fs::symlink_metadata(&path)?);
+    Ok(Socket { listener, path, id })
+}
+
+/// Keeps the files of a listener's endpoint while it runs ([`Listener::keeper`]): see [`EndpointKeeper::check`].
+#[cfg(unix)]
+#[derive(Debug)]
+pub struct EndpointKeeper {
+    /// The folder the socket folder lies in.
+    base: PathBuf,
+    uid: u32,
+    socket: PathBuf,
+    /// The socket at that path that answers for this service.
+    socket_id: (u64, u64),
+    lock: PathBuf,
+    /// The lock file that is at `lock` now, by the last lock taken.
+    lock_id: (u64, u64),
+    /// The handles of every lock taken, held until the end, so that no earlier one is given up.
+    locks: Vec<File>,
+}
+
+#[cfg(unix)]
+impl EndpointKeeper {
+    /// The keeper of the files of a listener that listens on `socket` and holds `lock`, under `uid`.
+    pub(crate) fn of(socket: &Socket, lock: &File, uid: u32) -> io::Result<Self> {
+        // The path is <base>/sucrose-<uid>/<hash>.sock, and the lock lies beside it.
+        let base = socket
+            .path
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("the socket has no folder"))?;
+        Ok(Self {
+            base: base.to_path_buf(),
+            uid,
+            socket: socket.path.clone(),
+            socket_id: socket.id,
+            lock: socket.path.with_extension("lock"),
+            lock_id: identity(&lock.metadata()?),
+            locks: vec![lock.try_clone()?],
+        })
+    }
+
+    /// Looks at the folder, the lock and the socket of the endpoint, repairs what is lost and renews the access and
+    /// modification times of all three, so that the cleaning of the temporary folder finds nothing old.
+    ///
+    /// A lost folder is made again, a lost or replaced lock file is made and locked anew, and a lost or replaced socket
+    /// is bound again: the caller then accepts on the listener of [`Checked::Rebound`], and the earlier one stays as it
+    /// is. When another listener holds the lock by then, nothing is touched ([`Checked::AnotherService`]).
+    ///
+    /// # Errors
+    /// When the OS refuses a step, and `PermissionDenied` for a link in place of the folder, the lock or the socket.
+    pub fn check(&mut self) -> Result<Checked, IpcError> {
+        let folder = user_folder(&self.base, self.uid);
+        let mut folder_there = found_at(&folder)?.is_some();
+        let mut lock = match found_at(&self.lock)? {
+            Some(found) if identity(&found) == self.lock_id => LockFound::Held,
+            _ => LockFound::Gone,
+        };
+        let mut socket_there = found_at(&self.socket)?.is_some_and(|found| identity(&found) == self.socket_id);
+        let mut renewed = false;
+        let mut rebound = None;
+        loop {
+            match next_step(folder_there, lock, socket_there) {
+                Step::MakeFolder => {
+                    private_dir(&self.base, self.uid)?;
+                    folder_there = true;
+                }
+                Step::TakeLock => match take_lock(&self.lock) {
+                    Ok(taken) => {
+                        self.lock_id = identity(&taken.metadata()?);
+                        self.locks.push(taken);
+                        lock = LockFound::Held;
+                        renewed = true;
+                    }
+                    Err(IpcError::AlreadyRunning) => lock = LockFound::Others,
+                    Err(error) => return Err(error),
+                },
+                Step::Bind => {
+                    // The folder is checked again right before something is made in it.
+                    private_dir(&self.base, self.uid)?;
+                    let Some(held) = self.locks.last() else {
+                        return Err(IpcError::Io(io::Error::other("no lock is held")));
+                    };
+                    let held = held.try_clone()?;
+                    let inner = listen_on(self.socket.clone())?;
+                    self.socket_id = inner.id;
+                    rebound = Some(Listener {
+                        inner,
+                        _lock: held,
+                        uid: self.uid,
+                    });
+                    socket_there = true;
+                }
+                Step::Touch => break,
+                Step::Leave => return Ok(Checked::AnotherService),
+            }
+        }
+        for path in [&self.socket, &self.lock, &folder] {
+            sucrose_platform::touch(path)?;
+        }
+        Ok(match rebound {
+            Some(listener) => Checked::Rebound(listener),
+            None if renewed => Checked::LockRenewed,
+            None => Checked::Fresh,
+        })
+    }
 }
 
 /// Connects to the listener of the endpoint under `base`. Nothing is created: without a listener the error is the OS's
@@ -265,6 +455,29 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_lock_is_renewed_before_the_socket() {
+        for socket in [false, true] {
+            assert_eq!(next_step(true, LockFound::Gone, socket), Step::TakeLock);
+            assert_eq!(next_step(false, LockFound::Gone, socket), Step::MakeFolder);
+        }
+        assert_eq!(next_step(true, LockFound::Held, false), Step::Bind);
+    }
+
+    #[test]
+    fn nothing_missing_only_renews_the_times() {
+        assert_eq!(next_step(true, LockFound::Held, true), Step::Touch);
+    }
+
+    #[test]
+    fn a_foreign_lock_leaves_everything_alone() {
+        for folder in [false, true] {
+            for socket in [false, true] {
+                assert_eq!(next_step(folder, LockFound::Others, socket), Step::Leave);
+            }
+        }
+    }
+
+    #[test]
     fn only_the_same_user_is_allowed_as_peer() {
         assert!(peer_allowed(Some(501), 501));
         assert!(peer_allowed(Some(0), 0));
@@ -281,19 +494,24 @@ mod tests {
                 fs::{chown, symlink},
                 net::{UnixListener, UnixStream},
             },
+            process::Command,
             sync::{
-                Barrier,
+                Barrier, Mutex, PoisonError,
                 atomic::{AtomicU32, Ordering},
                 mpsc,
             },
             thread,
-            time::Duration,
+            time::{Duration, SystemTime},
         };
 
         use super::*;
         use crate::Connection;
 
         const ENDPOINT: &str = "Sucrose.Service.test";
+
+        /// Held by a test that starts a program and by one that expects a lock to be free again: between its fork and its
+        /// exec a child holds every descriptor of this process, the lock files of the other tests among them.
+        static STARTING_A_PROGRAM: Mutex<()> = Mutex::new(());
 
         /// A base folder of one test, removed on drop. Its name is short: the temporary folder of macOS already takes
         /// half of a socket path.
@@ -327,14 +545,14 @@ mod tests {
         }
 
         /// One message each way between a client of `base` and the listener.
-        fn talk(listener: interprocess::local_socket::Listener, base: &Path) {
+        fn talk(socket: Socket, base: &Path) {
             let server = thread::spawn(move || {
                 let mut connection = Connection {
-                    stream: accept_peer(&listener, uid()).expect("accept"),
+                    stream: accept_peer(&socket.listener, uid()).expect("accept"),
                 };
                 let asked: String = connection.recv().expect("the question");
                 connection.send(&format!("{asked} pong")).expect("the answer");
-                listener
+                socket
             });
 
             let mut client = Connection {
@@ -345,6 +563,155 @@ mod tests {
 
             assert_eq!(answer, "ping pong");
             drop(server.join().expect("the server thread"));
+        }
+
+        /// The listener of `ENDPOINT` under `base`, and its keeper.
+        fn kept(base: &Path) -> (Listener, EndpointKeeper) {
+            let (inner, lock) = bind_at(base, uid(), ENDPOINT).expect("bind");
+            let listener = Listener {
+                inner,
+                _lock: lock,
+                uid: uid(),
+            };
+            let keeper = listener.keeper().expect("a keeper");
+            (listener, keeper)
+        }
+
+        /// The folder, the lock and the socket of `ENDPOINT` under `base`.
+        fn files(base: &Path) -> [PathBuf; 3] {
+            let folder = user_folder(base, uid());
+            let lock = folder.join(lock_file_name(ENDPOINT));
+            let socket = folder.join(socket_file_name(ENDPOINT));
+            [folder, lock, socket]
+        }
+
+        /// The access and modification time of `path`, in seconds before now.
+        fn ages(path: &Path) -> [i64; 2] {
+            let now = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("a clock after 1970")
+                .as_secs();
+            let now = i64::try_from(now).expect("a time");
+            let found = fs::symlink_metadata(path).expect("metadata");
+            [now - found.atime(), now - found.mtime()]
+        }
+
+        /// The listener of [`Checked::Rebound`].
+        fn rebound(checked: Result<Checked, IpcError>) -> Listener {
+            match checked {
+                Ok(Checked::Rebound(listener)) => listener,
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        #[allow(clippy::print_stderr, reason = "a failing run on a runner explains itself")]
+        fn the_times_of_the_socket_the_lock_and_the_folder_are_renewed() {
+            let base = Scratch::new();
+            let (_listener, mut keeper) = kept(&base.0);
+            let [folder, lock, socket] = files(&base.0);
+            // The folder last: it is the one the others lie in. `touch -h -t` works on a socket and on a folder.
+            {
+                let _one = STARTING_A_PROGRAM.lock().unwrap_or_else(PoisonError::into_inner);
+                for path in [&socket, &lock, &folder] {
+                    let status = Command::new("/usr/bin/touch")
+                        .args(["-h", "-t", "202601010000"])
+                        .arg(path)
+                        .status()
+                        .expect("touch runs");
+                    assert!(status.success(), "{status}");
+                }
+            }
+            for path in [&socket, &lock, &folder] {
+                let [read, changed] = ages(path);
+                assert!(read > 86_400 && changed > 86_400, "old before: {read} {changed}");
+            }
+
+            let checked = keeper.check();
+
+            assert!(matches!(checked, Ok(Checked::Fresh)), "{checked:?}");
+            for (name, path) in [("socket", &socket), ("lock", &lock), ("folder", &folder)] {
+                let [read, changed] = ages(path);
+                eprintln!("the {name} after the check: read {read} s ago, changed {changed} s ago");
+                assert!((-60..60).contains(&read) && (-60..60).contains(&changed), "{name}");
+            }
+        }
+
+        #[test]
+        fn a_removed_socket_is_bound_again_and_answers() {
+            let base = Scratch::new();
+            let (listener, mut keeper) = kept(&base.0);
+            let [folder, _, socket] = files(&base.0);
+            fs::remove_file(&socket).expect("the socket goes");
+
+            let again = rebound(keeper.check());
+
+            assert_eq!(mode_of(&socket), 0o600);
+            // The end of the earlier listener leaves the new socket where it is.
+            drop(listener);
+            assert!(socket.exists(), "the new socket stays");
+            assert!(
+                matches!(bind_at(&base.0, uid(), ENDPOINT), Err(IpcError::AlreadyRunning)),
+                "the lock is still held"
+            );
+            talk(again.inner, &base.0);
+            assert!(!socket.exists(), "a listener removes its own socket");
+
+            // The whole folder goes, as a person emptying the temporary folder would remove it.
+            fs::remove_dir_all(&folder).expect("the folder goes");
+            let again = rebound(keeper.check());
+            assert_eq!(mode_of(&folder), 0o700);
+            talk(again.inner, &base.0);
+        }
+
+        #[test]
+        fn a_removed_lock_is_taken_again_and_a_second_service_is_refused() {
+            let base = Scratch::new();
+            let (listener, mut keeper) = kept(&base.0);
+            let [_, lock, socket] = files(&base.0);
+            fs::remove_file(&lock).expect("the lock goes");
+
+            let checked = keeper.check();
+
+            assert!(matches!(checked, Ok(Checked::LockRenewed)), "{checked:?}");
+            let second = bind_at(&base.0, uid(), ENDPOINT);
+            assert!(matches!(second, Err(IpcError::AlreadyRunning)), "{second:?}");
+            assert!(matches!(keeper.check(), Ok(Checked::Fresh)));
+
+            // Another service takes the endpoint before the next check: it is left alone, and only it answers.
+            fs::remove_file(&lock).expect("the lock goes");
+            let (other, _other_lock) = bind_at(&base.0, uid(), ENDPOINT).expect("the other service");
+            let theirs = identity(&fs::symlink_metadata(&socket).expect("their socket"));
+            let checked = keeper.check();
+            assert!(matches!(checked, Ok(Checked::AnotherService)), "{checked:?}");
+            drop(listener);
+            assert_eq!(
+                identity(&fs::symlink_metadata(&socket).expect("their socket stays")),
+                theirs
+            );
+            talk(other, &base.0);
+        }
+
+        #[test]
+        fn a_link_in_place_of_the_socket_is_refused() {
+            let base = Scratch::new();
+            let (_listener, mut keeper) = kept(&base.0);
+            let [_, _, socket] = files(&base.0);
+            let target = base.0.join("target");
+            fs::write(&target, b"").expect("a file");
+            fs::remove_file(&socket).expect("the socket goes");
+            symlink(&target, &socket).expect("a link");
+
+            let checked = keeper.check();
+
+            assert!(
+                matches!(&checked, Err(IpcError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied),
+                "{checked:?}"
+            );
+            assert!(
+                fs::symlink_metadata(&socket).is_ok_and(|found| found.file_type().is_symlink()),
+                "nothing is replaced"
+            );
         }
 
         #[test]
@@ -402,6 +769,7 @@ mod tests {
 
             // The first is untouched by the refused one, and its end frees the endpoint.
             connect_at(&base.0, uid(), ENDPOINT).expect("the first still listens");
+            let _one = STARTING_A_PROGRAM.lock().unwrap_or_else(PoisonError::into_inner);
             drop(first);
             bind_at(&base.0, uid(), ENDPOINT).expect("free again");
         }
@@ -475,7 +843,7 @@ mod tests {
             let base = Scratch::new();
             let (listener, _lock) = bind_at(&base.0, uid(), ENDPOINT).expect("bind");
             let server = thread::spawn(move || {
-                let accepted = accept_peer(&listener, uid()).expect("the client is accepted");
+                let accepted = accept_peer(&listener.listener, uid()).expect("the client is accepted");
                 (peer_euid(&accepted), listener)
             });
 
@@ -494,7 +862,7 @@ mod tests {
             // The listener is told it belongs to another user, so this process is a stranger to it. The thread waits for
             // a peer it accepts until the test process ends.
             thread::spawn(move || {
-                let _ = returned.send(accept_peer(&listener, uid().wrapping_add(1)).map(drop));
+                let _ = returned.send(accept_peer(&listener.listener, uid().wrapping_add(1)).map(drop));
             });
 
             for _ in 0..2 {

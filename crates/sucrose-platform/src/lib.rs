@@ -91,7 +91,7 @@ pub use local_time::{LocalStamp, local_date_time, local_stamp};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 #[cfg(unix)]
-pub use unix::{current_uid, user_temp_dir};
+pub use unix::{current_uid, touch, user_temp_dir};
 pub use userinit::ElevatedVerb;
 
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).

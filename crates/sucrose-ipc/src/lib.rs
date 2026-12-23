@@ -17,6 +17,9 @@ mod unix;
 
 use std::{ffi::OsStr, io};
 
+#[cfg(unix)]
+pub use unix::EndpointKeeper;
+
 #[cfg(windows)]
 use interprocess::local_socket::{
     GenericNamespaced, ListenerOptions, Name, ToNsName as _,
@@ -151,10 +154,42 @@ fn socket_name(endpoint: &str) -> io::Result<Name<'static>> {
     endpoint.to_owned().to_ns_name::<GenericNamespaced>()
 }
 
+/// What a check of an endpoint's files did ([`EndpointKeeper::check`]).
+#[derive(Debug)]
+pub enum Checked {
+    /// Nothing was lost.
+    Fresh,
+    /// The socket was lost and is bound again: connections come to this listener from now on.
+    Rebound(Listener),
+    /// The lock file was lost and a new one is locked.
+    LockRenewed,
+    /// Another listener holds the endpoint's lock by now: nothing was touched.
+    AnotherService,
+}
+
+/// Windows has no keeper: a named pipe is no file in a folder that could be cleaned.
+#[cfg(windows)]
+#[derive(Debug)]
+pub enum EndpointKeeper {}
+
+#[cfg(windows)]
+impl EndpointKeeper {
+    /// Never called: there is no value of this type on Windows.
+    ///
+    /// # Errors
+    /// None.
+    pub fn check(&mut self) -> Result<Checked, IpcError> {
+        match *self {}
+    }
+}
+
 /// The service side of the channel: owns the endpoint and accepts renderer connections.
 #[derive(Debug)]
 pub struct Listener {
+    #[cfg(windows)]
     inner: interprocess::local_socket::Listener,
+    #[cfg(unix)]
+    inner: unix::Socket,
     /// The single-instance lock of the endpoint. Fields drop in this order, so it is released only after `inner` removed
     /// the socket file, never while the next service could already have made its own.
     #[cfg(unix)]
@@ -202,8 +237,24 @@ impl Listener {
         #[cfg(windows)]
         let stream = self.inner.accept()?;
         #[cfg(unix)]
-        let stream = unix::accept_peer(&self.inner, self.uid)?;
+        let stream = unix::accept_peer(&self.inner.listener, self.uid)?;
         Ok(Connection { stream })
+    }
+
+    /// What keeps this listener's endpoint files while it runs for long: on Unix the socket and the lock file lie in the
+    /// temporary folder, which the OS cleans. `None` on Windows, and where the files cannot be looked at, which is
+    /// logged.
+    pub fn keeper(&self) -> Option<EndpointKeeper> {
+        #[cfg(unix)]
+        {
+            EndpointKeeper::of(&self.inner, &self._lock, self.uid)
+                .inspect_err(|error| tracing::warn!(%error, "the endpoint files cannot be kept"))
+                .ok()
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
     }
 }
 
