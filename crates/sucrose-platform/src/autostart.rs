@@ -27,14 +27,18 @@ pub const LEGACY_RUN_VALUE: &str = "Sucrose";
 const SCHEDULER_TEST_MARK: &str = ".Test-";
 /// The description Sucrose's task carries, the legacy one.
 pub const SCHEDULER_TASK_DESCRIPTION: &str = "Sucrose Wallpaper Engine";
-/// The label of the macOS LaunchAgent (D-034).
+/// The label of the macOS LaunchAgent file in the user's folder (D-034).
 pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
+/// The label of the LaunchAgent inside `Sucrose.app` (D-079). It is not [`LAUNCH_AGENT_LABEL`]: macOS keeps one
+/// background task record per label, so with one label for both the file would turn the record of an unregistered item on
+/// again, and `SMAppService` would call the item enabled because of the file.
+pub const BUNDLED_AGENT_LABEL: &str = "dev.sucrose.Sucrose.login";
 /// The file of the LaunchAgent inside `Sucrose.app` (`Contents/Library/LaunchAgents`), named after its label.
-pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.plist";
+pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.login.plist";
 /// The one argument of the start at login on macOS, `sucrose --login` (06-CONTEXT D-52 item 4).
 pub const LOGIN_FLAG: &str = "--login";
-/// The argument of the Sucrose a login start starts when none runs, on macOS: that start entry works, so nothing checks
-/// it, and the service does not go back from a file that stands in for the login item.
+/// The argument of the Sucrose a login start starts when none runs, on macOS: that start entry works, so the service
+/// leaves a LaunchAgent file where it is and does not go back from it to the login item.
 pub const FROM_LOGIN_FLAG: &str = "--from-login";
 /// The line of a LaunchAgent file that stands in for a login item macOS did not start (D-079). The entry is the same
 /// with and without it.
@@ -504,11 +508,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_item_inside_the_app_and_the_file_have_labels_of_their_own() {
+        // macOS keeps one background task record per label: with one label the file would speak for the item.
+        let label_of = |plist: &str| {
+            let (_, rest) = plist.split_once("<key>Label</key>\n\t<string>").expect("a label");
+            rest.split_once("</string>").expect("its end").0.to_owned()
+        };
+        let exe = Path::new("/Applications/Sucrose.app/Contents/MacOS/sucrose");
+        let file = entry_text(EntryKind::LaunchAgent, exe).expect("a usable path");
+
+        assert_eq!(label_of(&file), LAUNCH_AGENT_LABEL);
+        assert_eq!(label_of(&bundled_agent_plist(BUNDLED_AGENT_LABEL)), BUNDLED_AGENT_LABEL);
+        assert_ne!(BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL);
+        assert_ne!(BUNDLED_AGENT_FILE, format!("{LAUNCH_AGENT_LABEL}.plist"));
+    }
+
+    #[test]
     fn the_bundled_agent_names_the_program_inside_the_bundle_and_the_login_flag() {
-        assert_eq!(BUNDLED_AGENT_FILE, format!("{LAUNCH_AGENT_LABEL}.plist"));
-        let plist = bundled_agent_plist(LAUNCH_AGENT_LABEL);
+        assert_eq!(BUNDLED_AGENT_FILE, format!("{BUNDLED_AGENT_LABEL}.plist"));
+        let plist = bundled_agent_plist(BUNDLED_AGENT_LABEL);
         for entry in [
-            "<key>Label</key>\n\t<string>dev.sucrose.Sucrose</string>",
+            "<key>Label</key>\n\t<string>dev.sucrose.Sucrose.login</string>",
             "<key>BundleProgram</key>\n\t<string>Contents/MacOS/sucrose</string>",
             "<key>ProgramArguments</key>\n\t<array>\n\t\t<string>sucrose</string>\n\t\t<string>--login</string>\n\t</array>",
             "<key>RunAtLoad</key>\n\t<true/>",

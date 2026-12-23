@@ -11,7 +11,7 @@ use std::{
 };
 
 use sucrose_core::version::LegacyVersion;
-use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, LAUNCH_AGENT_LABEL, bundled_agent_plist};
+use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, bundled_agent_plist};
 
 use crate::fetch_engines::is_plain_dylib_name;
 
@@ -20,7 +20,7 @@ const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--
 /// The name of the bundle.
 const BUNDLE_NAME: &str = "Sucrose.app";
 /// The bundle identifier (D-35): macOS keys privacy grants and the login item by it, so it never changes.
-const IDENTIFIER: &str = LAUNCH_AGENT_LABEL;
+const IDENTIFIER: &str = "dev.sucrose.Sucrose";
 /// The oldest macOS Sucrose runs on (D-09).
 const MINIMUM_SYSTEM: &str = "14.2";
 /// The service, which is the program the bundle starts, and the Portal.
@@ -74,7 +74,7 @@ fn plan(
             ("Contents/Info.plist".to_owned(), info_plist(&short, &build)),
             (
                 format!("Contents/Library/LaunchAgents/{BUNDLED_AGENT_FILE}"),
-                bundled_agent_plist(LAUNCH_AGENT_LABEL),
+                bundled_agent_plist(BUNDLED_AGENT_LABEL),
             ),
         ],
     }
@@ -525,10 +525,13 @@ mod tests {
             texts,
             [
                 "Contents/Info.plist",
-                "Contents/Library/LaunchAgents/dev.sucrose.Sucrose.plist"
+                "Contents/Library/LaunchAgents/dev.sucrose.Sucrose.login.plist"
             ]
         );
-        assert_eq!(text_of(&plan, texts[1]), bundled_agent_plist("dev.sucrose.Sucrose"));
+        assert_eq!(
+            text_of(&plan, texts[1]),
+            bundled_agent_plist("dev.sucrose.Sucrose.login")
+        );
     }
 
     #[test]
