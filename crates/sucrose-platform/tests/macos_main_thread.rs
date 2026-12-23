@@ -39,10 +39,16 @@ mod macos {
 
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
-    use objc2::{MainThreadMarker, Message, rc::Retained};
+    use objc2::{
+        ClassType, MainThreadMarker, Message, msg_send,
+        rc::{Retained, autoreleasepool},
+        runtime::{AnyObject, NSObject},
+        sel,
+    };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSApplicationDidChangeScreenParametersNotification, NSMenu,
-        NSMenuDidAddItemNotification, NSSavePanel, NSStatusBarButton, NSStatusWindowLevel, NSView, NSWindow,
+        NSAccessibility, NSApplication, NSApplicationActivationPolicy,
+        NSApplicationDidChangeScreenParametersNotification, NSMenu, NSMenuDidAddItemNotification,
+        NSMenuDidBeginTrackingNotification, NSSavePanel, NSStatusBarButton, NSStatusWindowLevel, NSView, NSWindow,
         NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
         NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
         NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
@@ -50,8 +56,8 @@ mod macos {
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use objc2_core_graphics::{CGColor, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
     use objc2_foundation::{
-        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSPoint, NSRect,
-        NSSize, NSString,
+        NSArray, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSPoint,
+        NSRect, NSRunLoopCommonModes, NSSize, NSString,
     };
     use sucrose_platform::{
         DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
@@ -80,6 +86,8 @@ mod macos {
     const PANEL_LIMIT: Duration = Duration::from_secs(30);
     /// How long the status item may take to appear or to go, and a chosen item to arrive.
     const TRAY_LIMIT: Duration = Duration::from_secs(5);
+    /// When a menu the loop could not close is closed for it.
+    const MENU_GUARD: Duration = Duration::from_secs(10);
     /// Drives the steps of the notification checks.
     const STEP: u32 = 13;
     /// How often [`STEP`] fires.
@@ -123,8 +131,9 @@ mod macos {
     }
 
     /// The service's menu bar icon, built from the image the service ships: a template image 18 points high, the tooltip
-    /// whole, dimmed and back, the menu changed in place and filled again, an item chosen, and nothing left when it drops.
-    /// It reads all of it through AppKit and the window server: the library exports nothing for it.
+    /// whole, dimmed and back, a menu of its own that a press of the button opens and that does not hold the loop, changed
+    /// in place and filled again, an item chosen, and nothing left when it drops. It reads all of it through AppKit and the
+    /// window server: the library exports nothing for it.
     fn tray_checks() {
         let mtm = MainThreadMarker::new().expect("the main thread");
         let png =
@@ -215,6 +224,24 @@ mod macos {
             assert!((size.width - 18.0).abs() < 0.01, "{} points wide", size.width);
             assert!(!button.appearsDisabled(), "built while not paused");
 
+            let views = button.subviews();
+            let views: Vec<String> = (0..views.count())
+                .map(|index| views.objectAtIndex(index).class().name().to_string_lossy().into_owned())
+                .collect();
+            let name = button.accessibilityLabel().map(|name| name.to_string());
+            eprintln!(
+                "macos_main_thread: status button views {views:?}, accessibility label {name:?}, title {:?}, image \
+                 description {:?}, element {}",
+                button.accessibilityTitle().map(|title| title.to_string()),
+                image.accessibilityDescription().map(|text| text.to_string()),
+                button.isAccessibilityElement()
+            );
+            assert!(
+                !views.iter().any(|class| class == "TaoTrayTarget"),
+                "a view of tray-icon still takes the clicks: {views:?}"
+            );
+            assert_eq!(name.as_deref(), Some("Sucrose"), "the item has no name for VoiceOver");
+
             let long = format!("{} end", "é".repeat(296));
             assert_eq!(long.chars().count(), 300);
             tray.set_tooltip(&long);
@@ -245,6 +272,11 @@ mod macos {
         let above = unsafe { menu.supermenu() };
         assert!(above.is_none(), "the menu with the first entry is not the top one");
         let title = |index: isize| menu.itemAtIndex(index).map(|item| item.title().to_string());
+        eprintln!(
+            "macos_main_thread: tray measurement rss_kib_before={resident_before} rss_kib_shown={}",
+            resident_kib()
+        );
+        press_checks(mtm, &menu, 4);
         assert_eq!(menu.numberOfItems(), 4);
         assert_eq!(title(0).as_deref(), Some("Open Sucrose"));
         let submenu = menu.itemAtIndex(3).and_then(|item| item.submenu());
@@ -257,6 +289,7 @@ mod macos {
             .expect("another structure");
         assert_eq!(menu.numberOfItems(), 3, "the menu is filled again");
         assert_eq!(title(0).as_deref(), Some("Open Sucrose"));
+        press_checks(mtm, &menu, 3);
 
         menu.performActionForItemAtIndex(0);
         let reached = settle_until(|| !chosen.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
@@ -267,10 +300,6 @@ mod macos {
             policy,
             NSApplicationActivationPolicy::Accessory,
             "the service has no Dock icon"
-        );
-        eprintln!(
-            "macos_main_thread: tray measurement rss_kib_before={resident_before} rss_kib_shown={}",
-            resident_kib()
         );
 
         drop(menu);
@@ -309,6 +338,87 @@ mod macos {
         eprintln!("macos_main_thread: tray checks passed");
     }
 
+    /// Presses the status item's button, as the keyboard and VoiceOver do, and asks the loop to end while the menu is
+    /// open. The menu AppKit opens has to be `menu` itself, the one the tray changes in place, with `items` rows, and the
+    /// loop has to end although nobody closes it.
+    fn press_checks(mtm: MainThreadMarker, menu: &NSMenu, items: isize) {
+        let opened: Rc<RefCell<Option<Retained<NSMenu>>>> = Rc::default();
+        let seen = Rc::clone(&opened);
+        let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+            // SAFETY: the center hands the block a notification that lives for the call.
+            let object = unsafe { notification.as_ref() }.object();
+            if let Some(menu) = object.and_then(|object| object.downcast::<NSMenu>().ok()) {
+                seen.borrow_mut().replace(menu);
+            }
+        });
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: a constant of AppKit that is never written.
+        let began = unsafe { NSMenuDidBeginTrackingNotification };
+        // SAFETY: no object filter and no queue, so the block runs inside the post. A menu opens on this thread alone, so
+        // the block, whose captures are not `Send`, runs on this thread alone.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(began), None, None, &block) };
+
+        let (_, button) = autoreleasepool(|_| status_items(mtm)).remove(0);
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let timers = event_loop.timers();
+        timers.set(STEP, STEP_MS);
+        // SAFETY: a constant of Foundation that is never written.
+        let common = NSArray::from_slice(&[unsafe { NSRunLoopCommonModes }]);
+        // A menu that stays open although the loop was asked to end is closed here, so that it fails and does not hang.
+        // SAFETY: `-[NSObject performSelector:withObject:afterDelay:inModes:]` with a selector of the menu that takes no
+        // argument; the run loop retains its target.
+        let () = unsafe {
+            msg_send![
+                menu,
+                performSelector: sel!(cancelTracking),
+                withObject: None::<&AnyObject>,
+                afterDelay: MENU_GUARD.as_secs_f64(),
+                inModes: &*common
+            ]
+        };
+        // The press comes from the run loop, not from the handler, as the keyboard's does: a quit that arrives while a
+        // handler runs waits for it to return.
+        // SAFETY: `performClick:` takes the sender, nil here; the run loop retains its target.
+        let () = unsafe {
+            msg_send![
+                &*button,
+                performSelector: sel!(performClick:),
+                withObject: None::<&AnyObject>,
+                afterDelay: 0.3_f64
+            ]
+        };
+        let started = Instant::now();
+        let mut asked = None::<Instant>;
+        let end = event_loop.run(|event| {
+            let waiting = opened.borrow().is_none() && started.elapsed() < TRAY_LIMIT;
+            if event != LoopEvent::Timer(STEP) || waiting {
+                return Flow::Continue;
+            }
+            timers.kill(STEP);
+            asked = Some(Instant::now());
+            Flow::Exit
+        });
+        let took = asked.map(|asked| asked.elapsed());
+        assert_eq!(end, LoopEnd::Quit);
+        // SAFETY: the class method that takes back what was asked for above, which has not run.
+        let () = unsafe { msg_send![NSObject::class(), cancelPreviousPerformRequestsWithTarget: menu] };
+        // SAFETY: the token is what this center returned for the block observer and is removed once.
+        unsafe { center.removeObserver((*token).as_ref()) };
+        let opened = opened.borrow_mut().take();
+        eprintln!(
+            "macos_main_thread: a press of the status item opened {:?} rows, the loop ended {took:?} after it was asked to",
+            opened.as_ref().map(|menu| menu.numberOfItems())
+        );
+        let opened = opened.expect("the press opened no menu: the status item has none");
+        assert!(
+            ptr::eq(&*opened, menu),
+            "the press opened another menu than the tray fills"
+        );
+        assert_eq!(opened.numberOfItems(), items);
+        let took = took.expect("the loop was not asked to end");
+        assert!(took < TRAY_LIMIT, "an open menu held the loop for {took:?}");
+    }
+
     /// A menu as the service's is made: items, a separator and a submenu; without `settings` one row less.
     fn tray_entries(open: &str, settings: bool) -> Vec<TrayEntry> {
         let item = |action, text: &str| TrayEntry::Item {
@@ -335,15 +445,19 @@ mod macos {
     /// The visible windows of this process that hold a status bar button, each with it: AppKit draws a menu bar item of
     /// the application in such a window.
     fn status_items(mtm: MainThreadMarker) -> Vec<(Retained<NSWindow>, Retained<NSStatusBarButton>)> {
-        let windows = NSApplication::sharedApplication(mtm).windows();
-        (0..windows.count())
-            .map(|index| windows.objectAtIndex(index))
-            .filter(|window| window.isVisible())
-            .filter_map(|window| {
-                let button = button_in(&*window.contentView()?)?;
-                Some((window, button))
-            })
-            .collect()
+        // This binary's `main` has no pool of its own: without one here the lists AppKit answers with, and the windows in
+        // them, would never be released.
+        autoreleasepool(|_| {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            (0..windows.count())
+                .map(|index| windows.objectAtIndex(index))
+                .filter(|window| window.isVisible())
+                .filter_map(|window| {
+                    let button = button_in(&*window.contentView()?)?;
+                    Some((window, button))
+                })
+                .collect()
+        })
     }
 
     fn button_in(view: &NSView) -> Option<Retained<NSStatusBarButton>> {
@@ -356,18 +470,20 @@ mod macos {
 
     /// Every window of this process: class, visible, level and frame, so that a failure says what was there.
     fn app_windows(mtm: MainThreadMarker) -> Vec<(String, bool, isize, NSRect)> {
-        let windows = NSApplication::sharedApplication(mtm).windows();
-        (0..windows.count())
-            .map(|index| windows.objectAtIndex(index))
-            .map(|window| {
-                (
-                    window.class().name().to_string_lossy().into_owned(),
-                    window.isVisible(),
-                    window.level(),
-                    window.frame(),
-                )
-            })
-            .collect()
+        autoreleasepool(|_| {
+            let windows = NSApplication::sharedApplication(mtm).windows();
+            (0..windows.count())
+                .map(|index| windows.objectAtIndex(index))
+                .map(|window| {
+                    (
+                        window.class().name().to_string_lossy().into_owned(),
+                        window.isVisible(),
+                        window.level(),
+                        window.frame(),
+                    )
+                })
+                .collect()
+        })
     }
 
     /// The windows of this process the window server shows at the level of the menu bar's items.
