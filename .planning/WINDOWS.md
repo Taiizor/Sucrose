@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 8
+open_count: 11
 waived_count: 0
 fixed_count: 1
-total_count: 9
-last_updated: 2026-12-15T09:55:42.674Z
+total_count: 12
+last_updated: 2026-12-23T18:12:10.266Z
 ---
 
 # Broken Windows Ledger
@@ -24,6 +24,9 @@ last_updated: 2026-12-15T09:55:42.674Z
 | 7 | 04 | stub | apps/sucrose-portal/src/app/editor/controls.rs |  | The filedropdown's FolderOpen and Trash buttons are drawn disabled until plan 04-53 wires them | fixed |  | 2026-11-28T21:10:13.506Z | 2026-11-28T21:27:48.821Z |
 | 8 | 4 | stub | crates/sucrose-engine-vlc/src/engine.rs |  | VlcEngine set_loop, set_stretch and load_source answer Unsupported, Heavy pause is Light, frame_period is the default: resolved by plan 04-74 | open |  | 2026-11-30T14:58:51.817Z |  |
 | 9 | 05 | unrun-verify | .github/workflows/release.yml |  | release.yml has not run: its first run is the 05-98 step after the maintainer's push | open |  | 2026-12-15T09:55:42.674Z |  |
+| 10 | 06 | unmet-truth | apps/sucrose/tests/macos_app.rs |  | 06-25: on the hosted Intel images (macOS 15.8.3 and 26.7.3) launchd does not start the login item inside Sucrose.app (EX_CONFIG) | open |  | 2026-12-23T18:12:10.064Z |  |
+| 11 | 06 | unmet-truth | crates/sucrose-platform/src/login_mac.rs |  | 06-25: after the fallback to the LaunchAgent file the next service removes the file, so start at login is lost on the hosted Intel images | open |  | 2026-12-23T18:12:10.162Z |  |
+| 12 | 06 | skipped-test | apps/sucrose/tests/macos_app.rs |  | 06-25: the desktop picture app test is not proven on macos-26-intel, the image takes no desktop picture | open |  | 2026-12-23T18:12:10.266Z |  |
 
 ````json
 [
@@ -141,6 +144,45 @@ last_updated: 2026-12-15T09:55:42.674Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-15T09:55:42.674Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 10,
+    "kind": "unmet-truth",
+    "phase": "06",
+    "file": "apps/sucrose/tests/macos_app.rs",
+    "line": null,
+    "description": "06-25: on the hosted Intel images (macOS 15.8.3 and 26.7.3) launchd does not start the login item inside Sucrose.app (EX_CONFIG)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-23T18:12:10.064Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 11,
+    "kind": "unmet-truth",
+    "phase": "06",
+    "file": "crates/sucrose-platform/src/login_mac.rs",
+    "line": null,
+    "description": "06-25: after the fallback to the LaunchAgent file the next service removes the file, so start at login is lost on the hosted Intel images",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-23T18:12:10.162Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 12,
+    "kind": "skipped-test",
+    "phase": "06",
+    "file": "apps/sucrose/tests/macos_app.rs",
+    "line": null,
+    "description": "06-25: the desktop picture app test is not proven on macos-26-intel, the image takes no desktop picture",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-23T18:12:10.266Z",
     "resolved_at": null,
     "milestone": null
   }

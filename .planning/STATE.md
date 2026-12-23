@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-24-PLAN.md
-last_updated: "2026-12-23T14:09:06.097Z"
+stopped_at: Completed 06-25-PLAN.md
+last_updated: "2026-12-23T18:20:00.102Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 299b3eae0bf8fcb4aee9bbfedfb895c1229309b4
+state_head: c8429bfe270b76aca93c7b4c90e1cd48261b29a1
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 316
+  completed_plans: 317
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 25 of 29
+Plan: 26 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -373,6 +373,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P22 | 16 min | 2 tasks | 15 files |
 | Phase 06 P23 | 22 min | 2 tasks | 16 files |
 | Phase 06 P24 | 36 min | 2 tasks | 14 files |
+| Phase 06 P25 | 3h 57m | 3 tasks | 27 files |
 
 ## Accumulated Context
 
@@ -853,6 +854,8 @@ Recent decisions affecting current work:
 - [Phase 06]: [06-23] sucrose --login starts Sucrose in a session of its own only when no service answers; an item waiting for approval is kept on macOS only
 - [Phase 06]: [06-24] D-080: a Unix service renews the times of its socket, lock and folder 5 s after the start and hourly and repairs what is gone; a listener removes its socket file only while it is its own
 - [Phase 06]: [06-24] Review fixes of the macOS picture path: Spaces stay watched after a finished copy, the earlier picture outlives the 32-record limit, an unrestorable picture is not set, an owed record ends after 30 days (D-077 addendum e to i)
+- [Phase 06]: 06-25: a newly registered macOS login item that does not start within 30 s is replaced by the LaunchAgent file (D-079); on the hosted Intel images the next service removes that file again, so Startup stays partial on macOS
+- [Phase 06]: 06-25: DESK-09 defect fixed on Windows and macOS (0a96c055: a Use after a start with no theme skipped the OS picture); Windows real-desktop recheck is for /gsd-verify-work
 
 ### Pending Todos
 
@@ -913,12 +916,14 @@ Recent decisions affecting current work:
 - [Phase 5]: RESOLVED 2026-12-10 (/gsd-debug, `.planning/debug/resolved/tray-tooltip-notice-missing.md`): 05-75 R9 (no service-notice line in the tray tooltip). Cause: not the OS limit; `notices::tooltip_with_notice` dropped the notice whenever lead + " · " + notice passed 127 UTF-16 units, and the notice translations (34..101 units) leave too little room for any real status line. Fix f5b184ca: a status line is cut with "…" so the notice stays whole; a rule line stays whole and the notice is cut only when both cannot fit (el, pl). Guards `the_r9_tooltip_in_turkish_carries_the_service_notice` and `the_notice_line_reaches_the_tray_tooltip_in_every_language` (25 languages). The maintainer checked both tooltips on the release build in Turkish ("tamam").
 - [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/system-ops-busy-report-race.md`): CI red on one Windows leg of the 2b4f95a2 and b6aac288 runs (apps/sucrose/tests/portal.rs system_backup_reset_and_restore_round_trip, Failed(Busy) instead of Failed(Other) at :6476). Cause, pre-existing since 05-67/05-68: the system, theme and store workers handed a job's last answer to the service loop before clearing the busy state the loop's gates read, so a request the Portal sent right after the answer could be refused Busy; separately, the loop's self-sent Reset event held no busy state, so a request handled before the reset was applied was not Busy. Fix 8475c9d6 + 00a2cfea: `apps/sucrose/src/busy.rs` (BusyCount/BusyHold); the hold travels with the last answer (and with the Reset event) and ends on the loop after the answer is sent and the result applied. Maintainer choices: all three workers in scope, the Reset gap fixed in the same session (a request before the reset is applied is now Busy, as SVC-08 says). Guards: 9 deterministic unit tests (busy, system_ops, theme_ops, store_ops, service), workspace 4233 passed / 0 failed; CI run 49704256592 on 02ec9223 green on every leg, the three tests ok on all three Windows legs.
 - [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/update-window-outlives-close.md`): the 05-UAT 2026-12-16 machine finding (the compact Update window's process outlived the close for an update, so the setup waited its full 10 s STOP_WAIT and then terminated it). Cause C1 (fixed): Close Applications (tray Exit and the setup's CloseForUpdate) counted the Portal as gone when its connection ended, but every Portal ends its connection the moment it reads the Close, before its window has quit, so the service exited 1 ms after the Close and its 2 s CLOSE_TIMER fallback never ran. Fix afb405ac: the service watches the closing Portal's process (`portal-exit` thread, sucrose_platform::install::wait_gone) and only its end or the 2 s grace completes the Portal's part; the compact window logs "the service is stopping, closing the Update window" and "the Update window ended". Guards: apps/sucrose/tests/portal.rs the_setup_close_waits_for_the_portal_process_not_for_its_connection (red on the old code) and three lifecycle.rs unit tests; the ignored desktop test the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close on an update-trial release build passed on the maintainer's machine (window gone 53 ms, service 125 ms after the request, nothing left; run by the orchestrator, no clicks). Open (C2): why the compact window itself stayed alive for 10 s in the Sandbox (Installing state) is not identified (static read found nothing; the local run was in the Failed state); the setup now waits at most about 2 s, and the next Sandbox update run's Portal log shows where the window stops.
-- [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/lock-end-not-observed.md`): 05-114 C-a FAIL (end not observed) on E3 GIF and E4 video with sound, and Status.json end null on all three live locks (the maintainer's "Düzelt"). Cause: the DLL saw the unlock only on a UI-thread tick that made a XAML call (a frame write or the once-a-second scan) and through 2 s / 30 s / 5 s waits, while LogonUI removes its XAML, hides and destroys its window within about 2 ms and then ends; only the 33 ms H.264 frames caught it; Session::end_kind() was None while the images were gone. Fix 9e637951 (the status records the end at the images-went-away line) and e871d00b (a liveness probe at every tick and every other UI-thread message, a tick every 10 ms, a WH_CALLWNDPROC hook for the window's WM_DESTROY and hide). Run 3 in the Sandbox (DLL 74987ba3, 2026-12-16 22:12-22:18Z): C-a PASS on E2, E3, E4, end=quiet on all three, every check PASS (05-114-SUMMARY.md addendum).
+- [Phase 5]: RESOLVED 2026-12-16 (/gsd-debug, `.planning/debug/resolved/lock-end-not-observed.md`): 05-114 C-a FAIL (end not observed) on E3 GIF and E4 video with sound, and Status.json end null on all three live locks (the maintainer's "Düzelt"). Cause: the DLL saw the unlock only on a UI-thread tick that made a XAML call (a frame write or the once-a-second scan) and through 2 s / 30 s / 5 s waits, while LogonUI removes its XAML, hides and destroys its window within about 2 ms and then ends; only the 33 ms H.264 frames caught it; Session::end_kind() was while the images were gone. Fix 9e637951 (the status records the end at the images-went-away line) and e871d00b (a liveness probe at every tick and every other UI-thread message, a tick every 10 ms, a WH_CALLWNDPROC hook for the window's WM_DESTROY and hide). Run 3 in the Sandbox (DLL 74987ba3, 2026-12-16 22:12-22:18Z): C-a PASS on E2, E3, E4, end=quiet on all three, every check PASS (05-114-SUMMARY.md addendum).
 
 - [Phase 5 → first signed release]: ROADMAP backlog 999.1 (the retention period and deletion procedure in .github/PRIVACY_POLICY.md lines 42-43; the installer's consent page embeds the file) and 999.2 (the first tag run of release.yml with --require-signed, the signature check and the lock screen DLL key parity, T-05-331, WR-14). Also before release-signing: paste the SignPath binaries-artifact configuration again from docs/RELEASE.md (it now lists sucrose_lockscreen.dll); build the release with the K1 keys (the 05-98 packages had an empty RELEASE_KEYS); an Authenticode-signed DLL has never run under LogonUI. The next push that changes release.yml starts a SignPath test-signing request (D-064).
 - [Phase 5]: RESOLVED 2026-12-17 (quick 261217-quu, f64d9178, 4ff8471e, d8de148d): the two load-sensitive tests. power_override a_request_logs_its_verb_and_never_waits_for_the_prompt lost its log line when another test thread reached the callsite first (tracing-core cached it as never; 1 in 300 loaded runs locally, 0 in 300 after); every scoped log capture of the sucrose unit tests now goes through crate::test_log::with_subscriber, which installs a process-wide interest guard. portal.rs:278 and the other positive exit waits use EXIT_TIMEOUT (10 s); the exit itself measured 0.007-0.121 s under load (the CI i686 failure was not reproduced locally). CI proof waits for the next push. The same gate saw sucrose-platform memory_detail_counts_live_heap_blocks fail once under the full workspace test (passed 3/3 alone; load-sensitive since Phase 04, not routed yet).
 - [Phase 5]: Open findings, not routed yet: from quick batch 261216-mop, a tray Check for Updates within 10 s of a Portal start shows no dialog (show_update_window's spawn_pending branch, 261216-mot); the renderer notice log line repeats the monitor (notices.rs ~171, 261216-mow); crates/sucrose-platform os_windows/install.rs tests::Scratch writes below the workspace target (261216-mov); the fork's check_debug_layer_available logs an empty-target ERROR in debug builds without the DXGI debug layer (261216-mor); other fresh-install WARNs (six "legacy setting file read as defaults" lines, "no wallpaper, the service waits in the tray", 261216-mos); why the setup window's close mark passed 05-UAT test 17 with one click is not explained by the code (261216-moq). From update-window-outlives-close (C2): why the compact Update window stayed alive for 10 s in the Sandbox (Installing state); the next Sandbox update run's Portal log shows where it stops, and the refused-adapter WARN of the fork (261216-mor) is still unseen on a real fallback. From 05-122: check-122.sh reads a log copy without comparing it with the lock time and races a running step file; the 'lock screen apply theme=' line names the dialog's card, not the theme the Sync rule resolved; on the PC the DLL logged 'unhook=Err(HRESULT 0x00000000)' after a lock; the desktop renderer restarts after each lock on the PC; VERIFIED_BUILDS is {26100} though live playback worked on 26300; one P2 LogonUI process left no DLL session in the copied log. From 05-UAT test 20: the Portal logs 'ERROR : unable to get cursor position: Erişim engellendi. (0x80070005)' with an empty target while the PC is locked.
 - [Phase 5]: The maintainer deletes the two Round C test uploads and the three Round D UAT records on the store server.
+- 06-25 push 4: launchd does not start the login item on the hosted Intel images and the fallback file is removed again; /gsd-debug before push 5 (06-29)
+
 ### Quick Tasks Completed
 
 | # | Description | Date | Commit | Directory |
@@ -971,6 +976,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T14:08:01.493Z
-Stopped at: Completed 06-24-PLAN.md
+Last session: 2026-12-23T18:19:05.525Z
+Stopped at: Completed 06-25-PLAN.md
 Resume file: None
