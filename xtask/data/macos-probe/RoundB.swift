@@ -806,10 +806,7 @@ func checkSpan(_ report: Report, _ cleanup: Cleanup) {
 @MainActor
 func runWindow(_ kind: String, statePath: String) {
     // It ends by itself should the parent be killed.
-    Thread.detachNewThread {
-        Thread.sleep(forTimeInterval: 45)
-        _exit(0)
-    }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 45) { _exit(0) }
     let app = startApplication(.regular)
     guard let screen = NSScreen.screens.first else {
         return
