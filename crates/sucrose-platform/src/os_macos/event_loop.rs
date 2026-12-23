@@ -4,24 +4,42 @@
 //! thread ([`Delivery`]). Timers are `CFRunLoopTimer`s of the main run loop. Wake and quit cross threads through the
 //! main dispatch queue. That queue is serial and is not drained again while one of its blocks runs, so a run loop
 //! nested inside the handler may see timers but no wake or quit before the outer call returns.
+//!
+//! What the OS announces to every process is observed as long as the loop exists, because no setting turns it off: a
+//! display change ([`LoopEvent::DisplayChanged`], one or several per change, so the receiver debounces), a quit request
+//! through the application delegate (a log out, restart or shutdown is [`LoopEvent::EndSession`], any other one
+//! [`LoopEvent::Quit`]) and SIGTERM (also [`LoopEvent::Quit`]). The loop itself ends with `stop:`, never with
+//! `terminate:`, so its own end does not pass the delegate.
 
-use std::{cell::RefCell, collections::HashMap, ffi::c_void, mem, ptr};
-
-use dispatch2::DispatchQueue;
-use objc2::{
-    MainThreadMarker,
-    rc::{Retained, autoreleasepool},
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    ffi::c_void,
+    mem, ptr,
 };
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType};
+
+use dispatch2::{_dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource};
+use objc2::{
+    MainThreadMarker, MainThreadOnly, define_class, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationDidChangeScreenParametersNotification, NSApplicationTerminateReply, NSEvent, NSEventModifierFlags,
+    NSEventType, NSWorkspaceWillPowerOffNotification,
+};
 use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, kCFRunLoopCommonModes,
 };
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::NSPoint;
 
+use super::observers::{Center, Observer};
 use crate::{
     Flow, LoopEnd, LoopEvent, PlatformError,
     delivery::{Delivery, timer_seconds},
+    session_mac::on_terminate,
     unsupported::LoopSignals,
 };
 
@@ -33,6 +51,8 @@ thread_local! {
     static DELIVERY: Delivery<Handler> = const { Delivery::new() };
     /// The running timers by id, on the main thread.
     static TIMERS: RefCell<HashMap<u32, CFRetained<CFRunLoopTimer>>> = RefCell::new(HashMap::new());
+    /// Whether the workspace announced a log out, restart or shutdown since the loop was made.
+    static POWER_OFF: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Hands `event` to the handler; only on the main thread.
@@ -68,6 +88,92 @@ fn stop_application() {
     }
 }
 
+define_class!(
+    // SAFETY: NSObject puts no requirement on a subclass, and the class does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SucroseApplicationDelegate"]
+    #[derive(Debug)]
+    struct AppDelegate;
+
+    // SAFETY: NSObjectProtocol has no safety requirements.
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    // SAFETY: the one method has the signature AppKit declares for it.
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            // A quit that is not the session's end is refused: the handler closes what it owns and then leaves the
+            // loop. At a log out AppKit ends the process as soon as this returns, so it never holds the log out up. The
+            // request comes from the run loop, so the handler gets the event at once; one that arrived in a run loop
+            // nested inside the handler would only be queued, and the process would end without handling it.
+            let (event, now) = on_terminate(POWER_OFF.get());
+            deliver(event);
+            if now {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+    }
+);
+
+impl AppDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: -[NSObject init] takes no arguments and returns the initialised object.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The handler of SIGTERM does nothing: the signal only must not end the process, and the dispatch source below turns it
+/// into an event. A caught signal is back at its default in a program this process starts, which an ignored one
+/// (`SIG_IGN`) or a blocked one would not be: the renderers and the Portal stay endable.
+extern "C" fn caught(_signal: libc::c_int) {}
+
+/// The event handler of the SIGTERM source, on the main queue.
+extern "C" fn terminate_asked(_context: *mut c_void) {
+    deliver(LoopEvent::Quit);
+}
+
+/// SIGTERM (from launchd, a shutdown or `kill`) as [`LoopEvent::Quit`].
+#[derive(Debug)]
+struct Termination {
+    source: DispatchRetained<DispatchSource>,
+    previous: libc::sighandler_t,
+}
+
+impl Termination {
+    fn watch() -> Self {
+        // The handler first, then the source: from here on the signal never ends the process.
+        // SAFETY: `caught` only returns, so it is safe to run at any point of any thread.
+        let previous = unsafe { libc::signal(libc::SIGTERM, caught as *const () as libc::sighandler_t) };
+        // SAFETY: a signal source takes the signal number as its handle and no mask, and the type is libdispatch's own
+        // constant, which is only pointed at.
+        let source = unsafe {
+            DispatchSource::new(
+                (&raw const _dispatch_source_type_signal).cast_mut(),
+                libc::SIGTERM as usize,
+                0,
+                Some(DispatchQueue::main()),
+            )
+        };
+        source.set_event_handler_f(terminate_asked);
+        source.activate();
+        Self { source, previous }
+    }
+}
+
+impl Drop for Termination {
+    fn drop(&mut self) {
+        self.source.cancel();
+        if self.previous != libc::SIG_ERR {
+            // SAFETY: `previous` is the disposition `signal` returned for this signal.
+            unsafe { libc::signal(libc::SIGTERM, self.previous) };
+        }
+    }
+}
+
 fn cannot_start(message: &str) -> PlatformError {
     PlatformError::Failed {
         context: "event loop",
@@ -81,6 +187,11 @@ fn cannot_start(message: &str) -> PlatformError {
 pub struct EventLoop {
     /// Also keeps the loop on the main thread: NSApplication is not `Send`.
     app: Retained<NSApplication>,
+    /// The application's delegate, which NSApplication holds only weakly.
+    _delegate: Retained<AppDelegate>,
+    _display_changes: Observer,
+    _power_off: Observer,
+    _termination: Termination,
 }
 
 impl EventLoop {
@@ -103,7 +214,23 @@ impl EventLoop {
             app.finishLaunching();
             app
         });
-        Ok(Self { app })
+        let delegate = AppDelegate::new(mtm);
+        app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        POWER_OFF.set(false);
+        // SAFETY: constants of AppKit that are never written.
+        let (screens, power_off) = unsafe {
+            (
+                NSApplicationDidChangeScreenParametersNotification,
+                NSWorkspaceWillPowerOffNotification,
+            )
+        };
+        Ok(Self {
+            app,
+            _delegate: delegate,
+            _display_changes: Observer::new(Center::Default, screens, || deliver(LoopEvent::DisplayChanged)),
+            _power_off: Observer::new(Center::Workspace, power_off, || POWER_OFF.set(true)),
+            _termination: Termination::watch(),
+        })
     }
 
     /// A handle for the timers of this loop ([`LoopTimers::set`] arrives as [`LoopEvent::Timer`] every `ms`
@@ -159,6 +286,7 @@ impl EventLoop {
 
 impl Drop for EventLoop {
     fn drop(&mut self) {
+        self.app.setDelegate(None);
         // As on Windows, where they belong to the loop's window, the timers end with the loop.
         TIMERS.with_borrow_mut(|timers| timers.drain().for_each(|(_, timer)| timer.invalidate()));
     }

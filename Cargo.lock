@@ -7848,6 +7848,7 @@ dependencies = [
 name = "sucrose-platform"
 version = "26.11.22+1"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
  "image",
  "libc",

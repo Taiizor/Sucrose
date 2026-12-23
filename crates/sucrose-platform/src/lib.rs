@@ -20,6 +20,8 @@ mod os_linux;
 mod os_macos;
 #[cfg(target_os = "windows")]
 mod os_windows;
+#[cfg(any(target_os = "macos", test))]
+mod session_mac;
 mod trash;
 #[cfg(unix)]
 mod unix;
@@ -222,7 +224,8 @@ pub enum LoopEvent {
     /// The OS reported that the PC goes to sleep or woke up, see [`LoopSignals::watch_power`].
     Power(PowerEvent),
     /// The OS ends the session (shutdown, restart or log off) and the process is ended right after this event is handled: the
-    /// last chance to remove what only a running process should leave behind. A cancelled end is no event.
+    /// last chance to remove what only a running process should leave behind. A cancelled end is no event. On macOS it is
+    /// the quit request that follows the workspace's power-off notice.
     EndSession,
 }
 

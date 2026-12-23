@@ -10,7 +10,12 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 fn main() {
-    macos::run();
+    // The one check that ends its process runs in a child of this binary.
+    if std::env::args().any(|argument| argument == macos::POWER_OFF_CHILD) {
+        macos::power_off_child();
+    } else {
+        macos::run();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -19,23 +24,30 @@ fn main() {
 mod macos {
     use std::{
         cell::Cell,
-        collections::HashSet,
-        fs,
-        os::unix::fs::MetadataExt,
+        collections::{HashSet, VecDeque},
+        env, fs,
+        os::unix::{fs::MetadataExt, process::ExitStatusExt},
         path::Path,
         process::{self, Command},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
+    use dispatch2::DispatchQueue;
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
+        NSWorkspaceWillPowerOffNotification,
+    };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+    use objc2_foundation::{NSNotificationCenter, NSNotificationName};
     use sucrose_platform::{
         DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo, PlacementVerdict, PlatformError, RectPx,
         macos::{WindowEntry, surface_level, window_server_windows},
     };
 
     /// A loop that never ends fails the run instead of hanging it.
-    const WATCHDOG: Duration = Duration::from_secs(60);
+    const WATCHDOG: Duration = Duration::from_secs(120);
     /// The repeating timer the loop is checked with.
     const TICK: u32 = 7;
     /// Set twice: the second, far longer interval replaces the first, so it never fires.
@@ -49,6 +61,18 @@ mod macos {
     const NESTED: u32 = 11;
     /// Ends a run of the loop that only lets AppKit and the window server catch up.
     const SETTLED: u32 = 12;
+    /// Drives the steps of the notification checks.
+    const STEP: u32 = 13;
+    /// How often [`STEP`] fires.
+    const STEP_MS: u32 = 100;
+    /// How long one step of the notification checks may take.
+    const STEP_LIMIT: Duration = Duration::from_secs(15);
+    /// The ticks a step's result has to stay as it is, so that a second event of the same kind fails it.
+    const HOLD: u32 = 10;
+    /// The argument that makes this binary run the power-off check instead of the whole run.
+    pub(super) const POWER_OFF_CHILD: &str = "--power-off-child";
+    /// What the power-off child prints when its handler got [`LoopEvent::EndSession`].
+    const ENDED: &str = "macos_main_thread: the power-off child got EndSession";
 
     pub(super) fn run() {
         thread::spawn(|| {
@@ -58,6 +82,8 @@ mod macos {
         });
         refused_off_the_main_thread();
         event_loop_checks();
+        notification_checks();
+        power_off_check();
         identity_checks();
         surface_checks();
     }
@@ -227,6 +253,190 @@ mod macos {
             }
             other => panic!("a loop off the main thread is refused, got {other:?}"),
         }
+    }
+
+    /// One step of [`run_steps`]: `act` once, then wait until `done` holds for what arrived since and stay at it for
+    /// `hold` ticks.
+    struct Step {
+        what: &'static str,
+        act: Box<dyn FnOnce()>,
+        done: Done,
+        hold: u32,
+    }
+
+    /// Whether a step's result is there.
+    type Done = Box<dyn Fn(&[LoopEvent]) -> bool>;
+
+    fn step(what: &'static str, act: impl FnOnce() + 'static, done: impl Fn(&[LoopEvent]) -> bool + 'static) -> Step {
+        Step {
+            what,
+            act: Box::new(act),
+            done: Box::new(done),
+            hold: HOLD,
+        }
+    }
+
+    /// Runs the steps one after another in one run of `event_loop`, each from inside the handler.
+    fn run_steps(event_loop: EventLoop, steps: Vec<Step>) {
+        let timers = event_loop.timers();
+        timers.set(STEP, STEP_MS);
+        let mut steps = VecDeque::from(steps);
+        let mut current: Option<(Step, Instant)> = None;
+        let mut seen = Vec::new();
+        let mut held = 0;
+        let end = event_loop.run(|event| {
+            if event != LoopEvent::Timer(STEP) {
+                seen.push(event);
+                return Flow::Continue;
+            }
+            let Some((active, started)) = current.as_mut() else {
+                let Some(mut next) = steps.pop_front() else {
+                    timers.kill(STEP);
+                    return Flow::Exit;
+                };
+                seen.clear();
+                held = 0;
+                let started = Instant::now();
+                let act = std::mem::replace(&mut next.act, Box::new(|| {}));
+                // What it posts on this thread is delivered after this call returns.
+                act();
+                current = Some((next, started));
+                return Flow::Continue;
+            };
+            if (active.done)(&seen) {
+                held += 1;
+            } else {
+                held = 0;
+            }
+            assert!(
+                started.elapsed() < STEP_LIMIT + Duration::from_millis(u64::from(active.hold * STEP_MS)),
+                "step '{}' did not finish, seen: {seen:?}",
+                active.what
+            );
+            if held > active.hold {
+                eprintln!(
+                    "macos_main_thread: {}: {seen:?} after {:?}",
+                    active.what,
+                    started.elapsed()
+                );
+                current = None;
+            }
+            Flow::Continue
+        });
+        assert_eq!(end, LoopEnd::Quit);
+    }
+
+    /// How often `event` is in `seen`.
+    fn count(seen: &[LoopEvent], event: LoopEvent) -> usize {
+        seen.iter().filter(|one| **one == event).count()
+    }
+
+    /// Posts `name` on a center of this process, as AppKit would.
+    fn post(center: &NSNotificationCenter, name: &NSNotificationName) {
+        // SAFETY: a notification without an object.
+        unsafe { center.postNotificationName_object(name, None) };
+    }
+
+    fn post_screen_change() {
+        // SAFETY: a constant of AppKit that is never written.
+        let name = unsafe { NSApplicationDidChangeScreenParametersNotification };
+        post(&NSNotificationCenter::defaultCenter(), name);
+    }
+
+    /// Sends this process SIGTERM, as launchd or `kill` would.
+    fn send_sigterm() {
+        // SAFETY: a signal to the own process; the loop's handler keeps it from ending the process.
+        let sent = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        assert_eq!(sent, 0, "kill failed");
+    }
+
+    /// A program started while the loop catches SIGTERM still ends from it: a caught signal is at its default again
+    /// after exec, which an ignored or blocked one would not be.
+    fn a_child_still_ends_from_sigterm() {
+        let mut child = Command::new("sleep").arg("30").spawn().expect("sleep starts");
+        let pid = libc::pid_t::try_from(child.id()).expect("a pid");
+        // SAFETY: the pid is this process's own child, not yet waited for.
+        let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+        assert_eq!(sent, 0, "kill failed");
+        let status = child.wait().expect("sleep ends");
+        eprintln!("macos_main_thread: a child got SIGTERM: {status:?}");
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
+    }
+
+    /// The notifications this process can post itself, and the quit requests: that our subscriptions deliver, not that
+    /// macOS posts them.
+    fn notification_checks() {
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        a_child_still_ends_from_sigterm();
+
+        let steps = vec![
+            step("a display change", post_screen_change, |seen| {
+                count(seen, LoopEvent::DisplayChanged) == 1
+            }),
+            step("SIGTERM", send_sigterm, |seen| count(seen, LoopEvent::Quit) == 1),
+            // The delegate refuses this quit, so the process goes on and the step sees the event.
+            step(
+                "a quit request",
+                || {
+                    let mtm = MainThreadMarker::new().expect("the main thread");
+                    NSApplication::sharedApplication(mtm).terminate(None);
+                },
+                |seen| count(seen, LoopEvent::Quit) == 1 && count(seen, LoopEvent::EndSession) == 0,
+            ),
+        ];
+        run_steps(event_loop, steps);
+        eprintln!("macos_main_thread: notification checks passed");
+    }
+
+    /// In a process of its own: after the workspace's power-off notice a quit request is the session's end, and AppKit
+    /// ends the process, with exit code 0, as soon as the delegate has answered.
+    pub(super) fn power_off_child() {
+        thread::spawn(|| {
+            thread::sleep(WATCHDOG);
+            eprintln!("macos_main_thread: the power-off child timed out");
+            process::exit(1);
+        });
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let timers = event_loop.timers();
+        timers.set(STEP, STEP_MS);
+        let end = event_loop.run(|event| {
+            match event {
+                LoopEvent::Timer(STEP) => {
+                    timers.kill(STEP);
+                    // SAFETY: a constant of AppKit that is never written.
+                    let name = unsafe { NSWorkspaceWillPowerOffNotification };
+                    post(&NSWorkspace::sharedWorkspace().notificationCenter(), name);
+                    // Not from inside the handler: a quit request comes from the run loop, and the handler gets the
+                    // event before AppKit ends the process only when it is not already being called.
+                    DispatchQueue::main().exec_async(|| {
+                        let mtm = MainThreadMarker::new().expect("the main thread");
+                        NSApplication::sharedApplication(mtm).terminate(None);
+                    });
+                }
+                LoopEvent::EndSession => eprintln!("{ENDED}"),
+                _ => {}
+            }
+            Flow::Continue
+        });
+        // Not reached: AppKit ends the process inside `terminate:`.
+        eprintln!("macos_main_thread: the power-off child's loop ended: {end:?}");
+        process::exit(2);
+    }
+
+    fn power_off_check() {
+        let program = env::current_exe().expect("the own path");
+        let child = Command::new(program)
+            .arg(POWER_OFF_CHILD)
+            .output()
+            .expect("the child starts");
+        let log = String::from_utf8_lossy(&child.stderr);
+        eprintln!(
+            "macos_main_thread: the power-off child ended with {}:\n{log}",
+            child.status
+        );
+        assert!(child.status.success(), "{child:?}");
+        assert!(log.contains(ENDED), "{log}");
+        eprintln!("macos_main_thread: power-off check passed");
     }
 
     fn event_loop_checks() {

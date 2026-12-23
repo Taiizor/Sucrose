@@ -3,6 +3,7 @@
 
 mod display;
 mod event_loop;
+mod observers;
 mod surface;
 
 use crate::{Capabilities, MonitorInfo, Platform, PlatformError};

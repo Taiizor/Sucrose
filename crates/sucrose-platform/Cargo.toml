@@ -21,6 +21,7 @@ tracing = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
 dispatch2 = { workspace = true, features = ["std"] }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
@@ -35,6 +36,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSScreen",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
 ] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
@@ -62,8 +64,11 @@ objc2-foundation = { workspace = true, features = [
     "NSDate",
     "NSDictionary",
     "NSGeometry",
+    "NSNotification",
+    "NSOperation",
     "NSString",
     "NSValue",
+    "block2",
     "objc2-core-foundation",
 ] }
 
