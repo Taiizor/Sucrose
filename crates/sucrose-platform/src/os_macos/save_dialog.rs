@@ -15,7 +15,7 @@ use std::{
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSSavePanel};
+use objc2_app_kit::{NSApplication, NSModalPanelWindowLevel, NSModalResponse, NSModalResponseOK, NSSavePanel};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 use super::shell;
@@ -92,5 +92,9 @@ fn show(mtm: MainThreadMarker, request: Request, answer: mpsc::Sender<Option<Pat
         // The receiver is gone only with its thread.
         let _ = answer.send(path);
     });
+    // The service is an accessory application, with no Dock icon or Cmd+Tab entry: a panel that went behind another
+    // window could not be brought back, and the next click of the menu is ignored while it is open. So it stays above the
+    // ordinary windows.
+    panel.setLevel(NSModalPanelWindowLevel);
     panel.beginWithCompletionHandler(&handler);
 }
