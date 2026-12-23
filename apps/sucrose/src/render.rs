@@ -47,6 +47,7 @@ mod heavy;
 
 use self::audio::{AudioController, REAPPLY, VolumeAt};
 use self::heavy::{Heavy, Step};
+use crate::portal_link::ask_service_to_open_portal;
 
 /// Exit code for "the desktop surface could not be attached", reported to the service like any other start failure.
 const EXIT_START_FAILURE: u8 = crate::supervisor::START_FAILED;
@@ -132,6 +133,22 @@ struct SyncState {
 /// The newest rectangle the service asked for, with the picture the surface shows a part of when there is one
 /// (D-075), waiting for the thread that owns the surface to apply it.
 type PendingRect = Arc<Mutex<Option<(RectPx, Option<RectPx>)>>>;
+
+/// Passes a reopen of the app on to the service on `endpoint`, which opens or raises the Portal as it does for a second
+/// `sucrose`. The service may take seconds to answer, so it is asked on a thread of its own and the renderer goes on.
+fn pass_reopen_on(endpoint: &str) {
+    let endpoint = endpoint.to_owned();
+    let spawned =
+        thread::Builder::new()
+            .name("reopen".to_owned())
+            .spawn(move || match ask_service_to_open_portal(&endpoint) {
+                Ok(reply) => tracing::info!(?reply, "reopen: asked the service for the Portal"),
+                Err(error) => tracing::warn!(%error, "reopen: the service's answer was not read"),
+            });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "reopen: cannot ask the service for the Portal");
+    }
+}
 
 /// Runs the renderer for `slot` until the service closes the connection or asks it to stop.
 pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
@@ -465,6 +482,11 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             Flow::Continue
         }
         LoopEvent::Quit => Flow::Exit,
+        // The app was opened again and macOS told a renderer (06-PROBE.md, b_reopen_target).
+        LoopEvent::Reopen => {
+            pass_reopen_on(&endpoint.name);
+            Flow::Continue
+        }
         // Only this renderer's own monitor gets input: the cursor must be inside its rectangle (WAPI-07).
         LoopEvent::Input(event) => {
             if forwards_input {

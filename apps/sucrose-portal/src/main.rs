@@ -112,6 +112,11 @@ impl Args {
     }
 }
 
+/// The Portal window once it is open, for the reopen of the app.
+struct MainWindow(AnyWindowHandle);
+
+impl Global for MainWindow {}
+
 /// The exit code for a command line that cannot be understood (the same as the service's).
 const EXIT_USAGE: u8 = 64;
 
@@ -202,72 +207,84 @@ fn main() -> anyhow::Result<ExitCode> {
         return Ok(dialogs::update::run_window(no_focus, link, early, events, settings));
     }
 
-    gpui_kit::application()
-        .with_assets(assets::PortalAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            store::init(cx);
-            // The language before any window exists, so no text is first drawn in the wrong one and the layout
-            // direction of the OS-derived default of gpui-base never shows. The stored language is the one the service
-            // reported in the handshake that finished before this point; without it the OS language decides.
-            let stored = early_settings(&early).and_then(|settings| settings.culture.as_deref());
-            let (language, source) = i18n::start_language(stored, sucrose_platform::current().os_ui_language());
-            i18n::apply_language(language, source, cx);
-            theme::install(cx);
-            // The stored mode when the handshake finished before the window opened, so the first frame is not flashed
-            // in the wrong theme; the app applies it again once it owns a window.
-            theme::apply_initial(
-                early_settings(&early).map_or(ThemeMode::System, |settings| settings.theme_mode),
-                cx,
-            );
-            toast::configure(cx);
-            cx.on_window_closed(|cx, _| {
-                // The Portal window is the app: the editor window alone does not keep it running, and a Portal whose window
-                // the user never saw ends with its editor.
-                if app::should_quit(cx) {
-                    cx.quit();
-                }
-            })
-            .detach();
+    let application = gpui_kit::application().with_assets(assets::PortalAssets);
+    // macOS may tell this process that the app was opened again (06-PROBE.md, b_reopen_target): the Portal then comes
+    // forward itself. gpui calls this only while no window of the Portal is visible (otherwise AppKit raises what is
+    // there), and never on Windows.
+    application.on_reopen(|cx| {
+        tracing::info!("reopen: the Portal comes forward");
+        cx.activate(true);
+        if let Some(window) = cx.try_global::<MainWindow>().map(|main| main.0)
+            && let Err(error) = window.update(cx, |_, window, _| window.activate_window())
+        {
+            tracing::warn!(error = %error_chain(&error), "reopen: cannot raise the Portal window");
+        }
+    });
+    application.run(move |cx| {
+        gpui_kit::init(cx);
+        store::init(cx);
+        // The language before any window exists, so no text is first drawn in the wrong one and the layout
+        // direction of the OS-derived default of gpui-base never shows. The stored language is the one the service
+        // reported in the handshake that finished before this point; without it the OS language decides.
+        let stored = early_settings(&early).and_then(|settings| settings.culture.as_deref());
+        let (language, source) = i18n::start_language(stored, sucrose_platform::current().os_ui_language());
+        i18n::apply_language(language, source, cx);
+        theme::install(cx);
+        // The stored mode when the handshake finished before the window opened, so the first frame is not flashed
+        // in the wrong theme; the app applies it again once it owns a window.
+        theme::apply_initial(
+            early_settings(&early).map_or(ThemeMode::System, |settings| settings.theme_mode),
+            cx,
+        );
+        toast::configure(cx);
+        cx.on_window_closed(|cx, _| {
+            // The Portal window is the app: the editor window alone does not keep it running, and a Portal whose window
+            // the user never saw ends with its editor.
+            if app::should_quit(cx) {
+                cx.quit();
+            }
+        })
+        .detach();
 
-            let backdrop = early_settings(&early).map_or(Backdrop::None, |settings| settings.backdrop);
-            let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(600.))),
-                show: !hidden,
-                focus: !no_focus && !hidden,
-                window_background: theme::appearance(backdrop, window_backdrop),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(window_title().into()),
-                    ..TitleBar::title_bar_options()
-                }),
-                ..TitleBar::window_options()
-            };
+        let backdrop = early_settings(&early).map_or(Backdrop::None, |settings| settings.backdrop);
+        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.), px(600.))),
+            show: !hidden,
+            focus: !no_focus && !hidden,
+            window_background: theme::appearance(backdrop, window_backdrop),
+            titlebar: Some(TitlebarOptions {
+                title: Some(window_title().into()),
+                ..TitleBar::title_bar_options()
+            }),
+            ..TitleBar::window_options()
+        };
 
-            let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| app::PortalApp::new(page, link, window_backdrop, hidden, early, events, window, cx))
-            });
-            // The window opens asynchronously in gpui-pre 0.3.16 (D-056): the task resolves once it is open.
-            cx.spawn(async move |cx| match opened.await {
-                Ok((handle, _)) => {
-                    cx.update(|cx| {
-                        log_adapter(handle, "Portal window opened", cx);
-                        if !no_focus && !hidden {
-                            cx.activate(true);
-                        }
-                        // Verification builds only: the deliberate crash that proves the crash dialog (never in CI or a release).
-                        #[cfg(feature = "crash-test")]
-                        crash::arm_crash_test(cx);
-                    });
-                }
-                Err(error) => {
-                    tracing::error!(error = %error_chain(&error), "cannot open the Portal window");
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| app::PortalApp::new(page, link, window_backdrop, hidden, early, events, window, cx))
         });
+        // The window opens asynchronously in gpui-pre 0.3.16 (D-056): the task resolves once it is open.
+        cx.spawn(async move |cx| match opened.await {
+            Ok((handle, _)) => {
+                cx.update(|cx| {
+                    cx.set_global(MainWindow(handle));
+                    log_adapter(handle, "Portal window opened", cx);
+                    if !no_focus && !hidden {
+                        cx.activate(true);
+                    }
+                    // Verification builds only: the deliberate crash that proves the crash dialog (never in CI or a release).
+                    #[cfg(feature = "crash-test")]
+                    crash::arm_crash_test(cx);
+                });
+            }
+            Err(error) => {
+                tracing::error!(error = %error_chain(&error), "cannot open the Portal window");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
 
     Ok(ExitCode::SUCCESS)
 }

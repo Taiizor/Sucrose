@@ -46,7 +46,7 @@ mod macos {
         sel,
     };
     use objc2_app_kit::{
-        NSAccessibility, NSApplication, NSApplicationActivationPolicy,
+        NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
         NSApplicationDidChangeScreenParametersNotification, NSMenu, NSMenuDidAddItemNotification,
         NSMenuDidBeginTrackingNotification, NSSavePanel, NSStatusBarButton, NSStatusWindowLevel, NSView, NSWindow,
         NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
@@ -1573,6 +1573,15 @@ mod macos {
         current.sa_sigaction
     }
 
+    /// Hands the application's delegate the reopen as AppKit does for a second `open` of the app, with no window visible.
+    fn reopen_the_app() {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let delegate = app.delegate().expect("the delegate of the loop");
+        let appkit_reopens = delegate.applicationShouldHandleReopen_hasVisibleWindows(&app, false);
+        assert!(!appkit_reopens, "nothing is left for AppKit to reopen");
+    }
+
     fn notification_checks() {
         let mut event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
         // A loop that did not ask, as a renderer's, leaves SIGTERM alone.
@@ -1621,6 +1630,9 @@ mod macos {
                 |seen| !seen.iter().any(|event| SESSION_AND_POWER.contains(event)),
             ),
         ];
+        steps.push(step("the app opened again", reopen_the_app, |seen| {
+            count(seen, LoopEvent::Reopen) == 1
+        }));
         steps.extend(screen_saver_steps());
         run_steps(event_loop, steps);
         eprintln!("macos_main_thread: notification checks passed");

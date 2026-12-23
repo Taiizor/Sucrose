@@ -8,7 +8,8 @@
 //! What the OS announces to every process is observed as long as the loop exists, because no setting turns it off: a
 //! display change ([`LoopEvent::DisplayChanged`], one or several per change, so the receiver debounces) and a quit
 //! request through the application delegate (a log out, restart or shutdown is [`LoopEvent::EndSession`], any other
-//! one [`LoopEvent::Quit`]). SIGTERM is [`LoopEvent::Quit`] only for a loop that asked for it
+//! one [`LoopEvent::Quit`]), and opening the app while it runs is [`LoopEvent::Reopen`] through the same delegate.
+//! SIGTERM is [`LoopEvent::Quit`] only for a loop that asked for it
 //! ([`EventLoop::quit_on_termination`]). The loop itself ends with `stop:`, never with `terminate:`, so its own end
 //! does not pass the delegate.
 
@@ -150,7 +151,7 @@ define_class!(
     // SAFETY: NSObjectProtocol has no safety requirements.
     unsafe impl NSObjectProtocol for AppDelegate {}
 
-    // SAFETY: the one method has the signature AppKit declares for it.
+    // SAFETY: both methods have the signatures AppKit declares for them.
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
@@ -166,6 +167,15 @@ define_class!(
             } else {
                 NSApplicationTerminateReply::TerminateCancel
             }
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn should_handle_reopen(&self, _sender: &NSApplication, _has_visible_windows: bool) -> bool {
+            // The person opened the app while it runs. Which of Sucrose's processes macOS tells is its own choice
+            // (06-PROBE.md, b_reopen_target), so the handler of each gets the event. No: there is nothing AppKit
+            // should reopen by itself.
+            deliver(LoopEvent::Reopen);
+            false
         }
     }
 );

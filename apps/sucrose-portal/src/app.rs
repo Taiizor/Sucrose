@@ -1068,6 +1068,12 @@ impl PortalApp {
                     } else if let Some(page) = page {
                         self.set_mode(Mode::from_page(page), window, cx);
                     }
+                    // macOS orders a window of an application that is not the active one only among its own windows, so
+                    // the Portal is activated too. Not for the Update window, which also comes up by itself after an
+                    // automatic check.
+                    if cfg!(target_os = "macos") && page != Some(sucrose_ipc::portal::PortalPage::Update) {
+                        cx.activate(true);
+                    }
                     if self.hidden {
                         self.show_main_window("focus", window, cx);
                     } else {

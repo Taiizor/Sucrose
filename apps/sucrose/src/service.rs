@@ -165,6 +165,9 @@ enum Event {
         /// Where the main thread puts the answer for the launcher's connection.
         reply: Sender<LaunchReply>,
     },
+    /// The person opened the app while it runs ([`LoopEvent::Reopen`]): handled as a launch without a page, with no
+    /// launcher that waits for an answer.
+    Reopen,
     /// A launcher (the setup at its Closing stage) asked the service to close every Sucrose application for its install
     /// ([`Launch::CloseForUpdate`], 05-103). The answer goes back through `reply`.
     SetupClose {
@@ -2637,6 +2640,61 @@ fn show_update_window(
     }
 }
 
+/// What a launch of Sucrose while it runs does about the Portal, and the answer a launcher gets: an open Portal is left
+/// to be raised ([`LaunchReply::PortalRunning`]), one that is starting shows itself, and otherwise `open` starts one. While
+/// the service stops the launch is refused.
+fn launch_portal(
+    page: Option<PortalPage>,
+    quitting: bool,
+    portals: &mut PortalRegistry,
+    portal_spawned: &mut Option<Instant>,
+    now: Instant,
+    open: impl FnOnce(Option<PortalPage>) -> std::io::Result<()>,
+) -> LaunchReply {
+    if quitting {
+        LaunchReply::Refused {
+            reason: "Sucrose is stopping".to_owned(),
+        }
+    } else if let Some(pid) = portals.registered_pid() {
+        LaunchReply::PortalRunning { pid }
+    } else if portals.hold_focus(page, now) {
+        tracing::info!("a launch while the editor-only Portal starts, its window shows once it registers");
+        LaunchReply::Opened
+    } else if spawn_pending(*portal_spawned, now) {
+        LaunchReply::Opened
+    } else {
+        match open(page) {
+            Ok(()) => {
+                *portal_spawned = Some(now);
+                LaunchReply::Opened
+            }
+            Err(error) => {
+                tracing::warn!(%error, "cannot start the Portal for a launcher");
+                LaunchReply::Refused {
+                    reason: "the Portal could not be started".to_owned(),
+                }
+            }
+        }
+    }
+}
+
+/// The app was opened while it runs (macOS's reopen event): the Portal is opened or raised as for a second `sucrose`.
+/// There is no launcher to pass the foreground on, so an open Portal is told from here to come to the front. Nothing
+/// happens while the service stops.
+fn reopen_portal(
+    quitting: bool,
+    portals: &mut PortalRegistry,
+    portal_spawned: &mut Option<Instant>,
+    now: Instant,
+    open: impl FnOnce(Option<PortalPage>) -> std::io::Result<()>,
+) {
+    let answer = launch_portal(None, quitting, portals, portal_spawned, now, open);
+    tracing::info!(?answer, "reopen: the app was opened while Sucrose runs");
+    if matches!(answer, LaunchReply::PortalRunning { .. }) {
+        portals.send(PortalEvent::Focus { page: None });
+    }
+}
+
 /// Starts a check of `kind` on the module's thread; the reports come back to the loop as [`Event::Update`]. `false` when one runs.
 fn start_update(updates: &mut UpdateModule, kind: CheckKind, host: &SettingsHost, notifier: &Notifier) -> bool {
     let reporter = notifier.clone();
@@ -5003,7 +5061,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             }
                         }
                     }
-                    Event::Launch { page, reply } => {
+                    event @ (Event::Launch { .. } | Event::Reopen) => {
                         // A launch while the tray is wanted but was removed by Exit shows it again (the legacy
                         // relaunch does the same).
                         if !quitting && tray.is_none() && host.settings().general.app_visible {
@@ -5017,33 +5075,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             );
                             tray = build_tray(true, &status, fleet.rule(), &menu, &mut tray_memo, &notifier);
                         }
-                        let answer = if quitting {
-                            LaunchReply::Refused {
-                                reason: "Sucrose is stopping".to_owned(),
-                            }
-                        } else if let Some(pid) = portals.registered_pid() {
-                            LaunchReply::PortalRunning { pid }
-                        } else if portals.hold_focus(page, Instant::now()) {
-                            tracing::info!("a launch while the editor-only Portal starts, its window shows once it registers");
-                            LaunchReply::Opened
-                        } else if spawn_pending(portal_spawned, Instant::now()) {
-                            LaunchReply::Opened
+                        let open = |page| open_portal(page, false);
+                        if let Event::Launch { page, reply } = event {
+                            let answer =
+                                launch_portal(page, quitting, &mut portals, &mut portal_spawned, Instant::now(), open);
+                            // The launcher's connection thread may have given up waiting; nothing to do then.
+                            let _ = reply.send(answer);
                         } else {
-                            match open_portal(page, false) {
-                                Ok(()) => {
-                                    portal_spawned = Some(Instant::now());
-                                    LaunchReply::Opened
-                                }
-                                Err(error) => {
-                                    tracing::warn!(%error, "cannot start the Portal for a launcher");
-                                    LaunchReply::Refused {
-                                        reason: "the Portal could not be started".to_owned(),
-                                    }
-                                }
-                            }
-                        };
-                        // The launcher's connection thread may have given up waiting; nothing to do then.
-                        let _ = reply.send(answer);
+                            reopen_portal(quitting, &mut portals, &mut portal_spawned, Instant::now(), open);
+                        }
                     }
                 }
             }
@@ -5151,6 +5191,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 os_picture_exit = Some(hold);
                 start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
             }
+            Flow::Continue
+        }
+        // The app was opened again (macOS): handled beside the launches of a second `sucrose`, on the next wake.
+        LoopEvent::Reopen => {
+            notifier.send(Event::Reopen);
             Flow::Continue
         }
         // Monitors and DPI are the service's to watch: a surface parented into the desktop no longer hears about
@@ -17456,6 +17501,73 @@ mod tests {
         PortalEvent::OpenEditor {
             monitor_id: monitor.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_reopen_opens_the_portal_like_a_second_start() {
+        let now = Instant::now();
+        let mut portals = PortalRegistry::default();
+        // What a second `sucrose` does without a page.
+        let (mut second, mut launched) = (None, Vec::new());
+        let answer = launch_portal(None, false, &mut portals, &mut second, now, |page| {
+            launched.push(page);
+            Ok(())
+        });
+        assert_eq!(answer, LaunchReply::Opened);
+
+        let (mut spawned, mut reopened) = (None, Vec::new());
+        reopen_portal(false, &mut portals, &mut spawned, now, |page| {
+            reopened.push(page);
+            Ok(())
+        });
+        assert_eq!(reopened, [None]);
+        assert_eq!((reopened, spawned), (launched, second));
+        assert_eq!(spawned, Some(now));
+        // While that Portal starts, the app opened once more starts no second one.
+        reopen_portal(false, &mut portals, &mut spawned, now + Duration::from_secs(1), |_| {
+            panic!("a second Portal was started")
+        });
+        assert_eq!(spawned, Some(now));
+
+        // A Portal that cannot be started leaves nothing pending, so the next reopen tries again.
+        let mut failed = None;
+        reopen_portal(false, &mut portals, &mut failed, now, |_| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        assert_eq!(failed, None);
+    }
+
+    #[test]
+    fn a_reopen_with_a_portal_open_focuses_it() {
+        let (mut portals, written) = registry_with_a_portal();
+        let mut spawned = None;
+        reopen_portal(false, &mut portals, &mut spawned, Instant::now(), |_| {
+            panic!("a second Portal was started")
+        });
+        assert_eq!(
+            written_to(&written, 2),
+            [PortalEvent::Focus { page: None }, PortalEvent::Focus { page: None }],
+            "the welcome stand-in, then the Focus of the reopen"
+        );
+        assert_eq!(spawned, None);
+    }
+
+    #[test]
+    fn a_reopen_while_closing_is_ignored() {
+        let (mut portals, written) = registry_with_a_portal();
+        let mut spawned = None;
+        reopen_portal(true, &mut portals, &mut spawned, Instant::now(), |_| {
+            panic!("a Portal was started while the service stops")
+        });
+        reopen_portal(
+            true,
+            &mut PortalRegistry::default(),
+            &mut spawned,
+            Instant::now(),
+            |_| panic!("a Portal was started while the service stops"),
+        );
+        assert_eq!(written_to(&written, 1).len(), 1, "only the welcome stand-in");
+        assert_eq!(spawned, None);
     }
 
     #[test]

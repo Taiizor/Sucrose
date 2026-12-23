@@ -191,6 +191,7 @@ Sucrose.app/Contents/
 ```
 
 - **Which process is which:** opening the app starts `Contents/MacOS/sucrose`, the service, which has no Dock icon (`LSUIElement`, D-31 of phase 6) and starts the Portal by its usual start rule. The renderers are the same program in renderer mode; the Portal is its own program in the same folder.
+- **Opening it again (D-078):** macOS starts no second process but sends a reopen event to one of the three, so each handles it: the service opens or raises the Portal as for a second `sucrose`, a renderer asks the service for that over the launcher message, and the Portal raises its own window. `LoopEvent::Reopen` carries it in the service and the renderers, GPUI's `on_reopen` in the Portal.
 - **Libraries:** `sucrose` carries the run path `@executable_path/../Frameworks/mpv` (`apps/sucrose/build.rs`), through which the dylibs also find each other; vendor files are not edited.
 - **Signing:** every Mach-O is signed inside out (dylibs, Portal, service, bundle), ad hoc by default, or with the identity whose SHA-1 is in `SUCROSE_MAC_SIGN_IDENTITY`; xtask reads no certificate, password or keychain. An existing folder is replaced only when its `Info.plist` carries the identifier.
 - **Not yet:** the disk image, universal binaries, the release certificate and notarization come with the package (Round E of phase 6), and the permission texts of `Info.plist` with the features that ask for them (Rounds D and E).

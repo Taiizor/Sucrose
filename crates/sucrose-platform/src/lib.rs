@@ -310,6 +310,9 @@ pub enum LoopEvent {
     /// A monitor was plugged in or removed, its resolution or DPI changed, or the work area changed. Bursts are
     /// normal: the receiver debounces.
     DisplayChanged,
+    /// The person opened Sucrose again while it runs: macOS sends its reopen event to a process of the app instead of
+    /// starting a second one. macOS only; on another OS a second process starts.
+    Reopen,
     /// macOS opened another Space on a display; only while [`LoopSignals::watch_spaces`] is on.
     SpaceChanged,
     /// The shell (explorer.exe) started again, so everything it owned, including the desktop surface, is gone.
