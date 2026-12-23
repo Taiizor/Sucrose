@@ -2807,14 +2807,21 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
     let mut tray_memo = TrayMemo::default();
     let first_menu = tray_state(&host, &fleet, &supervisor, false, &mut tray_memo, data_root.as_deref());
-    let mut tray = build_tray(
-        plan.app_visible,
-        &status,
-        fleet.rule(),
-        &first_menu,
-        &mut tray_memo,
-        &notifier,
-    );
+    // tray-icon asks for a running loop before the macOS icon is made (fullscreen applications), so macOS builds it on the
+    // loop's first turn; the wake before `run` makes sure that there is one. Elsewhere it is built here.
+    let mut tray_waits_for_the_loop = cfg!(target_os = "macos");
+    let mut tray = if tray_waits_for_the_loop {
+        None
+    } else {
+        build_tray(
+            plan.app_visible,
+            &status,
+            fleet.rule(),
+            &first_menu,
+            &mut tray_memo,
+            &notifier,
+        )
+    };
     // The rule the tray shows, so that only a change of it touches the icon.
     let mut tray_rule: ActiveRule = None;
     // Startup with the OS: the entry is always this executable's own. Whatever asks the OS about the entries runs on a
@@ -3032,7 +3039,21 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     } else {
         module_off("sound");
     }
+    if tray_waits_for_the_loop {
+        event_loop.proxy().wake();
+    }
     let loop_end = event_loop.run(|event| {
+        // Before the event is looked at, so that whatever it does finds the tray in place.
+        if std::mem::take(&mut tray_waits_for_the_loop) {
+            tray = build_tray(
+                plan.app_visible,
+                &status,
+                fleet.rule(),
+                &first_menu,
+                &mut tray_memo,
+                &notifier,
+            );
+        }
         let flow = (|| match event {
         LoopEvent::Wake => {
             // Set by what can leave the service with nothing to do: the Portal going, a renderer ending, the tray
