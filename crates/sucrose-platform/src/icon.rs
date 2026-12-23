@@ -1,5 +1,6 @@
 //! Pure helpers for the tray icon: picking an entry out of an ICO file and fitting a tooltip into the limit of the
-//! Windows notification area. They have no OS dependency so every OS can test them.
+//! Windows notification area. Apart from which limit this OS has, nothing here depends on the OS, so every OS can test
+//! them.
 
 /// The longest tooltip the Windows notification area keeps: `NOTIFYICONDATAW::szTip` holds 128 UTF-16 units and
 /// the last one is the terminating NUL.
@@ -50,13 +51,31 @@ pub fn pick_ico_entry(bytes: &[u8], wanted_px: u32) -> Option<&[u8]> {
     best.map(|(_, _, data)| data)
 }
 
-/// `text` cut at a character boundary so it is at most [`MAX_TOOLTIP_UNITS`] UTF-16 units long.
+/// How many UTF-16 units of a tray tooltip the OS keeps: [`MAX_TOOLTIP_UNITS`] where it cuts the text (Windows, and the
+/// same bound on Linux), `None` on macOS, which shows a tooltip whole.
+pub fn tooltip_limit() -> Option<usize> {
+    if cfg!(target_os = "macos") {
+        None
+    } else {
+        Some(MAX_TOOLTIP_UNITS)
+    }
+}
+
+/// `text` as the tray tooltip of this OS keeps it: cut to [`tooltip_limit`].
 pub fn truncate_tooltip(text: &str) -> String {
+    truncate_to(text, tooltip_limit())
+}
+
+/// `text` cut at a character boundary so it is at most `limit` UTF-16 units long; without a limit, the whole text.
+pub fn truncate_to(text: &str, limit: Option<usize>) -> String {
+    let Some(limit) = limit else {
+        return text.to_owned();
+    };
     let mut units = 0;
     let mut end = text.len();
     for (index, character) in text.char_indices() {
         units += character.len_utf16();
-        if units > MAX_TOOLTIP_UNITS {
+        if units > limit {
             end = index;
             break;
         }
@@ -149,7 +168,19 @@ mod tests {
     fn a_long_tooltip_is_cut_to_127_units() {
         let text = "a".repeat(300);
 
-        assert_eq!(truncate_tooltip(&text).encode_utf16().count(), MAX_TOOLTIP_UNITS);
+        let cut = truncate_to(&text, Some(MAX_TOOLTIP_UNITS));
+
+        assert_eq!(cut.encode_utf16().count(), MAX_TOOLTIP_UNITS);
+    }
+
+    #[test]
+    fn without_a_limit_the_tooltip_keeps_every_character() {
+        let text = format!("{}\u{1F600} end", "a".repeat(300));
+
+        assert_eq!(truncate_to(&text, None), text);
+        // What this OS does: cut where it cuts the text itself, whole on macOS.
+        assert_eq!(truncate_tooltip(&text), truncate_to(&text, tooltip_limit()));
+        assert_eq!(tooltip_limit().is_none(), cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -157,7 +188,7 @@ mod tests {
         // 126 ASCII units then an emoji (2 units): 128 in total, so the emoji does not fit.
         let text = format!("{}\u{1F600}", "a".repeat(126));
 
-        let cut = truncate_tooltip(&text);
+        let cut = truncate_to(&text, Some(MAX_TOOLTIP_UNITS));
 
         assert_eq!(cut, "a".repeat(126));
         assert!(cut.encode_utf16().count() <= MAX_TOOLTIP_UNITS);

@@ -22,6 +22,8 @@ mod gpu_mac;
 mod held_frame;
 #[cfg(any(target_os = "macos", test))]
 mod known_mac;
+#[cfg(any(windows, target_os = "macos"))]
+mod menu_book;
 #[cfg(target_os = "linux")]
 mod os_linux;
 #[cfg(target_os = "macos")]
@@ -89,10 +91,23 @@ pub use userinit::ElevatedVerb;
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).
 pub const ELEVATE_EXE: &str = "sucrose-elevate.exe";
 
+/// The pictures of the tray icon, for [`Tray::new`]. Windows chooses between the two ICO files, macOS draws the template
+/// image and dims it instead of taking another one.
+#[derive(Debug, Clone, Copy)]
+pub struct TrayImages {
+    /// The icon while wallpapers play: an ICO file (the C# Launcher's image, D-14).
+    pub ico: &'static [u8],
+    /// The icon while a performance rule pauses or closes them: the grey ICO file (the C# Launcher's grayscale image,
+    /// D-27).
+    pub ico_paused: &'static [u8],
+    /// The template image of the macOS menu bar (D-32): a PNG, black with alpha only, which macOS tints.
+    pub template_png: &'static [u8],
+}
+
 /// What the user chose on the tray icon (D-14, TRAY-02).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
-    /// Open Sucrose: from the menu item or a left double-click on the icon.
+    /// Open Sucrose: from the menu item, or on Windows a left double-click on the icon.
     Open,
     /// Close Wallpaper, or Close All Wallpapers while more than one monitor runs one (D-33).
     CloseWallpapers,

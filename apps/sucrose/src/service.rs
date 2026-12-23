@@ -50,7 +50,7 @@ use sucrose_ipc::{
 };
 use sucrose_platform::{
     AutostartState, EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers,
-    MonitorInfo, PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry,
+    MonitorInfo, PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry, TrayImages,
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
@@ -1552,12 +1552,13 @@ fn lock(renderers: &Mutex<Renderers>) -> MutexGuard<'_, Renderers> {
 /// How long a renderer gets to leave after Close before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// The tray icon the service shows (the C# Launcher's image, D-14).
-const TRAY_ICON: &[u8] = include_bytes!("../assets/TrayIcon.ico");
-
-/// The grey tray icon shown while a performance rule pauses or closes the wallpaper (the C# Launcher's grayscale
-/// image, D-27).
-const TRAY_ICON_GRAY: &[u8] = include_bytes!("../assets/TrayIconGray.ico");
+/// The pictures of the tray icon ([`TrayImages`]): the two ICO files of Windows and the Brand kit's template image of the
+/// macOS menu bar.
+const TRAY_IMAGES: TrayImages = TrayImages {
+    ico: include_bytes!("../assets/TrayIcon.ico"),
+    ico_paused: include_bytes!("../assets/TrayIconGray.ico"),
+    template_png: include_bytes!("../assets/TrayIconTemplate.png"),
+};
 
 /// What the governor timer does after a performance setting changed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1691,13 +1692,13 @@ fn tray_tooltip(status: &Status, rule: ActiveRule) -> String {
     }
 }
 
-/// The icon the tray shows: grey while a rule holds the wallpaper.
-fn tray_icon(rule: ActiveRule) -> &'static [u8] {
-    if rule.is_some() { TRAY_ICON_GRAY } else { TRAY_ICON }
+/// Whether the tray shows its paused look, the grey icon or the dimmed one of macOS: while a rule holds the wallpaper.
+fn tray_paused(rule: ActiveRule) -> bool {
+    rule.is_some()
 }
 
-/// Shows the rule on the tray when it differs from `shown`, the one the tray shows now: grey with the rule's tooltip while
-/// a rule holds the wallpaper, as before when it lets go (D-27).
+/// Shows the rule on the tray when it differs from `shown`, the one the tray shows now: the paused look with the rule's
+/// tooltip while a rule holds the wallpaper, as before when it lets go (D-27).
 fn sync_tray_rule(tray: Option<&Tray>, status: &Status, rule: ActiveRule, shown: &mut ActiveRule) {
     if rule == *shown {
         return;
@@ -1717,7 +1718,7 @@ fn sync_tray_rule(tray: Option<&Tray>, status: &Status, rule: ActiveRule, shown:
 /// Puts the look of the tray in step with the status and the rule, the one place every tooltip update goes through.
 fn show_tray(tray: &Tray, status: &Status, rule: ActiveRule) {
     tray.set_tooltip(&tray_tooltip(status, rule));
-    tray.set_icon(tray_icon(rule));
+    tray.set_paused(tray_paused(rule));
 }
 
 /// Why no wallpaper plays while the OS reports no monitor.
@@ -2486,8 +2487,9 @@ fn create_tray(
     notifier: &Notifier,
 ) -> Result<Tray, PlatformError> {
     let notifier = notifier.clone();
-    // A tray built while a rule holds the wallpaper starts grey.
-    let tray = Tray::new(tray_icon(rule), &tray_tooltip(status, rule), entries, move |action| {
+    let tooltip = tray_tooltip(status, rule);
+    // A tray built while a rule holds the wallpaper starts with the paused look.
+    let tray = Tray::new(TRAY_IMAGES, tray_paused(rule), &tooltip, entries, move |action| {
         notifier.send(Event::Tray(action));
     })
     .inspect_err(|_| {
@@ -14148,10 +14150,31 @@ mod tests {
 
     #[test]
     fn the_tray_icon_files_are_icons_with_a_small_image() {
-        for ico in [TRAY_ICON, TRAY_ICON_GRAY] {
+        for ico in [TRAY_IMAGES.ico, TRAY_IMAGES.ico_paused] {
             assert!(sucrose_platform::icon::pick_ico_entry(ico, 16).is_some());
         }
-        assert_ne!(TRAY_ICON, TRAY_ICON_GRAY);
+        assert_ne!(TRAY_IMAGES.ico, TRAY_IMAGES.ico_paused);
+    }
+
+    /// macOS draws a template image from its alpha alone and tints it, so the menu bar icon has to be black wherever it
+    /// shows at all (D-32).
+    #[test]
+    fn the_template_image_is_black_with_alpha_only() {
+        let image = image::load_from_memory_with_format(TRAY_IMAGES.template_png, image::ImageFormat::Png)
+            .expect("a PNG")
+            .into_rgba8();
+
+        assert_eq!(image.dimensions(), (64, 64));
+        let visible: Vec<&image::Rgba<u8>> = image.pixels().filter(|pixel| pixel.0[3] != 0).collect();
+        assert!(!visible.is_empty(), "nothing is drawn");
+        assert!(
+            visible.iter().all(|pixel| pixel.0[..3] == [0, 0, 0]),
+            "a visible pixel has a colour"
+        );
+        assert!(
+            visible.len() < 64 * 64,
+            "a picture with no transparent pixel is a black square"
+        );
     }
 
     #[test]
@@ -14219,12 +14242,20 @@ mod tests {
             "the whole notice line is shown: {shown}"
         );
         assert!(shown.starts_with("Sucrose — duvar kağıdı yok: The folder"), "{shown}");
-        assert!(shown.encode_utf16().count() <= sucrose_platform::icon::MAX_TOOLTIP_UNITS);
-        assert_eq!(
-            sucrose_platform::truncate_tooltip(&shown),
-            shown,
-            "the notification area keeps all of it"
-        );
+        if sucrose_platform::icon::tooltip_limit().is_some() {
+            assert!(shown.encode_utf16().count() <= sucrose_platform::icon::MAX_TOOLTIP_UNITS);
+            assert_eq!(
+                sucrose_platform::truncate_tooltip(&shown),
+                shown,
+                "the notification area keeps all of it"
+            );
+        } else {
+            assert_eq!(
+                shown,
+                format!("{} · {notice}", waiting.tooltip()),
+                "both lines are whole"
+            );
+        }
         // The maintainer's check of the fix: a fixture theme plays in Turkish while the notice waits.
         let playing = Status::Playing {
             title: "Animation fixture (gif-anim)".to_owned(),
@@ -14234,11 +14265,13 @@ mod tests {
             tray_tooltip(&starting(), None),
             "Sucrose Wallpaper Engine · Sucrose bir sorundan sonra yeniden başlatıldı. Bildirimi okumak için Sucrose'yi açın."
         );
-        assert_eq!(
-            tray_tooltip(&playing, None),
-            "Sucrose — Animation fixture (gif-anim)… · Sucrose bir sorundan sonra yeniden başlatıldı. Bildirimi okumak için \
-             Sucrose'yi açın."
-        );
+        // The status line gives way only where the OS cuts the tooltip; macOS shows it whole.
+        let lead = if sucrose_platform::icon::tooltip_limit().is_some() {
+            "Sucrose — Animation fixture (gif-anim)…"
+        } else {
+            "Sucrose — Animation fixture (gif-anim) oynatılıyor"
+        };
+        assert_eq!(tray_tooltip(&playing, None), format!("{lead} · {notice}"));
         // Dismiss Notice: the line goes and the status line is whole again.
         let mut notices = notices;
         assert!(notices.dismiss(sucrose_ipc::portal::NoticeKindView::Service));
@@ -14260,6 +14293,8 @@ mod tests {
         let _english = English;
         let limit = sucrose_platform::icon::MAX_TOOLTIP_UNITS;
         let units = |text: &str| text.encode_utf16().count();
+        // False on macOS, which keeps a tooltip whole: there both lines have to be whole and nothing is cut.
+        let cuts = sucrose_platform::icon::tooltip_limit().is_some();
         // The status lines a wallpaper can have: the shortest (starting), a real title, the R9 line with a gate sentence, a
         // failure longer than the limit, and a monitor whose restart budget is spent.
         let statuses = [
@@ -14293,6 +14328,14 @@ mod tests {
                 let tail = format!(" · {notice}");
                 for status in &statuses {
                     let shown = tray_tooltip(status, None);
+                    if !cuts {
+                        assert_eq!(
+                            shown,
+                            format!("{}{tail}", status.tooltip()),
+                            "{code}: both lines are whole"
+                        );
+                        continue;
+                    }
                     assert!(units(&shown) <= limit, "{code}: {shown}");
                     assert_eq!(
                         sucrose_platform::truncate_tooltip(&shown),
@@ -14314,6 +14357,10 @@ mod tests {
                     for action in [PerformanceType::Pause, PerformanceType::Close] {
                         let line = rule_tooltip(action, condition);
                         let shown = tray_tooltip(&statuses[1], Some((condition, action)));
+                        if !cuts {
+                            assert_eq!(shown, format!("{line}{tail}"), "{code}: both lines are whole");
+                            continue;
+                        }
                         assert!(units(&shown) <= limit, "{code}: {shown}");
                         assert_eq!(sucrose_platform::truncate_tooltip(&shown), shown, "{code}");
                         // The rule line is whole; the notice line is whole or, beside a long rule, cut by at most a quarter.
@@ -14401,12 +14448,12 @@ mod tests {
         let mut fleet = fleet_of(&[("D1", true)], &[]);
 
         assert_eq!(tray_tooltip(&status, fleet.rule()), status.tooltip());
-        assert_eq!(tray_icon(fleet.rule()), TRAY_ICON);
+        assert!(!tray_paused(fleet.rule()));
 
         fleet.governor = Some(triggered(PerformanceType::Pause, &["D1"]));
 
         assert_eq!(tray_tooltip(&status, fleet.rule()), "Paused: Full Screen Mode");
-        assert_eq!(tray_icon(fleet.rule()), TRAY_ICON_GRAY);
+        assert!(tray_paused(fleet.rule()));
     }
 
     #[test]

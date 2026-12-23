@@ -23,19 +23,28 @@ libc = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { workspace = true }
 dispatch2 = { workspace = true, features = ["std"] }
+# The template PNG of the menu bar icon is decoded here.
+image = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "std",
     "NSApplication",
+    "NSButton",
+    "NSCell",
     "NSColor",
+    "NSControl",
     "NSEvent",
     "NSGraphics",
     "NSGraphicsContext",
+    "NSImage",
     "NSPanel",
     "NSResponder",
     "NSRunningApplication",
     "NSSavePanel",
     "NSScreen",
+    "NSStatusBar",
+    "NSStatusBarButton",
+    "NSStatusItem",
     "NSView",
     "NSWindow",
     "NSWorkspace",
@@ -97,6 +106,8 @@ objc2-quartz-core = { workspace = true, features = [
     "CATransaction",
     "objc2-core-foundation",
 ] }
+# The menu bar icon and its native menu (D-31).
+tray-icon = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { workspace = true }

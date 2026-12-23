@@ -270,12 +270,18 @@ fn cut_with_ellipsis(text: &str, limit: usize) -> Option<String> {
     Some(format!("{kept}{ELLIPSIS}"))
 }
 
-/// The tooltip while a notice may wait: the lead line, then the notice line after " · ", within the 127 UTF-16 units the
-/// notification area keeps (SVC-05, D-31). When both do not fit whole, a rule line stays whole and the notice line is cut with
+/// The tooltip while a notice may wait: the lead line, then the notice line after " · " (SVC-05, D-31). Where the OS cuts a
+/// tooltip both stay within what it keeps ([`sucrose_platform::icon::tooltip_limit`], 127 UTF-16 units in the
+/// notification area); macOS shows both whole. When both do not fit whole, a rule line stays whole and the notice line is cut with
 /// "…" (dropped only when not one character of it fits), while a status line is cut with "…" so the notice line is read
 /// whole in every language (debug tray-tooltip-notice-missing: the status line of a wallpaper is free text up to the limit
 /// itself, and the longest notice translation is 101 units, so dropping the notice hid it in almost every real state).
 pub fn tooltip_with_notice(lead: Lead<'_>, notice_text: Option<&str>) -> String {
+    tooltip_within(lead, notice_text, sucrose_platform::icon::tooltip_limit())
+}
+
+/// [`tooltip_with_notice`] for an OS whose tray keeps `limit` UTF-16 units of a tooltip; with none both lines are whole.
+fn tooltip_within(lead: Lead<'_>, notice_text: Option<&str>, limit: Option<usize>) -> String {
     let (lead_text, rule) = match lead {
         Lead::Rule(text) => (text, true),
         Lead::Status(text) => (text, false),
@@ -283,11 +289,10 @@ pub fn tooltip_with_notice(lead: Lead<'_>, notice_text: Option<&str>) -> String 
     let Some(notice) = notice_text else {
         return lead_text.to_owned();
     };
-    let limit = sucrose_platform::icon::MAX_TOOLTIP_UNITS;
     let joined = format!("{lead_text}{TOOLTIP_SEPARATOR}{notice}");
-    if units(&joined) <= limit {
+    let Some(limit) = limit.filter(|&limit| units(&joined) > limit) else {
         return joined;
-    }
+    };
     let budget = |fixed: &str| limit.saturating_sub(units(fixed) + units(TOOLTIP_SEPARATOR));
     if rule {
         return match cut_with_ellipsis(notice, budget(lead_text)) {
@@ -438,14 +443,35 @@ mod tests {
         assert!(notices.tooltip_line().is_none());
     }
 
+    /// The tooltip where the OS keeps 127 units of it (Windows, Linux), whatever OS runs the test.
+    fn within_127(lead: Lead<'_>, notice_text: Option<&str>) -> String {
+        tooltip_within(lead, notice_text, Some(sucrose_platform::icon::MAX_TOOLTIP_UNITS))
+    }
+
+    #[test]
+    fn a_macos_tooltip_shows_the_status_and_the_notice_whole() {
+        let status = "s".repeat(120);
+        let notice = "n".repeat(130);
+        for lead in [Lead::Status(&status), Lead::Rule(&status)] {
+            assert_eq!(
+                tooltip_within(lead, Some(&notice), None),
+                format!("{status}{TOOLTIP_SEPARATOR}{notice}")
+            );
+        }
+        assert_eq!(tooltip_within(Lead::Status(&status), None, None), status);
+        // The same lines where the OS cuts: not whole.
+        let cut = within_127(Lead::Status(&status), Some(&notice));
+        assert_eq!(cut.encode_utf16().count(), 127, "{cut}");
+    }
+
     #[test]
     fn the_tooltip_keeps_the_rule_first_and_drops_the_notice_before_cutting_the_rule() {
         assert_eq!(
-            tooltip_with_notice(Lead::Rule("Paused: Session Lock"), None),
+            within_127(Lead::Rule("Paused: Session Lock"), None),
             "Paused: Session Lock"
         );
         assert_eq!(
-            tooltip_with_notice(
+            within_127(
                 Lead::Rule("Paused: Session Lock"),
                 Some("Stopped: DISPLAY1 crashed repeatedly")
             ),
@@ -455,36 +481,29 @@ mod tests {
         let sep = TOOLTIP_SEPARATOR.encode_utf16().count();
         let line = "r".repeat(60);
         let fits = "n".repeat(127 - 60 - sep);
-        let shown = tooltip_with_notice(Lead::Rule(&line), Some(&fits));
+        let shown = within_127(Lead::Rule(&line), Some(&fits));
         assert_eq!(shown, format!("{line} · {fits}"));
         assert_eq!(shown.encode_utf16().count(), 127);
         // One unit more: the rule stays whole and the notice gives way, cut with an ellipsis to exactly 127 units.
         let over = format!("{fits}n");
-        let shown = tooltip_with_notice(Lead::Rule(&line), Some(&over));
+        let shown = within_127(Lead::Rule(&line), Some(&over));
         assert_eq!(shown, format!("{line} · {}…", "n".repeat(127 - 60 - sep - 1)));
         assert_eq!(shown.encode_utf16().count(), 127);
         // A rule line of 100 units leaves room for 23 units of a 40-unit notice.
         let line = "r".repeat(100);
         let notice = "n".repeat(40);
         assert_eq!(
-            tooltip_with_notice(Lead::Rule(&line), Some(&notice)),
+            within_127(Lead::Rule(&line), Some(&notice)),
             format!("{line} · {}…", "n".repeat(127 - 100 - sep - 1))
         );
         // A rule line that leaves no room for one character and the ellipsis keeps the tooltip alone: the notice is dropped.
         for length in [127 - sep - 1, 127 - sep, 127] {
             let line = "r".repeat(length);
-            assert_eq!(
-                tooltip_with_notice(Lead::Rule(&line), Some(&notice)),
-                line,
-                "rule of {length}"
-            );
+            assert_eq!(within_127(Lead::Rule(&line), Some(&notice)), line, "rule of {length}");
         }
         // The smallest room that still shows the notice: one character and the ellipsis.
         let line = "r".repeat(127 - sep - 2);
-        assert_eq!(
-            tooltip_with_notice(Lead::Rule(&line), Some(&notice)),
-            format!("{line} · n…")
-        );
+        assert_eq!(within_127(Lead::Rule(&line), Some(&notice)), format!("{line} · n…"));
     }
 
     #[test]
@@ -501,7 +520,7 @@ mod tests {
             (300, true),
         ] {
             let line = "s".repeat(length);
-            let shown = tooltip_with_notice(Lead::Status(&line), Some(notice));
+            let shown = within_127(Lead::Status(&line), Some(notice));
             assert!(shown.ends_with(&format!(" · {notice}")), "status of {length}: {shown}");
             assert!(shown.encode_utf16().count() <= 127, "status of {length}");
             if cut {
@@ -521,10 +540,10 @@ mod tests {
             "a".repeat(room - 3),
             "z".repeat(60)
         );
-        let shown = tooltip_with_notice(Lead::Status(&line), Some(notice));
+        let shown = within_127(Lead::Status(&line), Some(notice));
         assert!(shown.starts_with(&format!("{}…", "a".repeat(room - 3))), "{shown}");
         let line = format!("{}😀{}", "a".repeat(room - 2), "z".repeat(60));
-        let shown = tooltip_with_notice(Lead::Status(&line), Some(notice));
+        let shown = within_127(Lead::Status(&line), Some(notice));
         assert_eq!(
             shown,
             format!("{}… · {notice}", "a".repeat(room - 2)),
@@ -532,12 +551,12 @@ mod tests {
         );
         // No notice: the status as it is.
         assert_eq!(
-            tooltip_with_notice(Lead::Status("Sucrose — playing Cyber Samurai"), None),
+            within_127(Lead::Status("Sucrose — playing Cyber Samurai"), None),
             "Sucrose — playing Cyber Samurai"
         );
         // A notice that leaves no room for the status (no shipped text does): status first, cut at the end with the limit.
         let huge = "n".repeat(130);
-        let shown = tooltip_with_notice(Lead::Status("Sucrose Wallpaper Engine"), Some(&huge));
+        let shown = within_127(Lead::Status("Sucrose Wallpaper Engine"), Some(&huge));
         assert_eq!(
             shown,
             format!("Sucrose Wallpaper Engine · {}…", "n".repeat(127 - 24 - sep - 1))

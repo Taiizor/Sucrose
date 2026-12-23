@@ -110,7 +110,7 @@ thiserror = "2"
 toml = "1.2.2"
 # Recycle bin / trash on every OS, behind sucrose-platform (D-09): corrupt themes are moved there, never deleted.
 trash = "5.4.0"
-# Default features off: the default one is the Linux GTK AppIndicator backend (Windows only, via sucrose-platform).
+# Default features off: the default one is the Linux GTK AppIndicator backend (Windows and macOS, via sucrose-platform).
 tray-icon = { version = "0.26.1", default-features = false }
 tracing = "0.1"
 tracing-appender = "0.2"

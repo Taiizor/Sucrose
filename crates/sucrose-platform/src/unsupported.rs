@@ -10,13 +10,13 @@ use std::{
 };
 
 use crate::{
-    AppWindow, AppWindowError, DpiAwareness, PlatformError, TrayAction, TrayEntry,
+    AppWindow, AppWindowError, DpiAwareness, PlatformError,
     audio::SessionLevel,
     autostart::{self, AutostartState, EntryKind},
     input::{InputEvent, MouseButton},
 };
 #[cfg(not(target_os = "macos"))]
-use crate::{Flow, LoopEnd, LoopEvent, Placement, RectPx, input::ShellPress};
+use crate::{Flow, LoopEnd, LoopEvent, Placement, RectPx, TrayAction, TrayEntry, TrayImages, input::ShellPress};
 
 #[cfg(not(target_os = "macos"))]
 /// A surface behind the desktop icons. Not available on this OS.
@@ -200,20 +200,24 @@ impl LoopProxy {
 }
 
 /// The notification-area icon. Not available on this OS.
+#[cfg(not(target_os = "macos"))]
 #[derive(Debug)]
 pub struct Tray;
 
 // The native type releases its OS resource when dropped, and callers drop it on purpose (the engine before the
 // surface, the tray before the settings are saved). The stub owns nothing, but has a Drop too, so that code that
 // drops it explicitly (clippy::drop_non_drop) builds on every OS.
+#[cfg(not(target_os = "macos"))]
 impl Drop for Tray {
     fn drop(&mut self) {}
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Tray {
     /// Always fails on this OS.
     pub fn new(
-        _ico: &[u8],
+        _images: TrayImages,
+        _paused: bool,
         _tooltip: &str,
         _entries: &[TrayEntry],
         _on_action: impl Fn(TrayAction) + Send + Sync + 'static,
@@ -222,7 +226,7 @@ impl Tray {
     }
 
     /// Does nothing on this OS.
-    pub fn set_icon(&self, _ico: &[u8]) {}
+    pub fn set_paused(&self, _paused: bool) {}
 
     /// Does nothing on this OS.
     pub fn set_tooltip(&self, _tooltip: &str) {}

@@ -1,7 +1,7 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
-//! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel and the
-//! thumbnail of a file; the rest is still unsupported.rs.
+//! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
+//! thumbnail of a file and the menu bar icon; the rest is still unsupported.rs.
 
 mod awake;
 mod display;
@@ -15,6 +15,7 @@ mod session;
 mod shell;
 mod surface;
 mod thumbnail;
+mod tray;
 
 use std::path::Path;
 
@@ -25,7 +26,7 @@ use crate::{
     PlatformError, SessionSnapshot, SettingsPane, Thumbnail, known_mac,
 };
 
-pub use crate::unsupported::{AppProcess, RendererJob, Tray};
+pub use crate::unsupported::{AppProcess, RendererJob};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, disable_autostart, enable_autostart,
     error_sound, init_dpi_awareness, legacy_entry, press_lands_on_desktop, primary_button, program_files_dir,
@@ -39,6 +40,7 @@ pub(crate) use save_dialog::pick_save_path;
 pub use session::LoopSignals;
 pub(crate) use shell::{device_names, monotonic_ns};
 pub use surface::{DesktopSurface, surface_level};
+pub use tray::Tray;
 
 pub(crate) struct Current;
 
