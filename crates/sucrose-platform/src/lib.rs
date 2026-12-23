@@ -719,6 +719,55 @@ pub fn refresh_desktop() {
     imp::refresh_desktop();
 }
 
+/// Shows a surface behind the desktop icons that covers `rect`. With `picture` the surface shows the part of that larger
+/// rectangle which lies over `rect`: an engine draws the whole picture into [`DesktopSurface::native_handle`] (macOS,
+/// a Span where a window is shown on one display only). Without one this is `DesktopSurface::attach` on every OS.
+///
+/// # Errors
+/// As the OS's `attach`, and [`PlatformError::Unsupported`] for a picture outside macOS.
+pub fn attach_surface(rect: RectPx, picture: Option<RectPx>) -> Result<DesktopSurface, PlatformError> {
+    match picture {
+        None => DesktopSurface::attach(rect),
+        Some(picture) => attach_part(rect, picture),
+    }
+}
+
+/// Moves `surface` onto `rect`, showing its part of `picture` as [`attach_surface`] does, and reports where it really is.
+/// A surface may gain or lose its picture here.
+///
+/// # Errors
+/// As the OS's `set_rect`, and [`PlatformError::Unsupported`] for a picture outside macOS.
+pub fn move_surface(
+    surface: &DesktopSurface,
+    rect: RectPx,
+    picture: Option<RectPx>,
+) -> Result<Placement, PlatformError> {
+    match picture {
+        None => surface.set_rect(rect),
+        Some(picture) => set_part(surface, rect, picture),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn attach_part(rect: RectPx, picture: RectPx) -> Result<DesktopSurface, PlatformError> {
+    DesktopSurface::attach_part(rect, picture)
+}
+
+#[cfg(target_os = "macos")]
+fn set_part(surface: &DesktopSurface, rect: RectPx, picture: RectPx) -> Result<Placement, PlatformError> {
+    surface.set_part(rect, picture)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn attach_part(_rect: RectPx, _picture: RectPx) -> Result<DesktopSurface, PlatformError> {
+    Err(PlatformError::Unsupported("a part of a picture"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_part(_surface: &DesktopSurface, _rect: RectPx, _picture: RectPx) -> Result<Placement, PlatformError> {
+    Err(PlatformError::Unsupported("a part of a picture"))
+}
+
 /// OS integration used by the service.
 pub trait Platform: Send + Sync {
     /// Short OS name for logs, the same value as `std::env::consts::OS`.
@@ -736,6 +785,13 @@ pub trait Platform: Send + Sync {
     /// The connected displays, primary first. Empty where the OS cannot enumerate them.
     fn monitors(&self) -> Vec<MonitorInfo> {
         Vec::new()
+    }
+
+    /// Whether one window can show a picture over several displays. False only on macOS while "Displays have separate
+    /// Spaces" is on (the default), which shows a window on one display only: Span then takes one surface per display,
+    /// each showing its part of the picture ([`attach_surface`]).
+    fn one_window_spans_monitors(&self) -> bool {
+        true
     }
 
     /// The window the user is working in, or `None` where the OS cannot tell or there is none.
@@ -1085,6 +1141,23 @@ mod tests {
     #[test]
     fn current_matches_the_build_target() {
         assert_eq!(super::current().name(), std::env::consts::OS);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn one_window_spans_and_a_part_of_a_picture_is_unsupported_outside_macos() {
+        let rect = super::RectPx {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 100,
+        };
+
+        assert!(super::current().one_window_spans_monitors());
+        assert!(matches!(
+            super::attach_surface(rect, Some(rect)),
+            Err(super::PlatformError::Unsupported("a part of a picture"))
+        ));
     }
 
     #[test]

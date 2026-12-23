@@ -5,6 +5,11 @@
 //! AppKit moves a window whose display goes away, and a change of the displays or of the Space must not leave the
 //! wallpaper somewhere else, so the surface watches for both and puts itself back. The held frame of a Heavy pause is a
 //! second window above it (hold.rs), which moves with it.
+//!
+//! An engine draws into a view of the surface's own, a subview of the window's content view, which clips it. Mostly it
+//! fills the window. With separate Spaces a window is shown on one display only, so a Span is one surface per display,
+//! each with a view as large as the whole picture, placed so that the window shows its display's part (D-075); the view
+//! stays the same one when a surface gains or loses its picture.
 
 use std::{
     cell::{Cell, RefCell},
@@ -18,8 +23,9 @@ use objc2::{
     rc::{Retained, autoreleasepool},
 };
 use objc2_app_kit::{
-    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
+    NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize};
@@ -32,7 +38,7 @@ use super::{
 use crate::{
     Placement, PlatformError, RectPx,
     geometry::{
-        mac::{PointRect, cocoa_frame, display_for, pixel_rect, points_of, virtual_factor},
+        mac::{PointRect, cocoa_frame, display_for, part_frame, pixel_rect, points_of, virtual_factor},
         placement_verdict,
     },
     input::{MouseButton, ShellPress},
@@ -59,17 +65,19 @@ pub struct DesktopSurface {
     observers: ManuallyDrop<[Observer; 2]>,
     /// Released by `drop` inside its autorelease pool, as the other fields are.
     state: ManuallyDrop<Rc<State>>,
-    /// The window's content view, which an engine draws into.
-    view: ManuallyDrop<Retained<NSView>>,
 }
 
 /// What the surface and its observers share, on the main thread.
 #[derive(Debug)]
 struct State {
     window: Retained<NSWindow>,
-    /// The rectangle of the last `attach` or `set_rect`, in CoreGraphics points: it stays what it is when the factor
+    /// The view an engine draws into, a subview of the window's content view.
+    view: Retained<NSView>,
+    /// The rectangle of the window as last asked for, in CoreGraphics points: it stays what it is when the factor
     /// between points and [`RectPx`] changes with the displays.
     points: Cell<PointRect>,
+    /// The picture the window shows a part of, in CoreGraphics points; `None` while the view fills the window.
+    picture: Cell<Option<PointRect>>,
     /// Set while the window is being put back: setting a frame can post a notification that comes back here.
     busy: Cell<bool>,
     /// The held frame of a Heavy pause. Never borrowed while AppKit is called, which can call back.
@@ -192,8 +200,32 @@ impl State {
         self.held.borrow().as_ref().map(Held::window)
     }
 
-    /// Puts the window back as `attach` or `set_rect` left it, after a display or a Space change (D-27). While no
-    /// display holds its rectangle it stays where the OS put it, and goes back when the display returns.
+    /// Gives the view its place: over the whole window, which it then follows, or the frame of its picture, which the
+    /// window shows a part of. `true` when the frame changed; an engine hears of that from the view's own notification.
+    fn place_view(&self) -> bool {
+        let (frame, mask) = match self.picture.get() {
+            None => (
+                NSRect::new(NSPoint::new(0.0, 0.0), self.window.frame().size),
+                NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+            ),
+            Some(picture) => (
+                ns_rect(part_frame(self.points.get(), picture)),
+                NSAutoresizingMaskOptions::ViewNotSizable,
+            ),
+        };
+        if self.view.autoresizingMask() != mask {
+            self.view.setAutoresizingMask(mask);
+        }
+        let changed = differs(display::point_rect(self.view.frame()), display::point_rect(frame));
+        if changed {
+            self.view.setFrame(frame);
+        }
+        changed
+    }
+
+    /// Puts the window and its view back as `attach`, `set_rect` or their part forms left them, after a display or a
+    /// Space change (D-27). While no display holds the window's rectangle it stays where the OS put it, and goes back
+    /// when the display returns.
     fn reassert(&self) {
         if self.busy.replace(true) {
             return;
@@ -229,6 +261,9 @@ impl State {
         }
         if differs(display::point_rect(window.frame()), wanted) {
             window.setFrame_display(ns_rect(wanted), true);
+            changed = true;
+        }
+        if self.place_view() {
             changed = true;
         }
         if let Some(held) = self.held_window() {
@@ -284,6 +319,19 @@ impl DesktopSurface {
     /// # Errors
     /// Off the main thread, and for a rectangle on no display.
     pub fn attach(rect: RectPx) -> Result<Self, PlatformError> {
+        Self::show(rect, None)
+    }
+
+    /// As [`DesktopSurface::attach`], with a view as large as `picture` placed so that the window over `rect` shows the
+    /// part of the picture lying there. The window stays the size of `rect`.
+    ///
+    /// # Errors
+    /// Off the main thread, and for a rectangle on no display.
+    pub(crate) fn attach_part(rect: RectPx, picture: RectPx) -> Result<Self, PlatformError> {
+        Self::show(rect, Some(picture))
+    }
+
+    fn show(rect: RectPx, picture: Option<RectPx>) -> Result<Self, PlatformError> {
         let Some(mtm) = MainThreadMarker::new() else {
             return Err(cannot_attach("AppKit runs only on the process main thread"));
         };
@@ -292,36 +340,48 @@ impl DesktopSurface {
             // AppKit needs its application object before it makes a window.
             NSApplication::sharedApplication(mtm);
             let window = wallpaper_window(mtm, target.frame);
-            let Some(view) = window.contentView() else {
+            let Some(content) = window.contentView() else {
                 return Err(cannot_attach("the window has no content view"));
             };
-            // Ordered in without activating the process or making the window key.
-            window.orderFrontRegardless();
-            tracing::info!(
-                window = window.windowNumber(),
-                level = window.level(),
-                frame_points = ?frame_points(&window, target.main_height),
-                scale = target.scale,
-                rect = ?rect,
-                "desktop surface attached"
-            );
+            // As the probe showed a part of a larger view (06-PROBE.md `b_span_slices`): a layer-backed content view
+            // that clips to its bounds, with the view an engine draws into inside it.
+            content.setWantsLayer(true);
+            if let Some(layer) = content.layer() {
+                layer.setMasksToBounds(true);
+            }
+            let view = NSView::initWithFrame(NSView::alloc(mtm), content.bounds());
+            content.addSubview(&view);
             let state = Rc::new(State {
                 window,
+                view,
                 points: Cell::new(target.points),
+                picture: Cell::new(picture.map(|picture| points_of(picture, target.factor))),
                 busy: Cell::new(false),
                 held: RefCell::new(None),
             });
+            state.place_view();
+            // Ordered in without activating the process or making the window key.
+            state.window.orderFrontRegardless();
+            tracing::info!(
+                window = state.window.windowNumber(),
+                level = state.window.level(),
+                frame_points = ?frame_points(&state.window, target.main_height),
+                view_points = ?display::point_rect(state.view.frame()),
+                scale = target.scale,
+                rect = ?rect,
+                picture = ?picture,
+                "desktop surface attached"
+            );
             Ok(Self {
                 observers: ManuallyDrop::new(watch(&state)),
                 state: ManuallyDrop::new(state),
-                view: ManuallyDrop::new(view),
             })
         })
     }
 
-    /// The content view (`NSView *`) an engine draws into.
+    /// The view (`NSView *`) an engine draws into: it fills the window, or is as large as the picture of a part.
     pub fn native_handle(&self) -> u64 {
-        Retained::as_ptr(&self.view).expose_provenance() as u64
+        Retained::as_ptr(&self.state.view).expose_provenance() as u64
     }
 
     /// The window's number in the window server's list; 0 while the window has none.
@@ -344,11 +404,34 @@ impl DesktopSurface {
     /// # Errors
     /// For a rectangle on no display; the window stays where it was.
     pub fn set_rect(&self, rect: RectPx) -> Result<Placement, PlatformError> {
+        self.place(rect, None)
+    }
+
+    /// Moves the same window onto `rect` and its view over `picture`, as [`DesktopSurface::attach_part`] places them,
+    /// whether or not the surface showed a part before. The placement reported is the window's.
+    ///
+    /// # Errors
+    /// For a rectangle on no display; the window and its view stay where they were.
+    pub(crate) fn set_part(&self, rect: RectPx, picture: RectPx) -> Result<Placement, PlatformError> {
+        self.place(rect, Some(picture))
+    }
+
+    fn place(&self, rect: RectPx, picture: Option<RectPx>) -> Result<Placement, PlatformError> {
         autoreleasepool(|_| {
             let target = target(rect)?;
             // Before the window moves: what a notification of the move puts back is the new rectangle.
             self.state.points.set(target.points);
+            self.state
+                .picture
+                .set(picture.map(|picture| points_of(picture, target.factor)));
+            // A part's view must not stretch with the window; the view gets its place right after.
+            if picture.is_some() {
+                self.state
+                    .view
+                    .setAutoresizingMask(NSAutoresizingMaskOptions::ViewNotSizable);
+            }
             self.state.window.setFrame_display(target.frame, true);
+            self.state.place_view();
             if let Some(held) = self.state.held_window() {
                 held.setFrame_display(target.frame, true);
             }
@@ -422,11 +505,8 @@ impl Drop for DesktopSurface {
             self.state.window.close();
             // Released here and not after `drop` returns: what AppKit autoreleases while it frees a window needs a pool,
             // and the main thread of a renderer has none of its own.
-            // SAFETY: `drop` runs once and neither field is read after this.
-            unsafe {
-                ManuallyDrop::drop(&mut self.state);
-                ManuallyDrop::drop(&mut self.view);
-            }
+            // SAFETY: `drop` runs once and the field is not read after this.
+            unsafe { ManuallyDrop::drop(&mut self.state) };
         });
     }
 }

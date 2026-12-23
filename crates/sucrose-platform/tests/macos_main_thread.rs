@@ -196,7 +196,7 @@ mod macos {
 
     fn view_of(surface: &DesktopSurface) -> &NSView {
         let address = usize::try_from(surface.native_handle()).expect("a pointer fits");
-        // SAFETY: the handle is the exposed address of the content view the live surface owns, the borrow of the surface
+        // SAFETY: the handle is the exposed address of the view the live surface owns, the borrow of the surface
         // keeps it alive, and this is the main thread.
         unsafe { &*ptr::with_exposed_provenance::<NSView>(address) }
     }

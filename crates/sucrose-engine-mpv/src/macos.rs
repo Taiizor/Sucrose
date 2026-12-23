@@ -245,7 +245,7 @@ impl Presenter {
         })
     }
 
-    /// Follows the view: a new frame of it (`DesktopSurface::set_rect`), a new backing scale of its window, and its
+    /// Follows the view: a new frame of it (`sucrose_platform::move_surface`), a new backing scale of its window, and its
     /// window becoming visible or hidden (the context was put on the view before the run loop had shown the window).
     fn observe(&mut self, view: &Retained<NSView>) {
         view.setPostsFrameChangedNotifications(true);
@@ -306,7 +306,7 @@ fn refused(message: impl Into<String>) -> PlayerError {
 /// The view behind a surface's native handle.
 fn surface_view(handle: u64) -> Option<Retained<NSView>> {
     let view = ptr::with_exposed_provenance_mut::<NSView>(usize::try_from(handle).ok()?);
-    // SAFETY: the handle is the one of a live DesktopSurface, the exposed address of the content view it owns, and the
+    // SAFETY: the handle is the one of a live DesktopSurface, the exposed address of the view it owns, and the
     // renderer drops the engine before the surface (null is answered with None). Called on the main thread only.
     unsafe { Retained::retain(view) }
 }

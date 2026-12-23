@@ -363,6 +363,7 @@ mod tests {
             properties: None,
             properties_kind: None,
             arguments: None,
+            picture: None,
         }
     }
 

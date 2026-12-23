@@ -49,6 +49,10 @@ impl Platform for Current {
         display::monitors()
     }
 
+    fn one_window_spans_monitors(&self) -> bool {
+        display::one_window_spans_monitors()
+    }
+
     fn foreground_window(&self) -> Option<ForegroundWindow> {
         foreground::foreground_window()
     }

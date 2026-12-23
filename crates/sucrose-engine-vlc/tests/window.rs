@@ -385,6 +385,7 @@ fn assignment(looping: bool) -> Assignment {
         properties: None,
         properties_kind: None,
         arguments: None,
+        picture: None,
     }
 }
 
@@ -675,6 +676,7 @@ fn a_heavy_resume_stays_under_the_held_frame_until_the_paused_picture_is_back() 
         properties: None,
         properties_kind: None,
         arguments: None,
+        picture: None,
     };
     let started = engine::start(surface.handle(), &assignment).expect("the libVLC engine starts");
     let engine: Arc<dyn Engine> = started.engine;

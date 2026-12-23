@@ -76,6 +76,19 @@ pub(crate) fn cocoa_frame(points: PointRect, main_height: f64) -> PointRect {
     }
 }
 
+/// Where the view that shows all of `picture` goes in a window that covers `window` (both in CoreGraphics points), so
+/// that the window shows the part of the picture lying over it: AppKit's frame relative to the window's bottom-left
+/// corner, y upwards. The picture's bottom edge counts, not the display's: displays of different heights that do not line
+/// up each get their own offset. With `picture` equal to `window` the view fills the window.
+pub(crate) fn part_frame(window: PointRect, picture: PointRect) -> PointRect {
+    PointRect {
+        x: picture.x - window.x,
+        y: (window.y + window.h) - (picture.y + picture.h),
+        w: picture.w,
+        h: picture.h,
+    }
+}
+
 /// The displays as [`MonitorInfo`], the main one first, the rest by id. A UUID already given to an earlier monitor is
 /// not given again, so no two monitors share a stable id.
 pub(crate) fn monitors_from(displays: &[DisplayGeom]) -> Vec<MonitorInfo> {
@@ -301,5 +314,75 @@ mod tests {
         for rect in [main, left, above] {
             assert_eq!(cocoa_frame(cocoa_frame(rect, 900.0), 900.0), rect);
         }
+    }
+
+    /// The window's frame and the part's view frame on each display of `displays` (bounds and scale), for the picture
+    /// that is the union of them as the service computes it: in [`RectPx`], then back in points.
+    fn parts(displays: &[(PointRect, f64)]) -> (PointRect, Vec<PointRect>) {
+        let geoms: Vec<DisplayGeom> = (1..)
+            .zip(displays)
+            .map(|(id, (bounds, scale))| display(id, *bounds, *scale, id == 1))
+            .collect();
+        let factor = virtual_factor(&geoms);
+        let union = geoms
+            .iter()
+            .map(|geom| pixel_rect(geom.bounds, factor))
+            .reduce(|a, b| RectPx {
+                left: a.left.min(b.left),
+                top: a.top.min(b.top),
+                right: a.right.max(b.right),
+                bottom: a.bottom.max(b.bottom),
+            })
+            .expect("a display");
+        let picture = points_of(union, factor);
+        let views = geoms
+            .iter()
+            .map(|geom| part_frame(points_of(pixel_rect(geom.bounds, factor), factor), picture))
+            .collect();
+        (picture, views)
+    }
+
+    #[test]
+    fn a_view_of_its_windows_own_size_fills_the_window() {
+        let window = points(-1280.0, 200.0, 1280.0, 1024.0);
+
+        assert_eq!(part_frame(window, window), points(0.0, 0.0, 1280.0, 1024.0));
+    }
+
+    #[test]
+    fn parts_of_displays_of_uneven_height_take_their_place_from_the_pictures_bottom() {
+        // The arm64 runners' pair: 1080 points high beside 768, tops aligned (06-PROBE.md).
+        let (picture, views) = parts(&[
+            (points(0.0, 0.0, 1920.0, 1080.0), 1.0),
+            (points(1920.0, 0.0, 1024.0, 768.0), 1.0),
+        ]);
+
+        assert_eq!(picture, points(0.0, 0.0, 2944.0, 1080.0));
+        assert_eq!(views[0], points(0.0, 0.0, 2944.0, 1080.0));
+        // The lower edge of the second display is 312 points above the picture's, and so is its window's.
+        assert_eq!(views[1], points(-1920.0, -312.0, 2944.0, 1080.0));
+
+        // The same pair with the lower edges aligned instead: the shorter display shows the picture's lower part.
+        let (_, views) = parts(&[
+            (points(0.0, 0.0, 1920.0, 1080.0), 1.0),
+            (points(1920.0, 312.0, 1024.0, 768.0), 1.0),
+        ]);
+        assert_eq!(views[0], points(0.0, 0.0, 2944.0, 1080.0));
+        assert_eq!(views[1], points(-1920.0, 0.0, 2944.0, 1080.0));
+    }
+
+    #[test]
+    fn parts_of_displays_of_mixed_scales_and_negative_origins_are_placed_in_points() {
+        // A 2x display left of and above a 1x main one: RectPx counts both twice, the views are in points.
+        let (picture, views) = parts(&[
+            (points(0.0, 0.0, 1920.0, 1080.0), 1.0),
+            (points(-1440.0, -200.0, 1440.0, 900.0), 2.0),
+        ]);
+
+        assert_eq!(picture, points(-1440.0, -200.0, 3360.0, 1280.0));
+        // The main display: 1440 points right of the picture's left edge, and its bottom is the picture's.
+        assert_eq!(views[0], points(-1440.0, 0.0, 3360.0, 1280.0));
+        // The second display: at the picture's left edge, its bottom 380 points above the picture's.
+        assert_eq!(views[1], points(0.0, -380.0, 3360.0, 1280.0));
     }
 }

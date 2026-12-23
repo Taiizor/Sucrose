@@ -169,7 +169,7 @@ mod macos {
     /// The size of the surface's view in backing pixels.
     fn backing_size(surface: &DesktopSurface) -> (u32, u32) {
         let address = usize::try_from(surface.native_handle()).expect("a pointer fits");
-        // SAFETY: the handle is the exposed address of the content view the live surface owns, and this is the main
+        // SAFETY: the handle is the exposed address of the view the live surface owns, and this is the main
         // thread.
         let view = unsafe { &*ptr::with_exposed_provenance::<NSView>(address) };
         let size = view.convertRectToBacking(view.bounds()).size;

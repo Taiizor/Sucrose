@@ -77,6 +77,13 @@ pub(super) fn main_height() -> f64 {
     CGDisplayBounds(CGMainDisplayID()).size.height
 }
 
+/// False while "Displays have separate Spaces" is on, which confines a window to one display (06-PROBE.md
+/// `b_span_one_window`). The setting changes only with a log out. True off the main thread, where NSScreen cannot be
+/// asked.
+pub(super) fn one_window_spans_monitors() -> bool {
+    MainThreadMarker::new().is_none_or(|mtm| !NSScreen::screensHaveSeparateSpaces(mtm))
+}
+
 /// A CoreGraphics or Cocoa rectangle as a [`PointRect`], in the space it came in.
 pub(super) fn point_rect(rect: CGRect) -> PointRect {
     PointRect {

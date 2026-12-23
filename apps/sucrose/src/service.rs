@@ -2304,7 +2304,7 @@ fn open_candidates(host: &SettingsHost, fleet: &Fleet) -> Vec<String> {
     if fleet.closed_by_user {
         let themes: BTreeSet<String> = fleet
             .placement
-            .targets(&fleet.connected)
+            .targets(&fleet.connected, fleet.one_window)
             .into_iter()
             .map(|target| target.theme)
             .collect();
@@ -2414,9 +2414,9 @@ fn running_wallpapers(fleet: &Fleet, running: &[u8]) -> Vec<RunningWallpaper> {
 }
 
 /// The monitor a tray Customize names to the Portal for `monitor_id`, the monitor of the renderer the item stands for.
-/// The Portal looks the theme up among the displays it was told about, which are the connected monitors. A Span is one
-/// renderer on a surface that is no monitor ([`SPAN_TARGET`]), and the Portal sees every connected monitor playing its
-/// theme ([`placement::spread_span`]): the span is named by one of them, the primary, else the lowest device name. Any
+/// The Portal looks the theme up among the displays it was told about, which are the connected monitors. A Span of one
+/// window is one renderer on a surface that is no monitor ([`SPAN_TARGET`]), and the Portal sees every connected monitor
+/// playing its theme ([`placement::spread_span`]): the span is named by one of them, the primary, else the lowest device name. Any
 /// other id is a monitor's device name and stays, and so does the span id while no monitor is connected (the Portal then
 /// answers with its "no settings" toast).
 fn editor_monitor(fleet: &Fleet, monitor_id: String) -> String {
@@ -2709,6 +2709,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         engines,
     );
     fleet.configure(Placement::from_settings(host.settings()), plan.others);
+    // False only on macOS with separate Spaces; the setting changes only with a log out, so it is read once (D-075).
+    fleet.one_window = platform.one_window_spans_monitors();
+    if !fleet.one_window {
+        tracing::info!("one window cannot show a picture over several monitors, Span uses one renderer per monitor");
+    }
     let mut status = plan.status;
 
     // The main thread only pumps messages and drains the channel (D-012): IPC reads and child waits run on threads
@@ -5965,11 +5970,21 @@ fn accept_loop(listener: &Listener, accept: &Accept) {
     tracing::error!("accepting connections keeps failing, the service accepts no more renderers");
 }
 
+/// The message that puts a renderer's surface where its assignment says now. `before` is the picture the renderer was
+/// told last. While it had none and has none this is `SetRect`, all that a Windows renderer is ever sent; a picture that
+/// comes, moves or goes needs `SetPicture` (D-075).
+fn place_message(before: Option<[i32; 4]>, rect: [i32; 4], picture: Option<[i32; 4]>) -> ToRenderer {
+    match (before, picture) {
+        (None, None) => ToRenderer::SetRect(rect),
+        _ => ToRenderer::SetPicture { rect, picture },
+    }
+}
+
 /// What the service sends a renderer that connected between its Hello reply and the registration of its writer, when its
 /// stored assignment moved in that gap.
 #[derive(Debug, PartialEq, Eq)]
 struct HelloCatchUp {
-    /// A `SetRect` with the stored rectangle.
+    /// A `SetRect` or `SetPicture` ([`place_message`]) with the stored rectangle and picture.
     set_rect: bool,
     /// A `LoadSource` with the stored source, settings, working copy and theme folder.
     load_source: bool,
@@ -5987,7 +6002,7 @@ fn hello_catch_up(sent: &Assignment, current: &Assignment) -> HelloCatchUp {
     let used = current.source != sent.source || current.settings != sent.settings;
     let set_changed = current.properties != sent.properties || current.theme_dir != sent.theme_dir;
     HelloCatchUp {
-        set_rect: current.rect != sent.rect,
+        set_rect: current.rect != sent.rect || current.picture != sent.picture,
         load_source: used || (set_changed && loads_in_place(sent.engine, current.engine)),
     }
 }
@@ -6076,7 +6091,8 @@ fn read_connection(
             Some(current) => {
                 let catch_up = hello_catch_up(sent, &current);
                 if catch_up.set_rect {
-                    send_to(renderers, slot, &ToRenderer::SetRect(current.rect));
+                    let message = place_message(sent.picture, current.rect, current.picture);
+                    send_to(renderers, slot, &message);
                 }
                 if catch_up.load_source {
                     send_to(
@@ -6635,32 +6651,36 @@ impl Job {
         }
     }
 
-    /// The assignment of the renderer `slot` for `monitor`, whose rectangle is already the area to cover.
+    /// The assignment of the renderer `slot` for `monitor`, whose rectangle is already the area to cover. `picture` is
+    /// the larger picture that rectangle shows a part of, for a split Span ([`Fleet::picture`]).
     fn assignment(
         &self,
         slot: u8,
         monitor: &MonitorInfo,
         web_profile: ProfileKind,
         time_base: Option<u64>,
+        picture: Option<[i32; 4]>,
     ) -> Assignment {
         let area = monitor.rect;
         self.assignment_at(
             slot,
             monitor.id.clone(),
             [area.left, area.top, area.right, area.bottom],
+            picture,
             web_profile,
             time_base,
         )
     }
 
     /// `kept`, the stored assignment of a renderer that already has a slot, made to play this job from its next start:
-    /// what follows the monitor and the group (slot, monitor, rectangle, web profile, time base) stays, and everything the
+    /// what follows the monitor and the group (slot, monitor, rectangle, picture, web profile, time base) stays, and everything the
     /// theme and the settings decide is this job's, exactly as a fresh start of the job reads it.
     fn reassigned(&self, kept: &Assignment) -> Assignment {
         self.assignment_at(
             kept.slot,
             kept.monitor.clone(),
             kept.rect,
+            kept.picture,
             kept.web_profile,
             kept.time_base,
         )
@@ -6674,6 +6694,7 @@ impl Job {
         slot: u8,
         monitor: String,
         rect: [i32; 4],
+        picture: Option<[i32; 4]>,
         web_profile: ProfileKind,
         time_base: Option<u64>,
     ) -> Assignment {
@@ -6693,6 +6714,7 @@ impl Job {
             properties: self.working_copy(),
             properties_kind: self.properties_kind.map(|kind| kind.suffix().to_owned()),
             arguments: self.arguments.clone(),
+            picture,
         }
     }
 
@@ -6851,6 +6873,12 @@ struct Fleet {
     slots: SlotMap,
     /// The monitors that have a renderer, as last applied, with the rectangle of the area they cover.
     monitors: Vec<MonitorInfo>,
+    /// Whether one window can show a picture over several monitors (`Platform::one_window_spans_monitors`): false only
+    /// on macOS with separate Spaces, where Span has one renderer per monitor (D-075).
+    one_window: bool,
+    /// The picture the renderers show their own parts of: the union of the monitors while a split Span covers at least
+    /// two of them, else `None`. Set by every applied snapshot before its actions run.
+    picture: Option<[i32; 4]>,
     /// Every connected monitor of the last snapshot that was applied, whether it has a renderer or not: what the Portal
     /// is told about the displays (D-02, D-07, D-08). A snapshot with no monitor is the OS in the middle of a hot-plug
     /// and leaves it as it was.
@@ -7009,6 +7037,8 @@ impl Fleet {
             fallbacks,
             slots: SlotMap::default(),
             monitors: Vec::new(),
+            one_window: true,
+            picture: None,
             connected: Vec::new(),
             web_owner: None,
             assignments,
@@ -7142,7 +7172,7 @@ impl Fleet {
     /// The targets for `monitors` that have a job; a target whose theme was refused is logged and left out.
     fn placed(&self, monitors: &[MonitorInfo]) -> Vec<Target> {
         self.placement
-            .targets(monitors)
+            .targets(monitors, self.one_window)
             .into_iter()
             .filter(|target| {
                 let playable = self.jobs.contains_key(&target.theme);
@@ -7284,7 +7314,8 @@ impl Fleet {
                 let mut own_pids: Vec<u32> = ctx.supervisor.pids().into_keys().collect();
                 own_pids.push(std::process::id());
                 // The whole monitor rectangles, not the work areas the surfaces may cover: a maximized window must not
-                // count. In Span one surface lies over every monitor: a fullscreen window on any of them covers it.
+                // count. A Span of one window has one surface over every monitor: a fullscreen window on any of them
+                // covers it.
                 signals.fullscreen = covered_surfaces(
                     covered_monitors(foreground.as_ref(), &platform.monitors(), &own_pids),
                     &all,
@@ -7776,6 +7807,12 @@ impl Fleet {
             "placement applied"
         );
         self.web_owner = web_profile_owner(&target_monitors).map(|monitor| monitor.id.clone());
+        // Before the actions: what they spawn and move carries it. The monitors' rectangles are the areas to cover.
+        let split = self.placement.mode == DisplayScreenType::SpanAcross && !self.one_window;
+        self.picture = split
+            .then(|| placement::span_parts(&target_monitors, ScreenArea::DisplayBound))
+            .flatten()
+            .map(|union| [union.left, union.top, union.right, union.bottom]);
         let applied = self.apply(actions, ctx);
         self.monitors = target_monitors;
         self.replan_pending = false;
@@ -7897,7 +7934,7 @@ impl Fleet {
         let web_profile = self.web_profile_for(&monitor.id);
         let time_base = self.time_base_for(&theme);
         if let Some(job) = self.jobs.get(&theme) {
-            let mut assignment = job.assignment(slot, monitor, web_profile, time_base);
+            let mut assignment = job.assignment(slot, monitor, web_profile, time_base, self.picture);
             // A renderer starts with the volume the sound rules allow now.
             assignment.settings = self.playback_for(job);
             lock_assignments(&self.assignments).insert(slot, assignment);
@@ -7998,22 +8035,29 @@ impl Fleet {
     }
 
     /// The surface of monitor `id` is put on `rect`, its monitor's rectangle after a display change (it may be the
-    /// same one as before): its renderer keeps playing and re-places its surface.
+    /// same one as before), with the picture the fleet's placement has now: its renderer keeps playing and re-places its
+    /// surface.
     fn move_to(&mut self, id: &str, rect: RectPx, ctx: &Ctx<'_>) {
         let Some(slot) = self.slots.slot_of(id) else {
             return;
         };
-        let changed = self
+        let moved = self
             .monitors
             .iter()
             .find(|monitor| monitor.id == id)
             .is_none_or(|monitor| monitor.rect != rect);
         let rect = [rect.left, rect.top, rect.right, rect.bottom];
-        if let Some(assignment) = lock_assignments(&self.assignments).get_mut(&slot) {
-            // A renderer started later, or restarted, uses the new rectangle.
-            assignment.rect = rect;
-        }
-        let told = send_to(ctx.renderers, slot, &ToRenderer::SetRect(rect));
+        let picture = self.picture;
+        // A renderer started later, or restarted, uses the new rectangle and picture. What the renderer had of a picture
+        // until now decides the message.
+        let before = lock_assignments(&self.assignments)
+            .get_mut(&slot)
+            .and_then(|assignment| {
+                assignment.rect = rect;
+                std::mem::replace(&mut assignment.picture, picture)
+            });
+        let changed = moved || before != picture;
+        let told = send_to(ctx.renderers, slot, &place_message(before, rect, picture));
         tracing::info!(slot, monitor = %id, ?rect, told, changed, "re-placing its surface");
     }
 }
@@ -8633,9 +8677,9 @@ impl Fleet {
     /// What every monitor shows (D-02, D-07, D-08): the connected monitors of the last snapshot and the stored
     /// assignments of monitors that are not connected, with what plays on each now.
     fn displays(&self, running: &[u8]) -> Vec<DisplayView> {
-        let targets = self.placement.targets(&self.connected);
+        let targets = self.placement.targets(&self.connected, self.one_window);
         let playing: BTreeMap<String, EngineType> = self.engines_running(running).into_iter().collect();
-        // A Span is one renderer over every monitor: the Portal sees each monitor playing its theme.
+        // A Span of one window is one renderer over every monitor: the Portal sees each monitor playing its theme.
         let (targets, playing) = placement::spread_span(targets, playing, &self.connected);
         placement::display_views(
             &self.connected,
@@ -8655,7 +8699,7 @@ impl Fleet {
         }
         let target = placement::target_monitor(&self.connected, &self.placement.screen_device)?;
         self.placement
-            .targets(&self.connected)
+            .targets(&self.connected, self.one_window)
             .into_iter()
             .find(|placed| placed.monitor.id == target.id)
             .map(|placed| placed.theme)
@@ -11370,7 +11414,10 @@ mod tests {
             fleet.monitors.push(monitor.clone());
             let slot = fleet.slots.assign(&monitor.id).expect("a free slot");
             let web_profile = fleet.web_profile_for(&monitor.id);
-            let assignment = fleet.job().expect("a job").assignment(slot, monitor, web_profile, None);
+            let assignment = fleet
+                .job()
+                .expect("a job")
+                .assignment(slot, monitor, web_profile, None, None);
             lock_assignments(&fleet.assignments).insert(slot, assignment);
             let log = Arc::new(Mutex::new(Vec::new()));
             let record = Arc::clone(&log);
@@ -11994,11 +12041,13 @@ mod tests {
         let monitor = monitor_at("D1", true, [0, 0, 100, 100]);
 
         assert_eq!(
-            job.assignment(0, &monitor, ProfileKind::Persistent, None).time_base,
+            job.assignment(0, &monitor, ProfileKind::Persistent, None, None)
+                .time_base,
             None
         );
         assert_eq!(
-            job.assignment(0, &monitor, ProfileKind::Persistent, Some(99)).time_base,
+            job.assignment(0, &monitor, ProfileKind::Persistent, Some(99), None)
+                .time_base,
             Some(99)
         );
     }
@@ -12589,7 +12638,7 @@ mod tests {
         drop(host);
         let (host, _) = SettingsHost::open(&dir, None);
         assert_eq!(
-            target_pairs(&Placement::from_settings(host.settings()).targets(&both_monitors())),
+            target_pairs(&Placement::from_settings(host.settings()).targets(&both_monitors(), true)),
             [(D1, "main"), (D9, "other")],
             "a restart plays both monitors again"
         );
@@ -12659,7 +12708,7 @@ mod tests {
         drop(host);
         let (restarted, _) = SettingsHost::open(&dir, None);
         assert_eq!(
-            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors())),
+            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors(), true)),
             [(D1, "main"), (D9, "main")],
             "a restart plays it on both monitors again"
         );
@@ -12698,7 +12747,7 @@ mod tests {
         drop(host);
         let (restarted, _) = SettingsHost::open(&dir, None);
         assert_eq!(
-            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors())),
+            target_pairs(&Placement::from_settings(restarted.settings()).targets(&both_monitors(), true)),
             [(SPAN_TARGET, "main")],
             "a restart plays the span again"
         );
@@ -14980,7 +15029,7 @@ mod tests {
                 ..use_job("C:/themes/x/video.mp4")
             };
             let monitor = monitor_at("D1", true, [0, 0, 100, 100]);
-            let sent = job.assignment(0, &monitor, ProfileKind::Persistent, None);
+            let sent = job.assignment(0, &monitor, ProfileKind::Persistent, None, None);
             (sent.clone(), sent)
         }
 
@@ -15401,7 +15450,7 @@ mod tests {
         assert_eq!(closed, [slot], "the renderer is closed to come back");
         let stored = lock_assignments(&fleet.assignments)[&slot].clone();
         assert_eq!(stored.arguments.as_deref(), Some("sound"));
-        let mut fresh = job.assignment(slot, &monitors[0], stored.web_profile, stored.time_base);
+        let mut fresh = job.assignment(slot, &monitors[0], stored.web_profile, stored.time_base, None);
         fresh.settings = fleet.playback_for(&job);
         assert_eq!(
             stored, fresh,
@@ -15439,7 +15488,7 @@ mod tests {
 
         let stored = lock_assignments(&fleet.assignments)[&slot].clone();
         assert_eq!(stored.arguments.as_deref(), Some("launcher"));
-        let mut fresh = job.assignment(slot, &monitors[1], stored.web_profile, stored.time_base);
+        let mut fresh = job.assignment(slot, &monitors[1], stored.web_profile, stored.time_base, None);
         fresh.settings = fleet.playback_for(&job);
         assert_eq!(
             stored, fresh,
@@ -15643,6 +15692,197 @@ mod tests {
             sent_to(&renderers, &logs, slot),
             vec![ToRenderer::SetRect([0, 0, 3840, 1040])]
         );
+    }
+
+    /// A fleet in Span on an OS that shows a window on one monitor only, with a recording renderer on each of
+    /// `monitors`.
+    fn split_span_fleet(monitors: &[MonitorInfo]) -> (Fleet, SharedRenderers, SentLogs) {
+        let (mut fleet, renderers, logs) = recording_fleet(monitors);
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        fleet.placement.selected = "main".to_owned();
+        fleet.one_window = false;
+        (fleet, renderers, logs)
+    }
+
+    /// What the renderer of `slot` was sent since the last call, without the group's time base.
+    fn newly_sent(renderers: &SharedRenderers, logs: &SentLogs, slot: u8) -> Vec<ToRenderer> {
+        let sent = sent_to(renderers, logs, slot);
+        logs[&slot].lock().unwrap_or_else(PoisonError::into_inner).clear();
+        sent.into_iter()
+            .filter(|message| !matches!(message, ToRenderer::TimeBase { .. }))
+            .collect()
+    }
+
+    fn stored(fleet: &Fleet, slot: u8) -> Assignment {
+        lock_assignments(&fleet.assignments)[&slot].clone()
+    }
+
+    /// The union of [`both_monitors`].
+    const UNION: Option<[i32; 4]> = Some([0, 0, 3840, 1080]);
+    const LEFT: [i32; 4] = [0, 0, 1920, 1080];
+    const RIGHT: [i32; 4] = [1920, 0, 3840, 1080];
+
+    #[test]
+    fn a_split_span_gives_every_renderer_the_same_picture() {
+        let (mut fleet, renderers, _logs) = split_span_fleet(&[]);
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+
+        fleet.apply_snapshot(both_monitors(), &ctx);
+
+        let first = stored(&fleet, fleet.slots.slot_of(D1).expect("a slot"));
+        let second = stored(&fleet, fleet.slots.slot_of(D9).expect("a slot"));
+        assert_eq!((first.rect, first.picture), (LEFT, UNION));
+        assert_eq!((second.rect, second.picture), (RIGHT, UNION));
+        assert_eq!(first.source, second.source, "one theme");
+        assert!(first.time_base.is_some(), "the parts play one group");
+        assert_eq!(first.time_base, second.time_base);
+
+        // Where one window spans, Span stays the one renderer with a picture of its own size.
+        let (mut fleet, renderers, _logs) = split_span_fleet(&[]);
+        fleet.one_window = true;
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        fleet.apply_snapshot(both_monitors(), &ctx);
+        assert_eq!(fleet.slots.active_slots().len(), 1);
+        let span = stored(&fleet, fleet.slots.slot_of(SPAN_TARGET).expect("the span slot"));
+        assert_eq!((span.rect, span.picture), ([0, 0, 3840, 1080], None));
+    }
+
+    #[test]
+    fn a_changed_union_reaches_every_part_without_a_restart() {
+        let (mut fleet, renderers, logs) = split_span_fleet(&both_monitors());
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let first = fleet.slots.slot_of(D1).expect("a slot");
+        let second = fleet.slots.slot_of(D9).expect("a slot");
+        fleet.apply_snapshot(both_monitors(), &ctx);
+        let part = |rect, picture| ToRenderer::SetPicture { rect, picture };
+        assert_eq!(newly_sent(&renderers, &logs, first), [part(LEFT, UNION)]);
+        assert_eq!(newly_sent(&renderers, &logs, second), [part(RIGHT, UNION)]);
+
+        // The second monitor grows: the first one stays where it is, and its picture changes all the same.
+        let grown = [1920, 0, 4480, 1440];
+        let monitors = vec![monitor_at(D1, true, LEFT), monitor_at(D9, false, grown)];
+        let applied = fleet.apply_snapshot(monitors, &ctx);
+
+        let union = Some([0, 0, 4480, 1440]);
+        assert_eq!(applied, Applied::default(), "nothing started and nothing failed");
+        assert_eq!(newly_sent(&renderers, &logs, first), [part(LEFT, union)]);
+        assert_eq!(newly_sent(&renderers, &logs, second), [part(grown, union)]);
+        assert_eq!(stored(&fleet, first).picture, union);
+        assert_eq!(
+            (stored(&fleet, second).rect, stored(&fleet, second).picture),
+            (grown, union)
+        );
+    }
+
+    #[test]
+    fn a_picture_comes_and_goes_without_a_restart() {
+        // A second monitor comes and goes.
+        let one = vec![monitor_at(D1, true, LEFT)];
+        let (mut fleet, renderers, logs) = split_span_fleet(&one);
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let first = fleet.slots.slot_of(D1).expect("a slot");
+        let part = |rect, picture| ToRenderer::SetPicture { rect, picture };
+        fleet.apply_snapshot(one.clone(), &ctx);
+        assert_eq!(newly_sent(&renderers, &logs, first), [ToRenderer::SetRect(LEFT)]);
+
+        let applied = fleet.apply_snapshot(both_monitors(), &ctx);
+        assert_eq!(
+            (applied.started, applied.failed),
+            (0, 1),
+            "only the new monitor's renderer is started (and cannot be here)"
+        );
+        assert_eq!(newly_sent(&renderers, &logs, first), [part(LEFT, UNION)]);
+        assert_eq!(stored(&fleet, first).picture, UNION);
+        let second = fleet.slots.slot_of(D9).expect("a slot");
+        assert_eq!(stored(&fleet, second).picture, UNION);
+
+        fleet.apply_snapshot(one.clone(), &ctx);
+        assert_eq!(newly_sent(&renderers, &logs, first), [part(LEFT, None)]);
+        assert_eq!(stored(&fleet, first).picture, None);
+        assert_eq!(fleet.slots.slot_of(D9), None);
+
+        // Duplicate to Span and back with the same theme: the targets are the same monitors.
+        let (mut fleet, renderers, logs) = recording_fleet(&both_monitors());
+        fleet.one_window = false;
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slots = [D1, D9].map(|id| fleet.slots.slot_of(id).expect("a slot"));
+        let rects = [LEFT, RIGHT];
+        for (mode, picture) in [
+            (DisplayScreenType::SpanAcross, UNION),
+            (DisplayScreenType::SameDuplicate, None),
+        ] {
+            fleet.placement.mode = mode;
+            let applied = fleet.apply_snapshot(both_monitors(), &ctx);
+
+            assert_eq!(applied, Applied::default(), "{mode:?}: no renderer is started");
+            for (slot, rect) in slots.into_iter().zip(rects) {
+                // Every message but the time base: no Close is among them.
+                assert_eq!(newly_sent(&renderers, &logs, slot), [part(rect, picture)], "{mode:?}");
+                assert_eq!(stored(&fleet, slot).picture, picture, "{mode:?}");
+            }
+        }
+        fleet.apply_snapshot(both_monitors(), &ctx);
+        assert_eq!(newly_sent(&renderers, &logs, slots[0]), [ToRenderer::SetRect(LEFT)]);
+    }
+
+    #[test]
+    fn a_picture_changed_during_the_hello_is_caught_up() {
+        let (mut fleet, renderers, _logs) = recording_fleet(&both_monitors());
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let slot = fleet.slots.slot_of(D1).expect("a slot");
+        // What the renderer was answered with at its Hello.
+        let sent = stored(&fleet, slot);
+        fleet.placement.mode = DisplayScreenType::SpanAcross;
+        fleet.one_window = false;
+        fleet.apply_snapshot(both_monitors(), &ctx);
+        let current = stored(&fleet, slot);
+
+        assert_eq!(current.rect, sent.rect, "only the picture changed");
+        assert_eq!(
+            hello_catch_up(&sent, &current),
+            HelloCatchUp {
+                set_rect: true,
+                load_source: false
+            }
+        );
+        assert_eq!(
+            place_message(sent.picture, current.rect, current.picture),
+            ToRenderer::SetPicture {
+                rect: LEFT,
+                picture: UNION
+            }
+        );
+        assert_eq!(
+            place_message(current.picture, sent.rect, sent.picture),
+            ToRenderer::SetPicture {
+                rect: LEFT,
+                picture: None
+            },
+            "a picture that went has to be said too"
+        );
+        assert_eq!(place_message(None, LEFT, None), ToRenderer::SetRect(LEFT));
     }
 
     #[test]

@@ -4,7 +4,9 @@
 //! theme each one plays. In Per display the stored `Engine.DisplayAssignments` decide, matched to the connected
 //! monitors by their stable id; a migrated legacy file has no such list and the legacy `ScreenDevice` and
 //! `Library.Selected` give it once ([`derived_assignments`]). Duplicate puts the selected theme on every monitor, one
-//! renderer each; Span puts it on one renderer over the union of the monitors ([`span_target`], D-09).
+//! renderer each; Span puts it on one renderer over the union of the monitors ([`span_target`], D-09). Where one window
+//! cannot show a picture over several monitors (macOS with separate Spaces), Span is one renderer per monitor, each
+//! showing its own part of the union ([`span_parts`], D-075).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,10 +63,16 @@ impl Placement {
         }
     }
 
-    /// The targets for `monitors`.
-    pub fn targets(&self, monitors: &[MonitorInfo]) -> Vec<Target> {
+    /// The targets for `monitors`. Where one window cannot show a picture over several monitors (`one_window` false,
+    /// see `Platform::one_window_spans_monitors`), Span has one target per monitor, as Duplicate has: each renderer
+    /// then shows its own part of the picture [`span_parts`] gives.
+    pub fn targets(&self, monitors: &[MonitorInfo], one_window: bool) -> Vec<Target> {
+        let mode = match self.mode {
+            DisplayScreenType::SpanAcross if !one_window => DisplayScreenType::SameDuplicate,
+            mode => mode,
+        };
         plan_targets(
-            self.mode,
+            mode,
             monitors,
             self.assignments.as_deref(),
             &self.selected,
@@ -172,20 +180,7 @@ pub fn plan_targets(
 /// and primary flag are the primary monitor's (else the lowest device name's). `None` for no monitor.
 pub fn span_target(monitors: &[MonitorInfo], area: ScreenArea, theme: &str) -> Option<Target> {
     let by_id = sorted(monitors);
-    let chosen = |monitor: &MonitorInfo| match area {
-        ScreenArea::DisplayBound => monitor.rect,
-        ScreenArea::WorkingArea => monitor.work,
-    };
-    let first = chosen(by_id.first()?);
-    let union = by_id
-        .iter()
-        .map(|monitor| chosen(monitor))
-        .fold(first, |union, rect| RectPx {
-            left: union.left.min(rect.left),
-            top: union.top.min(rect.top),
-            right: union.right.max(rect.right),
-            bottom: union.bottom.max(rect.bottom),
-        });
+    let union = union_of(monitors, area)?;
     let lead = by_id.iter().find(|monitor| monitor.primary).or(by_id.first())?;
     Some(Target {
         monitor: MonitorInfo {
@@ -200,6 +195,31 @@ pub fn span_target(monitors: &[MonitorInfo], area: ScreenArea, theme: &str) -> O
         },
         theme: theme.to_owned(),
     })
+}
+
+/// The picture each renderer of a Span split over `monitors` shows its own part of: the rectangle [`span_target`] would
+/// give one surface. `None` with fewer than two monitors, whose one surface shows the whole picture.
+pub fn span_parts(monitors: &[MonitorInfo], area: ScreenArea) -> Option<RectPx> {
+    if monitors.len() < 2 {
+        return None;
+    }
+    union_of(monitors, area)
+}
+
+/// The bounding box of the chosen areas of `monitors`; `None` for no monitor.
+fn union_of(monitors: &[MonitorInfo], area: ScreenArea) -> Option<RectPx> {
+    monitors
+        .iter()
+        .map(|monitor| match area {
+            ScreenArea::DisplayBound => monitor.rect,
+            ScreenArea::WorkingArea => monitor.work,
+        })
+        .reduce(|union, rect| RectPx {
+            left: union.left.min(rect.left),
+            top: union.top.min(rect.top),
+            right: union.right.max(rect.right),
+            bottom: union.bottom.max(rect.bottom),
+        })
 }
 
 /// What the fleet does to go from the renderers on the old targets to the new ones.
@@ -748,6 +768,85 @@ mod tests {
             144,
             "the DPI is the primary monitor's"
         );
+    }
+
+    fn placement_in(mode: DisplayScreenType, selected: &str) -> Placement {
+        Placement {
+            mode,
+            assignments: None,
+            selected: selected.to_owned(),
+            screen_device: String::new(),
+        }
+    }
+
+    /// The primary display and a lower, narrower one right of it, each with a bar taken off its work area.
+    fn uneven_pair() -> [MonitorInfo; 2] {
+        [
+            placed_at(D9, false, [1920, 0, 3286, 768], [1920, 0, 3286, 728]),
+            placed_at(D1, true, [0, 0, 1920, 1080], [0, 0, 1920, 1040]),
+        ]
+    }
+
+    #[test]
+    fn span_with_one_window_stays_one_target() {
+        let targets = placement_in(DisplayScreenType::SpanAcross, "a").targets(&uneven_pair(), true);
+
+        assert_eq!(pairs(&targets), [(SPAN_TARGET, "a")]);
+        assert_eq!(rect_of(&targets[0]), [0, 0, 3286, 1080], "one surface over the union");
+    }
+
+    #[test]
+    fn span_over_separate_spaces_is_one_part_per_monitor_of_one_theme() {
+        let monitors = uneven_pair();
+        let span = placement_in(DisplayScreenType::SpanAcross, "a");
+
+        let parts = span.targets(&monitors, false);
+
+        assert_eq!(pairs(&parts), [(D1, "a"), (D9, "a")]);
+        assert_eq!(
+            rect_of(&parts[0]),
+            [0, 0, 1920, 1080],
+            "each window covers its own monitor"
+        );
+        assert_eq!(rect_of(&parts[1]), [1920, 0, 3286, 768]);
+        assert_eq!(groups(&parts)["a"], [D1, D9], "one theme: one time base and one sound");
+        let rect = |[left, top, right, bottom]: [i32; 4]| {
+            Some(RectPx {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        };
+        assert_eq!(
+            span_parts(&monitors, ScreenArea::DisplayBound),
+            rect([0, 0, 3286, 1080])
+        );
+        assert_eq!(span_parts(&monitors, ScreenArea::WorkingArea), rect([0, 0, 3286, 1040]));
+        assert!(
+            placement_in(DisplayScreenType::SpanAcross, "")
+                .targets(&monitors, false)
+                .is_empty()
+        );
+        for mode in [DisplayScreenType::SameDuplicate, DisplayScreenType::PerDisplay] {
+            let placement = placement_in(mode, "a");
+            assert_eq!(
+                placement.targets(&monitors, false),
+                placement.targets(&monitors, true),
+                "only Span depends on what one window can show"
+            );
+        }
+    }
+
+    #[test]
+    fn one_monitor_needs_no_parts() {
+        let one = [placed_at(D1, true, [0, 0, 1920, 1080], [0, 0, 1920, 1040])];
+
+        let parts = placement_in(DisplayScreenType::SpanAcross, "a").targets(&one, false);
+
+        assert_eq!(pairs(&parts), [(D1, "a")]);
+        assert_eq!(span_parts(&one, ScreenArea::DisplayBound), None);
+        assert_eq!(span_parts(&[], ScreenArea::DisplayBound), None);
     }
 
     fn target(id: &str, theme: &str, area: [i32; 4]) -> Target {

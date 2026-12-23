@@ -129,8 +129,9 @@ struct SyncState {
     heavy: Arc<Heavy>,
 }
 
-/// The newest rectangle the service asked for, waiting for the thread that owns the surface to apply it.
-type PendingRect = Arc<Mutex<Option<RectPx>>>;
+/// The newest rectangle the service asked for, with the picture the surface shows a part of when there is one
+/// (D-075), waiting for the thread that owns the surface to apply it.
+type PendingRect = Arc<Mutex<Option<(RectPx, Option<RectPx>)>>>;
 
 /// Runs the renderer for `slot` until the service closes the connection or asks it to stop.
 pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
@@ -158,17 +159,12 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let Some(mut assignment) = wait_for_assignment(&mut connection)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    let [left, top, right, bottom] = assignment.rect;
-    let rect = RectPx {
-        left,
-        top,
-        right,
-        bottom,
-    };
+    let rect = rect_px(assignment.rect);
+    let picture = assignment.picture.map(rect_px);
     tracing::info!(slot = assignment.slot, monitor = %assignment.monitor, ?rect, "assignment received");
 
     let event_loop = EventLoop::new().context("cannot prepare the message loop")?;
-    let surface = match DesktopSurface::attach(rect) {
+    let surface = match sucrose_platform::attach_surface(rect, picture) {
         Ok(surface) => surface,
         Err(error) => {
             tracing::error!(%error, "cannot attach the desktop surface");
@@ -447,10 +443,10 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let loop_end = event_loop.run(|event| match event {
         LoopEvent::Wake => {
             heavy_step.on_wake(&heavy, &engine, loop_timers);
-            let rect = pending_rect.lock().unwrap_or_else(PoisonError::into_inner).take();
-            if let Some(rect) = rect {
+            let asked = pending_rect.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if let Some((rect, picture)) = asked {
                 current_rect = [rect.left, rect.top, rect.right, rect.bottom];
-                move_surface(&surface, rect);
+                place_surface(&surface, rect, picture);
                 if let Some(pump) = pump.as_mut() {
                     pump.set_rect([rect.left, rect.top, rect.right, rect.bottom]);
                 }
@@ -622,9 +618,19 @@ impl DesktopFocus {
     }
 }
 
-/// Moves the surface onto `rect` and logs where it landed.
-fn move_surface(surface: &DesktopSurface, rect: RectPx) {
-    match surface.set_rect(rect) {
+/// The rectangle a message carries as left, top, right and bottom.
+fn rect_px([left, top, right, bottom]: [i32; 4]) -> RectPx {
+    RectPx {
+        left,
+        top,
+        right,
+        bottom,
+    }
+}
+
+/// Moves the surface onto `rect`, showing its part of `picture` when there is one, and logs where it landed.
+fn place_surface(surface: &DesktopSurface, rect: RectPx, picture: Option<RectPx>) {
+    match sucrose_platform::move_surface(surface, rect, picture) {
         Ok(placement) => {
             tracing::info!(
                 target = ?placement.target,
@@ -745,6 +751,7 @@ fn judge_hello_reply(reply: Result<ToRenderer, IpcError>) -> anyhow::Result<Hell
             ToRenderer::Pause(_)
             | ToRenderer::SetVolume(_)
             | ToRenderer::SetRect(_)
+            | ToRenderer::SetPicture { .. }
             | ToRenderer::SetRole(_)
             | ToRenderer::Clock(_)
             | ToRenderer::LoadSource { .. }
@@ -870,15 +877,14 @@ fn wait_for_close(
                 // The volume in force is what a later LoadSource is compared with.
                 played.1.volume = volume;
             }
-            Ok(ToRenderer::SetRect([left, top, right, bottom])) => {
-                let rect = RectPx {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                };
+            Ok(ToRenderer::SetRect(rect)) => {
                 // Only the newest rectangle matters, so a burst of changes collapses into one move.
-                *pending_rect.lock().unwrap_or_else(PoisonError::into_inner) = Some(rect);
+                *pending_rect.lock().unwrap_or_else(PoisonError::into_inner) = Some((rect_px(rect), None));
+                proxy.wake();
+            }
+            Ok(ToRenderer::SetPicture { rect, picture }) => {
+                let asked = (rect_px(rect), picture.map(rect_px));
+                *pending_rect.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
                 proxy.wake();
             }
             Ok(ToRenderer::OpenDevTools) => {

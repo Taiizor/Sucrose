@@ -16,7 +16,7 @@ use sucrose_engine_web::{args::Switch, profile::ProfileKind};
 use crate::portal::{Launch, PortalPage};
 
 /// Version of this protocol, sent in [`ToService::Hello`] so the service can refuse a renderer it cannot talk to.
-pub const PROTOCOL_VERSION: u16 = 17;
+pub const PROTOCOL_VERSION: u16 = 18;
 
 /// Messages from a renderer to the service.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -149,6 +149,16 @@ pub enum ToRenderer {
     /// running renderers without a restart. A pause that already holds is not redone; the next one uses it. Appended
     /// after [`ToRenderer::ApplyProperty`].
     SetPauseLevel(PauseKind),
+    /// Where the surface goes and which part of a larger picture it shows from now on: a part of a split Span whose
+    /// union changed, or a surface that gained or lost its picture (D-075). As [`ToRenderer::SetRect`], with
+    /// [`Assignment::picture`] beside the rectangle. Only macOS renderers are sent it. Appended after
+    /// [`ToRenderer::SetPauseLevel`].
+    SetPicture {
+        /// The surface rectangle, as [`Assignment::rect`].
+        rect: [i32; 4],
+        /// The picture, as [`Assignment::picture`]; `None` when the surface shows a picture of its own size again.
+        picture: Option<[i32; 4]>,
+    },
 }
 
 /// What a renderer does when several monitors show the same wallpaper (D-02).
@@ -313,6 +323,10 @@ pub struct Assignment {
     /// The theme's `Arguments` (`SucroseInfo.json`), which only an Application renderer reads: the program gets it as one
     /// quoted argument (D-30). `None` for every other type and for a theme without arguments.
     pub arguments: Option<String>,
+    /// The picture the surface shows a part of, as [`Assignment::rect`] counts: left, top, right, bottom. The engine
+    /// draws all of it and the surface shows what lies over its own rectangle: a Span on an OS that shows a window on
+    /// one monitor only (macOS with separate Spaces, D-075). `None` everywhere else: the picture is the surface's size.
+    pub picture: Option<[i32; 4]>,
 }
 
 #[cfg(test)]
@@ -339,6 +353,7 @@ mod tests {
             properties: None,
             properties_kind: None,
             arguments: None,
+            picture: None,
         }))
         .expect("encode Assign");
 
@@ -407,6 +422,48 @@ mod tests {
 
         // Appended after Close (0), Assign (1), Pause (2) and SetVolume (3).
         assert_eq!(bytes[0], 4);
+        assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+    }
+
+    #[test]
+    fn set_picture_keeps_its_wire_index_and_survives_the_wire() {
+        for picture in [Some([-1920, 0, 1920, 1080]), None] {
+            let message = ToRenderer::SetPicture {
+                rect: [-1920, 0, 0, 1080],
+                picture,
+            };
+
+            let bytes = postcard::to_stdvec(&message).expect("encode");
+
+            // Appended after SetPauseLevel (16).
+            assert_eq!(bytes[0], 17);
+            assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
+        }
+    }
+
+    #[test]
+    fn an_assignment_with_a_picture_survives_the_wire() {
+        let message = ToRenderer::Assign(Assignment {
+            slot: 1,
+            monitor: "CGDisplay2".to_owned(),
+            rect: [1920, 0, 3286, 768],
+            source: "/themes/clip.mp4".to_owned(),
+            settings: PlaybackSettings::default(),
+            kind: WallpaperType::Video,
+            engine: EngineType::MpvPlayerLive,
+            theme_dir: "/themes".to_owned(),
+            web: WebOptions::default(),
+            input: InputSettings::default(),
+            web_profile: ProfileKind::Ephemeral,
+            time_base: Some(1),
+            properties: None,
+            properties_kind: None,
+            arguments: None,
+            picture: Some([0, 0, 3286, 1080]),
+        });
+
+        let bytes = postcard::to_stdvec(&message).expect("encode");
+
         assert_eq!(postcard::from_bytes::<ToRenderer>(&bytes).expect("decode"), message);
     }
 
@@ -483,6 +540,7 @@ mod tests {
             properties: None,
             properties_kind: None,
             arguments: None,
+            picture: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -508,6 +566,7 @@ mod tests {
             properties: None,
             properties_kind: None,
             arguments: None,
+            picture: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -550,6 +609,7 @@ mod tests {
             properties: None,
             properties_kind: None,
             arguments: None,
+            picture: None,
         });
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -697,6 +757,7 @@ mod tests {
                 properties: None,
                 properties_kind: None,
                 arguments: None,
+                picture: None,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
 
@@ -723,6 +784,7 @@ mod tests {
                 time_base: None,
                 properties_kind: properties.as_ref().map(|_| "Sucrose".to_owned()),
                 arguments: None,
+                picture: None,
                 properties,
             });
             let bytes = postcard::to_stdvec(&message).expect("encode");
@@ -733,10 +795,10 @@ mod tests {
     }
 
     #[test]
-    fn the_protocol_version_is_17_because_load_source_gained_the_working_copy() {
+    fn the_protocol_version_is_18_because_an_assignment_gained_the_picture() {
         assert_eq!(
-            PROTOCOL_VERSION, 17,
-            "LoadSource.properties and theme_dir are new fields, which appending a variant cannot express"
+            PROTOCOL_VERSION, 18,
+            "Assignment.picture is a new field, which appending a variant cannot express"
         );
     }
 
