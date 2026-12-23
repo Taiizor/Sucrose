@@ -535,16 +535,21 @@ pub struct AppUnderTest {
     failures: Vec<String>,
 }
 
+/// Refuses to run anywhere but on a CI runner that asked for it (`CI=true` and `SUCROSE_APP_TEST=1`).
+pub fn refuse_outside_ci() {
+    assert!(
+        env::var("CI").is_ok_and(|value| value == "true") && env::var(APP_TEST).is_ok_and(|value| value == "1"),
+        "refused: this test changes the Mac's own Sucrose, Finder, desktop picture and login items; it runs only with \
+         CI=true and {APP_TEST}=1, which rust.yml sets on its runners"
+    );
+}
+
 impl AppUnderTest {
     /// Seeds the data folder so that the app talks to nobody (no update check, no Discord, the data question answered
     /// with no), with the tray shown, every performance rule at Resume and the tone video theme in the library.
     /// Screenshots and logs go to `evidence`, the [`evidence_dir`] of the run.
     pub fn new(test: &'static str, evidence: Option<PathBuf>) -> Self {
-        assert!(
-            env::var("CI").is_ok_and(|value| value == "true") && env::var(APP_TEST).is_ok_and(|value| value == "1"),
-            "refused: this test changes the Mac's own Sucrose, Finder, desktop picture and login items; it runs only \
-             with CI=true and {APP_TEST}=1, which rust.yml sets on its runners"
-        );
+        refuse_outside_ci();
         assert!(
             env::var_os("SUCROSE_DATA_DIR").is_none(),
             "the app test works on the real data folder, without SUCROSE_DATA_DIR"

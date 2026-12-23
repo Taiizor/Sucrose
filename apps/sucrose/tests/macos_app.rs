@@ -10,6 +10,9 @@
 //! path) takes screenshots and the logs, `SUCROSE_APP_SIGNATURE` names how the copy was signed (`adhoc` or
 //! `selfsigned`). The tone video fixture and the `macos_fixture` example of `sucrose-platform` have to be built, as for
 //! `macos_desktop.rs`.
+//!
+//! `a_login_item_that_starts_nothing_gives_way_to_the_file` puts a changed copy of the app in `/Applications` for a
+//! while. rust.yml leaves it out of the run above and gives it a step of its own after the last test that needs the app.
 
 #![cfg(target_os = "macos")]
 // What they saw is printed for the CI log (`--nocapture`).
@@ -21,6 +24,7 @@ use std::{
     collections::BTreeSet,
     env, fs,
     os::unix::fs::MetadataExt as _,
+    panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -30,13 +34,13 @@ use common::{
     log_instant, log_span,
     macos::{
         APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, evidence_dir,
-        run_tool, send_signal, wait_seen,
+        refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
 };
 use serde_json::Value;
 use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome};
 use sucrose_platform::{
-    autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL},
+    autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL, LOGIN_FLAG, entry_stands_in},
     current_uid, user_temp_dir,
 };
 
@@ -368,6 +372,9 @@ const FELL_BACK: &str = "takes the place of the login item inside the app";
 /// The service's line about the LaunchAgent file it found at its start, with what macOS said about the item.
 const FILE_SEEN: &str = "start at login: a LaunchAgent file is in the user's folder";
 
+/// What [`login_case`] says when the service put the file in the item's place.
+const FELL_BACK_CASE: &str = "fell-back-to-file";
+
 /// Prints what macOS keeps and what its daemons logged about Sucrose's start entries: the background task records of
 /// the app, of the item inside it and of the file, and one line per log entry. It is printed where the item starts and
 /// where it does not, so that two runners can be compared.
@@ -462,7 +469,7 @@ fn login_case(app: &AppUnderTest, before: LoginLines, explain: bool) -> &'static
         if now.reached > before.reached {
             Ok("started-by-launchd")
         } else if now.fell_back > before.fell_back {
-            Ok("fell-back-to-file")
+            Ok(FELL_BACK_CASE)
         } else {
             Err(app.service_log().lines().last().unwrap_or("an empty log").to_owned())
         }
@@ -510,9 +517,14 @@ fn one_entry(app: &mut AppUnderTest, case: &str) -> &'static str {
     entry
 }
 
+/// How often a service has looked at the LaunchAgent file at its start, by the log.
+fn file_looks(app: &AppUnderTest) -> usize {
+    app.service_log().matches(FILE_SEEN).count()
+}
+
 /// Waits until the service that started last has looked at its start entries, the `looks`th look at the file in the log,
-/// and checks that it left the file where it is.
-fn file_stays(app: &mut AppUnderTest, looks: usize, who: &str) {
+/// and checks that it left the file where it is. The line it logged about the file.
+fn file_stays(app: &mut AppUnderTest, looks: usize, who: &str) -> Option<String> {
     let looked = wait_seen("look at the LaunchAgent file", 30, || {
         let log = app.service_log();
         let seen: Vec<&str> = log.lines().filter(|line| line.contains(FILE_SEEN)).collect();
@@ -521,14 +533,80 @@ fn file_stays(app: &mut AppUnderTest, looks: usize, who: &str) {
             _ => Err(format!("{} of {looks} looks", seen.len())),
         }
     });
-    match looked {
-        Ok(line) => println!("macos app: {who} looked at the file: {line}"),
-        Err(problem) => app.fail(format!("{who}: {problem}")),
-    }
+    let line = match looked {
+        Ok(line) => {
+            println!("macos app: {who} looked at the file: {line}");
+            Some(line)
+        }
+        Err(problem) => {
+            app.fail(format!("{who}: {problem}"));
+            None
+        }
+    };
     // What it decided is done right after that line.
     thread::sleep(Duration::from_secs(2));
     let stays = app.agent_file().is_file();
     app.check(stays, || format!("{who} removed the LaunchAgent file"));
+    line
+}
+
+/// Ends Sucrose and starts it by its start entry, as at a login: the file (`entry` is `file`) is loaded into launchd, the
+/// item inside the app is started. The id of the service that came up; `None`, a failed proof, when none did.
+fn start_by_entry(app: &mut AppUnderTest, entry: &str) -> Option<u32> {
+    app.close();
+    let session = format!("gui/{}", current_uid());
+    let (started, said) = if entry == "file" {
+        let agent = app.agent_file().to_string_lossy().into_owned();
+        run_tool("/bin/launchctl", &["bootstrap", &session, &agent])
+    } else {
+        run_tool(
+            "/bin/launchctl",
+            &["kickstart", &format!("{session}/{BUNDLED_AGENT_LABEL}")],
+        )
+    };
+    println!("macos app: the entry was started succeeded={started} {said}");
+    app.check(started, || format!("launchctl could not start the entry: {said}"));
+    let started_by_entry = wait_seen("Sucrose started by the entry", 60, || {
+        match app.pids(Program::Service)[..] {
+            [pid] => Ok(pid),
+            _ => Err(format!("processes {:?}", bundle_processes())),
+        }
+    });
+    let service = match started_by_entry {
+        Ok(pid) => pid,
+        Err(problem) => {
+            app.fail(format!("the {entry} entry started nothing: {problem}"));
+            explain_login("the entry started no Sucrose");
+            return None;
+        }
+    };
+    println!("macos app: the {entry} entry started Sucrose pid={service}");
+    if let Err(problem) = app.wait_service_log("Sucrose was started, the login start ends", 30) {
+        app.fail(problem);
+    }
+    // Nothing is selected, so this start shows the Portal, as every start of Sucrose does then.
+    app.portal_window(30);
+    app.end_portal();
+    Some(service)
+}
+
+/// Prints what the service, its login starts and macOS said about the start entries, also when every proof holds.
+fn print_login_lines(app: &AppUnderTest) {
+    const ABOUT: [&str; 4] = [
+        "start at login",
+        "login item",
+        "startup entr",
+        "the command line is not understood",
+    ];
+    let log = app.service_log();
+    let said: Vec<&str> = log
+        .lines()
+        .filter(|line| ABOUT.iter().any(|about| line.contains(about)))
+        .collect();
+    println!(
+        "macos app: the service's lines about start at login:\n{}",
+        said.join("\n")
+    );
 }
 
 /// Turns startup off and waits until no start entry is left. The job of the file is one this test may have loaded, as a
@@ -602,41 +680,10 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
         format!("a Portal came up by itself: {portals:?}")
     });
     // The entry starts Sucrose when none runs, as at a login.
-    app.close();
-    let session = format!("gui/{}", current_uid());
-    let (started, said) = if entry == "file" {
-        let agent = app.agent_file().to_string_lossy().into_owned();
-        run_tool("/bin/launchctl", &["bootstrap", &session, &agent])
-    } else {
-        run_tool(
-            "/bin/launchctl",
-            &["kickstart", &format!("{session}/{BUNDLED_AGENT_LABEL}")],
-        )
+    let Some(again) = start_by_entry(&mut app, entry) else {
+        app.passed();
+        return;
     };
-    println!("macos app: the entry was started succeeded={started} {said}");
-    app.check(started, || format!("launchctl could not start the entry: {said}"));
-    let started_by_entry = wait_seen("Sucrose started by the entry", 60, || {
-        match app.pids(Program::Service)[..] {
-            [pid] => Ok(pid),
-            _ => Err(format!("processes {:?}", bundle_processes())),
-        }
-    });
-    let again = match started_by_entry {
-        Ok(pid) => pid,
-        Err(problem) => {
-            app.fail(format!("the {entry} entry started nothing: {problem}"));
-            explain_login("the entry started no Sucrose");
-            app.passed();
-            return;
-        }
-    };
-    println!("macos app: the {entry} entry started Sucrose pid={again}");
-    if let Err(problem) = app.wait_service_log("Sucrose was started, the login start ends", 30) {
-        app.fail(problem);
-    }
-    // Nothing is selected, so this start shows the Portal, as every start of Sucrose does then.
-    app.portal_window(30);
-    app.end_portal();
     if entry == "file" {
         // The service a login start made does not go back from the file to the item.
         file_stays(&mut app, 1, "the next service");
@@ -652,16 +699,7 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     if entry == "file" {
         startup_on_again(&mut app);
     }
-    // What the service and macOS said about the entries, also when every proof holds.
-    let log = app.service_log();
-    let said: Vec<&str> = log
-        .lines()
-        .filter(|line| line.contains("start at login") || line.contains("login item"))
-        .collect();
-    println!(
-        "macos app: the service's lines about start at login:\n{}",
-        said.join("\n")
-    );
+    print_login_lines(&app);
     app.passed();
 }
 
@@ -685,6 +723,315 @@ fn startup_on_again(app: &mut AppUnderTest) {
         file_stays(app, 2, "a service a person opened");
     }
     startup_off(app);
+}
+
+/// An argument `sucrose` does not know: it logs that nothing was started and ends with code 64.
+const UNKNOWN_ARGUMENT: &str = "--not-an-argument";
+
+/// How the test makes a login item that macOS takes and that starts no Sucrose. Sucrose itself is not told of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadItem {
+    /// The app with one word of its LaunchAgent changed and signed again: launchd runs `sucrose` with
+    /// [`UNKNOWN_ARGUMENT`].
+    UnknownArgument,
+    /// The app as it was, its program without the permission to run while the item is registered. The signature does not
+    /// cover a file's mode, and the service runs already. Whether macOS takes an item it cannot run is not known, so this
+    /// is the second way.
+    NoPermission,
+}
+
+impl DeadItem {
+    /// Lets launchd run the program again, or not, where this way works by the program's permission.
+    fn may_run(self, may: bool) {
+        if self == Self::NoPermission {
+            let program = format!("{APP}/Contents/MacOS/sucrose");
+            let (changed, said) = run_tool("/bin/chmod", &[if may { "a+x" } else { "a-x" }, &program]);
+            println!("macos app: the program may run={may} changed={changed} {said}");
+        }
+    }
+}
+
+/// Copies the bundle `from` to `to` with the modes of its files and without extended attributes, some of which codesign
+/// refuses.
+fn copy_bundle(from: &Path, to: &Path) -> Result<(), String> {
+    let (copied, said) = run_tool("/bin/cp", &["-RpX", &from.to_string_lossy(), &to.to_string_lossy()]);
+    if copied {
+        Ok(())
+    } else {
+        Err(format!("cannot copy {}: {said}", from.display()))
+    }
+}
+
+/// Changes the word the LaunchAgent of the bundle `app` passes to `sucrose` into [`UNKNOWN_ARGUMENT`] and signs the bundle
+/// again. The programs and libraries in it keep their signatures; the bundle's own covers the LaunchAgent.
+fn make_the_item_start_nothing(app: &Path) -> Result<(), String> {
+    let agent = app
+        .join("Contents")
+        .join("Library")
+        .join("LaunchAgents")
+        .join(BUNDLED_AGENT_FILE);
+    let text = fs::read_to_string(&agent).map_err(|error| format!("cannot read the LaunchAgent: {error}"))?;
+    let [known, unknown] = [LOGIN_FLAG, UNKNOWN_ARGUMENT].map(|word| format!("<string>{word}</string>"));
+    if text.matches(&known).count() != 1 {
+        return Err(format!("the LaunchAgent does not name {LOGIN_FLAG} once:\n{text}"));
+    }
+    fs::write(&agent, text.replace(&known, &unknown))
+        .map_err(|error| format!("cannot write the LaunchAgent: {error}"))?;
+    let app = app.to_string_lossy();
+    for args in [
+        &["--force", "--timestamp=none", "--sign", "-", &*app][..],
+        &["--verify", "--deep", "--strict", &*app],
+    ] {
+        let (done, said) = run_tool("/usr/bin/codesign", args);
+        if !done {
+            return Err(format!("codesign {args:?}: {said}"));
+        }
+    }
+    Ok(())
+}
+
+/// [`APP`] as the steps before left it: a copy is kept, and put back when this is dropped, so that a test can put a
+/// changed one in its place.
+struct InstalledApp {
+    /// A folder of the test's own below the temporary folder.
+    folder: PathBuf,
+}
+
+impl InstalledApp {
+    /// Keeps the copy, in a folder whose name does not end in `.app`: the system goes on knowing one Sucrose.app.
+    fn keep() -> Self {
+        refuse_outside_ci();
+        let folder = env::temp_dir().join("sucrose-app-test-bundle");
+        // What a run that was ended may have left.
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("the folder of the kept app can be made");
+        if let Err(problem) = copy_bundle(Path::new(APP), &folder.join("kept")) {
+            panic!("{problem}");
+        }
+        Self { folder }
+    }
+
+    /// Puts a copy of the kept app, after `change`, in the place of [`APP`], the way rust.yml puts it there: the old one
+    /// goes first, because macOS ends a program whose file was overwritten in place, and the new one is moved.
+    fn install(&self, change: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+        let next = self.folder.join("Sucrose.app");
+        // One that could not be moved.
+        let _ = fs::remove_dir_all(&next);
+        copy_bundle(&self.folder.join("kept"), &next)?;
+        change(&next)?;
+        let (removed, said) = run_tool("/bin/rm", &["-rf", APP]);
+        if !removed {
+            return Err(format!("cannot remove {APP}: {said}"));
+        }
+        let (moved, said) = run_tool("/bin/mv", &[&next.to_string_lossy(), APP]);
+        if moved {
+            Ok(())
+        } else {
+            Err(format!("cannot move the app to {APP}: {said}"))
+        }
+    }
+}
+
+impl Drop for InstalledApp {
+    fn drop(&mut self) {
+        let back = self.install(|_| Ok(()));
+        let (valid, said) = run_tool("/usr/bin/codesign", &["--verify", "--deep", "--strict", APP]);
+        let (registered, _) = run_tool(LSREGISTER, &["-f", APP]);
+        println!(
+            "macos app: the app from before is back={back:?} signature valid={valid} registered={registered} {said}"
+        );
+        if let Err(error) = fs::remove_dir_all(&self.folder) {
+            println!("macos app: cannot remove {}: {error}", self.folder.display());
+        }
+    }
+}
+
+/// Turns Normal startup on while the item starts nothing, and says what came of it: the [`login_case`], and whether
+/// macOS turned the item off.
+fn register_dead(app: &mut AppUnderTest, dead: DeadItem, explain: bool) -> (&'static str, bool) {
+    dead.may_run(false);
+    let before = login_lines(app);
+    let info = set_startup(app, StartupMode::Normal);
+    app.check(
+        info.is_some_and(|info| info.mode == StartupMode::Normal && info.entry_present),
+        || format!("the answer to Normal startup: {info:?}"),
+    );
+    let case = login_case(app, before, explain);
+    dead.may_run(true);
+    (case, info.is_some_and(|info| info.disabled_by_os))
+}
+
+/// What came of one way to force the fallback.
+enum Forced {
+    /// The service put the file in the item's place: the app as it runs then, and the id of the service.
+    FellBack(AppUnderTest, u32),
+    /// The app could not be made or opened, macOS did not take the item, or it started Sucrose after all: this way proves
+    /// nothing about the fallback.
+    Missed(String),
+    /// macOS took the item, no login start came and no file took its place.
+    Broken(String),
+}
+
+/// Opens the app with an item that starts nothing, turns Normal startup on and waits for the file.
+fn force_the_fallback(installed: &InstalledApp, dead: DeadItem) -> Forced {
+    let made = match dead {
+        DeadItem::UnknownArgument => installed.install(make_the_item_start_nothing),
+        DeadItem::NoPermission => installed.install(|_| Ok(())),
+    };
+    if let Err(problem) = made {
+        return Forced::Missed(format!("{dead:?}: {problem}"));
+    }
+    let mut app = AppUnderTest::new("a_login_item_that_starts_nothing_gives_way_to_the_file", evidence_dir());
+    app.open();
+    let service = app.wait_service();
+    end_the_portal_of_the_opening(&app);
+    // An item a failed test left registered would not count as new. The log is waited for, not the answer: what the
+    // service read about its entry at its start names the mode None too.
+    let _ = set_startup(&mut app, StartupMode::None);
+    if let Err(problem) = app.wait_service_log("startup entries removed", 30) {
+        println!("macos app: {problem}");
+    }
+
+    let (case, turned_off) = register_dead(&mut app, dead, true);
+    println!("macos app: forced fallback way={dead:?} case={case} turned off by macOS={turned_off}");
+    if case == FELL_BACK_CASE {
+        return Forced::FellBack(app, service);
+    }
+    explain_login("the fallback was not forced");
+    print_login_lines(&app);
+    startup_off(&mut app);
+    let what = format!("{dead:?}: case={case} turned off by macOS={turned_off}");
+    if case == "neither" && !turned_off {
+        Forced::Broken(what)
+    } else {
+        Forced::Missed(what)
+    }
+}
+
+/// The word after `name` on a line of the log, `?` without one.
+fn word_after<'a>(line: &'a str, name: &str) -> &'a str {
+    line.split(name)
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or("?")
+}
+
+/// Checks that the marked file is the one start entry, after `what`.
+fn the_marked_file_is_the_entry(app: &mut AppUnderTest, what: &str) {
+    let entry = one_entry(app, FELL_BACK_CASE);
+    let marked = entry_stands_in(&app.home);
+    println!("macos app: after {what}: entry={entry} marked={marked}");
+    app.check(entry == "file" && marked, || {
+        format!("after {what} the marked file is not the entry: entry={entry} marked={marked}")
+    });
+}
+
+/// Checks the line a service logged about the file at its start: it knew the stand-in and how it was started, and it
+/// left the file alone. What macOS said about the item beside the file, which only a Mac can tell, is answered.
+fn left_the_stand_in(app: &mut AppUnderTest, line: Option<&str>, from_login: bool) -> String {
+    let line = line.unwrap_or_default();
+    for fact in [
+        "stands_in=true",
+        if from_login {
+            "from_login=true"
+        } else {
+            "from_login=false"
+        },
+        "repair=Nothing",
+    ] {
+        app.check(line.contains(fact), || {
+            format!("the service's line about the file has no {fact}: {line}")
+        });
+    }
+    word_after(line, " status=").to_owned()
+}
+
+/// Everything D-079 promises once the file took the item's place. `service` is the service that wrote the file.
+fn the_file_stands_in(app: &mut AppUnderTest, dead: DeadItem, service: u32) {
+    the_marked_file_is_the_entry(app, "the fallback");
+    let log = app.service_log();
+    let fell_back = log.lines().rfind(|line| line.contains(FELL_BACK)).unwrap_or_default();
+    println!("macos app: the service fell back: {fell_back}");
+    let status_now = word_after(fell_back, " status_now=");
+    println!(
+        "macos app: the LaunchAgent file:\n{}",
+        fs::read_to_string(app.agent_file()).unwrap_or_else(|error| error.to_string())
+    );
+    entry_facts("the forced fallback");
+    let (services, portals) = (app.pids(Program::Service), app.pids(Program::Portal));
+    app.check(services == [service] && portals.is_empty(), || {
+        format!("after the fallback: services {services:?}, wanted {service}, Portals {portals:?}")
+    });
+
+    // The next login: the service the file starts leaves the file.
+    let looks = file_looks(app) + 1;
+    let Some(by_file) = start_by_entry(app, "file") else {
+        return;
+    };
+    let line = file_stays(app, looks, "the service the file's login start made");
+    let at_login = left_the_stand_in(app, line.as_deref(), true);
+    entry_facts("the start by the file");
+
+    // Off, and on again in that service: the item has to prove itself anew, and it starts nothing still.
+    startup_off(app);
+    let (case, _) = register_dead(app, dead, false);
+    println!("macos app: forced fallback, startup on again case={case}");
+    app.check(case == FELL_BACK_CASE, || {
+        format!("startup on again with an item that starts nothing: case={case}")
+    });
+    the_marked_file_is_the_entry(app, "startup on again");
+    let services = app.pids(Program::Service);
+    app.check(services == [by_file], || {
+        format!("after startup off and on: services {services:?}, wanted {by_file}")
+    });
+
+    // An ordinary start leaves the file too, and startup off removes it.
+    let looks = file_looks(app) + 1;
+    app.close();
+    let opened = open_without_portal(app);
+    let line = file_stays(app, looks, "a service a person opened");
+    let at_open = left_the_stand_in(app, line.as_deref(), false);
+    startup_off(app);
+    let services = app.pids(Program::Service);
+    app.check(services == [opened], || {
+        format!("after startup off: services {services:?}, wanted {opened}")
+    });
+    print_login_lines(app);
+    println!(
+        "macos app: forced fallback status of the item beside the file: after the fallback={status_now} at the file's \
+         login start={at_login} at an ordinary start={at_open}; SMAppServiceErrorDomain lines={}",
+        app.service_log().matches("SMAppServiceErrorDomain").count()
+    );
+}
+
+#[test]
+#[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
+fn a_login_item_that_starts_nothing_gives_way_to_the_file() {
+    // Declared first, so the app from before comes back after Sucrose was ended, also when a proof fails.
+    let installed = InstalledApp::keep();
+    let (mut missed, mut broken) = (Vec::new(), Vec::new());
+    for dead in [DeadItem::UnknownArgument, DeadItem::NoPermission] {
+        // An app that does not open leaves the other way to try. A proof that fails after the fallback does not.
+        let forced = panic::catch_unwind(AssertUnwindSafe(|| force_the_fallback(&installed, dead)))
+            .unwrap_or_else(|_| Forced::Missed(format!("{dead:?}: it panicked before the fallback")));
+        match forced {
+            Forced::FellBack(mut app, service) => {
+                println!("macos app: the ways that did not force it: {missed:?}");
+                the_file_stands_in(&mut app, dead, service);
+                app.check(broken.is_empty(), || {
+                    format!("no file took the item's place: {broken:?}")
+                });
+                app.passed();
+                return;
+            }
+            Forced::Missed(why) => missed.push(why),
+            Forced::Broken(why) => broken.push(why),
+        }
+    }
+    panic!(
+        "the fallback did not run, so nothing about it is proven here: not forced {missed:#?}, no file in the item's \
+         place {broken:#?}"
+    );
 }
 
 /// Finder's preference for the desktop icons, `None` while it is not set.
