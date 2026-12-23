@@ -4,8 +4,9 @@
 //! itself, answers at once that nothing was chosen.
 //!
 //! The panel belongs to the process. Nothing waits for the calling thread, so a service that quits while the panel is open
-//! ends both with the process. Whether the panel of an accessory application comes in front of other windows, and what
-//! macOS asks before it shows the Desktop, can only be seen on a real Mac.
+//! ends both with the process. The service is an accessory application, so the panel stays above the ordinary windows and
+//! the application that was in front gets the activation back when it closes. Whether the panel comes in front, whether
+//! the typing goes back, and what macOS asks before it shows the Desktop, can only be seen on a real Mac.
 
 use std::{
     path::{Path, PathBuf},
@@ -15,7 +16,10 @@ use std::{
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_app_kit::{NSApplication, NSModalPanelWindowLevel, NSModalResponse, NSModalResponseOK, NSSavePanel};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationOptions, NSModalPanelWindowLevel, NSModalResponse, NSModalResponseOK,
+    NSRunningApplication, NSSavePanel, NSWorkspace,
+};
 use objc2_foundation::{NSArray, NSString, NSURL};
 
 use super::shell;
@@ -56,6 +60,10 @@ pub(crate) fn pick_save_path(title: &str, filter: &str, default_name: &str) -> O
 
 /// Puts the panel up and returns at once; its completion handler answers.
 fn show(mtm: MainThreadMarker, request: Request, answer: mpsc::Sender<Option<PathBuf>>) {
+    // Who is in front now gets the activation back when the panel closes ([`hand_back`]).
+    let previous = NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .filter(|application| *application != NSRunningApplication::currentApplication());
     // The service has no window of its own in front: ask to be the active application, or the panel may open behind.
     NSApplication::sharedApplication(mtm).activate();
     let panel = NSSavePanel::savePanel(mtm);
@@ -91,10 +99,35 @@ fn show(mtm: MainThreadMarker, request: Request, answer: mpsc::Sender<Option<Pat
             .map(|path| with_filter_extension(path, &filter));
         // The receiver is gone only with its thread.
         let _ = answer.send(path);
+        if let Some(previous) = &previous {
+            hand_back(previous);
+        }
     });
     // The service is an accessory application, with no Dock icon or Cmd+Tab entry: a panel that went behind another
     // window could not be brought back, and the next click of the menu is ignored while it is open. So it stays above the
     // ordinary windows.
     panel.setLevel(NSModalPanelWindowLevel);
     panel.beginWithCompletionHandler(&handler);
+}
+
+/// Gives the activation back to `previous`, the application that was in front before the panel. An accessory application
+/// that stays active after its panel closed has no window, so what the person types next would go nowhere. Nothing is
+/// done when the person has moved to another application meanwhile.
+fn hand_back(previous: &NSRunningApplication) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let application = NSApplication::sharedApplication(mtm);
+    if !application.isActive() {
+        return;
+    }
+    // Cooperative activation (macOS 14, the minimum): the active application yields, then the other one takes over.
+    application.yieldActivationToApplication(previous);
+    let taken = previous.activateFromApplication_options(
+        &NSRunningApplication::currentApplication(),
+        NSApplicationActivationOptions::empty(),
+    );
+    if !taken {
+        tracing::debug!("the application that was in front did not take the activation back");
+    }
 }
