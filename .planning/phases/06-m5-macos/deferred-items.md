@@ -7,7 +7,7 @@
 - The window server may keep listing the window of a dropped macOS desktop surface
   status: resolved
   **What:** run 51117374998 (06-07 code) and run 51128019865 listed the window, off screen, 5 s after the drop on all three macOS legs. 06-08 moved the release of the window and its view inside the autorelease pool of the drop (`ce06b062`), and in run 51140744510 all three legs say "the window server no longer lists the dropped window", so that release was the cause as far as these legs show.
-  **Round B note:** the test still requires only that the window leaves the screen; when surfaces are attached and dropped on display changes, count the process's windows over several cycles.
+  **Round B note:** the test still requires only that the window leaves the screen; when surfaces are attached and dropped on display changes, count the process's windows over several cycles. Run 51236971579 (06-13): one window before five attach and drop cycles and one after them, on all three legs.
 
 - A rule that recovers does not re-apply another rule that still holds until the next evaluation
   status: open
@@ -20,3 +20,11 @@
 - Two desktop tests time out on the slow Windows i686 runner
   status: open
   **What:** CI run 51231648717 (06-13, push 2): `a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once` and `an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen` failed on check (windows-latest, i686), each after waiting 30 s for renderers under load. Pre-existing and outside this plan; not investigated here.
+
+- A macOS renderer that closes logs a playback error from mpv
+  status: open
+  **What:** seen in the desktop logs of CI run 51236971579 (06-13): 15 times `playback ended with an error error=video output initialization failed`, each just before `the renderer stopped` (after the service asked it to close or closed the connection). The renderers ended as expected; the cause was not investigated.
+
+- The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
+  status: open
+  **What:** follows from 06-13's widening (a covering window of the frontmost application counts at level 0 or above, for fullscreen games), read from the code, not run. If `loginwindow` or `ScreenSaverEngine` is the frontmost application with a window covering a display, the FullScreen rule can act on it. Lock ranks above FullScreen, but FullScreen ranks above ScreenSaver, so with Screen saver set to Close and Full screen set to Pause the wallpaper could be paused instead of closed.
