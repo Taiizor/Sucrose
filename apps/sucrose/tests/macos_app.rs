@@ -545,6 +545,10 @@ fn given_back(app: &mut AppUnderTest, before: Option<&str>, finder: Option<u32>,
     app.check(!held, || {
         format!("the state file still holds Finder's value after {way}")
     });
+    let late = app.service_log().contains("the desktop was not put back in time");
+    app.check(!late, || {
+        format!("the exit did not wait for Finder to be put back after {way}")
+    });
 }
 
 /// Opens the app and ends the Portal its opening shows.
