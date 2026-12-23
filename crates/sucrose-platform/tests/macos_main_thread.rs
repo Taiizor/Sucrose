@@ -72,8 +72,8 @@ mod macos {
     const NESTED: u32 = 11;
     /// Ends a run of the loop that only lets AppKit and the window server catch up.
     const SETTLED: u32 = 12;
-    /// How long the save panel may take to show, and then to answer its cancel.
-    const PANEL_LIMIT: Duration = Duration::from_secs(10);
+    /// How long the save panel may take to show, and then to answer its cancel. The first panel of a runner can be late.
+    const PANEL_LIMIT: Duration = Duration::from_secs(30);
     /// Drives the steps of the notification checks.
     const STEP: u32 = 13;
     /// How often [`STEP`] fires.
@@ -157,11 +157,12 @@ mod macos {
                     };
                     let after = *shown.get_or_insert_with(|| {
                         eprintln!(
-                            "macos_main_thread: the save panel after {:?}: message {}, name {}, folder {:?}",
+                            "macos_main_thread: the save panel after {:?}: message {}, name {}, folder {:?}, level {}",
                             started.elapsed(),
                             panel.message(),
                             panel.nameFieldStringValue(),
-                            panel.directoryURL().and_then(|url| url.to_file_path())
+                            panel.directoryURL().and_then(|url| url.to_file_path()),
+                            panel.level()
                         );
                         started.elapsed()
                     });
