@@ -54,3 +54,24 @@
 - A scratch service that turns Normal startup off removes the person's own start entry on macOS
   status: open
   **What:** 06-25 refuses to register and to repair while `SUCROSE_DATA_DIR` is set; turning startup off is not refused, so a scratch service whose Portal chooses "off" still unregisters the item inside the app and removes `~/Library/LaunchAgents/dev.sucrose.Sucrose.plist`. Windows and Linux entries have no such guard either. Read, not run.
+
+- launchd does not start the login item inside `Sucrose.app` on the hosted Intel images
+  status: open
+  **What:** CI run 51390517975 (06-25, commit 7a369230), check (macos-15-intel, x86_64) (macOS 15.8.3) and check (macos-26-intel, x86_64) (macOS 26.7.3), ad hoc and self-signed alike. `SMAppService` answers enabled (status 1), `launchctl print` says `job state = spawn failed`, `last exit code = 78: EX_CONFIG`, `properties = partial import | runatload | abandon process group | resolve program | has LWCR | tle system`, and `backgroundtaskmanagementd` logs `effectiveDisposition: FATAL ERROR - fullPath is nil, container=(null)`. macos-latest (macOS 26.7.3, Apple Silicon) starts it. In run 51370611473 the macos-15-intel image started it with both signatures, so it is not fixed per image; between the two runs the test came to move the bundle into `/Applications` (`mv`) instead of copying it (`cp -R`) and the program changed, the bundle's LaunchAgent plist did not. The probe's `Probe.app` had started on the same images (06-09). Cause not known. To be taken up with /gsd-debug right after 06-25; push 5 (06-29) has to prove the fix.
+
+- After the fallback to the LaunchAgent file the next service removes the file, and start at login is lost
+  status: open
+  **What:** CI run 51390517975, both Intel legs, verbatim: `macos app: FAILED normal_startup_leaves_one_entry_and_no_second_sucrose: the next service removed the LaunchAgent file`; on macos-26-intel (ad hoc) also `the answer to startup off: Some(StartupInfo { mode: Normal, entry_present: true, disabled_by_os: false, legacy_entry: false, refusal: None })`. The fallback of D-079 (e) unregisters the item and writes the file (`login item case=fell-back-to-file`, `entry=file`, the file started Sucrose), but `SMAppService` still answers enabled (perhaps for the file of the same label, not proven). `login_mac::plan_repair` removes a file beside a registered item before it looks at the stand-in mark or `--from-login` (read from the code), so D-079 (f) does not hold. To be taken up with /gsd-debug together with the item above.
+
+- On Windows a Use in a service started with no theme skipped the OS wallpaper (DESK-09)
+  status: resolved
+  **Resolved:** `0a96c055` (06-25): the monitors are noted at a start with nothing to play and at a Per display Use; a unit test that starts without a theme failed on Windows before the fix (`device_path: None`).
+  **What:** found by the macOS app test in run 51370611473. The code is shared, so Windows had it too: `no monitor of the shell is a monitor that plays`, and the Portal was told of no display until a display change or a restart. Not run on a Windows desktop. DESK-09 is marked Complete and its real-desktop check had wallpapers already playing, so it did not cover this case: for /gsd-verify-work.
+
+- The files Sucrose leaves outside its data folder on macOS
+  status: open
+  **What:** for the uninstaller of Round E. `~/Library/LaunchAgents/dev.sucrose.Sucrose.plist` (the file entry), and by the review of 06-22 and 06-23 also `~/Library/Preferences/dev.sucrose.Sucrose.plist` (GPUI writes a default in the standard user defaults, with a delay) and perhaps `~/Library/Saved Application State/dev.sucrose.Sucrose.savedState`; the app test also allows the `Caches` and `HTTPStorages` folders of the identifier. The search right after the first opening found none of them on any leg.
+
+- The Portal logs two font lines at every start on macOS
+  status: open
+  **What:** seen in the app test logs of CI run 51370611473: `failed to load font ... "gpui-kit-font-that-is-not-installed"` and `skipping duplicate font .SFNS...`. They come from the gpui libraries; their source was not read.
