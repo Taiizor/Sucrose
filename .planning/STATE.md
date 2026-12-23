@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-10-PLAN.md
-last_updated: "2026-12-23T01:23:12.614Z"
+stopped_at: Completed 06-11-PLAN.md
+last_updated: "2026-12-23T01:52:39.781Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 3e073b2d26d98d673e4840bfd4c1e930050afd9f
+state_head: 85346530253685e793e430f9990449f0700ef966
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 302
+  completed_plans: 303
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 11 of 29
+Plan: 12 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -359,6 +359,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P08 | 2h 24min | 3 tasks | 13 files |
 | Phase 06 P09 | 36 min | 3 tasks | 5 files |
 | Phase 06 P10 | 22 min | 2 tasks | 11 files |
+| Phase 06 P11 | 19min | 2 tasks | 11 files |
 
 ## Accumulated Context
 
@@ -804,6 +805,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-10: the screen saver state also ends at screenIsUnlocked and when its seen process is gone, because didstop did not arrive in the probe
 - [Phase 06]: 06-10: SIGTERM is caught and read by a dispatch source; a quit request without a power-off notice is refused and becomes Quit
 - [Phase 06]: 06-10: performance_signals is true on macOS, so the default rules close the wallpaper on lock, sleep and user switch and pause it for the screen saver
+- [Phase 06]: 06-11: the macOS desktop surface keeps the CoreGraphics rectangle in points and puts itself back after display and Space changes
+- [Phase 06]: 06-11: the macOS held frame refuses a picture that is not 32 bpp with 8 bits per channel (Heavy stays Light); D-044 amended, no new decision number
 
 ### Pending Todos
 
@@ -922,6 +925,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T01:22:28.826Z
-Stopped at: Completed 06-10-PLAN.md
+Last session: 2026-12-23T01:51:46.018Z
+Stopped at: Completed 06-11-PLAN.md
 Resume file: None
