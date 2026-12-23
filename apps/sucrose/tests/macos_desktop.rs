@@ -762,6 +762,100 @@ fn attached_picture(log: &str) -> String {
         .to_owned()
 }
 
+/// `view_points=` of the last attach line of `log`: x, y, width and height of the view inside its window, y upwards.
+fn attached_view(log: &str) -> [f64; 4] {
+    let attached = lines_with(log, &["desktop surface attached"]);
+    let line = attached.last().unwrap_or_else(|| panic!("no attach line: {log}"));
+    let view = line
+        .split("view_points=PointRect {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .unwrap_or_else(|| panic!("the attach line names no view: {line}"));
+    ["x", "y", "w", "h"].map(|name| {
+        view.split(',')
+            .find_map(|part| part.trim().strip_prefix(name)?.strip_prefix(':'))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("the attach line's view has no {name}: {line}"))
+    })
+}
+
+/// The size of the tone video, whose frames are the counter frames of `media::counter_frame` in xtask.
+const CLIP: [f64; 2] = [480.0, 270.0];
+
+/// The middle row of the five blocks of the counter frames, in the video's pixels. In it a block (60 pixels wide, every
+/// 80 pixels from 60 on) is white or nearly black, so without a colour, and what lies between two blocks is the coloured
+/// background, in every frame.
+const BLOCK_ROW: f64 = 135.0;
+
+/// The points of `display`, from its top left corner, that show the block row when the counter video is one picture over
+/// `union`, fitted as the service's default fits it (scaled until it covers the union, centred), each with whether a
+/// block is there. One point every 10 pixels of the video, none of them near an edge of a block.
+fn expected_blocks(display: [f64; 4], union: [f64; 4]) -> Vec<(f64, f64, bool)> {
+    let scale = (union[2] / CLIP[0]).max(union[3] / CLIP[1]);
+    let left = union[0] + (union[2] - CLIP[0] * scale) / 2.0;
+    let top = union[1] + (union[3] - CLIP[1] * scale) / 2.0;
+    let y = top + BLOCK_ROW * scale - display[1];
+    (0..48_u32)
+        .map(|step| f64::from(step * 10 + 5))
+        .map(|video_x| {
+            let block = (60.0..440.0).contains(&video_x) && (video_x - 60.0) % 80.0 < 60.0;
+            (left + video_x * scale - display[0], y, block)
+        })
+        // Inside the display, below its menu bar and above its Dock.
+        .filter(|(x, y, _)| (8.0..display[2] - 8.0).contains(x) && (60.0..display[3] - 120.0).contains(y))
+        .collect()
+}
+
+/// How many points of a screenshot may differ from what the picture has there: something small may lie on the desktop.
+/// A display that shows another part of the picture, or nothing, differs in more.
+const STRAY_POINTS: usize = 2;
+
+/// Why the screenshot at `path` of `display` does not show its part of the picture over `union`, or `None`. Prints what
+/// it read.
+fn part_problem(path: &Path, display: &FixtureDisplay, union: [f64; 4]) -> Option<String> {
+    let id = display.id;
+    let shot = match image::open(path) {
+        Ok(shot) => shot.to_rgb8(),
+        Err(error) => return Some(format!("the screenshot of CGDisplay{id} cannot be read: {error}")),
+    };
+    // `screencapture` writes the display's pixels, so a 2x display has two for each point.
+    let per_point = f64::from(shot.width()) / display.bounds[2];
+    let expected = expected_blocks(display.bounds, union);
+    if !expected.iter().any(|(.., block)| *block) || !expected.iter().any(|(.., block)| !*block) {
+        return Some(format!(
+            "CGDisplay{id} shows no block and gap of the picture: {expected:?}"
+        ));
+    }
+    let mut wrong = 0;
+    let read: Vec<String> = expected
+        .iter()
+        .map(|&(x, y, block)| {
+            let pixel = shot.get_pixel_checked((x * per_point) as u32, (y * per_point) as u32);
+            let found = pixel.map(|pixel| {
+                let [red, green, blue] = pixel.0;
+                let chroma = red.max(green).max(blue) - red.min(green).min(blue);
+                (chroma < 30, [red, green, blue])
+            });
+            let right = found.is_some_and(|(colorless, _)| colorless == block);
+            wrong += usize::from(!right);
+            let color = found.map(|(_, color)| color);
+            let want = if block { "block" } else { "gap" };
+            let mark = if right { "" } else { " WRONG" };
+            format!("{x:.0},{y:.0} {want} {color:?}{mark}")
+        })
+        .collect();
+    println!(
+        "macos desktop: span picture of CGDisplay{id}: {wrong} wrong of {}: {read:?}",
+        read.len()
+    );
+    (wrong > STRAY_POINTS).then(|| {
+        format!(
+            "CGDisplay{id} does not show its part of the picture, {wrong} of {} points differ",
+            read.len()
+        )
+    })
+}
+
 /// Waits until the view of the renderer of `slot` was last placed as large as all displays together are at that moment:
 /// the picture of a part, and the window itself while there is one display. It shows that a surface gained or lost its
 /// picture while it ran.
@@ -856,6 +950,16 @@ fn span_shows_one_picture_over_two_displays() {
             .find(|display| format!("CGDisplay{}", display.id) == monitor)
             .unwrap_or_else(|| panic!("no display {monitor} among {displays:?}"));
         let log = desktop.slot_log(renderer.slot);
+        // The view is placed so that the window shows the part of the picture lying over its display: its origin is
+        // measured from the window's bottom left corner, y upwards.
+        let [x, y, width, height] = display.bounds;
+        let wanted = [union[0] - x, (y + height) - (union[1] + union[3]), union[2], union[3]];
+        let view = attached_view(&log);
+        println!("macos desktop: span view of {monitor} {view:?}, wanted {wanted:?}, window {width} points wide");
+        assert!(
+            view.iter().zip(wanted).all(|(got, want)| (got - want).abs() <= 1.0),
+            "the view of {monitor} is at {view:?}, its part of the picture is at {wanted:?}"
+        );
         let frames = lines_with(&log, &[FIRST_FRAME]);
         let line = frames.last().expect("the first frame line");
         for (name, points) in [("width", union[2]), ("height", union[3])] {
@@ -870,8 +974,23 @@ fn span_shows_one_picture_over_two_displays() {
     let mut pictures = Vec::new();
     if let Some(folder) = &evidence {
         thread::sleep(Duration::from_secs(2));
-        pictures.extend(screenshot_problem("macos desktop", 1, &folder.join("span-1.png")));
-        pictures.extend(screenshot_problem("macos desktop", 2, &folder.join("span-2.png")));
+        // `screencapture -D` counts the main display, the one at the origin, as 1.
+        let mut ordered = displays.clone();
+        ordered.sort_by_key(|display| display.bounds[0] != 0.0 || display.bounds[1] != 0.0);
+        assert_eq!(ordered.len(), 2, "two displays: {displays:?}");
+        assert_ne!(
+            expected_blocks(ordered[0].bounds, union),
+            expected_blocks(ordered[1].bounds, union),
+            "the two parts of the picture do not differ"
+        );
+        for (number, display) in (1..).zip(&ordered) {
+            let path = folder.join(format!("span-{number}.png"));
+            let problem =
+                screenshot_problem("macos desktop", number, &path).or_else(|| part_problem(&path, display, union));
+            pictures.extend(problem);
+        }
+    } else {
+        println!("macos desktop: the pictures of the two parts are not checked, no evidence folder");
     }
 
     // The fullscreen rule of the affected monitor acts on the part that is covered.
