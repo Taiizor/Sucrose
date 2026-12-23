@@ -2,25 +2,27 @@
 status: awaiting_human_verify
 trigger: "macOS start at login fails on the hosted Intel images: the two defects in 06-25-SUMMARY.md \"Not proven\", evidence in target/macos-ci/51390517975/"
 created: 2026-12-23T18:41:32.000Z
-updated: 2026-12-23T19:10:33.000Z
+updated: 2026-12-23T20:45:44.000Z
 ---
 
 ## Current Focus
 <!-- OVERWRITE on each update - reflects NOW -->
 
 bug_class: "Bohrbug (defect 2); defect 1: deterministic within one runner, varies between runners"
-hypothesis: "defect 2 confirmed by the records and fixed; defect 1 narrowed: macOS has no container for the item's record; on macos-15-intel mv instead of cp -R is a candidate beside a difference between runners"
-test: "one CI run of develop-rust with commits 2d26f3eb..1c11f3e0 and the docs commit after it, read by the orchestrator"
+hypothesis: "defect 2 is fixed by the item's own label and by the mark that counts more than the status; shown by host tests, not on a Mac. Defect 1: OPEN and watched, no longer seen, cause not proven (the maintainer's decision)"
+test: "the last push of this session: rust.yml step 'macOS login item that starts nothing (Round B)' on the three macOS legs, test a_login_item_that_starts_nothing_gives_way_to_the_file"
 expecting: |
-  macos-26-intel (failed in both runs so far; macos-15-intel failed in one of two):
-    'the next service looked at the file: ... status=Some(NotRegistered) ... stands_in=true from_login=true ... repair=Nothing', no 'removed the LaunchAgent file',
-    no SMAppServiceErrorDomain 144, 'startup on again case=fell-back-to-file entry=file', 'a service a person opened looked at the file ... repair=Nothing', the test passed.
-    status=Some(Enabled) there means that the label is not the whole cause; the file stays all the same.
-  macos-latest: entry=bundled as before, now with the label dev.sucrose.Sucrose.login.
-  Defect 1: four lines 'macos app: probe opened_by=path|open|moved|copied started=yes|no answer=...' beside the case of Sucrose on the same leg. A line counts only with "status":1 in its answer.
-    moved=no with the other three yes: the move breaks the item. All four yes beside a dead item of Sucrose: neither the move nor the runner alone, the difference is in Sucrose.app or its history on the runner.
-    All four no: that runner starts no such item. moved=no and copied=no: building elsewhere, or the runner went bad in between (the order of the ways is fixed).
-next_action: "checkpoint: the orchestrator pushes and reads the run; then add the result to D-079, FEATURES and deferred-items, and ask the maintainer about defect 1"
+  On each leg 'running 1 test' in that step, then:
+    'forced fallback way=UnknownArgument case=fell-back-to-file' (way=NoPermission: macOS refused the changed app and the second way worked)
+    'after the fallback: entry=file marked=true'
+    'the service the file's login start made looked at the file: ... stands_in=true from_login=true ... repair=Nothing'
+    'forced fallback, startup on again case=fell-back-to-file' and 'after startup on again: entry=file marked=true'
+    'a service a person opened looked at the file: ... stands_in=true from_login=false ... repair=Nothing'
+    'a_login_item_that_starts_nothing_gives_way_to_the_file passed', then 'the app from before is back=Ok(()) signature valid=true'
+  'forced fallback status of the item beside the file: ...' answers whether the shared label was the cause: NotRegistered three times: yes, as far as SMAppService tells; Enabled anywhere: not the whole cause, and the file stays because of the mark.
+  'the fallback did not run, so nothing about it is proven here' fails the leg: neither way forced it, defect 2 stays unproven.
+  Defect 1: 'login item case=' of the ordinary startup test for both signatures on every leg; the probe's lines only beside a dead item, else 'probe not run'.
+next_action: "checkpoint: the orchestrator pushes (last push) and reads the run; then record it here, in D-079, FEATURES, ARCHITECTURE and deferred-items; resolve the item of defect 2 only if the forced test passed on the three legs; defect 1 stays open whatever the run says"
 
 ## Symptoms
 <!-- Written during gathering, then IMMUTABLE. Confirmed by the maintainer on 2026-12-23. -->
@@ -152,6 +154,34 @@ started: |
   checked: "the extended step without a Mac: YAML parsed, bash -n over its run block and over all 31 bash blocks of rust.yml, the sed on RoundBApp.swift, the assertion of 06-25-PLAN.md line 160, and the block run on Linux with stubs in place of swiftc, PlistBuddy, codesign, lsregister, open, launchctl, sfltool, log and stat"
   found: "All pass. The sed gives dev.sucrose.probe.path|open|moved|copied.plist; the dry run prints one line per way, moves with the same inode, copies with a new one, removes the source of the copy and leaves nothing in /Applications."
   implication: "The control flow is right. Nothing of it ran on macOS."
+- timestamp: 2026-12-23T20:31:29.000Z
+  checked: "CI run 51416069991 (develop-rust, commit 930feb00, push 1 of 2 of this session), read by the orchestrator from target/macos-ci/51416069991/log-<leg>.txt"
+  found: "Every job green. On all three macOS legs and with both signatures 'login item case=started-by-launchd', last exit code 0, 'entry=bundled disabled_by_os=false status=Enabled', and the startup test passed. No line 'the next service looked at the file' exists. Probe: started=yes with status 1 for path, open, moved and copied on all three legs, the moved inodes match. Same image versions as in runs 51370611473 and 51390517975."
+  implication: "Defect 1 was not seen: before this run 6 of 8 Intel attempts were dead (macos-26-intel 4 of 4, macos-15-intel 2 of 4), now 0 of 4. The label of the item is the one relevant change of the product, but this is one run and no proof that the label was the cause. Moving, copying and opening separate nothing here, and there was no dead item of Sucrose to compare with. Defect 2 is NOT proven on a Mac: no leg fell back, so the macOS half of its fix never ran."
+- timestamp: 2026-12-23T20:31:29.000Z
+  checked: "the background task records of the item: dumps of the dead items (run 51390517975) beside the first dumps of run 51416069991"
+  found: "The dead items had generation 1 and 'notified' about 10 s after the registration, the started ones generation 0 and 'not notified'."
+  implication: "A pointer, not a finding: the notification alone may explain the difference."
+- timestamp: 2026-12-23T20:31:29.000Z
+  checked: "the maintainer, after that run (2026-12-23)"
+  found: "Defect 2: a test forces the fallback on every macOS leg, then one more push, the last of this session. Defect 1: stays OPEN and watched, 'no longer seen, cause not proven'; every CI run prints the case, and a real Intel Mac is tried (RM-35)."
+  implication: "Nothing may call defect 1 fixed or resolved."
+- timestamp: 2026-12-23T20:31:29.000Z
+  checked: "main.rs, the arguments the program does not know"
+  found: "It logs 'the command line is not understood, nothing was started' into the Service log and ends with code 64."
+  implication: "An agent that passes such a word is an item launchd starts and that starts no Sucrose: the fallback can be forced with the real program and one changed word in the bundle, without anything in the product."
+- timestamp: 2026-12-23T20:45:44.000Z
+  checked: "Generation and disposition of the agent record, runs 51390517975 (dead items, both Intel legs) and 51416069991 (started items, three legs)"
+  found: "Started items: generation 0 'not notified' at the first registration, 3 'notified' at the second, with one unregistration and one registration between them. Dead items: 1 'notified' at the first, 5 'notified' at the second."
+  implication: "A control for the count behind defect 2: the notice counts as one change too, and the dead items have two changes more than an off and an on give, which fits the file turning the record on and startup off turning it off again. Corrects the entry of 18:48:33 where it took each step for a change of the registration; its conclusion stands. 'notified' does not mark a dead item: the started items of the second registration have it too."
+- timestamp: 2026-12-23T20:45:44.000Z
+  checked: "a_login_item_that_starts_nothing_gives_way_to_the_file, linted for both Apple targets through a throwaway crate, and its real source run on Linux against a model of launchd, SMAppService and the service (throwaway, not committed), 14 scenarios"
+  found: "clippy found an error (enum_variant_names) that would have failed all three macOS legs before any test; fixed. The test passes with the fixed product, also when macOS refuses, cannot sign or cannot open the changed app (second way) and when macOS calls the item enabled beside the file. It fails when the next service removes the file (one label with the old repair), when the item starts after all, when both ways are refused, when no file takes the item's place, when the file has no mark, when startup off leaves the file, and when a second Sucrose runs. The app in /Applications has the same files and modes after every scenario; outside CI nothing is touched."
+  implication: "The control flow and the assertions are right for the model. Nothing of it ran on macOS. Assumed: launchd runs the item of the re-signed copy like any other (the step from the ad hoc to the self-signed app replaces the bundle the same way and worked on all legs), and cp -RpX, rm, mv and codesign behave as in the steps before."
+- timestamp: 2026-12-23T20:45:44.000Z
+  checked: "rust.yml: YAML, bash -n over its 32 bash blocks, the order of the steps, the test name in --skip and --exact against the source, the probe step with stubs, and its condition against the artifacts of both runs"
+  found: "All pass. The condition says dead for both Intel legs of run 51390517975 and for none of the other four legs; the log of the forced test does not trigger it."
+  implication: "The probe costs nothing on a runner whose item started."
 
 ## Resolution
 <!-- OVERWRITE as understanding evolves -->
@@ -160,7 +190,7 @@ root_cause: |
   Defect 2: the login item inside the app and Sucrose's LaunchAgent file had one label. macOS keeps one background task record per label, so the file turned
   the record of the unregistered item on again and SMAppService answered Enabled; login_mac::plan_repair removed the file on that answer before it looked at the
   stand-in mark. In a service that a login start made, an item turned on again was in addition never checked (startup::LoginCheck).
-  Defect 1 (narrowed, not solved): backgroundtaskmanagementd has no container for the item's record, launchd gets a relative program path and refuses it. Why is
+  Defect 1 (OPEN and watched: narrowed, no longer seen in run 51416069991, cause not proven): backgroundtaskmanagementd has no container for the item's record, launchd gets a relative program path and refuses it. Why is
   not known. Not Sucrose's layout, property list or signature and not a second copy; reported by other vendors for notarized apps. The move to /Applications (mv)
   is neither necessary nor sufficient in general, but not ruled out for macos-15-intel.
 fix: |
@@ -170,6 +200,8 @@ fix: |
   ca32b380 the app test proves that the file outlives its own start, startup off and on again, and an ordinary start; prints records and log on every leg
   9a6cf7fd the probe's app is registered beside Sucrose.app on the macOS legs (prints only)
   1c11f3e0 the same app also moved and copied to /Applications, a log filter that finds launchd's line, 20 minutes for the step (prints only)
+  da7ca237 a_login_item_that_starts_nothing_gives_way_to_the_file forces the fallback on a Mac from outside the product
+  8c5cde30 that test in a step of its own on the macOS legs, the probe's app only beside a dead item
 verification:
   target_test: { result: pass, note: "a_stand_in_file_stays_whatever_macos_says_about_the_item and the_item_inside_the_app_and_the_file_have_labels_of_their_own failed before the fix (RemoveFile; equal names)" }
   mutation_check: { result: pass, note: "by hand, no mutation tool: the mark ignored in entry_of, in starts_at_registration and in plan_repair, each killed by its own test" }
@@ -177,7 +209,7 @@ verification:
   adjacent_tests: { result: pass, suites_run: ["sucrose", "sucrose-platform", "xtask (Windows, all targets)", "login_mac and autostart on Linux", "clippy: workspace on Windows and Linux, sucrose-platform and macos_app.rs for both Apple targets"] }
   revert_and_reconfirm: { result: pass, bug_returned_on_revert: true, fixed_on_reapply: true, note: "host tests only" }
   guardrail_verdict: accepted
-  on_macos: "pending: nothing of this ran on a Mac"
+  on_macos: "run 51416069991: green, the item started everywhere with the new label; defect 2 pending, because no leg fell back and the macOS half of its fix did not run"
 oracle_type: "specified (D-079 (f), D-50)"
 files_changed:
   - crates/sucrose-platform/src/login_mac.rs
