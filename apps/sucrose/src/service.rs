@@ -2611,9 +2611,30 @@ fn open_portal(page: Option<PortalPage>, editor_only: bool) -> std::io::Result<(
     } else {
         command.args(portal_args(page));
     }
-    sucrose_platform::spawn_detached(&mut command)?;
+    let child = sucrose_platform::spawn_detached(&mut command)?;
     tracing::info!(path = %path.display(), ?page, editor_only, "started the Portal");
+    reap(child);
     Ok(())
+}
+
+/// Waits for a program the service started with [`sucrose_platform::spawn_detached`], on a thread of its own. On Unix a
+/// child that has ended stays in the process table until its parent waits for it, so every Portal that closed would stay
+/// a zombie of the service for as long as it runs. Windows keeps nothing once the handle is closed: there `child` is only
+/// dropped.
+fn reap(mut child: std::process::Child) {
+    if !cfg!(unix) {
+        return;
+    }
+    let pid = child.id();
+    let started = thread::Builder::new()
+        .name("reap".to_owned())
+        .spawn(move || match child.wait() {
+            Ok(status) => tracing::info!(pid, %status, "a program the service started has ended"),
+            Err(error) => tracing::debug!(pid, %error, "cannot wait for a program the service started"),
+        });
+    if let Err(error) = started {
+        tracing::debug!(%error, pid, "no thread to wait for a program the service started");
+    }
 }
 
 /// Starts the Update window as a Portal of its own (the compact mode, `sucrose-portal.exe UpdateWindow`) for a check of the service's
@@ -2623,8 +2644,10 @@ fn open_update_window() -> std::io::Result<u32> {
     let mut command = std::process::Command::new(&path);
     command.args(portal_args(Some(PortalPage::Update)));
     let child = sucrose_platform::spawn_detached(&mut command)?;
-    tracing::info!(pid = child.id(), "update window started");
-    Ok(child.id())
+    let pid = child.id();
+    tracing::info!(pid, "update window started");
+    reap(child);
+    Ok(pid)
 }
 
 /// Puts the Update window up for a check: a Portal that is open gets it as a dialog, otherwise the compact window starts. A Portal that
@@ -17744,6 +17767,35 @@ mod tests {
             "the welcome stand-in, then the Focus of the reopen"
         );
         assert_eq!(spawned, None);
+    }
+
+    #[test]
+    fn a_started_program_that_ended_is_waited_for() {
+        // Windows has no zombies and `reap` does nothing there.
+        if !cfg!(unix) {
+            return;
+        }
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .expect("the shell starts");
+        let pid = child.id();
+        reap(child);
+
+        // Signal 0 is taken by a zombie too, so the process is only unknown once it was waited for.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let still_there = std::process::Command::new("/bin/sh")
+                .args(["-c", &format!("kill -0 {pid} 2>/dev/null")])
+                .status()
+                .expect("the shell runs")
+                .success();
+            if !still_there {
+                break;
+            }
+            assert!(Instant::now() < deadline, "process {pid} was not waited for");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
