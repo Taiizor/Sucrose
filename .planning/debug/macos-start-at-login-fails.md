@@ -2,22 +2,24 @@
 status: awaiting_human_verify
 trigger: "macOS start at login fails on the hosted Intel images: the two defects in 06-25-SUMMARY.md \"Not proven\", evidence in target/macos-ci/51390517975/"
 created: 2026-12-23T18:41:32.000Z
-updated: 2026-12-23T19:03:52.775Z
+updated: 2026-12-23T19:10:33.000Z
 ---
 
 ## Current Focus
 <!-- OVERWRITE on each update - reflects NOW -->
 
 bug_class: "Bohrbug (defect 2); defect 1: deterministic within one runner, varies between runners"
-hypothesis: "defect 2 confirmed by the records and fixed; defect 1 narrowed: macOS has no container for the item's record"
-test: "one CI run of develop-rust with commits 2d26f3eb..9a6cf7fd, read by the orchestrator"
+hypothesis: "defect 2 confirmed by the records and fixed; defect 1 narrowed: macOS has no container for the item's record; on macos-15-intel mv instead of cp -R is a candidate beside a difference between runners"
+test: "one CI run of develop-rust with commits 2d26f3eb..1c11f3e0 and the docs commit after it, read by the orchestrator"
 expecting: |
   macos-26-intel (failed in both runs so far; macos-15-intel failed in one of two):
     'the next service looked at the file: ... status=Some(NotRegistered) ... stands_in=true from_login=true ... repair=Nothing', no 'removed the LaunchAgent file',
     no SMAppServiceErrorDomain 144, 'startup on again case=fell-back-to-file entry=file', 'a service a person opened looked at the file ... repair=Nothing', the test passed.
     status=Some(Enabled) there means that the label is not the whole cause; the file stays all the same.
   macos-latest: entry=bundled as before, now with the label dev.sucrose.Sucrose.login.
-  Defect 1: 'macos app: probe opened_by=path|open started=yes|no' beside the case of Sucrose on the same leg, and the records and log of healthy and failing legs side by side.
+  Defect 1: four lines 'macos app: probe opened_by=path|open|moved|copied started=yes|no answer=...' beside the case of Sucrose on the same leg. A line counts only with "status":1 in its answer.
+    moved=no with the other three yes: the move breaks the item. All four yes beside a dead item of Sucrose: neither the move nor the runner alone, the difference is in Sucrose.app or its history on the runner.
+    All four no: that runner starts no such item. moved=no and copied=no: building elsewhere, or the runner went bad in between (the order of the ways is fixed).
 next_action: "checkpoint: the orchestrator pushes and reads the run; then add the result to D-079, FEATURES and deferred-items, and ask the maintainer about defect 1"
 
 ## Symptoms
@@ -59,6 +61,7 @@ started: |
 - hypothesis: "Defect 1 comes from mv instead of cp -R into /Applications"
   evidence: "Not necessary: macos-26-intel failed in run 51370611473 with cp -R. Not sufficient: macos-latest started the item in run 51390517975 with mv."
   timestamp: 2026-12-23T18:48:34.294Z
+  correction: "2026-12-23T19:09:08.000Z: too strong. The evidence shows only that mv is neither necessary nor sufficient in general. For macos-15-intel it is NOT eliminated: started with cp -R (run 51370611473), never started with mv (run 51390517975), with both signatures. It stays a candidate beside a difference between the two runners; see Evidence of the same time."
 - hypothesis: "Defect 1 comes from the bundle layout or the agent plist"
   evidence: "The same layout and plist started on macos-latest (both runs) and on macos-15-intel (run 51370611473, both signatures); other vendors' notarized apps fail with the same lines."
   timestamp: 2026-12-23T18:48:34.294Z
@@ -129,6 +132,26 @@ started: |
   checked: "the fix without a Mac: unit tests on Windows and Linux; clippy of sucrose-platform and of apps/sucrose/tests/macos_app.rs for both Apple targets (the test through a throwaway crate in the container, because the sucrose package needs the Apple SDK for ring)"
   found: "All pass. The calls of SMAppService are unchanged and agree with the headers in objc2-service-management 0.3.2 (locked)."
   implication: "Types and lints only. Nothing of it ran on macOS."
+- timestamp: 2026-12-23T19:09:08.000Z
+  checked: "git diff a2b264a7..7a369230 (rust.yml, login_item.rs, macos_app.rs) and the image headers of runs 51370611473 and 51390517975 on macos-15-intel"
+  found: "Same image (macos-15 20261215.0925.1), same provisioner. The way the app gets to /Applications changed from cp -R (the source stayed in RUNNER_TEMP) to mv; nothing else about the bundle's way there changed. The program changed too; the only change before the registration is one more read of the item's status, which the probe's program does as well. macos-latest starts the item with the same new program and mv."
+  implication: "Proven: the image is not the difference, and mv alone does not break the item everywhere. Not proven either way: whether mv broke it on macos-15-intel or the two runners differed. One run per variant cannot tell."
+- timestamp: 2026-12-23T19:09:08.000Z
+  checked: "how the probe of macos-probe.yml and the new step of rust.yml bring their app to /Applications"
+  found: "macos-probe.yml: cp -R, then signed in place; it started on all four images. The new step (9a6cf7fd) builds in place. Neither moves a finished bundle."
+  implication: "The next run could not have told mv from the runner. The step gets two more ways: built and signed in RUNNER_TEMP, then moved (as Sucrose.app is) or copied."
+- timestamp: 2026-12-23T19:09:08.000Z
+  checked: "the log filter of the new step against launchd's line in log-macos-15-intel.txt:6643"
+  found: "launchd's label stands in the bracket before the message; the message is 'Could not find and/or execute program specified by service: 128: The specified path is not a bundle: Contents/MacOS/sucrose'. The step asked for messages with the label, so the same line about the probe would not have been printed."
+  implication: "The filter also has to ask for the program's path."
+- timestamp: 2026-12-23T19:09:08.000Z
+  checked: "time of swiftc for RoundBApp.swift in run 51208480858 (one sample per image)"
+  found: "macos-15-intel 103 s, macos-26-intel 82 s, macos-latest 11 s, macos-15 5 s."
+  implication: "Four builds take about 7 minutes on an Intel leg; the step's limit of 8 minutes would have cut off the last ways."
+- timestamp: 2026-12-23T19:10:33.000Z
+  checked: "the extended step without a Mac: YAML parsed, bash -n over its run block and over all 31 bash blocks of rust.yml, the sed on RoundBApp.swift, the assertion of 06-25-PLAN.md line 160, and the block run on Linux with stubs in place of swiftc, PlistBuddy, codesign, lsregister, open, launchctl, sfltool, log and stat"
+  found: "All pass. The sed gives dev.sucrose.probe.path|open|moved|copied.plist; the dry run prints one line per way, moves with the same inode, copies with a new one, removes the source of the copy and leaves nothing in /Applications."
+  implication: "The control flow is right. Nothing of it ran on macOS."
 
 ## Resolution
 <!-- OVERWRITE as understanding evolves -->
@@ -138,13 +161,15 @@ root_cause: |
   the record of the unregistered item on again and SMAppService answered Enabled; login_mac::plan_repair removed the file on that answer before it looked at the
   stand-in mark. In a service that a login start made, an item turned on again was in addition never checked (startup::LoginCheck).
   Defect 1 (narrowed, not solved): backgroundtaskmanagementd has no container for the item's record, launchd gets a relative program path and refuses it. Why is
-  not known. Not Sucrose's layout, property list or signature and not a second copy; reported by other vendors for notarized apps.
+  not known. Not Sucrose's layout, property list or signature and not a second copy; reported by other vendors for notarized apps. The move to /Applications (mv)
+  is neither necessary nor sufficient in general, but not ruled out for macos-15-intel.
 fix: |
   2d26f3eb the marked file is the entry whatever macOS says about the item (repair, state, turning on again)
   37423c13 a login item turned on again is checked also in a service that a login start made
   88604c53 the item has a label of its own, dev.sucrose.Sucrose.login (D-079 addenda (h) to (k))
   ca32b380 the app test proves that the file outlives its own start, startup off and on again, and an ordinary start; prints records and log on every leg
   9a6cf7fd the probe's app is registered beside Sucrose.app on the macOS legs (prints only)
+  1c11f3e0 the same app also moved and copied to /Applications, a log filter that finds launchd's line, 20 minutes for the step (prints only)
 verification:
   target_test: { result: pass, note: "a_stand_in_file_stays_whatever_macos_says_about_the_item and the_item_inside_the_app_and_the_file_have_labels_of_their_own failed before the fix (RemoveFile; equal names)" }
   mutation_check: { result: pass, note: "by hand, no mutation tool: the mark ignored in entry_of, in starts_at_registration and in plan_repair, each killed by its own test" }
