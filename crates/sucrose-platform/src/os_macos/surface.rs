@@ -19,7 +19,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize};
@@ -231,13 +231,16 @@ impl State {
             window.setFrame_display(ns_rect(wanted), true);
             changed = true;
         }
-        window.orderFrontRegardless();
-        // Ordered in front just now, so the held frame goes above it again.
         if let Some(held) = self.held_window() {
             if differs(display::point_rect(held.frame()), wanted) {
                 held.setFrame_display(ns_rect(wanted), true);
             }
-            hold::raise(&held, self.number());
+            // The held frame first and the surface right below it: ordered in front, the surface would cover the
+            // picture for a moment, and it is black while the engine has let go of its own.
+            held.orderFrontRegardless();
+            window.orderWindow_relativeTo(NSWindowOrderingMode::Below, held.windowNumber());
+        } else {
+            window.orderFrontRegardless();
         }
         if changed {
             tracing::info!(
