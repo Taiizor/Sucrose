@@ -6,9 +6,12 @@
 //! whatever size the button has. tray-icon would instead lay a view of its own over the button and give the item a menu
 //! only while a click of that view opens it, so that view is taken off.
 
-use std::sync::Arc;
+use std::{mem::ManuallyDrop, sync::Arc};
 
-use objc2::{MainThreadMarker, rc::Retained};
+use objc2::{
+    MainThreadMarker,
+    rc::{Retained, autoreleasepool},
+};
 use objc2_app_kit::{NSAccessibility, NSMenu, NSStatusBarButton};
 use objc2_foundation::{NSSize, NSString};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent, menu::ContextMenu};
@@ -50,9 +53,9 @@ fn template_icon(png: &[u8]) -> Result<Icon, PlatformError> {
 /// The service's menu bar icon. Dropping it removes the item from the menu bar.
 pub struct Tray {
     /// Removes its status item when it drops. Like the menu it is not `Send`, so that happens on the main thread.
-    icon: TrayIcon,
+    icon: ManuallyDrop<TrayIcon>,
     /// The menu the item shows and the item of every action.
-    menu: MenuBook,
+    menu: ManuallyDrop<MenuBook>,
 }
 
 impl std::fmt::Debug for Tray {
@@ -79,21 +82,27 @@ impl Tray {
         if MainThreadMarker::new().is_none() {
             return Err(failed("the menu bar runs only on the process main thread"));
         }
-        let icon = template_icon(images.template_png)?;
-        let mut menu = MenuBook::new();
-        menu.apply(entries)?;
-        menu_book::install_handlers(ignore_icon_events);
-        let tray = TrayIconBuilder::new()
-            .with_icon_templated(icon)
-            .build()
-            .map_err(|error| failed(error.to_string()))?;
-        menu_book::wire(tray.id().clone(), &menu, Arc::new(on_action));
-        let tray = Self { icon: tray, menu };
-        tray.give_menu()?;
-        tray.size_image();
-        tray.set_tooltip(tooltip);
-        tray.set_paused(paused);
-        Ok(tray)
+        // AppKit hands the status item over autoreleased. Without a pool of its own it could outlive the icon.
+        autoreleasepool(|_| {
+            let icon = template_icon(images.template_png)?;
+            let mut menu = MenuBook::new();
+            menu.apply(entries)?;
+            menu_book::install_handlers(ignore_icon_events);
+            let tray = TrayIconBuilder::new()
+                .with_icon_templated(icon)
+                .build()
+                .map_err(|error| failed(error.to_string()))?;
+            menu_book::wire(tray.id().clone(), &menu, Arc::new(on_action));
+            let tray = Self {
+                icon: ManuallyDrop::new(tray),
+                menu: ManuallyDrop::new(menu),
+            };
+            tray.give_menu()?;
+            tray.size_image();
+            tray.set_tooltip(tooltip);
+            tray.set_paused(paused);
+            Ok(tray)
+        })
     }
 
     /// Gives the menu to the status item for good and takes tray-icon's click view off the button.
@@ -174,5 +183,12 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         menu_book::unwire(self.icon.id());
+        autoreleasepool(|_| {
+            // SAFETY: this is the only drop of the two fields, and nothing reads them after it.
+            unsafe {
+                ManuallyDrop::drop(&mut self.icon);
+                ManuallyDrop::drop(&mut self.menu);
+            }
+        });
     }
 }
