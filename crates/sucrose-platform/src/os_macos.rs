@@ -22,6 +22,7 @@ pub(crate) use crate::unsupported::{
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
+pub use foreground::foreground_description;
 pub use session::LoopSignals;
 pub use surface::{DesktopSurface, surface_level};
 

@@ -51,13 +51,13 @@ mod macos {
         NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize, NSString,
     };
     use sucrose_platform::{
-        DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo, PlacementVerdict, PlatformError,
-        PowerEvent, RectPx, SessionEvent, SessionSnapshot,
-        macos::{WindowEntry, surface_level, window_server_windows},
+        DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
+        PlacementVerdict, PlatformError, PowerEvent, RectPx, SessionEvent, SessionSnapshot,
+        macos::{WindowEntry, foreground_description, surface_level, window_server_windows},
     };
 
     /// A loop that never ends fails the run instead of hanging it.
-    const WATCHDOG: Duration = Duration::from_secs(180);
+    const WATCHDOG: Duration = Duration::from_secs(300);
     /// The repeating timer the loop is checked with.
     const TICK: u32 = 7;
     /// Set twice: the second, far longer interval replaces the first, so it never fires.
@@ -104,6 +104,7 @@ mod macos {
         surface_checks();
         display_checks();
         held_frame_checks();
+        foreground_checks();
     }
 
     /// The displays, one desktop surface on the main one and what the window server says about its window.
@@ -596,6 +597,123 @@ mod macos {
         }
         let answer = fixture.send("quit");
         assert_eq!(answer, "quitting");
+    }
+
+    /// The fixture as the application in front, with each kind of window the fullscreen rule has to tell apart, and
+    /// what one read of the window in front costs.
+    fn foreground_checks() {
+        let platform = sucrose_platform::current();
+        assert!(platform.capabilities().fullscreen_detection);
+        let monitors = platform.monitors();
+        let primary = monitors.first().expect("the OS reports a monitor").rect;
+        run_loop_for(Duration::from_secs(1));
+        eprintln!(
+            "macos_main_thread: in front before any window: {:?}; {}",
+            platform.foreground_window(),
+            foreground_description()
+        );
+
+        let mut fixture = Fixture::start();
+        let pid = show_window(&mut fixture, "window borderless 0");
+        let covers = |window: &ForegroundWindow| window.visible && window.rect.covers(&primary);
+        expect_front("borderless", pid, Duration::from_secs(10), |window| {
+            window.is_some_and(|window| window.process_id == pid && covers(window))
+        });
+        // The service reads this once a second while a rule is armed.
+        let started = Instant::now();
+        for _ in 0..100 {
+            std::hint::black_box(platform.foreground_window());
+        }
+        eprintln!(
+            "macos_main_thread: foreground read avg_us={}",
+            started.elapsed().as_micros() / 100
+        );
+        let seen = foreground_description();
+        eprintln!("macos_main_thread: with the borderless window: {seen}");
+        // The notch rule reads a display without a listed menu bar (level 24) as one in native fullscreen, so the list
+        // the service reads has to hold the bar while an ordinary window covers the display.
+        assert!(seen.contains("layer: 24,"), "the menu bar is not listed: {seen}");
+
+        assert_eq!(show_window(&mut fixture, "window zoomed"), pid);
+        run_loop_for(Duration::from_secs(1));
+        expect_front("zoomed", pid, Duration::from_secs(10), |window| {
+            window.is_some_and(|window| window.process_id == pid && window.visible && !window.rect.covers(&primary))
+        });
+
+        assert_eq!(show_window(&mut fixture, "window native"), pid);
+        let native =
+            |window: Option<&ForegroundWindow>| window.is_some_and(|window| window.process_id == pid && covers(window));
+        // The one image where AppKit never said the window entered fullscreen (06-PROBE.md, `b_fullscreen_native`).
+        if not_reached_on_this_image() && wait_for_front(Duration::from_secs(20), native).is_err() {
+            eprintln!(
+                "macos_main_thread: native fullscreen not reached on this image: {}",
+                foreground_description()
+            );
+        } else {
+            expect_front("native", pid, Duration::from_secs(20), native);
+            eprintln!(
+                "macos_main_thread: with the native fullscreen window: {}",
+                foreground_description()
+            );
+        }
+
+        assert_eq!(fixture.send("window close"), "window closed");
+        expect_front("closed", pid, Duration::from_secs(20), |window| {
+            !window.is_some_and(|window| window.process_id == pid && window.visible)
+        });
+        assert_eq!(fixture.send("quit"), "quitting");
+        eprintln!("macos_main_thread: foreground checks passed");
+    }
+
+    /// Has the fixture show a window and returns its pid.
+    fn show_window(fixture: &mut Fixture, command: &str) -> u32 {
+        let answer = fixture.send(command);
+        answer
+            .strip_prefix("window shown pid=")
+            .and_then(|pid| pid.parse().ok())
+            .unwrap_or_else(|| panic!("no window was shown: {answer}"))
+    }
+
+    /// Runs the loop until the window in front passes `wanted`; the last answer either way, as an error after `limit`.
+    fn wait_for_front(
+        limit: Duration,
+        wanted: impl Fn(Option<&ForegroundWindow>) -> bool,
+    ) -> Result<Option<ForegroundWindow>, Option<ForegroundWindow>> {
+        let started = Instant::now();
+        loop {
+            // The frontmost application changes only while the main run loop runs.
+            run_loop_for(Duration::from_millis(300));
+            let window = sucrose_platform::current().foreground_window();
+            if wanted(window.as_ref()) {
+                return Ok(window);
+            }
+            if started.elapsed() >= limit {
+                return Err(window);
+            }
+        }
+    }
+
+    /// [`wait_for_front`], which has to succeed: the failure names what was in front and lists the windows on screen.
+    fn expect_front(what: &str, pid: u32, limit: Duration, wanted: impl Fn(Option<&ForegroundWindow>) -> bool) {
+        let started = Instant::now();
+        match wait_for_front(limit, wanted) {
+            Ok(window) => eprintln!("macos_main_thread: {what}: {window:?} after {:?}", started.elapsed()),
+            Err(window) => panic!(
+                "{what}: {window:?} after {:?}; the fixture's pid {pid} has {:?}; {}",
+                started.elapsed(),
+                window_server_windows(pid),
+                foreground_description()
+            ),
+        }
+    }
+
+    /// Whether this is the macOS 26 Intel image, where native fullscreen was not reached (run 51208480858).
+    fn not_reached_on_this_image() -> bool {
+        let version = Command::new("sw_vers")
+            .arg("-productVersion")
+            .output()
+            .expect("sw_vers runs");
+        cfg!(target_arch = "x86_64") && String::from_utf8_lossy(&version.stdout).starts_with("26.")
     }
 
     /// Checks what the platform reports about the displays and returns the primary one.

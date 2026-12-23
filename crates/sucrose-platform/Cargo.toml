@@ -145,9 +145,9 @@ windows = { workspace = true, features = [
 image = { workspace = true }
 
 # What only the macOS test helper (examples/macos_fixture.rs) and the runner test (tests/macos_main_thread.rs) call:
-# taking a display out of a mirror set, a coloured layer, the run loop mode of an event read.
+# a coloured layer, the run loop mode of an event read.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-core-graphics = { workspace = true, features = ["CGColor", "CGDisplayConfiguration"] }
+objc2-core-graphics = { workspace = true, features = ["CGColor"] }
 objc2-foundation = { workspace = true, features = ["NSObjCRuntime", "NSRunLoop"] }
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
 

@@ -20,6 +20,18 @@ pub(super) fn foreground_window() -> Option<ForegroundWindow> {
     })
 }
 
+/// What [`foreground_window`] reads now, as text for the runner test: the application in front and each window on
+/// screen with its owner, level, bounds and opacity. No title is in it, and the service never asks (T-06-34).
+pub fn foreground_description() -> String {
+    autoreleasepool(|_| {
+        format!(
+            "front {:?}; on screen, front first: {:?}",
+            front(),
+            display::on_screen_windows()
+        )
+    })
+}
+
 /// The frontmost application. NSWorkspace updates it only while the main run loop runs; the service asks from its
 /// governor tick on the main thread, where it is current.
 fn front() -> Option<Front> {
