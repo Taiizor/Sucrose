@@ -2928,6 +2928,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             }
         }
     }
+    // With nothing to play no snapshot is applied, and the monitors are only taken note of.
+    if fleet.screen().is_none() {
+        fleet.note_connected(&with_area(platform.monitors(), host.settings().engine.screen));
+    }
     let accept = Accept {
         renderers: Arc::clone(&renderers),
         supervisor: Arc::clone(&supervisor),
@@ -8074,6 +8078,18 @@ impl Fleet {
         applied
     }
 
+    /// Takes note of the connected monitors without placing anything on them: their ids go to the log and the list is
+    /// kept. The Portal is told about these monitors, and the OS picture finds the monitor a theme plays on in them. Every
+    /// applied snapshot does it; a start with nothing to play and a Use that starts a renderer do it too, because neither
+    /// applies one there.
+    fn note_connected(&mut self, monitors: &[MonitorInfo]) {
+        if monitors.is_empty() {
+            return;
+        }
+        log_monitors_identified(monitors);
+        self.connected = monitors.to_vec();
+    }
+
     /// Applies the monitors of a snapshot that two looks agreed on and re-places every renderer's surface, changed or
     /// not (legacy parity); the master is elected again only when monitors changed. An empty snapshot is the OS in the
     /// middle of a hot-plug and changes nothing: the renderers stay until a snapshot with monitors arrives. While the
@@ -8083,8 +8099,7 @@ impl Fleet {
             tracing::info!("the OS reports no monitor, the renderers stay as they are");
             return Applied::default();
         }
-        log_monitors_identified(&monitors);
-        self.connected.clone_from(&monitors);
+        self.note_connected(&monitors);
         if self.closed_by_user {
             // No display mode change waits for a rule to let go either: Open Wallpaper or a Use places every monitor by
             // the mode as saved, and a change that stayed kept here would be tried again on every evaluation.
@@ -8695,7 +8710,12 @@ fn handle_use_on(
         fleet.open_by_user(covered, ctx)
     } else {
         match &target {
-            Some(monitor) => fleet.start_target(monitor, job, ctx),
+            // One monitor is placed and no snapshot applied, so the monitors are taken note of here: a service that
+            // started with nothing to play has none from before.
+            Some(monitor) => {
+                fleet.note_connected(&covered);
+                fleet.start_target(monitor, job, ctx)
+            }
             None => {
                 fleet.adopt_job(job);
                 fleet.apply_snapshot(covered, ctx)
@@ -13223,6 +13243,51 @@ mod tests {
         );
         assert_eq!(fleet.jobs["other"].title, "Title of other");
         assert!(assigned_dir(&fleet, D9).replace('\\', "/").ends_with("Library/other"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_first_use_in_a_service_that_started_without_a_theme_names_the_monitor_to_the_os_picture() {
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-first-use", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_video_theme(&dir, "main");
+        let (mut host, _) = SettingsHost::open(&dir, None);
+        host.update(|settings| settings.engine.display_screen_type = DisplayScreenType::PerDisplay)
+            .expect("the settings are saved");
+        // As the service starts with nothing selected: no job, so no snapshot is applied and no monitor is placed.
+        let mut fleet = Fleet::new(None, 100, SharedAssignments::default(), installed_engines());
+        fleet.configure(Placement::from_settings(host.settings()), BTreeMap::new());
+        let renderers = SharedRenderers::default();
+        let supervisor = no_spawn_supervisor();
+        let ctx = Ctx {
+            supervisor: &supervisor,
+            renderers: &renderers,
+        };
+        let shown = MonitorInfo {
+            device_path: Some("path-of-the-first".to_owned()),
+            ..monitor_at(D1, true, [0, 0, 1920, 1080])
+        };
+        let platform = MonitorsFake(vec![shown.clone()]);
+
+        handle_use("main", &mut host, &mut fleet, Some(&dir), &platform, &ctx);
+
+        let wanted = os_picture_wanted(
+            host.settings(),
+            &fleet,
+            dir.join("Library"),
+            dir.join("Cache"),
+            false,
+            false,
+        );
+        assert_eq!(
+            wanted.targets,
+            [PlanTarget {
+                device_path: Some("path-of-the-first".to_owned()),
+                theme: "main".to_owned(),
+            }],
+            "without the monitor's path the OS picture is skipped"
+        );
+        assert_eq!(fleet.connected, [shown], "the Portal is told about the monitor too");
         let _ = std::fs::remove_dir_all(dir);
     }
 
