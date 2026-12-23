@@ -43,7 +43,12 @@ pub(super) fn default_gpu_adapter() -> Option<GpuAdapter> {
 }
 
 /// Whether there is a GPU to choose. Read once: the capabilities are asked for often, and built-in GPUs do not change.
+/// No Mac with Apple silicon has two built-in GPUs, so Metal is not asked there: the service reads the capabilities at
+/// every start, and listing the devices loads Metal and the GPU's driver.
 pub(super) fn has_gpu_choice() -> bool {
+    if cfg!(target_arch = "aarch64") {
+        return false;
+    }
     static CHOICE: OnceLock<bool> = OnceLock::new();
     *CHOICE.get_or_init(|| {
         let devices = devices();
