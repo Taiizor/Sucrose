@@ -197,11 +197,15 @@ impl OsWallpaperOps for SystemOps {
 /// **A set of a picture of ours** (the library, the cache or the folder of the copies) puts a copy with a name of its own
 /// into the folder, records it with the display and what that Space showed before, saves the record and only then sets
 /// the copy. A Space that shows one of ours already keeps the first picture from before, so what is kept is never a
-/// picture of Sucrose's (D-25). The copy a Space showed goes once the new one is set and no open display shows it.
+/// picture of Sucrose's (D-25). The record of the copy a Space showed is done once the new one is set.
 ///
 /// **A set of any other picture, and a restore** give each display that shows a recorded copy the picture of its record,
-/// then drop the record and the copy. A display that shows anything else is left alone. A record whose picture from before
-/// is not known or gone stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says so.
+/// laid as it was, and the record is done. A display that shows anything else is left alone. A record whose picture from
+/// before is not known or gone stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says so.
+///
+/// **A done record** and its copy stay until [desktop_state::PICTURE_LIMIT] pushes them out: the copy can be on show on
+/// other Spaces too, and each of them gets the picture back from it at a restore that finds it open. It is owed nothing
+/// ([PictureRecord::done]).
 ///
 /// Only the open Space of a display is read and written, so a record of another one waits until that Space is open
 /// while the service runs; one whose Space was closed for good waits until [desktop_state::PICTURE_LIMIT] pushes it out.
@@ -317,6 +321,12 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         }
     }
 
+    /// Marks `record` done: what was to be done on the Space that was written is done, and the copy stays for the other
+    /// Spaces that may show it ([PictureRecord::done]). A record that cannot be marked stays owed.
+    fn finish(&self, record: &PictureRecord) {
+        let _ = self.change(|state| state.finish_picture(record.id));
+    }
+
     /// Sets a copy of `source` on the open Space of the display `monitor`, looking again when another Space came up before
     /// the write.
     fn set_copy(&mut self, monitor: &str, source: &Path) -> Result<(), OsWallpaperError> {
@@ -388,7 +398,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         }
         tracing::info!(monitor = %open.monitor_path, record = record.id, "a picture was set on the open Space");
         if let Some(earlier) = earlier {
-            self.forget_unshown(&earlier);
+            self.finish(&earlier);
         }
         Ok(true)
     }
@@ -423,7 +433,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             {
                 Ok(SpacePicture::Shown) => {
                     restored += 1;
-                    self.forget_unshown(&record);
+                    self.finish(&record);
                 }
                 // Another Space came up between the look and the write: nothing was written, and the record waits.
                 Ok(SpacePicture::OtherSpace) => {
@@ -502,7 +512,7 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
         desktop_state::load(&self.folder)
             .pictures
             .iter()
-            .any(|record| record.previous.is_file())
+            .any(|record| !record.done && record.previous.is_file())
     }
 }
 
@@ -646,9 +656,10 @@ pub(crate) fn single_name(folder: &str) -> bool {
 
 /// Whether an earlier run left records of pictures to put back in the data folder `data_root`.
 pub fn records_left(data_root: &Path) -> bool {
-    !desktop_state::load(&data_root.join(desktop_state::FOLDER))
+    desktop_state::load(&data_root.join(desktop_state::FOLDER))
         .pictures
-        .is_empty()
+        .iter()
+        .any(|record| !record.done)
 }
 
 /// The thumbnail file of the theme `folder` of the library: named by its `SucroseInfo.json`, a plain relative name that
@@ -3648,6 +3659,15 @@ mod tests {
             file: format!("picture-{id}.png"),
             previous: PathBuf::from(previous),
             layout: None,
+            done: false,
+        }
+    }
+
+    /// The record of [record] once its Space was dealt with.
+    fn done_record(id: u64, display: &str, previous: &str) -> PictureRecord {
+        PictureRecord {
+            done: true,
+            ..record(id, display, previous)
         }
     }
 
@@ -3698,17 +3718,22 @@ mod tests {
 
         assert_eq!(ran.failed, None);
         assert_eq!(saves, Vec::<String>::new(), "a copy is never the user's picture");
-        assert_eq!(records(&scratch), [record(1, "m-a", &mine)]);
+        assert_eq!(
+            records(&scratch),
+            [done_record(0, "m-a", &mine), record(1, "m-a", &mine)]
+        );
         assert_eq!(
             copies(&scratch),
-            ["picture-1.png"],
-            "the copy of the first theme is gone"
+            ["picture-0.png", "picture-1.png"],
+            "another Space may show the copy of the first theme"
         );
 
         let (ran, _) = run(&mut ops, &restore_job(&scratch));
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
-        assert_eq!(records(&scratch), []);
-        assert_eq!(copies(&scratch), Vec::<String>::new());
+        assert_eq!(
+            records(&scratch),
+            [done_record(0, "m-a", &mine), done_record(1, "m-a", &mine)]
+        );
         assert!(!ran.owed_spaces && !ran.previous_unknown);
     }
 
@@ -3817,6 +3842,34 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_on_show_on_several_spaces_gives_each_its_picture_back() {
+        let scratch = Scratch::new("several");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        let copy = ops.inner.monitors[0].file.clone();
+        run(&mut ops, &restore_job(&scratch));
+        assert_eq!(
+            copies(&scratch),
+            ["picture-0.png"],
+            "the file stays for the other Spaces"
+        );
+
+        // Another Space took the same copy over, as a new one does.
+        ops.inner.monitors[0].file = copy;
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
+        assert!(!ran.owed_spaces && !ran.previous_unknown);
+        assert!(!records_left(&scratch.0), "nothing is owed at the next start");
+    }
+
+    #[test]
     fn a_picture_comes_back_laid_as_it_was() {
         let scratch = Scratch::new("layout");
         theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
@@ -3878,8 +3931,8 @@ mod tests {
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&one), PathBuf::from(&chosen)]);
         assert_eq!(writes(&log), ["set m-a"]);
         // The record of the second display waits: its Space may not be the open one.
-        assert_eq!(records(&scratch), [record(1, "m-b", &two)]);
-        assert_eq!(copies(&scratch), ["picture-1.png"]);
+        assert_eq!(records(&scratch), [done_record(0, "m-a", &one), record(1, "m-b", &two)]);
+        assert_eq!(copies(&scratch), ["picture-0.png", "picture-1.png"]);
         assert!(ran.owed_spaces && !ran.previous_unknown);
     }
 
@@ -4015,7 +4068,7 @@ mod tests {
         assert!(settle(&mut driver, &mut ops, handed).is_none());
 
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
-        assert_eq!(records(&scratch), []);
+        assert!(records(&scratch).iter().all(|record| record.done));
         assert!(!driver.watches_spaces());
     }
 
@@ -4079,7 +4132,10 @@ mod tests {
 
         assert_eq!(ops.inner.pictures(), [chosen]);
         assert_eq!(writes(&log), Vec::<String>::new());
-        assert_eq!(records(&scratch), [record(0, "m-a", &mine)], "it waits");
+        assert!(
+            records(&scratch).iter().any(|kept| *kept == record(0, "m-a", &mine)),
+            "it waits"
+        );
         assert!(driver.watches_spaces());
     }
 

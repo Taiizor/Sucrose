@@ -43,6 +43,12 @@ pub struct PictureRecord {
     /// How that picture was laid; `None` when the OS did not tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<PictureLayout>,
+    /// The picture from before was given back, or a newer copy took this one's place, on the Space that was written. The
+    /// record and its copy stay until [`PICTURE_LIMIT`] pushes them out: the same copy can be on show on other Spaces (a
+    /// new Space can take over the picture of the open one, and macOS can show one picture on all Spaces), which must
+    /// neither lose their file nor the way back. Such a record is owed nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 /// What the state file records. A file of a version that knows fewer fields reads with the others empty, and a field a
@@ -71,7 +77,8 @@ fn is_zero(number: &u64) -> bool {
 
 impl DesktopState {
     /// Records a picture for `display` whose Space showed `previous` laid as `layout`, and names its copy with
-    /// `extension` (none when empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies the caller removes.
+    /// `extension` (none when empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies
+    /// the caller removes: the oldest done ones go first, then the oldest.
     pub fn add_picture(
         &mut self,
         display: &str,
@@ -92,10 +99,22 @@ impl DesktopState {
             file,
             previous,
             layout,
+            done: false,
         };
         self.pictures.push(record.clone());
-        let over = self.pictures.len().saturating_sub(PICTURE_LIMIT);
-        (record, self.pictures.drain(..over).collect())
+        let mut over = Vec::new();
+        while self.pictures.len() > PICTURE_LIMIT {
+            let at = self.pictures.iter().position(|record| record.done).unwrap_or(0);
+            over.push(self.pictures.remove(at));
+        }
+        (record, over)
+    }
+
+    /// Marks the record `id` done ([`PictureRecord::done`]).
+    pub fn finish_picture(&mut self, id: u64) {
+        if let Some(record) = self.pictures.iter_mut().find(|record| record.id == id) {
+            record.done = true;
+        }
     }
 
     /// The record whose copy has the file name of `path`. Whether the path lies in the folder is for the caller to see.
@@ -293,6 +312,25 @@ mod tests {
         let state = load(&folder);
         assert!(state.pictures.is_empty());
         assert_eq!(state.next_picture, 1, "the number is not used again");
+    }
+
+    #[test]
+    fn a_done_record_goes_before_one_that_is_still_owed() {
+        let mut state = DesktopState::default();
+        for _ in 0..PICTURE_LIMIT {
+            state.add_picture("a", "png", PathBuf::from("/before.jpg"), None);
+        }
+        state.finish_picture(5);
+
+        let (_, gone) = state.add_picture("a", "png", PathBuf::from("/before.jpg"), None);
+        assert_eq!(gone.iter().map(|record| record.id).collect::<Vec<_>>(), [5]);
+        let (_, gone) = state.add_picture("a", "png", PathBuf::from("/before.jpg"), None);
+        assert_eq!(
+            gone.iter().map(|record| record.id).collect::<Vec<_>>(),
+            [0],
+            "then the oldest"
+        );
+        assert_eq!(state.pictures.len(), PICTURE_LIMIT);
     }
 
     #[test]
