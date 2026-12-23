@@ -13,6 +13,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
+    thread,
 };
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -114,17 +115,19 @@ fn refusal(exe: &Path) -> Option<&'static str> {
     login_mac::place_refusal(exe, read_only(exe))
 }
 
-/// What the file says: there when it starts `exe`, and turned off when macOS says "Allow in the Background" is off for
-/// it.
-fn file_state(home: &Path, exe: &Path) -> AutostartState {
-    let mut state = autostart::entry_state(EntryKind::LaunchAgent, home, exe);
-    if state.entry_present
-        && let Some(url) = NSURL::from_file_path(autostart::entry_path(EntryKind::LaunchAgent, home))
-    {
+/// Whether macOS says "Allow in the Background" is off for the file in the user's folder.
+fn file_turned_off(home: &Path) -> bool {
+    NSURL::from_file_path(autostart::entry_path(EntryKind::LaunchAgent, home)).is_some_and(|url| {
         // SAFETY: `statusForLegacyURL:` takes one file URL, which outlives the call, and only reads.
         let status = unsafe { SMAppService::statusForLegacyURL(&url) };
-        state.disabled_by_os = status == SMAppServiceStatus::RequiresApproval;
-    }
+        status == SMAppServiceStatus::RequiresApproval
+    })
+}
+
+/// What the file says: there when it starts `exe`, and turned off when macOS says so.
+fn file_state(home: &Path, exe: &Path) -> AutostartState {
+    let mut state = autostart::entry_state(EntryKind::LaunchAgent, home, exe);
+    state.disabled_by_os = state.entry_present && file_turned_off(home);
     state
 }
 
@@ -145,7 +148,10 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     let _one = one_at_a_time();
     autoreleasepool(|_| {
         let item = bundle_of(exe).map(|_| item());
-        let after = item.as_deref().map(register);
+        // The item may have been unregistered a moment ago (startup off and on again), which macOS finishes later.
+        let after = item
+            .as_deref()
+            .map(|item| login_mac::register_with_retries(|| register(item), thread::sleep));
         match login_mac::plan_enable(item.is_some(), after) {
             Keep::Bundled => {
                 autostart::remove_entry(EntryKind::LaunchAgent, &home)?;
@@ -192,41 +198,79 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
     autoreleasepool(|_| login_mac::entry_of(bundled_status(exe), file_state(&home, exe)))
 }
 
-/// At the service's start: a file beside a registered item goes, and a file that names a place the app has left is
-/// written again while Normal is stored.
+/// At the service's start: a file beside a registered item goes; while Normal is stored, a file that stands in place of
+/// the item gives way to it when macOS takes it now, and a file that names a place the app has left is written again.
 pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
     let Ok(home) = home() else {
         return;
     };
     let _one = one_at_a_time();
     autoreleasepool(|_| {
-        let file = AutostartState {
-            entry_present: autostart::entry_path(EntryKind::LaunchAgent, &home).exists(),
-            ..AutostartState::default()
-        };
-        if !file.entry_present {
+        if !autostart::entry_path(EntryKind::LaunchAgent, &home).exists() {
             return;
         }
-        let names_this_exe = autostart::entry_state(EntryKind::LaunchAgent, &home, exe).entry_present;
-        let done = match login_mac::plan_repair(bundled_status(exe), file, names_this_exe, normal_stored) {
-            Repair::Nothing => return,
-            Repair::RemoveFile => autostart::remove_entry(EntryKind::LaunchAgent, &home)
-                .map(|()| "start at login: the file beside the login item inside the app was removed"),
-            Repair::RewriteFile => match refusal(exe) {
-                Some(reason) => {
-                    tracing::info!(
-                        reason,
-                        "start at login: the file names another place and is left as it is"
-                    );
-                    return;
-                }
-                None => autostart::write_entry(EntryKind::LaunchAgent, &home, exe)
-                    .map(|()| "start at login: the file named another place and was written again"),
-            },
+        let file = AutostartState {
+            entry_present: true,
+            disabled_by_os: file_turned_off(&home),
+            legacy_entry: false,
         };
-        match done {
-            Ok(what) => tracing::info!("{what}"),
-            Err(error) => tracing::warn!(%error, "start at login: the file could not be put right"),
+        let names_this_exe = autostart::entry_state(EntryKind::LaunchAgent, &home, exe).entry_present;
+        match login_mac::plan_repair(bundled_status(exe), file, names_this_exe, normal_stored) {
+            Repair::Nothing => {}
+            Repair::RemoveFile => report(
+                autostart::remove_entry(EntryKind::LaunchAgent, &home),
+                "start at login: the file beside the login item inside the app was removed",
+            ),
+            Repair::UseItem => {
+                if !use_item(exe, &home) && !names_this_exe {
+                    rewrite_file(exe, &home);
+                }
+            }
+            Repair::RewriteFile => rewrite_file(exe, &home),
         }
     });
+}
+
+/// Logs how a repair of the file went.
+fn report(done: Result<(), PlatformError>, what: &'static str) {
+    match done {
+        Ok(()) => tracing::info!("{what}"),
+        Err(error) => tracing::warn!(%error, "start at login: the file could not be put right"),
+    }
+}
+
+/// Asks for the item inside the app again and removes the file when macOS takes it. One attempt: nothing was
+/// unregistered just before. `false` when the file stays the entry.
+fn use_item(exe: &Path, home: &Path) -> bool {
+    if refusal(exe).is_some() {
+        return false;
+    }
+    let item = item();
+    let after = register(&item);
+    if !after.is_registered() {
+        // Whatever macOS kept of the refused item goes, so it cannot start a second Sucrose later.
+        if let Err(error) = unregister(&item) {
+            tracing::debug!(%error, "there was no login item to take back");
+        }
+        return false;
+    }
+    report(
+        autostart::remove_entry(EntryKind::LaunchAgent, home),
+        "start at login: macOS takes the login item inside the app now, the file was removed",
+    );
+    true
+}
+
+/// Writes the file again for `exe`, which it does not name.
+fn rewrite_file(exe: &Path, home: &Path) {
+    match refusal(exe) {
+        Some(reason) => tracing::info!(
+            reason,
+            "start at login: the file names another place and is left as it is"
+        ),
+        None => report(
+            autostart::write_entry(EntryKind::LaunchAgent, home, exe),
+            "start at login: the file named another place and was written again",
+        ),
+    }
 }

@@ -52,8 +52,9 @@ pub trait StartupOs {
     fn off_entry_stays(&self) -> bool {
         OFF_ENTRY_STAYS
     }
-    /// At the service's start on macOS: a LaunchAgent file beside a registered login item goes, and a file that names a
-    /// place the app has left is written again while Normal is stored. Nothing elsewhere.
+    /// At the service's start on macOS: a LaunchAgent file beside a registered login item goes and, while Normal is
+    /// stored, a file gives way to the item when macOS takes it now, or is written again when it names a place the app
+    /// has left. Nothing elsewhere.
     fn repair(&self, _exe: &Path, _normal_stored: bool) {}
 }
 

@@ -377,9 +377,10 @@ pub fn autostart_state(exe: &Path) -> AutostartState {
     crate::imp::autostart_state(exe)
 }
 
-/// macOS, at the service's start: removes a LaunchAgent file that stands beside a registered login item, and writes a
-/// file that names a moved or renamed app again while Normal startup is stored (`normal_stored`). A call can take long,
-/// so it belongs on a worker. Does nothing on Windows and Linux.
+/// macOS, at the service's start: removes a LaunchAgent file that stands beside a registered login item and, while
+/// Normal startup is stored (`normal_stored`), goes back from the file to the item when macOS takes it now, or writes a
+/// file that names a moved or renamed app again. A call can take long, so it belongs on a worker. Does nothing on
+/// Windows and Linux.
 pub fn repair_autostart(exe: &Path, normal_stored: bool) {
     #[cfg(target_os = "macos")]
     crate::imp::repair_autostart(exe, normal_stored);

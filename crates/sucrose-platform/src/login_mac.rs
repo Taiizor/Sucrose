@@ -3,9 +3,16 @@
 //! registered. The calls that ask macOS and touch the file are in `os_macos/login_item.rs`; this module is built into
 //! the tests of every OS.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use crate::autostart::AutostartState;
+
+/// How often the item is asked for again when macOS does not take it. An unregistration ends the agent's job after its
+/// call has returned, and a registration in that gap is refused ("Operation not permitted").
+pub(crate) const REGISTER_RETRIES: u32 = 4;
+
+/// How long is waited before each of those attempts.
+pub(crate) const REGISTER_PAUSE: Duration = Duration::from_millis(500);
 
 /// What macOS says about the login item inside the app (`SMAppServiceStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +40,7 @@ impl ItemStatus {
     }
 
     /// Whether macOS has the item: it starts Sucrose, or would once the person allows it.
-    const fn is_registered(self) -> bool {
+    pub(crate) const fn is_registered(self) -> bool {
         matches!(self, Self::Enabled | Self::NeedsApproval)
     }
 }
@@ -70,6 +77,23 @@ pub(crate) fn plan_enable(in_bundle: bool, after_register: Option<ItemStatus>) -
     }
 }
 
+/// Asks for the item until macOS has it, at most [`REGISTER_RETRIES`] more times, [`REGISTER_PAUSE`] apart. Answers what
+/// macOS said last. `register` makes one attempt and `pause` waits.
+pub(crate) fn register_with_retries(
+    mut register: impl FnMut() -> ItemStatus,
+    mut pause: impl FnMut(Duration),
+) -> ItemStatus {
+    let mut status = register();
+    for _ in 0..REGISTER_RETRIES {
+        if status.is_registered() {
+            break;
+        }
+        pause(REGISTER_PAUSE);
+        status = register();
+    }
+    status
+}
+
 /// What the service does to the file at its start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Repair {
@@ -77,6 +101,9 @@ pub(crate) enum Repair {
     Nothing,
     /// The item inside the app is registered too: the file goes.
     RemoveFile,
+    /// The file stands where the item inside the app belongs: the item is asked for again, and the file goes when macOS
+    /// takes it. Otherwise the file stays, written again when it names a place the app has left.
+    UseItem,
     /// The file names a place the app has left while Normal is stored: it is written again.
     RewriteFile,
 }
@@ -92,7 +119,12 @@ pub(crate) fn plan_repair(
         Repair::Nothing
     } else if status.is_some_and(ItemStatus::is_registered) {
         Repair::RemoveFile
-    } else if normal_stored && !file_names_this_exe {
+    } else if !normal_stored {
+        Repair::Nothing
+    } else if status.is_some() && !file.disabled_by_os {
+        // Inside a bundle. A file the person turned off is left alone: the item would turn start at login on again.
+        Repair::UseItem
+    } else if !file_names_this_exe {
         Repair::RewriteFile
     } else {
         Repair::Nothing
@@ -210,17 +242,67 @@ mod tests {
 
     #[test]
     fn a_file_with_an_old_path_is_written_again() {
+        // Outside a bundle there is no item to go back to.
+        assert_eq!(plan_repair(None, FILE, false, true), Repair::RewriteFile);
+        // The file that names this program is right, and a stored mode that is not Normal asks for nothing.
+        assert_eq!(plan_repair(None, FILE, true, true), Repair::Nothing);
         for status in [None, Some(ItemStatus::NotRegistered), Some(ItemStatus::NotFound)] {
-            assert_eq!(
-                plan_repair(status, FILE, false, true),
-                Repair::RewriteFile,
-                "{status:?}"
-            );
-            // The file that names this program is right, and a stored mode that is not Normal asks for nothing.
-            assert_eq!(plan_repair(status, FILE, true, true), Repair::Nothing);
-            assert_eq!(plan_repair(status, FILE, false, false), Repair::Nothing);
+            assert_eq!(plan_repair(status, FILE, false, false), Repair::Nothing, "{status:?}");
             // No file: nothing is made up at a start.
-            assert_eq!(plan_repair(status, NO_FILE, false, true), Repair::Nothing);
+            assert_eq!(plan_repair(status, NO_FILE, false, true), Repair::Nothing, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_the_item_goes_back_to_the_item() {
+        let turned_off = AutostartState {
+            disabled_by_os: true,
+            ..FILE
+        };
+        for status in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
+            for names_this_exe in [false, true] {
+                assert_eq!(
+                    plan_repair(Some(status), FILE, names_this_exe, true),
+                    Repair::UseItem,
+                    "{status:?}"
+                );
+            }
+            // What the person turned off stays off: only the place in the file may be put right.
+            assert_eq!(plan_repair(Some(status), turned_off, true, true), Repair::Nothing);
+            assert_eq!(plan_repair(Some(status), turned_off, false, true), Repair::RewriteFile);
+        }
+    }
+
+    #[test]
+    fn a_registration_refused_after_an_unregistration_is_tried_again() {
+        let run = |answers: &[ItemStatus]| {
+            let mut asked = 0;
+            let mut pauses = Vec::new();
+            let status = register_with_retries(
+                || {
+                    let status = answers[asked.min(answers.len() - 1)];
+                    asked += 1;
+                    status
+                },
+                |pause| pauses.push(pause),
+            );
+            (status, asked, pauses)
+        };
+        let refused = ItemStatus::NotRegistered;
+
+        assert_eq!(run(&[ItemStatus::Enabled]), (ItemStatus::Enabled, 1, Vec::new()));
+        assert_eq!(
+            run(&[refused, refused, ItemStatus::Enabled]),
+            (ItemStatus::Enabled, 3, vec![REGISTER_PAUSE; 2])
+        );
+        // An item that waits for the person's approval is taken: nothing is asked again.
+        assert_eq!(run(&[refused, ItemStatus::NeedsApproval]).1, 2);
+        for never in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
+            let (status, asked, pauses) = run(&[never]);
+            assert_eq!(
+                (status, asked, pauses.len()),
+                (never, 1 + REGISTER_RETRIES as usize, REGISTER_RETRIES as usize)
+            );
         }
     }
 
