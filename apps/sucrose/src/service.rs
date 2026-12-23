@@ -403,6 +403,8 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
                 failed: None,
                 not_ready: false,
                 set: Vec::new(),
+                previous_unknown: false,
+                owed_spaces: false,
             },
             saved,
         );
@@ -4605,6 +4607,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         arm_properties_timer(&props, &timers, &mut props_timer_armed);
                     }
                     Event::OsPicture(finished) => {
+                        if finished.previous_unknown || finished.owed_spaces {
+                            tracing::info!(
+                                previous_unknown = finished.previous_unknown,
+                                owed_spaces = finished.owed_spaces,
+                                "the desktop picture is not back everywhere"
+                            );
+                        }
                         let saved = host.settings().engine.background_image_path.clone();
                         let next = os_picture.done(&finished, &saved);
                         if next.turn_off {
@@ -18148,6 +18157,8 @@ mod tests {
             failed: None,
             not_ready: false,
             set: Vec::new(),
+            previous_unknown: false,
+            owed_spaces: false,
         };
         // The look asks for an apply on both monitors, which runs to its end.
         let applies = |driver: &mut OsPicture, fleet: &Fleet, step: &str| {

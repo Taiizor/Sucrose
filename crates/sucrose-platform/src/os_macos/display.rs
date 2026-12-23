@@ -132,21 +132,36 @@ fn display_uuid(id: CGDirectDisplayID) -> Option<String> {
     CFUUID::new_string(None, Some(&uuid)).map(|text| text.to_string())
 }
 
+/// Every screen AppKit lists with the UUID of its display, which names a monitor everywhere (D-073); a screen without
+/// either is left out.
+pub(super) fn screens_by_uuid(mtm: MainThreadMarker) -> Vec<(String, Retained<NSScreen>)> {
+    NSScreen::screens(mtm)
+        .to_vec()
+        .into_iter()
+        .filter_map(|screen| Some((display_uuid(screen_number(&screen)?)?, screen)))
+        .collect()
+}
+
+/// The CoreGraphics number of `screen`'s display.
+fn screen_number(screen: &NSScreen) -> Option<CGDirectDisplayID> {
+    // AppKit does not declare the description as optional, and the binding would panic on nil. A screen the window
+    // server takes away while it is read is not worth the process, which this may run a callback of.
+    // SAFETY: a property of NSScreen without arguments, which returns a dictionary or nil.
+    let description: Option<Retained<NSDictionary<NSDeviceDescriptionKey, AnyObject>>> =
+        unsafe { msg_send![screen, deviceDescription] };
+    let number = description?.objectForKey(&NSString::from_str("NSScreenNumber"))?;
+    Some(number.downcast_ref::<NSNumber>()?.unsignedIntValue())
+}
+
 /// The work area and name of every screen AppKit lists, matched to CoreGraphics by the screen number.
 fn screen_details(mtm: MainThreadMarker, main_height: f64) -> Vec<ScreenDetails> {
-    let number_key = NSString::from_str("NSScreenNumber");
     NSScreen::screens(mtm)
         .to_vec()
         .into_iter()
         .filter_map(|screen| {
-            // AppKit declares neither of the two as optional, and the binding would panic on nil. A screen the window
-            // server takes away while it is read is not worth the process, which this may run a callback of.
-            // SAFETY: a property of NSScreen without arguments, which returns a dictionary or nil.
-            let description: Option<Retained<NSDictionary<NSDeviceDescriptionKey, AnyObject>>> =
-                unsafe { msg_send![&*screen, deviceDescription] };
-            let number = description?.objectForKey(&number_key)?;
-            let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
-            // SAFETY: likewise a string or nil.
+            let id = screen_number(&screen)?;
+            // SAFETY: a property of NSScreen without arguments, which returns a string or nil; the binding would panic
+            // on nil, as for the description above.
             let name: Option<Retained<NSString>> = unsafe { msg_send![&*screen, localizedName] };
             Some(ScreenDetails {
                 id,

@@ -1,0 +1,174 @@
+//! The desktop picture of each display (D-24, D-25), through the public calls of NSWorkspace, which are made on the main
+//! thread. They read and change only the Space that is open on a display, and the private store of the system's wallpapers
+//! is not touched (D-51). From macOS 14 the lock screen shows the desktop picture, so it has no call of its own.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use dispatch2::DispatchQueue;
+use objc2::{MainThreadMarker, rc::autoreleasepool, runtime::AnyObject};
+use objc2_app_kit::{
+    NSImageScaling, NSScreen, NSWorkspace, NSWorkspaceDesktopImageAllowClippingKey, NSWorkspaceDesktopImageScalingKey,
+};
+use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
+
+use super::display::screens_by_uuid;
+use crate::{OsWallpaper, PlatformError, picture_mac};
+
+/// How long the main thread is waited for.
+const MAIN_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a picture that was set is waited for in what macOS answers.
+const READ_BACK_WAIT: Duration = Duration::from_secs(5);
+
+/// How often macOS is asked while waiting.
+const POLL: Duration = Duration::from_millis(100);
+
+const SETTING: &str = "setting the desktop picture";
+
+fn failed(message: &str) -> PlatformError {
+    PlatformError::Failed {
+        context: SETTING,
+        message: message.to_owned(),
+    }
+}
+
+/// Runs `work` on the main thread: at once when this is it, else through the main queue, which the running loop empties.
+/// A job that does not start within [`MAIN_WAIT`] is given up and never runs.
+fn on_main<T: Send + 'static>(work: impl FnOnce(MainThreadMarker) -> T + Send + 'static) -> Result<T, PlatformError> {
+    if let Some(mtm) = MainThreadMarker::new() {
+        return Ok(autoreleasepool(|_| work(mtm)));
+    }
+    picture_mac::run_posted(
+        |job| DispatchQueue::main().exec_async(job),
+        MAIN_WAIT,
+        move || MainThreadMarker::new().map(|mtm| autoreleasepool(|_| work(mtm))),
+    )
+    .flatten()
+    .ok_or_else(|| PlatformError::Failed {
+        context: "reaching the desktop picture",
+        message: "the main thread did not answer".to_owned(),
+    })
+}
+
+/// The picture macOS answers for `screen`, `None` without an answer or for one that is no file.
+fn shown(workspace: &NSWorkspace, screen: &NSScreen) -> Option<PathBuf> {
+    let url = workspace.desktopImageURLForScreen(screen)?;
+    if !url.isFileURL() {
+        return None;
+    }
+    url.path().map(|path| PathBuf::from(path.to_string()))
+}
+
+/// Every display, named by its UUID, with the picture of the Space open on it.
+pub(super) fn wallpapers() -> Result<Vec<OsWallpaper>, PlatformError> {
+    on_main(|mtm| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        screens_by_uuid(mtm)
+            .into_iter()
+            .map(|(uuid, screen)| OsWallpaper {
+                monitor_path: uuid,
+                file: shown(&workspace, &screen).unwrap_or_default(),
+            })
+            .collect()
+    })
+}
+
+/// Whether the public call can bring back what every display shows now ([`picture_mac::restorable`]): false too when
+/// there is no display or the main thread does not answer.
+pub(super) fn restorable() -> bool {
+    on_main(|mtm| {
+        let workspace = NSWorkspace::sharedWorkspace();
+        let screens = screens_by_uuid(mtm);
+        !screens.is_empty()
+            && screens.iter().all(|(_, screen)| {
+                let picture = shown(&workspace, screen);
+                let is_folder = picture.as_deref().is_some_and(Path::is_dir);
+                picture_mac::restorable(picture.as_deref(), is_folder)
+            })
+    })
+    .unwrap_or(false)
+}
+
+/// Asks macOS to show `file` on the display `named`, or on every one, filled to the display. Returns the displays asked
+/// for.
+fn ask(mtm: MainThreadMarker, named: Option<&str>, file: &str) -> Result<Vec<String>, PlatformError> {
+    let workspace = NSWorkspace::sharedWorkspace();
+    let url = NSURL::fileURLWithPath(&NSString::from_str(file));
+    let scaling = NSNumber::numberWithUnsignedInteger(NSImageScaling::ScaleProportionallyUpOrDown.0);
+    let clipping = NSNumber::numberWithBool(true);
+    // SAFETY: constants of AppKit, set before any code of the process runs and never written again.
+    let (scaling_key, clipping_key) = unsafe {
+        (
+            NSWorkspaceDesktopImageScalingKey,
+            NSWorkspaceDesktopImageAllowClippingKey,
+        )
+    };
+    let values: [&AnyObject; 2] = [&scaling, &clipping];
+    let options = NSDictionary::from_slices(&[scaling_key, clipping_key], &values);
+    let mut asked = Vec::new();
+    let mut refused = None;
+    for (uuid, screen) in screens_by_uuid(mtm) {
+        if named.is_some_and(|named| !named.eq_ignore_ascii_case(&uuid)) {
+            continue;
+        }
+        // SAFETY: the options hold the types AppKit documents for their keys, numbers for the scaling and the clipping.
+        let set = unsafe { workspace.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) };
+        match set {
+            Ok(()) => asked.push(uuid),
+            // The error's text can name the file, so only its code is kept (T-06-47).
+            Err(error) => {
+                refused.get_or_insert(PlatformError::Os {
+                    context: SETTING,
+                    code: i32::try_from(error.code()).unwrap_or(-1),
+                });
+            }
+        }
+    }
+    match refused {
+        Some(error) => Err(error),
+        None if asked.is_empty() => Err(failed("the display is not there")),
+        None => Ok(asked),
+    }
+}
+
+/// Whether both paths name one file.
+fn same_file(one: &Path, other: &Path) -> bool {
+    one == other || matches!((fs::canonicalize(one), fs::canonicalize(other)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Sets `file` on the display `monitor_path`, or on every one, and reads it back: macOS can answer success and keep the
+/// picture it showed (06-PROBE.md `b_desktop_picture`). Off the main thread the answer is waited for, at most
+/// [`READ_BACK_WAIT`]; on it, where a wait would stop the loop, it is read once.
+pub(super) fn set_wallpaper(monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+    let path = file
+        .to_str()
+        .ok_or_else(|| failed("the file name is not text"))?
+        .to_owned();
+    let named = monitor_path.map(str::to_owned);
+    let asked = on_main(move |mtm| ask(mtm, named.as_deref(), &path))??;
+    let wait = if MainThreadMarker::new().is_some() {
+        Duration::ZERO
+    } else {
+        READ_BACK_WAIT
+    };
+    let started = Instant::now();
+    loop {
+        let now = wallpapers()?;
+        let kept = asked.iter().all(|uuid| {
+            now.iter()
+                .any(|display| display.monitor_path == *uuid && same_file(&display.file, file))
+        });
+        if kept {
+            return Ok(());
+        }
+        if started.elapsed() >= wait {
+            return Err(failed("macOS kept another picture"));
+        }
+        thread::sleep(POLL);
+    }
+}

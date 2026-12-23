@@ -1,7 +1,8 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
-//! thumbnail of a file, Finder's desktop icons and the menu bar icon; the rest is still unsupported.rs.
+//! thumbnail of a file, Finder's desktop icons, the desktop picture and the menu bar icon; the rest is still
+//! unsupported.rs.
 
 mod awake;
 mod desktop_icons;
@@ -11,6 +12,7 @@ mod foreground;
 mod gpu;
 mod hold;
 mod observers;
+mod os_wallpaper;
 mod save_dialog;
 mod session;
 mod shell;
@@ -24,7 +26,7 @@ use sucrose_core::guard::KnownFolders;
 
 use crate::{
     Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, IconsSetting, MonitorInfo,
-    Platform, PlatformError, SessionSnapshot, SettingsPane, Thumbnail, icons_mac, known_mac,
+    OsWallpaper, Platform, PlatformError, SessionSnapshot, SettingsPane, Thumbnail, icons_mac, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob};
@@ -135,6 +137,22 @@ impl Platform for Current {
 
     fn write_desktop_icons_setting(&self, setting: IconsSetting, restart: bool) -> Result<(), PlatformError> {
         desktop_icons::write(setting, restart)
+    }
+
+    fn os_wallpapers(&self) -> Result<Vec<OsWallpaper>, PlatformError> {
+        os_wallpaper::wallpapers()
+    }
+
+    fn set_os_wallpaper(&self, monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
+        os_wallpaper::set_wallpaper(monitor_path, file)
+    }
+
+    fn os_wallpaper_restorable(&self) -> bool {
+        os_wallpaper::restorable()
+    }
+
+    fn os_wallpaper_is_per_space(&self) -> bool {
+        true
     }
 
     fn set_gpu_preference(&self, _exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {

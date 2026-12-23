@@ -1,12 +1,13 @@
 //! What Sucrose changed on the user's desktop and what was there before, so that it can be given back after a crash or a
 //! kill of the service (D-23). The file is `State.json` in the folder `Desktop` of the data folder, outside the settings and
-//! the cache, so that a reset and Clear Cache leave it alone (D-52 item 3 of 06-CONTEXT). Only macOS has something to
-//! record, so the folder exists only there.
+//! the cache, so that a reset and Clear Cache leave it alone (D-52 item 3 of 06-CONTEXT). Beside the file lie the copies of
+//! the desktop pictures Sucrose set, one for each record. Only macOS has something to record, so the folder exists only
+//! there.
 
 use std::{
     fs::{self, File},
     io::{self, Write as _},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
@@ -23,6 +24,24 @@ const FILE: &str = "State.json";
 /// The name the next state is written under before it replaces [`FILE`].
 const TEMPORARY: &str = "State.json.tmp";
 
+/// The most picture records kept: macOS does not say publicly which Space is open, so a record of a Space that was closed
+/// for good is never used. The oldest goes first.
+pub const PICTURE_LIMIT: usize = 32;
+
+/// One desktop picture Sucrose set on a Space (D-51, D-52 item 3). The copy's own name is what tells, when a Space is
+/// open, which record it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureRecord {
+    /// The number of the record, never used twice.
+    pub id: u64,
+    /// The display the picture was set on (its UUID).
+    pub display: String,
+    /// The copy's file name in [`FOLDER`].
+    pub file: String,
+    /// What the Space showed before; empty when that is not known. Never a copy of Sucrose's own.
+    pub previous: PathBuf,
+}
+
 /// What the state file records. A file of a version that knows fewer fields reads with the others empty, and a field a
 /// newer version wrote is kept as it is.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -30,9 +49,61 @@ pub struct DesktopState {
     /// The file manager's preference for the desktop icons before Sucrose hid them; never Sucrose's own `Hidden`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icons_previous: Option<IconsSetting>,
+    /// The desktop pictures that are on a Space, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<PictureRecord>,
+    /// The number of the next picture record. It stays when the records are gone, so that no copy gets the name of an
+    /// earlier one: macOS keeps a desktop picture by its path.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub next_picture: u64,
     /// Fields this version does not know.
     #[serde(flatten)]
     pub unknown: Map<String, Value>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
+fn is_zero(number: &u64) -> bool {
+    *number == 0
+}
+
+impl DesktopState {
+    /// Records a picture for `display` whose Space showed `previous`, and names its copy with `extension` (none when
+    /// empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies the caller removes.
+    pub fn add_picture(
+        &mut self,
+        display: &str,
+        extension: &str,
+        previous: PathBuf,
+    ) -> (PictureRecord, Vec<PictureRecord>) {
+        let id = self.next_picture;
+        self.next_picture = id.saturating_add(1);
+        let file = if extension.is_empty() {
+            format!("picture-{id}")
+        } else {
+            format!("picture-{id}.{extension}")
+        };
+        let record = PictureRecord {
+            id,
+            display: display.to_owned(),
+            file,
+            previous,
+        };
+        self.pictures.push(record.clone());
+        let over = self.pictures.len().saturating_sub(PICTURE_LIMIT);
+        (record, self.pictures.drain(..over).collect())
+    }
+
+    /// The record whose copy has the file name of `path`. Whether the path lies in the folder is for the caller to see.
+    pub fn record_of(&self, path: &Path) -> Option<&PictureRecord> {
+        let name = path.file_name()?;
+        self.pictures.iter().find(|record| name == record.file.as_str())
+    }
+
+    /// Takes the record `id` out.
+    pub fn drop_picture(&mut self, id: u64) -> Option<PictureRecord> {
+        let at = self.pictures.iter().position(|record| record.id == id)?;
+        Some(self.pictures.remove(at))
+    }
 }
 
 /// The state in `folder`. A file that is missing is an empty state; one that cannot be read or understood is an empty state
@@ -173,7 +244,7 @@ mod tests {
         let folder = scratch.0.clone();
         fs::write(
             folder.join(FILE),
-            r#"{"icons_previous":"Shown","pictures":[{"id":1}],"next_picture":2}"#,
+            r#"{"icons_previous":"Shown","later":[{"id":1}],"more":2}"#,
         )
         .expect("a newer file");
 
@@ -182,7 +253,35 @@ mod tests {
 
         let text = fs::read_to_string(folder.join(FILE)).expect("the file stays for the other fields");
         let value: Value = serde_json::from_str(&text).expect("JSON");
-        assert_eq!(value, serde_json::json!({"pictures": [{"id": 1}], "next_picture": 2}));
+        assert_eq!(value, serde_json::json!({"later": [{"id": 1}], "more": 2}));
+    }
+
+    #[test]
+    fn a_state_with_only_the_icons_still_reads_and_the_picture_number_stays() {
+        let scratch = Scratch::new("pictures");
+        let folder = scratch.0.clone();
+        fs::write(folder.join(FILE), r#"{"icons_previous":"Shown"}"#).expect("a file of 06-18");
+        assert_eq!(load(&folder), holding(IconsSetting::Shown));
+
+        update(&folder, |state| {
+            state.icons_previous = None;
+            let (record, gone) = state.add_picture("a", "png", PathBuf::from("/before.jpg"));
+            assert_eq!((record.id, record.file.as_str(), gone.len()), (0, "picture-0.png", 0));
+        })
+        .expect("a record");
+        let state = load(&folder);
+        assert_eq!(
+            state
+                .record_of(Path::new("/anywhere/picture-0.png"))
+                .map(|record| record.id),
+            Some(0)
+        );
+        assert_eq!(state.record_of(Path::new("/anywhere/picture-1.png")), None);
+
+        update(&folder, |state| assert!(state.drop_picture(0).is_some())).expect("the record goes");
+        let state = load(&folder);
+        assert!(state.pictures.is_empty());
+        assert_eq!(state.next_picture, 1, "the number is not used again");
     }
 
     #[test]

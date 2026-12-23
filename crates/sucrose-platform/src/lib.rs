@@ -33,6 +33,8 @@ mod os_macos;
 #[cfg(target_os = "windows")]
 mod os_windows;
 #[cfg(any(target_os = "macos", test))]
+mod picture_mac;
+#[cfg(any(target_os = "macos", test))]
 mod save_name;
 #[cfg(any(target_os = "macos", test))]
 mod session_mac;
@@ -510,7 +512,7 @@ pub struct Thumbnail {
 pub struct OsWallpaper {
     /// The monitor's device path as the shell's desktop wallpaper object names it; it equals [`MonitorInfo::device_path`]
     /// of the same display. Empty for the one entry that stands for every monitor where that object cannot be created
-    /// and the older call of the OS answers instead (Windows: `SPI_GETDESKWALLPAPER`).
+    /// and the older call of the OS answers instead (Windows: `SPI_GETDESKWALLPAPER`). On macOS the display's UUID.
     pub monitor_path: String,
     /// The picture the monitor shows now; empty when it shows none (a colour).
     pub file: std::path::PathBuf,
@@ -1193,7 +1195,8 @@ pub trait Platform: Send + Sync {
 
     /// The monitors of the OS desktop picture in the shell's index order, each with the picture it shows now. Only
     /// monitors that are attached now are listed: one the shell still remembers a picture for is left out, so it is
-    /// never read, set or restored. Reads only; empty where [`Capabilities::os_wallpaper`] is false.
+    /// never read, set or restored. Reads only; empty where the OS has no such call (Linux). On macOS these are the
+    /// pictures of the Space that is open on each display, whatever [`Capabilities::os_wallpaper`] says.
     ///
     /// # Errors
     /// When the shell's monitors or one of their pictures cannot be read, or the shell lists monitors and none of them is
@@ -1207,12 +1210,26 @@ pub trait Platform: Send + Sync {
     /// of every monitor with `None`, filled to the monitor. This writes the user's desktop picture: it is called only for
     /// a theme's thumbnail the user asked for, or to restore the picture saved before (DESK-09).
     ///
+    /// On macOS only the Space that is open on a display changes, and the picture is read back.
+    ///
     /// # Errors
-    /// [`PlatformError::Unsupported`] where [`Capabilities::os_wallpaper`] is false; [`PlatformError::Os`] when the OS
-    /// refused the picture.
+    /// [`PlatformError::Unsupported`] where the OS has no such call (Linux); [`PlatformError::Os`] when the OS refused
+    /// the picture; [`PlatformError::Failed`] when macOS did not keep it.
     fn set_os_wallpaper(&self, monitor_path: Option<&str>, file: &Path) -> Result<(), PlatformError> {
         let _ = (monitor_path, file);
         Err(PlatformError::Unsupported("setting the OS wallpaper"))
+    }
+
+    /// Whether [`Platform::set_os_wallpaper`] can bring back what every monitor shows now. False on macOS where one shows
+    /// an Aerial, a dynamic or a folder picture, or macOS cannot tell (D-25).
+    fn os_wallpaper_restorable(&self) -> bool {
+        true
+    }
+
+    /// Whether a desktop picture holds only for the Space that is open on a monitor (macOS, D-51), so what a picture
+    /// replaced has to be kept Space by Space.
+    fn os_wallpaper_is_per_space(&self) -> bool {
+        false
     }
 
     /// Whether the OS desktop background is a slideshow now, or `None` where there is no such state or it cannot be read.

@@ -1,6 +1,8 @@
 //! The OS desktop picture and slideshow (DESK-09): the capability follows the OS on every runner, and the read-only probe
 //! lists what the shell reports on this machine. Nothing here writes the desktop picture or the slideshow: the write path
-//! is proven against a fake in the service's tests and on the real desktop by the maintainer (05-18 W1 and W2).
+//! is proven against a fake in the service's tests and on the real desktop by the maintainer (05-18 W1 and W2). macOS has
+//! the two picture calls, which no test thread makes: they wait for a main queue that nobody empties, and the second one
+//! writes a real desktop picture.
 
 #![allow(clippy::print_stdout, reason = "the probe's reading is quoted in the plan summary")]
 
@@ -15,10 +17,12 @@ fn os_wallpaper_capability_follows_the_os() {
     );
     if !cfg!(windows) {
         let platform = current();
-        assert_eq!(platform.os_wallpapers(), Ok(Vec::new()));
         assert_eq!(platform.slideshow_active(), None);
         assert!(platform.disable_slideshow().is_err());
-        assert!(platform.set_os_wallpaper(None, std::path::Path::new("x.png")).is_err());
+        if !cfg!(target_os = "macos") {
+            assert_eq!(platform.os_wallpapers(), Ok(Vec::new()));
+            assert!(platform.set_os_wallpaper(None, std::path::Path::new("x.png")).is_err());
+        }
     }
 }
 

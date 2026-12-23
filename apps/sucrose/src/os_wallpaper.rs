@@ -11,6 +11,10 @@
 //! last, runs one job at a time on a short-lived worker (COM and image decoding never run on the service loop, D-012) and
 //! keeps a newer request from being overwritten by the result of an older one. Nothing is written while Background Image
 //! is off and no slideshow is active.
+//!
+//! Where a picture holds only for the Space that is open on a display (macOS, D-51), [SpacedOps] stands between these
+//! rules and the OS: every picture it sets is a copy with a name of its own, recorded with what that Space showed before
+//! ([desktop_state]), and a restore goes by those records instead of the one stored path.
 
 use std::{
     collections::BTreeMap,
@@ -24,7 +28,10 @@ use sucrose_core::{settings::DisplayScreenType, theme};
 use sucrose_ipc::portal::{PortalEvent, SettingChange};
 use sucrose_platform::{OsWallpaper, Platform};
 
-use crate::settings_host::SettingsHost;
+use crate::{
+    desktop_state::{self, DesktopState, PictureRecord},
+    settings_host::SettingsHost,
+};
 
 /// The folder of the Cache the converted thumbnails go to (`Cache/Wallpaper/<theme folder>.png`, each with its
 /// `<theme folder>.key`): never the library.
@@ -77,6 +84,28 @@ pub trait OsWallpaperOps {
     fn disable_slideshow(&mut self) -> Result<bool, OsWallpaperError>;
     /// Sets `file` as the picture of one monitor (its shell path) or of every monitor (`None`).
     fn set_wallpaper(&mut self, monitor: Option<&str>, file: &Path) -> Result<(), OsWallpaperError>;
+
+    /// Gets what is ours for the job that starts, and adds to it what only these operations know.
+    fn judge_by(&mut self, _ours: &mut Ours) {}
+
+    /// Puts back what the records hold for every monitor, whether one was changed; `None` where no records are kept, and
+    /// [restore_background] puts the stored path back.
+    ///
+    /// # Errors
+    /// When the monitors cannot be read, or the first refusal of the OS once every monitor was tried.
+    fn restore_recorded(&mut self) -> Option<Result<bool, OsWallpaperError>> {
+        None
+    }
+
+    /// Whether a restore of these operations found a monitor whose picture from before is not known or gone.
+    fn previous_unknown(&self) -> bool {
+        false
+    }
+
+    /// Whether a record remains whose picture from before can be put back.
+    fn owed_spaces(&self) -> bool {
+        false
+    }
 }
 
 /// [OsWallpaperOps] over the platform of the running OS.
@@ -86,6 +115,19 @@ impl SystemOps {
     /// The operations of the running OS.
     pub fn new() -> Self {
         Self(sucrose_platform::current())
+    }
+
+    /// The operations of the running OS, behind the records of [SpacedOps] where a picture holds only for the open Space.
+    pub fn wrapped() -> Box<dyn OsWallpaperOps> {
+        let system = Self::new();
+        if !system.0.os_wallpaper_is_per_space() {
+            return Box::new(system);
+        }
+        // Without a data folder [SpacedOps] sets nothing, and the service asks for no job then.
+        let folder = sucrose_core::paths::data_dir()
+            .map(|dir| dir.join(desktop_state::FOLDER))
+            .unwrap_or_default();
+        Box::new(SpacedOps::new(system, folder))
     }
 }
 
@@ -110,6 +152,251 @@ impl OsWallpaperOps for SystemOps {
         self.0
             .set_os_wallpaper(monitor, file)
             .map_err(|error| OsWallpaperError::new(error.to_string()))
+    }
+}
+
+/// [OsWallpaperOps] where a picture holds only for the Space that is open on a display (macOS, D-51, D-52 item 3).
+///
+/// **A set of a picture of ours** (the library, the cache or the folder of the copies) puts a copy with a name of its own
+/// into the folder, records it with the display and what that Space showed before, saves the record and only then sets
+/// the copy. A Space that shows one of ours already keeps the first picture from before, so what is kept is never a
+/// picture of Sucrose's (D-25). The copy a Space showed goes once the new one is set and no open display shows it.
+///
+/// **A set of any other picture, and a restore** give each display that shows a recorded copy the picture of its record,
+/// then drop the record and the copy. A display that shows anything else is left alone. A record whose picture from before
+/// is not known or gone stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says so.
+///
+/// Only the open Space of a display is read and written, so a record of another one waits until that Space is open
+/// while the service runs; one whose Space was closed for good waits until [desktop_state::PICTURE_LIMIT] pushes it out.
+#[derive(Debug)]
+pub struct SpacedOps<O> {
+    /// The calls of the OS.
+    inner: O,
+    /// The folder of the copies and of their records.
+    folder: PathBuf,
+    /// What is ours for the job that runs.
+    ours: Ours,
+    /// [OsWallpaperOps::previous_unknown].
+    previous_unknown: bool,
+}
+
+impl<O: OsWallpaperOps> SpacedOps<O> {
+    /// Records in `folder` around `inner`.
+    pub fn new(inner: O, folder: PathBuf) -> Self {
+        Self {
+            inner,
+            folder,
+            ours: Ours::default(),
+            previous_unknown: false,
+        }
+    }
+
+    /// The displays `monitor` names, each with what it shows.
+    fn displays(&mut self, monitor: Option<&str>) -> Result<Vec<OsWallpaper>, OsWallpaperError> {
+        let mut displays = self.inner.monitors()?;
+        if let Some(named) = monitor {
+            displays.retain(|display| display.monitor_path.eq_ignore_ascii_case(named));
+        }
+        Ok(displays)
+    }
+
+    /// Whether `picture` lies in the folder of the copies, however macOS spells its way there.
+    fn in_folder(&self, picture: &Path) -> bool {
+        lies_under(picture, &self.folder)
+            || picture
+                .parent()
+                .and_then(|parent| fs::canonicalize(parent).ok())
+                .is_some_and(|parent| fs::canonicalize(&self.folder).is_ok_and(|folder| folder == parent))
+    }
+
+    /// The record of the copy `picture`, when it is one.
+    fn record_shown(&self, state: &DesktopState, picture: &Path) -> Option<PictureRecord> {
+        if !self.in_folder(picture) {
+            return None;
+        }
+        state.record_of(picture).cloned()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut DesktopState)) -> Result<(), OsWallpaperError> {
+        desktop_state::update(&self.folder, change).map_err(|error| {
+            tracing::warn!(%error, "the desktop state cannot be written");
+            OsWallpaperError::new("the picture cannot be recorded")
+        })
+    }
+
+    fn remove_copy(&self, record: &PictureRecord) {
+        // The name comes from a file: nothing outside the folder is removed.
+        if !single_name(&record.file) {
+            return;
+        }
+        if let Err(error) = fs::remove_file(self.folder.join(&record.file))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::debug!(%error, record = record.id, "a copy of a picture cannot be removed");
+        }
+    }
+
+    /// Drops the record and its copy, unless an open display still shows that copy or the displays cannot be read.
+    fn forget_unshown(&mut self, record: &PictureRecord) {
+        let Ok(displays) = self.inner.monitors() else {
+            return;
+        };
+        let on_show = displays.iter().any(|display| {
+            self.in_folder(&display.file)
+                && display
+                    .file
+                    .file_name()
+                    .is_some_and(|name| name == record.file.as_str())
+        });
+        if on_show {
+            return;
+        }
+        // A record that cannot be dropped waits; its copy stays with it.
+        if self
+            .change(|state| {
+                state.drop_picture(record.id);
+            })
+            .is_ok()
+        {
+            self.remove_copy(record);
+        }
+    }
+
+    /// Sets a copy of `source` on the open Space of `display`, with the record of what that Space showed first.
+    fn set_copy(&mut self, open: &OsWallpaper, source: &Path) -> Result<(), OsWallpaperError> {
+        let earlier = self.record_shown(&desktop_state::load(&self.folder), &open.file);
+        let previous = match &earlier {
+            Some(record) => record.previous.clone(),
+            // A copy without a record: what was there before is not known, and a copy is never kept as it.
+            None if self.in_folder(&open.file) => PathBuf::new(),
+            None => open.file.clone(),
+        };
+        let extension = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let mut added = None;
+        self.change(|state| added = Some(state.add_picture(&open.monitor_path, &extension, previous)))?;
+        let Some((record, dropped)) = added else {
+            return Err(OsWallpaperError::new("the picture cannot be recorded"));
+        };
+        for old in &dropped {
+            self.remove_copy(old);
+        }
+        let copy = self.folder.join(&record.file);
+        if let Err(error) = fs::copy(source, &copy) {
+            tracing::warn!(%error, "the picture cannot be copied");
+            self.forget_unshown(&record);
+            return Err(OsWallpaperError::new("the picture cannot be copied"));
+        }
+        if let Err(error) = self.inner.set_wallpaper(Some(&open.monitor_path), &copy) {
+            // The OS can refuse or ignore a set: the copy goes unless a display shows it.
+            self.forget_unshown(&record);
+            return Err(error);
+        }
+        tracing::info!(monitor = %open.monitor_path, record = record.id, "a picture was set on the open Space");
+        if let Some(earlier) = earlier {
+            self.forget_unshown(&earlier);
+        }
+        Ok(())
+    }
+
+    /// Gives each display `monitor` names that shows a recorded copy the picture of its record; how many got theirs.
+    fn put_recorded_back(&mut self, monitor: Option<&str>) -> Result<usize, OsWallpaperError> {
+        let displays = self.displays(monitor)?;
+        let state = desktop_state::load(&self.folder);
+        let mut restored = 0;
+        let mut refused = None;
+        for open in &displays {
+            let Some(record) = self.record_shown(&state, &open.file) else {
+                continue;
+            };
+            // The path goes to the picture call and nowhere else; one that is no file is only reported (T-06-46).
+            if !record.previous.is_file() {
+                self.previous_unknown = true;
+                tracing::info!(
+                    monitor = %open.monitor_path,
+                    record = record.id,
+                    "the picture from before is not known or gone, the picture stays"
+                );
+                continue;
+            }
+            match self.inner.set_wallpaper(Some(&open.monitor_path), &record.previous) {
+                Ok(()) => {
+                    restored += 1;
+                    self.forget_unshown(&record);
+                }
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+        match refused {
+            Some(error) => Err(error),
+            None => Ok(restored),
+        }
+    }
+}
+
+impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
+    fn monitors(&mut self) -> Result<Vec<OsWallpaper>, OsWallpaperError> {
+        self.inner.monitors()
+    }
+
+    fn slideshow_active(&mut self) -> Option<bool> {
+        self.inner.slideshow_active()
+    }
+
+    fn disable_slideshow(&mut self) -> Result<bool, OsWallpaperError> {
+        self.inner.disable_slideshow()
+    }
+
+    fn set_wallpaper(&mut self, monitor: Option<&str>, file: &Path) -> Result<(), OsWallpaperError> {
+        if !self.ours.holds(file) && !self.in_folder(file) {
+            return self.put_recorded_back(monitor).map(|_| ());
+        }
+        if self.folder.as_os_str().is_empty() {
+            return Err(OsWallpaperError::new("there is no folder for the picture's copy"));
+        }
+        let displays = self.displays(monitor)?;
+        if displays.is_empty() && monitor.is_some() {
+            return Err(OsWallpaperError::new("the display is not there"));
+        }
+        for display in &displays {
+            self.set_copy(display, file)?;
+        }
+        Ok(())
+    }
+
+    fn judge_by(&mut self, ours: &mut Ours) {
+        ours.desktop.clone_from(&self.folder);
+        self.ours.clone_from(ours);
+    }
+
+    fn restore_recorded(&mut self) -> Option<Result<bool, OsWallpaperError>> {
+        Some(self.put_recorded_back(None).map(|restored| {
+            if restored > 0 {
+                tracing::info!(monitors = restored, "os wallpaper restored");
+            } else {
+                tracing::info!(
+                    reason = "no recorded picture to put back",
+                    "os wallpaper restore skipped"
+                );
+            }
+            restored > 0
+        }))
+    }
+
+    fn previous_unknown(&self) -> bool {
+        self.previous_unknown
+    }
+
+    fn owed_spaces(&self) -> bool {
+        desktop_state::load(&self.folder)
+            .pictures
+            .iter()
+            .any(|record| record.previous.is_file())
     }
 }
 
@@ -192,7 +479,7 @@ fn same_path(one: &Path, other: &Path) -> bool {
 /// that what is saved before a change and what a restore touches.
 ///
 /// **Ours.** A picture the shell reports is one of ours when it lies under the library, under Sucrose's cache (where
-/// the converted thumbnails go), under a library folder this run of the service used before (the library was moved or
+/// the converted thumbnails go), under the folder of the copies where one is kept ([SpacedOps]), under a library folder this run of the service used before (the library was moved or
 /// its location changed while the service ran), or is a file an apply of this run set. Every other picture is the
 /// user's own; an empty path is nobody's.
 ///
@@ -219,6 +506,8 @@ pub struct Ours {
     pub earlier_libraries: Vec<PathBuf>,
     /// The files the applies of this run set.
     pub set: Vec<PathBuf>,
+    /// The folder of the copies [SpacedOps] sets; empty where none are made.
+    pub desktop: PathBuf,
 }
 
 impl Ours {
@@ -227,6 +516,7 @@ impl Ours {
         !picture.as_os_str().is_empty()
             && (lies_under(picture, &self.library)
                 || lies_under(picture, &self.cache)
+                || lies_under(picture, &self.desktop)
                 || self.earlier_libraries.iter().any(|root| lies_under(picture, root))
                 || self.set.iter().any(|file| same_path(picture, file)))
     }
@@ -689,6 +979,10 @@ pub struct Ran {
     pub not_ready: bool,
     /// The files the apply set: pictures of ours from now on ([Ours]).
     pub set: Vec<PathBuf>,
+    /// A restore found a monitor whose picture from before is not known or gone: the picture stayed.
+    pub previous_unknown: bool,
+    /// Records of pictures to put back remain ([SpacedOps]).
+    pub owed_spaces: bool,
 }
 
 /// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did,
@@ -699,16 +993,22 @@ pub fn run_job(
     job: &Job,
     save: &mut dyn FnMut(&str) -> Result<(), OsWallpaperError>,
 ) -> Ran {
-    if job.restore
-        && let Err(error) = restore_background(ops, &job.saved, &job.ours)
-    {
-        tracing::warn!(%error, "os wallpaper restore failed");
+    let mut ours = job.ours.clone();
+    ops.judge_by(&mut ours);
+    if job.restore {
+        let restored = match ops.restore_recorded() {
+            Some(restored) => restored,
+            None => restore_background(ops, &job.saved, &ours),
+        };
+        if let Err(error) = restored {
+            tracing::warn!(%error, "os wallpaper restore failed");
+        }
     }
     let mut ran = Ran::default();
     if let Some(request) = &job.apply {
         let request = BackgroundRequest {
             saved: job.saved.clone(),
-            ours: job.ours.clone(),
+            ours,
             ..request.clone()
         };
         match apply_background(ops, &request, save) {
@@ -726,6 +1026,8 @@ pub fn run_job(
     {
         tracing::warn!(%error, "os slideshow disable failed");
     }
+    ran.previous_unknown = ops.previous_unknown();
+    ran.owed_spaces = ops.owed_spaces();
     ran
 }
 
@@ -740,6 +1042,10 @@ pub struct Finished {
     pub not_ready: bool,
     /// The files the apply set ([Ran::set]).
     pub set: Vec<PathBuf>,
+    /// The picture from before is not known or gone ([Ran::previous_unknown]).
+    pub previous_unknown: bool,
+    /// Records of pictures to put back remain ([Ran::owed_spaces]).
+    pub owed_spaces: bool,
 }
 
 /// Starts a job on a short-lived thread; `deliver` gets the outcome, also when the job panics. `false` when the
@@ -752,7 +1058,7 @@ pub fn spawn_job(
 ) -> bool {
     let started = thread::Builder::new().name("os-wallpaper".to_owned()).spawn(move || {
         let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_job(&mut SystemOps::new(), &job, &mut save)
+            run_job(SystemOps::wrapped().as_mut(), &job, &mut save)
         }))
         .unwrap_or_else(|_| {
             tracing::error!("the OS wallpaper worker panicked");
@@ -766,6 +1072,8 @@ pub fn spawn_job(
             failed: ran.failed.map(|error| error.to_string()),
             not_ready: ran.not_ready,
             set: ran.set,
+            previous_unknown: ran.previous_unknown,
+            owed_spaces: ran.owed_spaces,
         });
     });
     match started {
@@ -972,6 +1280,7 @@ impl Driver {
             cache: wanted.cache.clone(),
             earlier_libraries: self.earlier_libraries.clone(),
             set: self.set.clone(),
+            desktop: PathBuf::new(),
         }
     }
 
@@ -1092,6 +1401,11 @@ mod tests {
 
         fn cache(&self) -> PathBuf {
             self.0.join("Cache")
+        }
+
+        /// The folder of the copies and their records.
+        fn desktop(&self) -> PathBuf {
+            self.0.join(desktop_state::FOLDER)
         }
     }
 
@@ -1374,6 +1688,7 @@ mod tests {
             cache: PathBuf::from(r"C:\Users\x\AppData\Roaming\Sucrose\Cache"),
             earlier_libraries: vec![PathBuf::from(r"D:\Old\Library")],
             set: vec![PathBuf::from(r"E:\Elsewhere\Theme\thumb.png")],
+            ..Ours::default()
         };
         assert!(should_save_previous(Path::new(r"C:\Pictures\mine.jpg"), &ours));
         // An empty path is nobody's: it is not ours and it is not saved.
@@ -2435,6 +2750,8 @@ mod tests {
             failed: None,
             not_ready: false,
             set,
+            previous_unknown: false,
+            owed_spaces: false,
         }
     }
 
@@ -2445,6 +2762,8 @@ mod tests {
             failed: ran.failed.as_ref().map(ToString::to_string),
             not_ready: ran.not_ready,
             set: ran.set.clone(),
+            previous_unknown: ran.previous_unknown,
+            owed_spaces: ran.owed_spaces,
         }
     }
 
@@ -2779,6 +3098,7 @@ mod tests {
             cache: PathBuf::from("cache"),
             earlier_libraries: earlier.iter().map(PathBuf::from).collect(),
             set: set.iter().map(PathBuf::from).collect(),
+            desktop: PathBuf::new(),
         };
         // A service that just started remembers nothing: the library and the cache alone tell.
         let (first, job) = driver.follow(in_library("old"), "").expect("an apply");
@@ -3041,5 +3361,230 @@ mod tests {
             Hold::Pass,
             "an OS without the capability"
         );
+    }
+
+    /// The operations of macOS over the fake shell, with the copies beside the scratch library.
+    fn spaced(scratch: &Scratch, log: &Log, monitors: &[(&str, &str)]) -> SpacedOps<Fake> {
+        SpacedOps::new(Fake::new(log, monitors), scratch.desktop())
+    }
+
+    /// A job that applies `theme` to `monitors`, per display or as one picture for every monitor.
+    fn apply_job(scratch: &Scratch, mode: DisplayScreenType, monitors: &[&str], theme: &str) -> Job {
+        let targets = monitors.iter().map(|monitor| target(Some(monitor), theme)).collect();
+        Job {
+            restore: false,
+            apply: Some(request(scratch, mode, targets)),
+            live: false,
+            saved: String::new(),
+            ours: ours(scratch),
+        }
+    }
+
+    /// A job that only puts back what was there.
+    fn restore_job(scratch: &Scratch) -> Job {
+        Job {
+            restore: true,
+            apply: None,
+            live: false,
+            saved: String::new(),
+            ours: ours(scratch),
+        }
+    }
+
+    /// Runs `job` and returns what it did with what it saved as the user's picture.
+    fn run(ops: &mut dyn OsWallpaperOps, job: &Job) -> (Ran, Vec<String>) {
+        let mut saves = Vec::new();
+        let ran = run_job(ops, job, &mut |path| {
+            saves.push(path.to_owned());
+            Ok(())
+        });
+        (ran, saves)
+    }
+
+    fn records(scratch: &Scratch) -> Vec<PictureRecord> {
+        desktop_state::load(&scratch.desktop()).pictures
+    }
+
+    /// The copies in the folder, by name.
+    fn copies(scratch: &Scratch) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(scratch.desktop())
+            .expect("the folder of the copies")
+            .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("picture-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn record(id: u64, display: &str, previous: &str) -> PictureRecord {
+        PictureRecord {
+            id,
+            display: display.to_owned(),
+            file: format!("picture-{id}.png"),
+            previous: PathBuf::from(previous),
+        }
+    }
+
+    #[test]
+    fn a_picture_is_a_copy_with_a_record_of_what_was_there() {
+        let scratch = Scratch::new("copy");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let thumbnail = scratch.library().join("A").join("thumb.png");
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+
+        let (ran, saves) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+
+        assert_eq!(ran.failed, None);
+        let copy = scratch.desktop().join("picture-0.png");
+        assert_eq!(ops.inner.pictures(), std::slice::from_ref(&copy));
+        assert_eq!(
+            fs::read(&copy).expect("the copy"),
+            fs::read(&thumbnail).expect("the thumbnail")
+        );
+        assert_eq!(records(&scratch), [record(0, "m-a", &mine)]);
+        assert_eq!(saves, [mine], "the stored path is the user's picture, as on Windows");
+        assert!(ran.owed_spaces && !ran.previous_unknown);
+        assert_eq!(writes(&log), ["set m-a"]);
+    }
+
+    #[test]
+    fn a_second_theme_on_the_same_space_keeps_the_first_previous_picture() {
+        let scratch = Scratch::new("second");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        theme_folder(&scratch.library(), "B", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        let (ran, saves) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "B"),
+        );
+
+        assert_eq!(ran.failed, None);
+        assert_eq!(saves, Vec::<String>::new(), "a copy is never the user's picture");
+        assert_eq!(records(&scratch), [record(1, "m-a", &mine)]);
+        assert_eq!(
+            copies(&scratch),
+            ["picture-1.png"],
+            "the copy of the first theme is gone"
+        );
+
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
+        assert_eq!(records(&scratch), []);
+        assert_eq!(copies(&scratch), Vec::<String>::new());
+        assert!(!ran.owed_spaces && !ran.previous_unknown);
+    }
+
+    #[test]
+    fn a_restore_touches_only_the_displays_that_show_a_copy() {
+        let scratch = Scratch::new("touch");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let one = picture_file(&scratch.0.join("one.png"));
+        let two = picture_file(&scratch.0.join("two.png"));
+        let chosen = picture_file(&scratch.0.join("chosen.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &one), ("m-b", &two)]);
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::SameDuplicate, &["m-a", "m-b"], "A"),
+        );
+        assert_eq!(copies(&scratch), ["picture-0.png", "picture-1.png"], "one copy each");
+        // The user chooses another picture on the second display.
+        ops.inner.monitors[1].file = PathBuf::from(&chosen);
+        log.borrow_mut().clear();
+
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&one), PathBuf::from(&chosen)]);
+        assert_eq!(writes(&log), ["set m-a"]);
+        // The record of the second display waits: its Space may not be the open one.
+        assert_eq!(records(&scratch), [record(1, "m-b", &two)]);
+        assert_eq!(copies(&scratch), ["picture-1.png"]);
+        assert!(ran.owed_spaces && !ran.previous_unknown);
+    }
+
+    #[test]
+    fn a_previous_picture_that_is_gone_is_reported_and_left() {
+        let scratch = Scratch::new("gone");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        // The second display showed a colour: there is no picture to keep.
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine), ("m-b", "")]);
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::SameDuplicate, &["m-a", "m-b"], "A"),
+        );
+        let shown = ops.inner.pictures();
+        fs::remove_file(&mine).expect("the user removes the picture");
+        log.borrow_mut().clear();
+
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(ops.inner.pictures(), shown, "the copies stay on show");
+        assert_eq!(writes(&log), Vec::<String>::new());
+        assert!(ran.previous_unknown && !ran.owed_spaces);
+        assert_eq!(records(&scratch), [record(0, "m-a", &mine), record(1, "m-b", "")]);
+        assert_eq!(copies(&scratch), ["picture-0.png", "picture-1.png"]);
+
+        // With the records lost, a copy that is on show is still not kept as the picture from before.
+        fs::remove_file(scratch.desktop().join("State.json")).expect("the records go");
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        assert_eq!(records(&scratch)[0].previous, PathBuf::new());
+    }
+
+    #[test]
+    fn the_oldest_record_goes_at_the_thirty_third() {
+        let scratch = Scratch::new("limit");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+
+        for space in 0..=desktop_state::PICTURE_LIMIT {
+            // Another Space is open each time: it shows the user's picture.
+            ops.inner.monitors[0].file = PathBuf::from(&mine);
+            let (ran, _) = run(
+                &mut ops,
+                &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+            );
+            assert_eq!(ran.failed, None, "Space {space}");
+        }
+
+        let kept = records(&scratch);
+        assert_eq!(kept.len(), 32);
+        assert_eq!((kept[0].id, kept[31].id), (1, 32), "the oldest went");
+        assert_eq!(copies(&scratch).len(), 32);
+        assert!(
+            !scratch.desktop().join("picture-0.png").exists(),
+            "the oldest went with its copy"
+        );
+    }
+
+    #[test]
+    fn windows_operations_are_not_wrapped() {
+        // Only macOS keeps a picture Space by Space: elsewhere a job runs on the platform's calls as before.
+        let mut judged = Ours::default();
+        SystemOps::wrapped().judge_by(&mut judged);
+        assert_eq!(judged.desktop.as_os_str().is_empty(), !cfg!(target_os = "macos"));
+
+        let log = new_log();
+        let mut ops = Fake::new(&log, &[]);
+        assert!(ops.restore_recorded().is_none());
+        assert!(!ops.previous_unknown() && !ops.owed_spaces());
     }
 }
