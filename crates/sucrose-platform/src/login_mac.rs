@@ -50,10 +50,11 @@ impl ItemStatus {
 }
 
 /// What Sucrose's start entry is, from the item inside the app (`None` outside a bundle) and from the file in
-/// `~/Library/LaunchAgents`. A registered item counts; without one the file says.
-pub(crate) fn entry_of(status: Option<ItemStatus>, file: AutostartState) -> AutostartState {
+/// `~/Library/LaunchAgents`. A registered item counts; without one the file says. A file for this program that
+/// `stands_in` is the entry whatever macOS says about the item: Sucrose took the item back when it wrote the file.
+pub(crate) fn entry_of(status: Option<ItemStatus>, file: AutostartState, stands_in: bool) -> AutostartState {
     match status {
-        Some(status) if status.is_registered() => AutostartState {
+        Some(status) if status.is_registered() && !(stands_in && file.entry_present) => AutostartState {
             entry_present: true,
             disabled_by_os: status == ItemStatus::NeedsApproval,
             legacy_entry: false,
@@ -99,9 +100,10 @@ pub(crate) fn register_with_retries(
 }
 
 /// Whether registering the item starts it now: macOS did not have it before and calls it enabled, so launchd runs its
-/// `sucrose --login` at once. A register of an item macOS has already starts nothing.
-pub(crate) const fn starts_at_registration(before: ItemStatus, after: ItemStatus) -> bool {
-    !before.is_registered() && matches!(after, ItemStatus::Enabled)
+/// `sucrose --login` at once. A register of an item macOS has already starts nothing. Where a file `stood_in` for the
+/// item, Sucrose had taken it back, so its registration is new whatever macOS said before: it has to prove itself again.
+pub(crate) const fn starts_at_registration(before: ItemStatus, after: ItemStatus, stood_in: bool) -> bool {
+    (stood_in || !before.is_registered()) && matches!(after, ItemStatus::Enabled)
 }
 
 /// Why nothing is registered while the data folder is overridden (`SUCROSE_DATA_DIR`, `data_dir` is its value): neither
@@ -156,7 +158,8 @@ pub(crate) enum Repair {
 }
 
 /// What to do at the service's start. `file.entry_present` says that the file exists, whatever it names.
-/// `may_go_back` is false where the file stands in for an item that did not start, and in a service a login start made.
+/// `may_go_back` is false where the file stands in for an item that did not start, and in a service a login start made:
+/// there the file stays whatever macOS says about the item, because it may be the one entry that starts Sucrose.
 pub(crate) fn plan_repair(
     status: Option<ItemStatus>,
     file: AutostartState,
@@ -166,7 +169,7 @@ pub(crate) fn plan_repair(
 ) -> Repair {
     if !file.entry_present {
         Repair::Nothing
-    } else if status.is_some_and(ItemStatus::is_registered) {
+    } else if may_go_back && status.is_some_and(ItemStatus::is_registered) {
         Repair::RemoveFile
     } else if !normal_stored || named == Named::Another {
         Repair::Nothing
@@ -235,9 +238,9 @@ mod tests {
         );
         assert_eq!(ItemStatus::of_code(9), ItemStatus::NotFound);
 
-        assert_eq!(entry_of(Some(ItemStatus::Enabled), NO_FILE), FILE);
+        assert_eq!(entry_of(Some(ItemStatus::Enabled), NO_FILE, false), FILE);
         assert_eq!(
-            entry_of(Some(ItemStatus::NeedsApproval), NO_FILE),
+            entry_of(Some(ItemStatus::NeedsApproval), NO_FILE, false),
             AutostartState {
                 disabled_by_os: true,
                 ..FILE
@@ -250,9 +253,28 @@ mod tests {
         };
         for status in [None, Some(ItemStatus::NotRegistered), Some(ItemStatus::NotFound)] {
             for file in [NO_FILE, FILE, off_file] {
-                assert_eq!(entry_of(status, file), file, "{status:?}");
+                assert_eq!(entry_of(status, file, false), file, "{status:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_stand_in_file_is_the_entry_whatever_macos_says_about_the_item() {
+        let off_file = AutostartState {
+            disabled_by_os: true,
+            ..FILE
+        };
+        for status in ALL {
+            // Its own "turned off" is the one that counts, not the item's.
+            for file in [FILE, off_file] {
+                assert_eq!(entry_of(Some(status), file, true), file, "{status:?}");
+            }
+        }
+        // A marked file that names another program is no entry of this one: what macOS says about the item stands.
+        assert_eq!(entry_of(Some(ItemStatus::Enabled), NO_FILE, true), FILE);
+        assert_eq!(entry_of(Some(ItemStatus::NotRegistered), NO_FILE, true), NO_FILE);
+        // Without the mark the item counts.
+        assert_eq!(entry_of(Some(ItemStatus::Enabled), off_file, false), FILE);
     }
 
     #[test]
@@ -427,20 +449,50 @@ mod tests {
     }
 
     #[test]
+    fn a_stand_in_file_stays_whatever_macos_says_about_the_item() {
+        // macOS can call the item enabled that Sucrose took back (CI run 51390517975): the file is what starts Sucrose.
+        for status in ALL {
+            assert_eq!(
+                plan_repair(Some(status), FILE, Named::This, true, false),
+                Repair::Nothing,
+                "{status:?}"
+            );
+            assert_eq!(
+                plan_repair(Some(status), FILE, Named::Gone, true, false),
+                Repair::RewriteFile,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_new_registration_that_is_enabled_starts_the_item() {
         for before in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
-            assert!(starts_at_registration(before, ItemStatus::Enabled));
+            assert!(starts_at_registration(before, ItemStatus::Enabled, false));
             for after in [
                 ItemStatus::NeedsApproval,
                 ItemStatus::NotRegistered,
                 ItemStatus::NotFound,
             ] {
-                assert!(!starts_at_registration(before, after), "{after:?}");
+                assert!(!starts_at_registration(before, after, false), "{after:?}");
             }
         }
         for before in [ItemStatus::Enabled, ItemStatus::NeedsApproval] {
             for after in ALL {
-                assert!(!starts_at_registration(before, after), "{before:?} {after:?}");
+                assert!(!starts_at_registration(before, after, false), "{before:?} {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_item_whose_place_a_file_took_is_checked_again_when_startup_is_turned_on() {
+        for before in ALL {
+            for after in ALL {
+                assert_eq!(
+                    starts_at_registration(before, after, true),
+                    after == ItemStatus::Enabled,
+                    "{before:?} {after:?}"
+                );
             }
         }
     }

@@ -172,6 +172,7 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     let home = home()?;
     let _one = one_at_a_time();
     autoreleasepool(|_| {
+        let stood_in = autostart::entry_stands_in(&home);
         let item = bundle_of(exe).map(|_| item());
         let before = item.as_deref().map(status_of);
         // The item may have been unregistered a moment ago (startup off and on again), which macOS finishes later.
@@ -182,7 +183,7 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
             Keep::Bundled => {
                 autostart::remove_entry(EntryKind::LaunchAgent, &home)?;
                 if let (Some(before), Some(after)) = (before, after) {
-                    note_registration(before, after);
+                    note_registration(before, after, stood_in);
                 }
                 tracing::info!(status = ?after, "start at login: the login item inside the app is kept");
             }
@@ -199,9 +200,10 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     })
 }
 
-/// Remembers a registration that starts the item, for the service to watch for its login start.
-fn note_registration(before: ItemStatus, after: ItemStatus) {
-    if login_mac::starts_at_registration(before, after) {
+/// Remembers a registration that starts the item, for the service to watch for its login start. `stood_in`: a file
+/// stood in for the item until now.
+fn note_registration(before: ItemStatus, after: ItemStatus, stood_in: bool) {
+    if login_mac::starts_at_registration(before, after, stood_in) {
         NEW_ITEM.store(true, Ordering::SeqCst);
     }
 }
@@ -228,6 +230,7 @@ pub(crate) fn replace_item_with_file(exe: &Path) -> Result<(), PlatformError> {
         autostart::write_stand_in_entry(&home, exe)?;
         tracing::warn!(
             reason = "macOS calls the item enabled and no login start came from it",
+            status_now = ?status_of(&item),
             "start at login: the LaunchAgent file in the user's folder takes the place of the login item inside the app"
         );
         Ok(())
@@ -259,12 +262,19 @@ pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
     let Ok(home) = home() else {
         return AutostartState::default();
     };
-    autoreleasepool(|_| login_mac::entry_of(bundled_status(exe), file_state(&home, exe)))
+    autoreleasepool(|_| {
+        login_mac::entry_of(
+            bundled_status(exe),
+            file_state(&home, exe),
+            autostart::entry_stands_in(&home),
+        )
+    })
 }
 
 /// At the service's start: a file beside a registered item goes; while Normal is stored, a file that stands in place of
-/// the item gives way to it when macOS takes it now, and a file whose program is gone is written again. Nothing is done
-/// while the data folder is overridden: the entries belong to the person's own Sucrose.
+/// the item gives way to it when macOS takes it now, and a file whose program is gone is written again. A file that is
+/// marked as the stand-in of an item that did not start stays, as every file does in a service a login start made.
+/// Nothing is done while the data folder is overridden: the entries belong to the person's own Sucrose.
 pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
     if let Some(reason) = scratch_refusal() {
         tracing::info!(reason, "start at login: the entries are not looked after");
@@ -285,8 +295,19 @@ pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
         };
         let named = named_by_the_file(&home, exe);
         let from_login = std::env::args_os().any(|argument| argument == autostart::FROM_LOGIN_FLAG);
-        let may_go_back = !from_login && !autostart::entry_stands_in(&home);
-        match login_mac::plan_repair(bundled_status(exe), file, named, normal_stored, may_go_back) {
+        let stands_in = autostart::entry_stands_in(&home);
+        let status = bundled_status(exe);
+        let repair = login_mac::plan_repair(status, file, named, normal_stored, !from_login && !stands_in);
+        tracing::info!(
+            ?status,
+            ?named,
+            stands_in,
+            from_login,
+            turned_off = file.disabled_by_os,
+            ?repair,
+            "start at login: a LaunchAgent file is in the user's folder"
+        );
+        match repair {
             Repair::Nothing => {}
             Repair::RemoveFile => report(
                 autostart::remove_entry(EntryKind::LaunchAgent, &home),
@@ -330,7 +351,8 @@ fn use_item(exe: &Path, home: &Path) -> bool {
         autostart::remove_entry(EntryKind::LaunchAgent, home),
         "start at login: macOS takes the login item inside the app now, the file was removed",
     );
-    note_registration(before, after);
+    // A file that stands in never gets here: it does not go back to the item.
+    note_registration(before, after, false);
     true
 }
 
