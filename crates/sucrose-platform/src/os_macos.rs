@@ -60,6 +60,7 @@ impl Platform for Current {
             system_window_buttons: true,
             performance_signals: true,
             fullscreen_detection: true,
+            desktop_icons: true,
             keep_awake: true,
             known_folders: true,
             save_dialog: true,

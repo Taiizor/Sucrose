@@ -21,12 +21,14 @@ use sucrose_ipc::portal::{
 };
 
 use super::arguments::{ArgumentsEditor, saved_list};
+use super::general::os_display;
 use super::row::{
     Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, control_state, footer_line,
     label_text, named, not_supported_text, on_choice, select_box, set_choices, show_choice,
 };
 use crate::{
     dialogs::{
+        desktop_icons::DesktopIconsDialog,
         install::open_install_dialog,
         restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
     },
@@ -200,6 +202,16 @@ impl DesktopIcons {
     /// The request that sets the icons hidden (`hide`) or shown.
     pub fn request(hide: bool) -> PortalRequest {
         PortalRequest::SetDesktopIcons(!hide)
+    }
+}
+
+/// The key of the line under the Hide desktop icons checkbox on the OS `os` (a value of `std::env::consts::OS`): macOS also
+/// gives the icons back when Sucrose quits, and says so (D-42).
+pub fn icons_hint_key(os: &str) -> &'static str {
+    if os == "macos" {
+        "Portal.WallpaperSettingPage.DesktopIcons.HintMac"
+    } else {
+        "Portal.WallpaperSettingPage.DesktopIcons.Hint"
     }
 }
 
@@ -649,6 +661,11 @@ pub struct WallpaperPage {
     stretch: ChoiceSelect<Stretch>,
     /// The state of the desktop icons, as the service last read it.
     icons: DesktopIcons,
+    /// The OS the page is drawn for, a value of `std::env::consts::OS`: which texts and lines it shows.
+    os: &'static str,
+    /// Whether a change of the desktop icons is asked about first: the OS applies it by restarting its file manager
+    /// (`Platform::desktop_icons_setting` answers), which macOS does (D-42).
+    icons_confirm: bool,
     /// Whether this OS can hide the desktop icons (`Capabilities::desktop_icons`).
     icons_supported: bool,
     /// Whether this OS can keep the system awake (`Capabilities::keep_awake`).
@@ -710,11 +727,32 @@ impl WallpaperPage {
             screen_layout,
             stretch,
             icons: DesktopIcons::default(),
+            os: std::env::consts::OS,
+            icons_confirm: sucrose_platform::current().desktop_icons_setting().is_some(),
             icons_supported: capabilities.desktop_icons,
             awake_supported: capabilities.keep_awake,
             os_wallpaper_supported: capabilities.os_wallpaper,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The page as it is on the OS `os`, whatever machine the test runs on: the capabilities that OS reports and whether it
+    /// asks before it hides the desktop icons.
+    #[cfg(test)]
+    pub(crate) fn as_on(&mut self, os: &'static str) {
+        self.os = os;
+        self.icons_supported = os != "linux";
+        self.awake_supported = os != "linux";
+        self.os_wallpaper_supported = os != "linux";
+        self.icons_confirm = os == "macos";
+    }
+
+    /// The line a row carries where this OS lacks its feature.
+    fn unsupported_text(&self) -> SharedString {
+        tr_with(
+            "Portal.WallpaperSettingPage.NotSupported",
+            &[("os", &os_display(self.os))],
+        )
     }
 
     /// Whether the service is connected.
@@ -1014,9 +1052,9 @@ impl WallpaperPage {
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(if self.icons_supported {
-                    tr("Portal.WallpaperSettingPage.DesktopIcons.Hint")
+                    tr(icons_hint_key(self.os))
                 } else {
-                    not_supported_text()
+                    self.unsupported_text()
                 }),
         )
         .state(state)
@@ -1056,8 +1094,8 @@ impl WallpaperPage {
     }
 
     /// The Hide desktop icons checkbox: ticked while the desktop hides its icons, as the service read it. A click asks the
-    /// service to hide or show them at once; the box changes only when the answer comes, so a change that failed shows
-    /// the real state again.
+    /// service to hide or show them, on macOS only after the question about the Finder restart ([`DesktopIconsDialog`]);
+    /// the box changes only when the answer comes, so a change that failed shows the real state again.
     fn desktop_icons_checkbox(&self, state: ControlState, cx: &mut Context<Self>) -> AnyElement {
         let usable = self.icons_supported && self.icons.known();
         let label = tr("Portal.WallpaperSettingPage.InputMode.DesktopIcon");
@@ -1067,12 +1105,32 @@ impl WallpaperPage {
                 .label(label.clone())
                 .checked(self.icons.hidden())
                 .disabled(state.disabled() || !usable)
-                .on_click(cx.listener(|this, value: &bool, _, _| {
-                    if this.state() == ControlState::Enabled {
-                        this.link.send(DesktopIcons::request(*value));
-                    }
-                })),
+                // The mark is for the view tests, which press the box with the pointer.
+                .debug_selector(|| "wallpaper-desktop-icons".to_string())
+                .on_click(cx.listener(|this, value: &bool, window, cx| this.choose_desktop_icons(*value, window, cx))),
         )
+    }
+
+    /// The user turned the Hide desktop icons checkbox: ask first where the change restarts Finder, else send it.
+    fn choose_desktop_icons(&mut self, hide: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state() != ControlState::Enabled {
+            return;
+        }
+        if !self.icons_confirm {
+            self.send_desktop_icons(hide);
+            return;
+        }
+        let page = cx.weak_entity();
+        DesktopIconsDialog::open(hide, window, cx, move |_, cx| {
+            page.update(cx, |page, _| page.send_desktop_icons(hide)).ok();
+        });
+    }
+
+    /// Asks the service to hide (`hide`) or show the desktop icons.
+    fn send_desktop_icons(&self, hide: bool) {
+        if self.state() == ControlState::Enabled {
+            self.link.send(DesktopIcons::request(hide));
+        }
     }
 
     /// The Windows Slideshow row: a switch that saves at once. Where this OS cannot set the desktop picture the switch is
@@ -2448,6 +2506,239 @@ mod tests {
             StatusLine::Warning {
                 text: "CEF isn't available.".to_owned()
             }
+        );
+    }
+}
+
+/// The desktop features of the page per OS (06-20): the view tests of Hide desktop icons and Background Image. The page is
+/// put on an OS with `as_on`, so the macOS questions are tested on every machine; no test touches a real desktop.
+#[cfg(test)]
+mod desktop_tests {
+    use std::{cell::RefCell, rc::Rc, time::Duration};
+
+    use gpui_kit::component::WindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size,
+    };
+    use sucrose_ipc::portal::{PortalRequest, PortalSettings};
+
+    use super::{WallpaperPage, icons_hint_key};
+    use crate::{i18n::test_log, ipc::ServiceLink};
+
+    const CONFIRM: &str = "Portal.WallpaperSettingPage.DesktopIcons.Confirm.";
+
+    type Requests = crossbeam_channel::Receiver<PortalRequest>;
+
+    /// The Wallpaper page as it is on `os`, in a window that shows dialogs: connected, the default settings loaded and the
+    /// desktop showing its icons. The window is tall enough that every row of the Wallpaper group can be pressed.
+    fn page_on<'a>(
+        os: &'static str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<WallpaperPage>, &'a mut VisualTestContext, Requests) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let slot: Rc<RefCell<Option<Entity<WallpaperPage>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let page = cx.new(|cx| WallpaperPage::new(link, window, cx));
+            *handed.borrow_mut() = Some(page.clone());
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        let page = slot.borrow().clone().expect("the page was built with the window");
+        page.update_in(window, |page, window, cx| {
+            page.as_on(os);
+            page.set_connected(true, cx);
+            page.load(&PortalSettings::default(), window, cx);
+            page.on_desktop_icons(Some(true), false, cx);
+        });
+        window.simulate_resize(size(px(1200.), px(3000.)));
+        window.run_until_parked();
+        let _ = sent(&queue);
+        (page, window, queue)
+    }
+
+    fn sent(queue: &Requests) -> Vec<PortalRequest> {
+        queue.try_iter().collect()
+    }
+
+    fn frame(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    fn click_at(window: &mut VisualTestContext, at: Point<Pixels>) {
+        window.simulate_click(at, Modifiers::none());
+        window.run_until_parked();
+    }
+
+    /// Presses the element marked `selector` in its middle, as the last frame drew it.
+    fn click(window: &mut VisualTestContext, selector: &'static str) {
+        frame(window);
+        let bounds = window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element marked {selector}"));
+        click_at(window, bounds.center());
+    }
+
+    /// The open dialog ends its entrance and moves the focus to its safe button, which it does in the frame after its
+    /// first (docs/GPUI.md).
+    fn settle_dialog(window: &mut VisualTestContext) {
+        for _ in 0..2 {
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_next_frame(cx);
+            });
+            window.run_until_parked();
+        }
+        window.executor().advance_clock(Duration::from_secs(1));
+        frame(window);
+    }
+
+    fn dialog_open(window: &mut VisualTestContext) -> bool {
+        // A dialog leaves with a short exit transition.
+        window.run_until_parked();
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.has_active_dialog(cx))
+    }
+
+    /// The keys of the texts drawn since the log started.
+    fn keys() -> Vec<String> {
+        test_log::take().into_iter().map(|(key, _)| key).collect()
+    }
+
+    fn hidden(page: &Entity<WallpaperPage>, window: &mut VisualTestContext) -> bool {
+        page.read_with(window, |page, _| page.desktop_icons().hidden())
+    }
+
+    /// Presses the checkbox and waits for the dialog; returns the keys drawn for it.
+    fn ask(window: &mut VisualTestContext) -> Vec<String> {
+        test_log::start();
+        click(window, "wallpaper-desktop-icons");
+        settle_dialog(window);
+        keys()
+    }
+
+    #[gpui_kit::test]
+    fn icons_dialog_hide_sends_only_after_the_confirm_button(cx: &mut TestAppContext) {
+        let (page, window, queue) = page_on("macos", cx);
+
+        let drawn = ask(window);
+        for part in ["HideTitle", "HideBody", "HideButton", "HideKeep"] {
+            assert!(drawn.contains(&format!("{CONFIRM}{part}")), "{part}: {drawn:?}");
+        }
+        assert!(
+            !drawn.iter().any(|key| key.starts_with(&format!("{CONFIRM}Show"))),
+            "{drawn:?}"
+        );
+        assert!(sent(&queue).is_empty(), "nothing is sent before the answer");
+        assert!(!hidden(&page, window), "the box changes only with the service's answer");
+
+        click(window, "icons-confirm");
+        assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(false)]);
+        assert!(!dialog_open(window));
+        assert!(!hidden(&page, window));
+
+        // The keyboard reaches the button too: from the safe button, Tab and then Enter.
+        let _ = ask(window);
+        window.simulate_keystrokes("tab enter");
+        window.run_until_parked();
+        assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(false)]);
+        assert!(!dialog_open(window));
+    }
+
+    #[gpui_kit::test]
+    fn icons_dialog_escape_and_keep_send_nothing(cx: &mut TestAppContext) {
+        let (page, window, queue) = page_on("macos", cx);
+        let nothing_happened = |window: &mut VisualTestContext, way: &str| {
+            assert!(!dialog_open(window), "{way} closes the dialog");
+            assert!(sent(&queue).is_empty(), "{way} sends nothing");
+            assert!(!hidden(&page, window), "{way} leaves the box as it was");
+        };
+
+        // The focus starts on the button that changes nothing, so an Enter nobody aimed keeps the icons.
+        let _ = ask(window);
+        window.simulate_keystrokes("enter");
+        nothing_happened(window, "Enter");
+
+        let _ = ask(window);
+        window.simulate_keystrokes("escape");
+        nothing_happened(window, "Escape");
+
+        let _ = ask(window);
+        click(window, "icons-keep");
+        nothing_happened(window, "Keep Icons Visible");
+
+        let _ = ask(window);
+        let surface = window.debug_bounds("dialog-0").expect("the dialog is drawn");
+        assert!(
+            surface.left() > px(16.),
+            "the window is wider than the dialog: {surface:?}"
+        );
+        click_at(window, point(surface.left() / 2., surface.center().y));
+        nothing_happened(window, "a click outside");
+    }
+
+    #[gpui_kit::test]
+    fn icons_dialog_show_uses_its_own_texts(cx: &mut TestAppContext) {
+        let (page, window, queue) = page_on("macos", cx);
+        page.update_in(window, |page, _, cx| {
+            page.on_desktop_icons(Some(false), false, cx);
+        });
+
+        let drawn = ask(window);
+        for part in ["ShowTitle", "ShowBody", "ShowButton", "ShowKeep"] {
+            assert!(drawn.contains(&format!("{CONFIRM}{part}")), "{part}: {drawn:?}");
+        }
+        assert!(
+            !drawn.iter().any(|key| key.starts_with(&format!("{CONFIRM}Hide"))),
+            "{drawn:?}"
+        );
+        click(window, "icons-keep");
+        assert!(!dialog_open(window));
+        assert!(sent(&queue).is_empty(), "Keep Icons Hidden sends nothing");
+
+        let _ = ask(window);
+        click(window, "icons-confirm");
+        assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(true)]);
+        assert!(hidden(&page, window), "the box changes only with the service's answer");
+    }
+
+    #[gpui_kit::test]
+    fn the_icons_checkbox_acts_at_once_where_no_restart_is_needed(cx: &mut TestAppContext) {
+        let (_page, window, queue) = page_on("windows", cx);
+
+        click(window, "wallpaper-desktop-icons");
+
+        assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(false)]);
+        assert!(!dialog_open(window), "no question on Windows");
+    }
+
+    #[gpui_kit::test]
+    fn the_icons_hint_follows_the_os(cx: &mut TestAppContext) {
+        const HINT: &str = "Portal.WallpaperSettingPage.DesktopIcons.Hint";
+        const HINT_MAC: &str = "Portal.WallpaperSettingPage.DesktopIcons.HintMac";
+        assert_eq!(icons_hint_key("macos"), HINT_MAC);
+        assert_eq!(icons_hint_key("windows"), HINT);
+
+        let (page, window, _queue) = page_on("macos", cx);
+        let drawn = |window: &mut VisualTestContext| {
+            test_log::start();
+            page.update_in(window, |_, _, cx| cx.notify());
+            frame(window);
+            keys()
+        };
+        let mac = drawn(window);
+        assert!(
+            mac.iter().any(|key| key == HINT_MAC) && !mac.iter().any(|key| key == HINT),
+            "{mac:?}"
+        );
+        page.update_in(window, |page, _, _| page.as_on("windows"));
+        let windows = drawn(window);
+        assert!(
+            windows.iter().any(|key| key == HINT) && !windows.iter().any(|key| key == HINT_MAC),
+            "{windows:?}"
         );
     }
 }

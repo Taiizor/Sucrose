@@ -457,9 +457,9 @@ pub struct Capabilities {
     /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
     pub performance_signals: bool,
     /// The desktop icons can be hidden and shown ([`Platform::set_desktop_icons_visible`]) and their state read
-    /// ([`Platform::desktop_icons_visible`]): the Hide desktop icons row (DESK-08). Windows only today: macOS has the calls
-    /// (Finder's preference, D-23) but stays `false` until the Portal asks before Finder is restarted (D-42). Where this is
-    /// `false` the row is shown turned off with the reason ("Not available on" and the OS name, D-002).
+    /// ([`Platform::desktop_icons_visible`]): the Hide desktop icons row (DESK-08). Windows and macOS; on macOS the change
+    /// restarts Finder, so the Portal asks first (D-42). Where this is `false` the row is shown turned off with the reason
+    /// ("Not available on" and the OS name, D-002).
     pub desktop_icons: bool,
     /// The system can be kept awake while a wallpaper plays ([`Platform::set_thread_awake`]): the Stay Awake row (DESK-11).
     /// Windows (the thread's execution state) and macOS (a power assertion); Linux has no call of its own until Phase 7.

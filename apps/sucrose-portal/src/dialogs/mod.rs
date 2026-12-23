@@ -10,6 +10,7 @@ pub mod about;
 pub mod consent;
 pub mod create;
 pub mod cycling;
+pub mod desktop_icons;
 pub mod display;
 pub mod edit;
 pub mod help;
@@ -24,6 +25,8 @@ pub mod review;
 pub mod tray_hint;
 pub mod update;
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
@@ -35,7 +38,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::theme::{self, Mirror as _};
+use crate::{
+    i18n::tr,
+    theme::{self, Mirror as _},
+};
 
 /// Width of Help and the tray hint (UI-SPEC).
 pub const DIALOG_WIDTH: f32 = 480.0;
@@ -133,6 +139,80 @@ pub fn body(window: &Window, rows: impl IntoIterator<Item = AnyElement>) -> impl
         .text_start()
         .children(rows)
         .overflow_y_scrollbar()
+}
+
+/// A question the Portal asks before it changes something on the desktop: a title, a body and two buttons, the one that
+/// changes nothing and the one that goes on.
+struct Question {
+    title: &'static str,
+    /// Built for every frame the dialog is shown.
+    body: Rc<dyn Fn(&App) -> AnyElement>,
+    /// The id of the button that changes nothing (also its mark for the view tests) and the key of its label.
+    keep: (&'static str, &'static str),
+    /// The id of the primary button and the key of its label.
+    confirm: (&'static str, &'static str),
+}
+
+/// What the primary button of a [`Question`] runs.
+type Confirmed = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// Opens `question`. `on_confirm` runs after the dialog closed, when the primary button is pressed; the other button,
+/// Escape and a click outside only close it. The focus starts on the button that changes nothing, and Enter acts on the
+/// focused button only (see the Priority confirmation, `priority.rs`, for why each of these is done this way). The two
+/// buttons take a second line when their texts do not fit on one.
+fn ask(question: Question, window: &mut Window, cx: &mut App, on_confirm: impl Fn(&mut Window, &mut App) + 'static) {
+    let on_confirm: Confirmed = Rc::new(on_confirm);
+    let keep_focus = cx.focus_handle();
+    let confirm_focus = cx.focus_handle();
+    let focus_pending = Rc::new(Cell::new(true));
+    window.open_dialog(cx, move |dialog, window, cx| {
+        if focus_pending.replace(false) {
+            let keep_focus = keep_focus.clone();
+            window.on_next_frame(move |window, cx| {
+                window.focus(&keep_focus, cx);
+            });
+        }
+        let (on_click, on_enter) = (on_confirm.clone(), on_confirm.clone());
+        let enter_on = confirm_focus.clone();
+        let (keep_id, keep_label) = question.keep;
+        let (confirm_id, confirm_label) = question.confirm;
+        dialog
+            .title(tr(question.title))
+            .w(px(DIALOG_WIDTH))
+            .child(body(window, [(question.body)(cx)]))
+            .on_ok(move |_, window, cx| {
+                let confirmed = enter_on.is_focused(window);
+                window.close_dialog(cx);
+                if confirmed {
+                    on_enter(window, cx);
+                }
+                false
+            })
+            .footer(
+                footer()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new(keep_id)
+                            .debug_selector(move || keep_id.to_string())
+                            .outline()
+                            .label(tr(keep_label))
+                            .track_focus(&keep_focus)
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new(confirm_id)
+                            .debug_selector(move || confirm_id.to_string())
+                            .primary()
+                            .label(tr(confirm_label))
+                            .track_focus(&confirm_focus)
+                            .on_click(move |_, window, cx| {
+                                window.close_dialog(cx);
+                                on_click(window, cx);
+                            }),
+                    ),
+            )
+    });
 }
 
 /// One link row: icon, title, optional description and the open-in-browser mark. It is a button, so the keyboard reaches
