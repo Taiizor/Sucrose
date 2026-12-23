@@ -383,6 +383,7 @@ pub(crate) fn legacy_entry() -> bool {
 }
 
 /// These OSes have no SMBIOS source yet: both names are missing, never guessed.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn device_names() -> crate::DeviceNames {
     crate::DeviceNames::default()
 }
@@ -463,6 +464,7 @@ pub(crate) fn allow_set_foreground(_pid: u32) -> Result<(), PlatformError> {
 
 /// The wall clock since the Unix epoch in nanoseconds: not monotonic, which is why [crate::monotonic_ns] documents it
 /// as a fallback until these OSes get a real implementation.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn monotonic_ns() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

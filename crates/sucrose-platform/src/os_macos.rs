@@ -1,6 +1,7 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
-//! Awake and the GPUs; the rest is still unsupported.rs.
+//! Awake, the GPUs, and the language, addresses, known folders, device name and clock (shell.rs); the rest is still
+//! unsupported.rs.
 
 mod awake;
 mod display;
@@ -10,27 +11,30 @@ mod gpu;
 mod hold;
 mod observers;
 mod session;
+mod shell;
 mod surface;
 
 use std::path::Path;
 
+use sucrose_core::guard::KnownFolders;
+
 use crate::{
     Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
-    PlatformError, SessionSnapshot,
+    PlatformError, SessionSnapshot, SettingsPane, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
-    allow_set_foreground, autostart_state, current_session_id, cursor_position, device_names, disable_autostart,
-    enable_autostart, error_sound, init_dpi_awareness, legacy_entry, monotonic_ns, pick_save_path,
-    press_lands_on_desktop, primary_button, program_files_dir, provider_registered, read_current_picture,
-    receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, spawn_detached,
-    userinit_value, windows_ubr,
+    allow_set_foreground, autostart_state, current_session_id, cursor_position, disable_autostart, enable_autostart,
+    error_sound, init_dpi_awareness, legacy_entry, pick_save_path, press_lands_on_desktop, primary_button,
+    program_files_dir, provider_registered, read_current_picture, receive_medium, refresh_desktop, run_verb,
+    serve_medium, set_lock_picture, show_error_box, spawn_detached, userinit_value, windows_ubr,
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
 pub use session::LoopSignals;
+pub(crate) use shell::{device_names, monotonic_ns};
 pub use surface::{DesktopSurface, surface_level};
 
 pub(crate) struct Current;
@@ -49,6 +53,7 @@ impl Platform for Current {
             performance_signals: true,
             fullscreen_detection: true,
             keep_awake: true,
+            known_folders: true,
             gpu_preference: gpu::has_gpu_choice(),
             ..Capabilities::default()
         }
@@ -76,6 +81,22 @@ impl Platform for Current {
 
     fn user_key(&self) -> Result<String, PlatformError> {
         Ok(crate::current_uid().to_string())
+    }
+
+    fn os_ui_language(&self) -> Option<String> {
+        shell::os_ui_language()
+    }
+
+    fn open_url(&self, url: &str) -> Result<(), PlatformError> {
+        shell::open_url(url)
+    }
+
+    fn open_settings_pane(&self, pane: SettingsPane) -> Result<(), PlatformError> {
+        shell::open_settings_pane(pane)
+    }
+
+    fn known_folders(&self) -> KnownFolders {
+        shell::home_folder().map_or_else(known_mac::without_home, |home| known_mac::folders(&home))
     }
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {

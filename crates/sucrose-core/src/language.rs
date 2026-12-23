@@ -270,6 +270,46 @@ mod tests {
     }
 
     #[test]
+    fn every_language_is_found_from_the_form_macos_gives() {
+        // One identifier as CFLocaleCopyPreferredLanguages writes it per language, in the order of `ALL`.
+        let identifiers = [
+            "ar-SA",
+            "cs-CZ",
+            "da-DK",
+            "de-DE",
+            "el-GR",
+            "en-US",
+            "es-ES",
+            "fr-FR",
+            "he-IL",
+            "hi-IN",
+            "id-ID",
+            "it-IT",
+            "ja-JP",
+            "ko-KR",
+            "ms-MY",
+            "nb-NO",
+            "nl-NL",
+            "pl-PL",
+            "pt-BR",
+            "ro-RO",
+            "ru-RU",
+            "sv-SE",
+            "tr-TR",
+            "uk-UA",
+            "zh-Hans-CN",
+        ];
+        assert_eq!(identifiers.len(), ALL.len(), "a language has no macOS identifier here");
+        for (identifier, language) in identifiers.iter().zip(ALL) {
+            assert_eq!(Language::from_os_locale(identifier), Some(language), "{identifier}");
+        }
+        assert_eq!(
+            Language::from_os_locale("zh-Hant-TW").map(|language| language.code()),
+            Some("ZH")
+        );
+    }
+
+    #[test]
     fn an_unknown_os_name_is_not_a_language() {
         for name in ["", "xx-YY", "fa-IR", "-", "  "] {
             assert_eq!(Language::from_os_locale(name), None, "{name:?}");

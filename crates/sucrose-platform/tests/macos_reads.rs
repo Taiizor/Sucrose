@@ -3,7 +3,16 @@
 #![cfg(target_os = "macos")]
 #![allow(clippy::print_stdout)]
 
-use std::{process::Command, thread};
+use std::{path::Path, process::Command, thread};
+
+use sucrose_core::language::Language;
+use sucrose_platform::{PlatformError, SettingsPane, monotonic_ns};
+
+/// Set for the child process of the clock test.
+const CLOCK_CHILD: &str = "SUCROSE_TEST_CLOCK_CHILD";
+
+/// What the child writes before its reading.
+const CLOCK_READING: &str = "child clock ";
 
 /// The reason the platform layer gives its power assertion.
 const ASSERTION_NAME: &str = "Sucrose: a wallpaper is playing";
@@ -82,6 +91,92 @@ fn the_metal_devices_are_listed_and_the_default_is_one_of_them() {
         adapters.iter().any(|adapter| adapter.luid == default.luid),
         "{default:?} is not listed"
     );
+}
+
+#[test]
+fn the_language_the_device_and_the_folders_of_this_mac_are_read() {
+    let platform = sucrose_platform::current();
+    let language = platform.os_ui_language();
+    println!("macos_reads: preferred language {language:?}");
+    let language = language.expect("macOS has a preferred language");
+    assert!(
+        Language::from_os_locale(&language).is_some(),
+        "{language} is none of the app's languages"
+    );
+
+    let device = sucrose_platform::device_names();
+    println!("macos_reads: device {device:?}");
+    assert!(device.model.is_some_and(|model| !model.is_empty()), "hw.model is empty");
+    assert_eq!(device.manufacturer.as_deref(), Some("Apple Inc."));
+
+    assert!(platform.capabilities().known_folders);
+    let folders = platform.known_folders();
+    println!("macos_reads: known folders {:?}", folders.entries);
+    assert!(folders.case_insensitive);
+    // The home folder's five, /Applications, /System and /Library.
+    assert_eq!(folders.entries.len(), 8, "{:?}", folders.entries);
+    assert!(
+        folders.entries.iter().all(|(folder, _)| folder.is_absolute()),
+        "{:?}",
+        folders.entries
+    );
+}
+
+/// The renderers compare their readings with the service's: the clock of one process goes on in another.
+#[test]
+fn the_shared_clock_never_goes_back() {
+    if std::env::var_os(CLOCK_CHILD).is_some() {
+        println!("macos_reads: {CLOCK_READING}{}", monotonic_ns());
+        return;
+    }
+    let before = monotonic_ns();
+    let output = Command::new(std::env::current_exe().expect("the own path"))
+        .args(["--exact", "the_shared_clock_never_goes_back", "--nocapture"])
+        .env(CLOCK_CHILD, "1")
+        .output()
+        .expect("the child starts");
+    let after = monotonic_ns();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    let (_, reading) = text.split_once(CLOCK_READING).expect("the child prints its reading");
+    let digits: String = reading.chars().take_while(char::is_ascii_digit).collect();
+    let child: u64 = digits.parse().expect("a number of nanoseconds");
+    println!("macos_reads: clock before {before}, child {child}, after {after}");
+    assert!(before > 0);
+    assert!(before <= child && child <= after, "{before} {child} {after}");
+}
+
+/// Every address here is refused before macOS is asked, so nothing opens.
+#[test]
+fn an_address_that_is_not_https_is_refused() {
+    let platform = sucrose_platform::current();
+    for address in [
+        "http://example.org",
+        "file:///System/Applications/Calculator.app",
+        SettingsPane::LoginItems.url(),
+        "https://",
+        "",
+    ] {
+        let answer = platform.open_url(address);
+        println!("macos_reads: open_url({address:?}) = {answer:?}");
+        assert!(
+            matches!(answer, Err(PlatformError::Failed { .. })),
+            "{address:?}: {answer:?}"
+        );
+    }
+}
+
+/// The second target of a settings pane is a folder of this macOS. Nothing is opened here.
+#[test]
+fn system_settings_is_where_the_fallback_looks() {
+    let [_, application] = SettingsPane::LoginItems.targets();
+    let path = application
+        .strip_prefix("file://")
+        .expect("a file address")
+        .replace("%20", " ");
+    let found = Path::new(&path).is_dir();
+    println!("macos_reads: {path} is a folder: {found}");
+    assert!(found, "{path}");
 }
 
 /// A hosted Mac has one GPU: no choice, and nothing to write.

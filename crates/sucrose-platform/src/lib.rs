@@ -20,6 +20,8 @@ mod foreground_mac;
 mod gpu_mac;
 #[cfg(any(target_os = "macos", test))]
 mod held_frame;
+#[cfg(any(target_os = "macos", test))]
+mod known_mac;
 #[cfg(target_os = "linux")]
 mod os_linux;
 #[cfg(target_os = "macos")]
@@ -191,10 +193,43 @@ pub fn is_https_url(url: &str) -> bool {
     !host.is_empty() && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The System Settings application at its fixed place, which is opened when macOS refuses a pane's own address.
+const SYSTEM_SETTINGS_APP: &str = "file:///System/Applications/System%20Settings.app";
+
+/// A pane of the OS's settings that Sucrose may open ([`Platform::open_settings_pane`]). What is handed to the OS comes
+/// from this enum alone, never from a caller's text (T-06-40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPane {
+    /// macOS System Settings, General, Login Items & Extensions (D-19).
+    LoginItems,
+}
+
+impl SettingsPane {
+    /// The address of the pane.
+    #[must_use]
+    pub const fn url(self) -> &'static str {
+        match self {
+            Self::LoginItems => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+        }
+    }
+
+    /// What is tried to open the pane, in order: its address, then System Settings itself.
+    #[must_use]
+    pub const fn targets(self) -> [&'static str; 2] {
+        [self.url(), SYSTEM_SETTINGS_APP]
+    }
+}
+
+/// Hands `targets` to `open` in order until one opens and names that one; `None` when every one is refused.
+#[cfg(any(target_os = "macos", test))]
+fn open_first(targets: &[&'static str], mut open: impl FnMut(&str) -> bool) -> Option<&'static str> {
+    targets.iter().copied().find(|target| open(target))
+}
+
 /// A clock in nanoseconds that every process on this machine reads the same way, for comparing moments across
-/// the service and its renderers (D-02). On Windows it is QueryPerformanceCounter scaled to nanoseconds, which is
-/// monotonic and system-wide. On the OSes without an implementation yet it is the wall clock since the Unix epoch,
-/// which is **not** monotonic.
+/// the service and its renderers (D-02). On Windows it is QueryPerformanceCounter scaled to nanoseconds, on macOS
+/// `CLOCK_MONOTONIC_RAW`: both are monotonic and system-wide, so a change of the wall clock moves neither. On Linux,
+/// which has no implementation yet, it is the wall clock since the Unix epoch, which is **not** monotonic.
 #[must_use]
 pub fn monotonic_ns() -> u64 {
     imp::monotonic_ns()
@@ -380,8 +415,9 @@ pub struct Capabilities {
     /// (D-002).
     pub shell_thumbnail: bool,
     /// The folders the folder guard refuses by name can be listed ([`Platform::known_folders`]): the profile, Desktop, Documents,
-    /// Downloads, Program Files and Windows folders. Windows only until Phases 6 and 7 add their own lists; where this is `false`
-    /// only a filesystem root and the size and count limits refuse a Web or Application theme's folder (D-002, D-25).
+    /// Downloads, Program Files and Windows folders (on macOS the home folder, Desktop, Documents, Downloads, the two
+    /// Applications folders, /System and /Library). Windows and macOS; Linux has no list until Phase 7, and where this is
+    /// `false` only a filesystem root and the size and count limits refuse a Web or Application theme's folder (D-002, D-25).
     pub known_folders: bool,
     /// The native save dialog can be shown ([`pick_save_path`]): the tray's Create Log File (SVC-07). Windows only until Phases 6 and 7
     /// add their own; where this is `false` the item does nothing and says so in the log, never faked (D-002).
@@ -680,18 +716,20 @@ pub fn os_build() -> u32 {
     }
 }
 
-/// The product name and the maker of this computer, as the firmware reports them (the SMBIOS strings). Both are personal to
-/// the machine: callers show or send them only where the person allowed it, and never log them.
+/// The product name and the maker of this computer, as the firmware reports them (the SMBIOS strings; on macOS the model
+/// identifier and "Apple Inc."). Both are personal to the machine: callers show or send them only where the person allowed
+/// it, and never log them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceNames {
-    /// The product name (SMBIOS `SystemProductName`): trimmed, at most 250 characters; `None` when the OS gives none.
+    /// The product name (SMBIOS `SystemProductName`; macOS `hw.model`, for example `Mac15,3`): trimmed, at most 250
+    /// characters; `None` when the OS gives none.
     pub model: Option<String>,
     /// The maker (SMBIOS `SystemManufacturer`): trimmed, at most 250 characters; `None` when the OS gives none.
     pub manufacturer: Option<String>,
 }
 
-/// Reads [`DeviceNames`] without WMI (Windows keeps the two strings in the registry, read only); both are `None` where the
-/// OS has no such source (macOS and Linux report none until their phases).
+/// Reads [`DeviceNames`] without WMI (Windows keeps the two strings in the registry, read only; macOS answers from
+/// sysctl); both are `None` where the OS has no such source (Linux reports none until Phase 7).
 #[must_use]
 pub fn device_names() -> DeviceNames {
     imp::device_names()
@@ -816,7 +854,8 @@ pub trait Platform: Send + Sync {
     }
 
     /// The UI language of the OS as a BCP 47 name (for example `tr-TR`), or `None` where the OS cannot tell. The
-    /// caller maps it to one of the app's languages; macOS and Linux report none until their phases.
+    /// caller maps it to one of the app's languages. On macOS it is the first preferred language of the user; Linux
+    /// reports none until Phase 7. Any thread.
     fn os_ui_language(&self) -> Option<String> {
         None
     }
@@ -970,10 +1009,21 @@ pub trait Platform: Send + Sync {
     }
 
     /// Opens the `https://` address `url` in the default browser. Anything that is not an https address
-    /// ([`is_https_url`]) is refused with [`PlatformError::Failed`] and nothing is started.
+    /// ([`is_https_url`]) is refused with [`PlatformError::Failed`] and nothing is started. Any thread.
     fn open_url(&self, url: &str) -> Result<(), PlatformError> {
         let _ = url;
         Err(PlatformError::Unsupported("opening an address"))
+    }
+
+    /// Opens `pane` of the OS's settings; on macOS System Settings itself is opened when macOS refuses the pane's
+    /// address. Any thread.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where the OS has no such pane, [`PlatformError::Failed`] when nothing could be
+    /// opened.
+    fn open_settings_pane(&self, pane: SettingsPane) -> Result<(), PlatformError> {
+        let _ = pane;
+        Err(PlatformError::Unsupported("opening the system settings"))
     }
 
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where
@@ -1181,7 +1231,7 @@ mod tests {
         assert!(!super::Capabilities::default().embed_application);
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn shell_thumbnail_is_unsupported_where_the_os_reports_no_capability() {
         let platform = super::current();
@@ -1193,7 +1243,7 @@ mod tests {
         ));
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn known_folders_is_empty_where_the_os_reports_no_capability() {
         let platform = super::current();
@@ -1206,6 +1256,38 @@ mod tests {
     #[test]
     fn memory_detail_is_empty_where_the_os_has_no_reading() {
         assert_eq!(super::memory_detail(), super::MemoryDetail::default());
+    }
+
+    #[test]
+    fn the_settings_pane_has_one_fixed_address() {
+        let pane = super::SettingsPane::LoginItems;
+        let address = "x-apple.systempreferences:com.apple.LoginItems-Settings.extension";
+
+        assert_eq!(pane.url(), address);
+        assert_eq!(
+            pane.targets(),
+            [address, "file:///System/Applications/System%20Settings.app"]
+        );
+        // Neither target is an address open_url takes, so no caller reaches them with a text of its own.
+        assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
+    }
+
+    #[test]
+    fn a_refused_pane_opens_system_settings_itself() {
+        let targets = super::SettingsPane::LoginItems.targets();
+        let ask = |accepted: Option<&str>| {
+            let mut asked = Vec::new();
+            let opened = super::open_first(&targets, |target| {
+                asked.push(target.to_owned());
+                accepted == Some(target)
+            });
+            (opened, asked)
+        };
+
+        assert_eq!(ask(Some(targets[0])), (Some(targets[0]), vec![targets[0].to_owned()]));
+        let both = targets.map(str::to_owned).to_vec();
+        assert_eq!(ask(Some(targets[1])), (Some(targets[1]), both.clone()));
+        assert_eq!(ask(None), (None, both));
     }
 
     #[test]
