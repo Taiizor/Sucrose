@@ -9496,7 +9496,14 @@ fn other_jobs(settings: &Settings, data_root: &Path, engines: &EngineReport) -> 
 /// service. The executable's path is not logged (T-02-40).
 fn apply_gpu_preference(platform: &dyn sucrose_platform::Platform, preference: GpuPreference) {
     if !platform.capabilities().gpu_preference {
-        tracing::debug!("this OS has no per-app GPU preference");
+        // Said once: the preference is applied at the start and again after the settings change.
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::info!(
+                reason = platform.gpu_preference_reason(),
+                "the GPU preference is not applicable on this Mac or OS"
+            );
+        });
         return;
     }
     let exe = match std::env::current_exe() {

@@ -17,6 +17,8 @@ mod delivery;
 #[cfg(any(target_os = "macos", test))]
 mod foreground_mac;
 #[cfg(any(target_os = "macos", test))]
+mod gpu_mac;
+#[cfg(any(target_os = "macos", test))]
 mod held_frame;
 #[cfg(target_os = "linux")]
 mod os_linux;
@@ -322,7 +324,9 @@ pub struct Capabilities {
     pub embed_application: bool,
     /// Fullscreen applications can be detected.
     pub fullscreen_detection: bool,
-    /// The GPU an executable's Direct3D devices use can be requested.
+    /// The GPU an executable uses is a choice ([`Platform::set_gpu_preference`]): on Windows the per-app graphics
+    /// setting of its Direct3D devices; on macOS only where the Mac has a low power GPU and another one built in (D-16).
+    /// Where this is `false` the service says why once ([`Platform::gpu_preference_reason`]).
     pub gpu_preference: bool,
     /// Sucrose can start with the OS: a Run value (Windows), a LaunchAgent (macOS) or an XDG autostart file (Linux).
     pub autostart: bool,
@@ -464,12 +468,13 @@ pub struct GpuAdapter {
     /// The adapter's description (for example the GPU model).
     pub name: String,
     /// The adapter's LUID in the form typeperf prints in GPU instance names (`0x00000000_0x0000A1B2`: high part,
-    /// then low part), so logs and `cargo xtask measure` name an adapter the same way.
+    /// then low part), so logs and `cargo xtask measure` name an adapter the same way. On macOS the Metal device's
+    /// registry id in the same form.
     pub luid: String,
-    /// Dedicated video memory in MiB.
+    /// Dedicated video memory in MiB; on macOS the recommended working set of the Metal device.
     pub dedicated_video_memory_mb: u64,
     /// The PCI vendor id the driver reports (`0x10DE` NVIDIA, `0x1002` AMD, `0x8086` Intel, `0x1414` Microsoft's
-    /// software renderer).
+    /// software renderer). On macOS it is read from the name (Apple is `0x106B`), 0 when the name says nothing.
     pub vendor_id: u32,
 }
 
@@ -848,10 +853,18 @@ pub trait Platform: Send + Sync {
     }
 
     /// Asks the OS to give the Direct3D devices of the executable `exe` the GPU `preference` names (the per-app
-    /// graphics setting on Windows). Other settings the OS keeps for that executable are preserved.
+    /// graphics setting on Windows). Other settings the OS keeps for that executable are preserved. macOS has no such
+    /// setting: on a Mac with two GPUs high performance answers [`GpuPreferenceChange::Unchanged`], because an app
+    /// without `NSSupportsAutomaticGraphicsSwitching` stays on the discrete GPU, and the other preferences fail because
+    /// macOS decides.
     fn set_gpu_preference(&self, exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {
         let _ = (exe, preference);
         Err(PlatformError::Unsupported("GPU preference"))
+    }
+
+    /// Why [`Capabilities::gpu_preference`] is false, in a few words for the log.
+    fn gpu_preference_reason(&self) -> &'static str {
+        "this OS has no per-app GPU preference"
     }
 
     /// Tells the OS which system backdrop material to draw behind `window`: on Windows 11 22H2 and later the DWM system

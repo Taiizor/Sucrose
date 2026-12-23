@@ -80,6 +80,7 @@ objc2-foundation = { workspace = true, features = [
     "objc2-core-foundation",
 ] }
 objc2-io-kit = { workspace = true, features = ["pwr_mgt"] }
+objc2-metal = { workspace = true, features = ["std", "MTLDevice"] }
 objc2-quartz-core = { workspace = true, features = [
     "std",
     "CALayer",

@@ -1,8 +1,9 @@
 //! The worker of the slow signals of the performance rules (D-008, D-23, D-36): the signals that cost a scan or a counter
 //! read of the OS and are not announced by an event. Today that is the process list, for the Remote rule (a remote-control
 //! tool runs) and the Virtual rule (a virtual machine or emulator runs), and the processor and graphics loads, for the
-//! Processor and Graphic rules (PERF-06), and the power state (`GetSystemPowerStatus` and the `EnergySaverState`
-//! registry value), for the Battery and Battery saver rules (PERF-08), and the ping and the throughput of one network
+//! Processor and Graphic rules (PERF-06), and the power state (on Windows `GetSystemPowerStatus` and the
+//! `EnergySaverState` registry value, on macOS the power sources of IOKit and Low Power Mode), for the Battery and
+//! Battery saver rules (PERF-08), and the ping and the throughput of one network
 //! adapter, for the Network rule (PERF-07).
 //!
 //! A [`SignalWorker`] exists only while one of its rules is armed. It samples on its own thread and cadence and
@@ -191,9 +192,10 @@ fn store_power(slot: &AtomicU32, sample: Option<PowerSample>) {
     slot.store(sample.map_or(NO_POWER, pack_power), Ordering::Relaxed);
 }
 
-/// What the rules take from a `GetSystemPowerStatus` reading and the `EnergySaverState` registry value
-/// `energy_saver`: a battery exists, the charger is plugged in, the charge when the OS knows it, and whether battery
-/// saver or the Windows 11 Energy Saver is on (the Energy Saver does not set the flag of the status).
+/// What the rules take from a power status (`GetSystemPowerStatus` on Windows, IOKit and Low Power Mode on macOS) and
+/// the `EnergySaverState` registry value `energy_saver` (`None` on macOS): a battery exists, the charger is plugged in,
+/// the charge when the OS knows it, and whether battery saver, the Windows 11 Energy Saver (which does not set the flag
+/// of the status) or Low Power Mode (which macOS puts in that flag) is on.
 pub fn power_sample(status: &PowerStatus, energy_saver: Option<u32>) -> PowerSample {
     PowerSample {
         has_battery: status.present(),
@@ -1049,6 +1051,16 @@ mod tests {
         assert!(
             !power_sample(&status(1, 128, 255, 0), None).has_battery,
             "a desktop PC has no battery"
+        );
+        // macOS: Low Power Mode arrives as the raw saver flag of the status, and there is no registry value.
+        assert_eq!(
+            power_sample(&status(0, 0, 55, 1), None),
+            battery(false, Some(55), true),
+            "a MacBook on its battery in Low Power Mode"
+        );
+        assert!(
+            !power_sample(&status(1, 128, 255, 1), None).has_battery,
+            "a Mac without a battery stays without one in Low Power Mode"
         );
     }
 

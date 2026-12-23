@@ -1,11 +1,15 @@
-//! The power state: what `GetSystemPowerStatus` says about the battery, the charger and battery saver, and the
-//! `EnergySaverState` registry value, which follows the Windows 11 Energy Saver. The performance rules (PERF-08) read
-//! them through [`power_status`] and [`energy_saver_state`] while a battery rule is armed, and the Battery group of the
-//! web data API (WAPI-03) is built from them.
+//! The power state: the battery, the charger and battery saver. On Windows they come from `GetSystemPowerStatus`, plus
+//! the `EnergySaverState` registry value, which follows the Windows 11 Energy Saver; on macOS from IOKit's power sources,
+//! with Low Power Mode as the battery saver (D-19). The performance rules (PERF-08) read them through [`power_status`]
+//! and [`energy_saver_state`] while a battery rule is armed, and the Battery group of the web data API (WAPI-03) is built
+//! from them (Windows only so far).
 
 use serde_json::{Value, json};
 
 use crate::{SysInfoError, float};
+
+#[cfg(any(target_os = "macos", test))]
+mod mac;
 
 /// The battery flag bit that says the PC has no system battery.
 const NO_SYSTEM_BATTERY: u8 = 128;
@@ -32,7 +36,7 @@ const AC_ONLINE: u8 = 1;
 /// The `EnergySaverState` value while the energy saver is on (2 is off).
 const ENERGY_SAVER_ON: u32 = 1;
 
-/// What `GetSystemPowerStatus` reported.
+/// What the OS reported, in the fields of Windows' `SYSTEM_POWER_STATUS`; macOS fills the same fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerStatus {
     /// `ACLineStatus`: 0 offline, 1 online, 255 unknown.
@@ -98,7 +102,8 @@ impl PowerStatus {
     }
 }
 
-/// Reads the power state now.
+/// Reads the power state now: `GetSystemPowerStatus` on Windows; the internal battery (IOKit's power sources) and Low
+/// Power Mode on macOS.
 ///
 /// # Errors
 /// [`SysInfoError::Os`] when the OS refuses the call, [`SysInfoError::Unsupported`] on an OS without a provider.
@@ -126,7 +131,12 @@ fn read_status() -> Result<PowerStatus, SysInfoError> {
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_status() -> Result<PowerStatus, SysInfoError> {
+    mac::read_status()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_status() -> Result<PowerStatus, SysInfoError> {
     Err(SysInfoError::Unsupported("the power status"))
 }

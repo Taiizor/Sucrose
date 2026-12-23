@@ -38,15 +38,15 @@ fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
         assert_eq!(own_assertions(), Vec::<String>::new(), "nothing is held at the start");
         platform.set_thread_awake(true).expect("the assertion is taken");
         let lines = own_assertions();
-        println!("held: {lines:?}");
+        println!("macos_reads: held: {lines:?}");
         assert!(held(&lines), "{lines:?}");
         platform.set_thread_awake(true).expect("asking twice is accepted");
         let lines = own_assertions();
-        println!("held after asking twice: {lines:?}");
+        println!("macos_reads: held after asking twice: {lines:?}");
         assert!(held(&lines), "asking twice keeps one: {lines:?}");
         platform.set_thread_awake(false).expect("the assertion is released");
         let lines = own_assertions();
-        println!("released: {lines:?}");
+        println!("macos_reads: released: {lines:?}");
         assert!(lines.is_empty(), "{lines:?}");
     })
     .join()
@@ -56,12 +56,41 @@ fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
         let platform = sucrose_platform::current();
         platform.set_thread_awake(true).expect("the assertion is taken");
         let lines = own_assertions();
-        println!("held by a thread that ends: {lines:?}");
+        println!("macos_reads: held by a thread that ends: {lines:?}");
         assert!(held(&lines), "{lines:?}");
     })
     .join()
     .expect("the thread that ends while it holds ends well");
     let lines = own_assertions();
-    println!("after that thread ended: {lines:?}");
+    println!("macos_reads: after that thread ended: {lines:?}");
     assert!(lines.is_empty(), "the thread's end releases: {lines:?}");
+}
+
+#[test]
+fn the_metal_devices_are_listed_and_the_default_is_one_of_them() {
+    let platform = sucrose_platform::current();
+    let adapters = platform.gpu_adapters();
+    println!("macos_reads: Metal devices {adapters:?}");
+    assert!(!adapters.is_empty(), "Metal lists no device");
+    for adapter in &adapters {
+        assert!(!adapter.name.is_empty(), "{adapter:?}");
+        assert_eq!(adapter.luid.len(), "0x00000000_0x00000000".len(), "{adapter:?}");
+    }
+    let default = platform.default_gpu_adapter().expect("Metal has a default device");
+    println!("macos_reads: default device {default:?}");
+    assert!(
+        adapters.iter().any(|adapter| adapter.luid == default.luid),
+        "{default:?} is not listed"
+    );
+}
+
+/// A hosted Mac has one GPU: no choice, and nothing to write.
+#[test]
+fn the_runner_has_no_gpu_choice() {
+    let platform = sucrose_platform::current();
+    let choice = platform.capabilities().gpu_preference;
+    let reason = platform.gpu_preference_reason();
+    println!("macos_reads: gpu_preference {choice}, reason {reason:?}");
+    assert!(!choice);
+    assert_eq!(reason, "one GPU");
 }

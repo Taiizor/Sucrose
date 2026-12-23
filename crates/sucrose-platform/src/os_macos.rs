@@ -1,17 +1,23 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
-//! monitors, the window in front, the desktop surface with the held frame of a Heavy pause and the power assertion of
-//! Stay Awake; the rest is still unsupported.rs.
+//! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
+//! Awake and the GPUs; the rest is still unsupported.rs.
 
 mod awake;
 mod display;
 mod event_loop;
 mod foreground;
+mod gpu;
 mod hold;
 mod observers;
 mod session;
 mod surface;
 
-use crate::{Capabilities, ForegroundWindow, MonitorInfo, Platform, PlatformError, SessionSnapshot};
+use std::path::Path;
+
+use crate::{
+    Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
+    PlatformError, SessionSnapshot,
+};
 
 pub use crate::unsupported::{AppProcess, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
@@ -43,6 +49,7 @@ impl Platform for Current {
             performance_signals: true,
             fullscreen_detection: true,
             keep_awake: true,
+            gpu_preference: gpu::has_gpu_choice(),
             ..Capabilities::default()
         }
     }
@@ -73,5 +80,21 @@ impl Platform for Current {
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
         awake::set_thread_awake(on)
+    }
+
+    fn set_gpu_preference(&self, _exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {
+        gpu::set_gpu_preference(preference)
+    }
+
+    fn gpu_preference_reason(&self) -> &'static str {
+        gpu::NO_CHOICE_REASON
+    }
+
+    fn gpu_adapters(&self) -> Vec<GpuAdapter> {
+        gpu::gpu_adapters()
+    }
+
+    fn default_gpu_adapter(&self) -> Option<GpuAdapter> {
+        gpu::default_gpu_adapter()
     }
 }
