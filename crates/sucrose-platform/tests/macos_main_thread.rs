@@ -23,36 +23,40 @@ fn main() {
 #[allow(unsafe_code)]
 mod macos {
     use std::{
-        cell::Cell,
+        cell::{Cell, RefCell},
         collections::{HashSet, VecDeque},
         env, fs,
         io::{BufRead, BufReader, Write},
         os::unix::{fs::MetadataExt, process::ExitStatusExt},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdin, Command, Stdio},
-        ptr,
+        ptr::{self, NonNull},
         rc::Rc,
-        sync::mpsc,
+        sync::{Arc, Mutex, PoisonError, mpsc},
         thread,
         time::{Duration, Instant},
     };
 
+    use block2::RcBlock;
     use dispatch2::DispatchQueue;
-    use objc2::{MainThreadMarker, rc::Retained};
+    use objc2::{MainThreadMarker, Message, rc::Retained};
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSSavePanel, NSView, NSWindow, NSWorkspace,
-        NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
+        NSApplication, NSApplicationActivationPolicy, NSApplicationDidChangeScreenParametersNotification, NSMenu,
+        NSMenuDidAddItemNotification, NSSavePanel, NSStatusBarButton, NSStatusWindowLevel, NSView, NSWindow,
+        NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
         NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
         NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use objc2_core_graphics::{CGColor, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
     use objc2_foundation::{
-        NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize, NSString,
+        NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSPoint, NSRect,
+        NSSize, NSString,
     };
     use sucrose_platform::{
         DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
-        PlacementVerdict, PlatformError, PowerEvent, RectPx, SessionEvent, SessionSnapshot,
+        PlacementVerdict, PlatformError, PowerEvent, RectPx, SessionEvent, SessionSnapshot, Tray, TrayAction,
+        TrayEntry, TrayImages,
         macos::{WindowEntry, foreground_description, surface_level, window_server_windows},
         pick_save_path,
     };
@@ -74,6 +78,8 @@ mod macos {
     const SETTLED: u32 = 12;
     /// How long the save panel may take to show, and then to answer its cancel. The first panel of a runner can be late.
     const PANEL_LIMIT: Duration = Duration::from_secs(30);
+    /// How long the status item may take to appear or to go, and a chosen item to arrive.
+    const TRAY_LIMIT: Duration = Duration::from_secs(5);
     /// Drives the steps of the notification checks.
     const STEP: u32 = 13;
     /// How often [`STEP`] fires.
@@ -111,8 +117,304 @@ mod macos {
         display_checks();
         held_frame_checks();
         foreground_checks();
+        tray_checks();
         // Last: it makes this process the active application.
         save_panel_checks();
+    }
+
+    /// The service's menu bar icon, built from the image the service ships: a template image 18 points high, the tooltip
+    /// whole, dimmed and back, the menu changed in place and filled again, an item chosen, and nothing left when it drops.
+    /// It reads all of it through AppKit and the window server: the library exports nothing for it.
+    fn tray_checks() {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        let png =
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/sucrose/assets/TrayIconTemplate.png"))
+                .expect("the template image of the service");
+        // The ICO files are Windows' own.
+        let images = TrayImages {
+            ico: &[],
+            ico_paused: &[],
+            template_png: png.leak(),
+        };
+
+        // The status item shows its menu only while it is open, so the NSMenu is taken from the notification AppKit posts
+        // for each item that is added to a menu.
+        let menus: Rc<RefCell<Vec<Retained<NSMenu>>>> = Rc::default();
+        let seen = Rc::clone(&menus);
+        let block = RcBlock::new(move |notification: NonNull<NSNotification>| {
+            // SAFETY: the center hands the block a notification that lives for the call.
+            let object = unsafe { notification.as_ref() }.object();
+            if let Some(menu) = object.and_then(|object| object.downcast::<NSMenu>().ok()) {
+                seen.borrow_mut().push(menu);
+            }
+        });
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: a constant of AppKit that is never written.
+        let item_added = unsafe { NSMenuDidAddItemNotification };
+        // SAFETY: no object filter and no queue, so the block runs inside the post. Only this thread fills a menu here,
+        // so the block, whose captures are not `Send`, runs on this thread alone.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(item_added), None, None, &block) };
+
+        run_loop_for(Duration::from_secs(1));
+        assert!(
+            status_items(mtm).is_empty(),
+            "no status item yet: {:?}",
+            app_windows(mtm)
+        );
+        let resident_before = resident_kib();
+        let chosen: Arc<Mutex<Vec<TrayAction>>> = Arc::default();
+        let heard = Arc::clone(&chosen);
+        let started = Instant::now();
+        let mut tray = Tray::new(
+            images,
+            false,
+            "Sucrose",
+            &tray_entries("Open Sucrose", true),
+            move |action| heard.lock().unwrap_or_else(PoisonError::into_inner).push(action),
+        )
+        .unwrap_or_else(|error| panic!("cannot build the tray: {error}"));
+        let shown = settle_until(|| status_items(mtm).len() == 1);
+        let listed = settle_until(|| !menu_bar_windows().is_empty());
+        let major = macos_major();
+        eprintln!(
+            "macos_main_thread: status item on macOS {major} after {:?}: shown {shown}, listed {listed}, windows (class, \
+             visible, level, frame) {:?}, window server {:?}",
+            started.elapsed(),
+            app_windows(mtm),
+            window_server_windows(process::id())
+        );
+        assert!(shown, "waited for one visible window with a status bar button");
+        if listed {
+            let entry = menu_bar_windows()[0];
+            assert!(
+                entry.bounds[1] < 40.0 && entry.bounds[3] <= 40.0,
+                "not in the menu bar: {entry:?}"
+            );
+        } else {
+            // From macOS 26 on, Control Center draws the menu bar items of the applications in windows of its own.
+            assert!(
+                major >= 26,
+                "the window server lists no window of this process at level 25"
+            );
+            eprintln!("macos_main_thread: the status item is not listed under this process on macOS {major}");
+        }
+
+        {
+            let (window, button) = status_items(mtm).remove(0);
+            let image = button.image().expect("the button has an image");
+            let size = image.size();
+            eprintln!(
+                "macos_main_thread: status item level {}, image template {} of {} x {} points",
+                window.level(),
+                image.isTemplate(),
+                size.width,
+                size.height
+            );
+            assert!(image.isTemplate(), "not a template image");
+            assert!((size.height - 18.0).abs() < 0.01, "{} points high", size.height);
+            assert!((size.width - 18.0).abs() < 0.01, "{} points wide", size.width);
+            assert!(!button.appearsDisabled(), "built while not paused");
+
+            let long = format!("{} end", "é".repeat(296));
+            assert_eq!(long.chars().count(), 300);
+            tray.set_tooltip(&long);
+            assert_eq!(button.toolTip().map(|tooltip| tooltip.to_string()), Some(long));
+            tray.set_paused(true);
+            assert!(button.appearsDisabled(), "not dimmed");
+            tray.set_paused(false);
+            assert!(!button.appearsDisabled(), "still dimmed");
+        }
+
+        // The top menu is the one whose first item is the entries' first; AppKit may fill menus of its own.
+        let menu = menus
+            .borrow()
+            .iter()
+            .find(|menu| {
+                menu.itemAtIndex(0)
+                    .is_some_and(|item| item.title().to_string() == "Open Sucrose")
+            })
+            .cloned()
+            .expect("AppKit posted no added item while the menu was filled");
+        // Nothing more is wanted from the notification: the trays built below go with their menus.
+        // SAFETY: the token is what this center returned for the block observer and is removed once.
+        unsafe { center.removeObserver((*token).as_ref()) };
+        menus.borrow_mut().clear();
+        // SAFETY: the menu is the tray's, which is alive here, and so is any menu above it.
+        let above = unsafe { menu.supermenu() };
+        assert!(above.is_none(), "the menu with the first entry is not the top one");
+        let title = |index: isize| menu.itemAtIndex(index).map(|item| item.title().to_string());
+        assert_eq!(menu.numberOfItems(), 4);
+        assert_eq!(title(0).as_deref(), Some("Open Sucrose"));
+        let submenu = menu.itemAtIndex(3).and_then(|item| item.submenu());
+        assert_eq!(submenu.map(|submenu| submenu.numberOfItems()), Some(2));
+        tray.apply(&tray_entries("Open Sucrose (running)", true))
+            .expect("another label");
+        assert_eq!(menu.numberOfItems(), 4, "a new label keeps the items");
+        assert_eq!(title(0).as_deref(), Some("Open Sucrose (running)"));
+        tray.apply(&tray_entries("Open Sucrose", false))
+            .expect("another structure");
+        assert_eq!(menu.numberOfItems(), 3, "the menu is filled again");
+        assert_eq!(title(0).as_deref(), Some("Open Sucrose"));
+
+        menu.performActionForItemAtIndex(0);
+        let reached = settle_until(|| !chosen.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
+        let actions = chosen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        assert!(reached && actions == [TrayAction::Open], "chosen: {actions:?}");
+        let policy = NSApplication::sharedApplication(mtm).activationPolicy();
+        assert_eq!(
+            policy,
+            NSApplicationActivationPolicy::Accessory,
+            "the service has no Dock icon"
+        );
+        eprintln!(
+            "macos_main_thread: tray measurement rss_kib_before={resident_before} rss_kib_shown={}",
+            resident_kib()
+        );
+
+        drop(menu);
+        drop(tray);
+        assert!(
+            settle_until(|| status_items(mtm).is_empty() && menu_bar_windows().is_empty()),
+            "the status item stays after the drop: {:?}",
+            app_windows(mtm)
+        );
+        let windows = app_windows(mtm).len();
+        for cycle in 1..=5 {
+            let paused = cycle % 2 == 0;
+            let tray = Tray::new(images, paused, "Sucrose", &tray_entries("Open Sucrose", true), |_| {})
+                .unwrap_or_else(|error| panic!("cycle {cycle}: cannot build the tray: {error}"));
+            assert!(
+                settle_until(|| status_items(mtm).len() == 1),
+                "cycle {cycle}: one status item: {:?}",
+                app_windows(mtm)
+            );
+            assert_eq!(
+                status_items(mtm)[0].1.appearsDisabled(),
+                paused,
+                "cycle {cycle}: a tray built while paused starts dimmed"
+            );
+            drop(tray);
+            assert!(
+                settle_until(|| status_items(mtm).is_empty() && menu_bar_windows().is_empty()),
+                "cycle {cycle}: the status item stays: {:?}",
+                app_windows(mtm)
+            );
+        }
+        eprintln!(
+            "macos_main_thread: windows after one tray {windows}, after five more {}",
+            app_windows(mtm).len()
+        );
+        eprintln!("macos_main_thread: tray checks passed");
+    }
+
+    /// A menu as the service's is made: items, a separator and a submenu; without `settings` one row less.
+    fn tray_entries(open: &str, settings: bool) -> Vec<TrayEntry> {
+        let item = |action, text: &str| TrayEntry::Item {
+            action,
+            text: text.to_owned(),
+            enabled: true,
+        };
+        let mut entries = vec![item(TrayAction::Open, open)];
+        if settings {
+            entries.push(item(TrayAction::Settings, "Settings"));
+        }
+        entries.push(TrayEntry::Separator);
+        entries.push(TrayEntry::Submenu {
+            text: "Report Issue".to_owned(),
+            enabled: true,
+            items: vec![
+                item(TrayAction::ReportIssue, "Report an Issue"),
+                item(TrayAction::CreateLogFile, "Create Log File"),
+            ],
+        });
+        entries
+    }
+
+    /// The visible windows of this process that hold a status bar button, each with it: AppKit draws a menu bar item of
+    /// the application in such a window.
+    fn status_items(mtm: MainThreadMarker) -> Vec<(Retained<NSWindow>, Retained<NSStatusBarButton>)> {
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        (0..windows.count())
+            .map(|index| windows.objectAtIndex(index))
+            .filter(|window| window.isVisible())
+            .filter_map(|window| {
+                let button = button_in(&*window.contentView()?)?;
+                Some((window, button))
+            })
+            .collect()
+    }
+
+    fn button_in(view: &NSView) -> Option<Retained<NSStatusBarButton>> {
+        if let Some(button) = view.downcast_ref::<NSStatusBarButton>() {
+            return Some(button.retain());
+        }
+        let children = view.subviews();
+        (0..children.count()).find_map(|index| button_in(&children.objectAtIndex(index)))
+    }
+
+    /// Every window of this process: class, visible, level and frame, so that a failure says what was there.
+    fn app_windows(mtm: MainThreadMarker) -> Vec<(String, bool, isize, NSRect)> {
+        let windows = NSApplication::sharedApplication(mtm).windows();
+        (0..windows.count())
+            .map(|index| windows.objectAtIndex(index))
+            .map(|window| {
+                (
+                    window.class().name().to_string_lossy().into_owned(),
+                    window.isVisible(),
+                    window.level(),
+                    window.frame(),
+                )
+            })
+            .collect()
+    }
+
+    /// The windows of this process the window server shows at the level of the menu bar's items.
+    fn menu_bar_windows() -> Vec<WindowEntry> {
+        window_server_windows(process::id())
+            .into_iter()
+            .filter(|window| window.onscreen && isize::try_from(window.layer) == Ok(NSStatusWindowLevel))
+            .collect()
+    }
+
+    /// Lets the loop run until `done`, at most [`TRAY_LIMIT`]; whether it became so.
+    fn settle_until(done: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        loop {
+            run_loop_for(Duration::from_millis(200));
+            if done() {
+                return true;
+            }
+            if started.elapsed() > TRAY_LIMIT {
+                return false;
+            }
+        }
+    }
+
+    /// The resident size of this process, as `ps` reports it.
+    fn resident_kib() -> u64 {
+        let output = Command::new("/bin/ps")
+            .args(["-o", "rss=", "-p", &process::id().to_string()])
+            .output()
+            .expect("ps runs");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap_or_else(|error| panic!("no resident size in {output:?}: {error}"))
+    }
+
+    /// The major version of the macOS the run is on.
+    fn macos_major() -> u32 {
+        let output = Command::new("/usr/bin/sw_vers")
+            .arg("-productVersion")
+            .output()
+            .expect("sw_vers runs");
+        let version = String::from_utf8_lossy(&output.stdout);
+        version
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|major| major.parse().ok())
+            .unwrap_or_else(|| panic!("no version in {output:?}"))
     }
 
     /// The save panel asked for by another thread: the main loop shows it, it is cancelled here, and the thread gets

@@ -168,8 +168,10 @@ windows = { workspace = true, features = [
 image = { workspace = true }
 
 # What only the macOS test helper (examples/macos_fixture.rs) and the runner test (tests/macos_main_thread.rs) call:
-# a coloured layer, the run loop mode of an event read.
+# a coloured layer, the run loop mode of an event read, the menu of the menu bar icon.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The runner test reads the menu bar icon's menu.
+objc2-app-kit = { workspace = true, features = ["NSMenu", "NSMenuItem"] }
 objc2-core-graphics = { workspace = true, features = ["CGColor"] }
 objc2-foundation = { workspace = true, features = ["NSObjCRuntime", "NSRunLoop"] }
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
