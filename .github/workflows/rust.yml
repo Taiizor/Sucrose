@@ -434,6 +434,61 @@ jobs:
         run: |
           mkdir -p target/macos-app/selfsigned
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --exact normal_startup_leaves_one_entry_and_no_second_sucrose
+      # The open question of 06-25: on the hosted Intel images launchd does not always start the login item inside
+      # Sucrose.app, while the small app of macos-probe.yml started there. That app is registered here on the same runner,
+      # after Sucrose: run by its path as in 06-09, and opened through LaunchServices as Sucrose is. Each has an identifier
+      # and a label of its own, so that macOS makes records of its own for it. This step only prints and proves nothing
+      # about Sucrose by itself; it goes when the question is settled.
+      - name: macOS login item of the probe app (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set +e
+          buddy=/usr/libexec/PlistBuddy
+          lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          for way in path open; do
+            id="dev.sucrose.probe.$way"
+            app="/Applications/SucroseProbe-$way.app"
+            program="$app/Contents/MacOS/probe"
+            answer="$HOME/round-b/register.json"
+            rm -rf "$app" "$HOME/round-b"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents" "$HOME/round-b"
+            sed "s/dev\.sucrose\.probe\.plist/$id.plist/" xtask/data/macos-probe/RoundBApp.swift > "$RUNNER_TEMP/probe-$way.swift"
+            swiftc -swift-version 5 -O -framework AppKit -framework ServiceManagement "$RUNNER_TEMP/probe-$way.swift" -o "$program"
+            "$buddy" -c "Add :CFBundleIdentifier string $id" -c "Add :CFBundleName string SucroseProbe" \
+              -c "Add :CFBundleExecutable string probe" -c "Add :CFBundlePackageType string APPL" \
+              -c "Add :CFBundleVersion string 1" -c "Add :CFBundleShortVersionString string 1.0" \
+              -c "Add :LSUIElement bool true" -c "Add :LSMinimumSystemVersion string 14.2" "$app/Contents/Info.plist"
+            "$buddy" -c "Add :Label string $id" -c "Add :BundleProgram string Contents/MacOS/probe" \
+              -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string probe" \
+              -c "Add :ProgramArguments:1 string --login" -c "Add :RunAtLoad bool true" \
+              -c "Add :AbandonProcessGroup bool true" -c "Add :LimitLoadToSessionType string Aqua" \
+              "$app/Contents/Library/LaunchAgents/$id.plist"
+            codesign --force --sign - "$app"
+            if [ "$way" = path ]; then
+              "$program" --register > "$answer"
+            else
+              "$lsregister" -f "$app"
+              open --stdout "$answer" "$app" --args --register
+            fi
+            for _ in $(seq 1 20); do
+              [ -s "$answer" ] && break
+              sleep 1
+            done
+            sleep 5
+            started=no
+            grep -q '^login pid=' "$HOME/round-b/app.log" && started=yes
+            echo "macos app: probe opened_by=$way started=$started answer=$(cat "$answer")"
+            launchctl print "gui/$(id -u)/$id" | grep -E 'runs =|last exit code|job state'
+            sudo -n sfltool dumpbtm | grep -B 8 -A 6 -F "$id"
+            log show --last 1m --style compact --predicate "eventMessage CONTAINS \"$id\"" \
+              | grep -E 'fullPath is nil|not a bundle|record not found|Submit job|registerLaunchItem'
+            "$program" --unregister
+            rm -rf "$app" "$HOME/round-b"
+          done
+          exit 0
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already.
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

@@ -3,8 +3,8 @@
 // It answers, on the GitHub-hosted macOS images, whether macOS accepts the login item of an app signed ad hoc or with a
 // self-signed certificate, whether the arguments of the bundled agent reach the program, whether a child in a session
 // of its own survives "unregister", and which process of one bundle gets the reopen event. It is not product code and
-// it is not built by Cargo. Only .github/workflows/macos-probe.yml compiles it (swiftc), puts it into Probe.app and runs
-// it.
+// it is not built by Cargo. .github/workflows/macos-probe.yml compiles it (swiftc), puts it into Probe.app and runs it;
+// rust.yml registers it once more beside Sucrose.app, to compare the two login items on one runner.
 //
 //     probe                  logs itself, starts itself once as --child and runs until it is ended
 //     probe --child          a second process of the same bundle with an NSApplication, as a renderer is
