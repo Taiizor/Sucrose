@@ -1,4 +1,5 @@
-//! One block observer of a notification center that runs on the main operation queue and is removed when dropped.
+//! One block observer of a notification center, removed when dropped. It runs on the main operation queue, or, for a
+//! notification AppKit acts on right after posting it, on the posting thread.
 
 use std::ptr::NonNull;
 
@@ -57,6 +58,23 @@ impl Observer {
                 &block,
             )
         };
+        Self { center, token }
+    }
+
+    /// Calls `handler` inside the post, on the thread that posts: with no queue Foundation documents that the block
+    /// has run before the post returns. For a notification whose sender goes on to ask about it in the same call. The
+    /// handler may run on any thread.
+    pub(super) fn on_posting_thread(
+        center: Center,
+        name: &NSString,
+        handler: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        debug_assert!(MainThreadMarker::new().is_some(), "observers belong to the main thread");
+        let center = center.get();
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| handler());
+        // SAFETY: no object filter and no queue, so the block runs on whatever thread posts; its captures are
+        // `Send + Sync`.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
         Self { center, token }
     }
 }

@@ -12,10 +12,11 @@
 //! `terminate:`, so its own end does not pass the delegate.
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::HashMap,
     ffi::c_void,
     mem, ptr,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use dispatch2::{_dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource};
@@ -53,9 +54,11 @@ thread_local! {
     static DELIVERY: Delivery<Handler> = const { Delivery::new() };
     /// The running timers by id, on the main thread.
     static TIMERS: RefCell<HashMap<u32, CFRetained<CFRunLoopTimer>>> = RefCell::new(HashMap::new());
-    /// Whether the workspace announced a log out, restart or shutdown since the loop was made.
-    static POWER_OFF: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Whether the workspace announced a log out, restart or shutdown since the loop was made. Set on the thread that posts
+/// the notice, read on the main thread.
+static POWER_OFF: AtomicBool = AtomicBool::new(false);
 
 /// Hands `event` to the handler; only on the main thread.
 pub(super) fn deliver(event: LoopEvent) {
@@ -109,7 +112,7 @@ define_class!(
             // loop. At a log out AppKit ends the process as soon as this returns, so it never holds the log out up. The
             // request comes from the run loop, so the handler gets the event at once; one that arrived in a run loop
             // nested inside the handler would only be queued, and the process would end without handling it.
-            let (event, now) = on_terminate(POWER_OFF.get());
+            let (event, now) = on_terminate(POWER_OFF.load(Ordering::SeqCst));
             deliver(event);
             if now {
                 NSApplicationTerminateReply::TerminateNow
@@ -218,7 +221,7 @@ impl EventLoop {
         });
         let delegate = AppDelegate::new(mtm);
         app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-        POWER_OFF.set(false);
+        POWER_OFF.store(false, Ordering::SeqCst);
         // SAFETY: constants of AppKit that are never written.
         let (screens, power_off) = unsafe {
             (
@@ -230,7 +233,11 @@ impl EventLoop {
             app,
             _delegate: delegate,
             _display_changes: Observer::new(Center::Default, screens, || deliver(LoopEvent::DisplayChanged)),
-            _power_off: Observer::new(Center::Workspace, power_off, || POWER_OFF.set(true)),
+            // AppKit can ask applicationShouldTerminate: right after it posts this, in the same call, so the notice is
+            // taken inside the post and not left to a queue.
+            _power_off: Observer::on_posting_thread(Center::Workspace, power_off, || {
+                POWER_OFF.store(true, Ordering::SeqCst);
+            }),
             _termination: Termination::watch(),
         })
     }

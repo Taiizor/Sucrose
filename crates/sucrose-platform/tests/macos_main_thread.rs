@@ -1094,17 +1094,23 @@ mod macos {
             match event {
                 LoopEvent::Timer(STEP) => {
                     timers.kill(STEP);
-                    // SAFETY: a constant of AppKit that is never written.
-                    let name = unsafe { NSWorkspaceWillPowerOffNotification };
-                    post(&NSWorkspace::sharedWorkspace().notificationCenter(), name);
                     // Not from inside the handler: a quit request comes from the run loop, and the handler gets the
-                    // event before AppKit ends the process only when it is not already being called.
+                    // event before AppKit ends the process only when it is not already being called. The notice and
+                    // the request are in one block, as AppKit sends them in one call, so a notice that waited for a
+                    // queue would come too late here too.
                     DispatchQueue::main().exec_async(|| {
+                        // SAFETY: a constant of AppKit that is never written.
+                        let name = unsafe { NSWorkspaceWillPowerOffNotification };
+                        post(&NSWorkspace::sharedWorkspace().notificationCenter(), name);
                         let mtm = MainThreadMarker::new().expect("the main thread");
                         NSApplication::sharedApplication(mtm).terminate(None);
                     });
                 }
                 LoopEvent::EndSession => eprintln!("{ENDED}"),
+                LoopEvent::Quit => {
+                    eprintln!("macos_main_thread: the power-off child got Quit: the notice was not seen in time");
+                    process::exit(3);
+                }
                 _ => {}
             }
             Flow::Continue
