@@ -4784,7 +4784,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             let (hold, os_picture_done) = crossbeam_channel::bounded(0);
                             // The exit waits for the desktop icons as it does for the Windows picture (D-23).
                             if let Some(keeper) = &icons {
-                                keeper.quit(hold.clone());
+                                let proxy = notifier.proxy.clone();
+                                keeper.quit(hold.clone(), move || proxy.wake());
                             }
                             os_picture_exit = Some(hold);
                             start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
@@ -5135,7 +5136,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 let (hold, os_picture_done) = crossbeam_channel::bounded(0);
                 // The exit waits for the desktop icons as it does for the Windows picture (D-23).
                 if let Some(keeper) = &icons {
-                    keeper.quit(hold.clone());
+                    let proxy = notifier.proxy.clone();
+                    keeper.quit(hold.clone(), move || proxy.wake());
                 }
                 os_picture_exit = Some(hold);
                 start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);

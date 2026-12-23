@@ -49,12 +49,15 @@ impl IconsOs for SystemIcons {
 /// Where the answer to a change goes.
 type Reply = Box<dyn FnOnce(PortalEvent) + Send>;
 
+/// What tells the service loop that the value from before is back.
+type Done = Box<dyn FnOnce() + Send>;
+
 /// What the thread has to do.
 enum Job {
     /// The Portal asks to show or to hide the icons.
     Set { visible: bool, reply: Reply },
-    /// Sucrose quits: the value from before goes back, and `hold` is let go when that is done.
-    Quit { hold: Sender<()> },
+    /// Sucrose quits: the value from before goes back; when that is done `hold` is let go and `done` wakes whoever waits.
+    Quit { hold: Sender<()>, done: Done },
 }
 
 #[derive(Default)]
@@ -174,17 +177,24 @@ impl IconsKeeper {
     }
 
     /// Sucrose quits: gives the value from before back on the worker thread, with a restart, after the changes asked before,
-    /// and lets go of `hold` when that is done, so that the exit can wait for it. The preference is written before the file
-    /// manager restarts, so an exit that stops waiting leaves the right value. Without a record and with no change running
-    /// there is nothing to do, and `hold` is let go at once.
-    pub fn quit(&self, hold: Sender<()>) {
+    /// and lets go of `hold` when that is done, so that the exit can wait for it. After that it calls `done`: the service
+    /// loop holds the other end of the wait and lets go only when something wakes it. The preference is written before the
+    /// file manager restarts, so an exit that stops waiting leaves the right value. Without a record and with no change
+    /// running there is nothing to do: `hold` is let go at once and `done` is not called.
+    pub fn quit(&self, hold: Sender<()>, done: impl FnOnce() + Send + 'static) {
         let mut work = locked(&self.shared.work);
         work.closing = true;
         if !work.running && self.shared.stored().is_none() {
             return;
         }
         work.putting_back = true;
-        self.push(work, Job::Quit { hold });
+        self.push(
+            work,
+            Job::Quit {
+                hold,
+                done: Box::new(done),
+            },
+        );
     }
 
     /// Whether the value from before is still being put back for [`IconsKeeper::quit`].
@@ -229,8 +239,9 @@ impl IconsKeeper {
                     Job::Set { visible, reply } => {
                         reply(self.shared.answer(visible, Err(failed("no thread".to_owned()))));
                     }
-                    // A restart would hold the service loop, so only the preference goes back, as at a log out.
-                    Job::Quit { hold } => {
+                    // A restart would hold the service loop, so only the preference goes back, as at a log out. This is
+                    // the loop's own thread, which looks again when it is done with the quit: nothing has to wake it.
+                    Job::Quit { hold, done: _ } => {
                         if let Some(previous) = self.shared.stored() {
                             let result = self.shared.os.write(previous, false);
                             self.shared.forget_once_written(previous);
@@ -271,11 +282,12 @@ impl Shared {
                     let result = if visible { self.show() } else { self.hide() };
                     reply(self.answer(visible, result));
                 }
-                Job::Quit { hold } => {
+                Job::Quit { hold, done } => {
                     self.put_back_at_quit();
-                    // Before the hold goes: the loop that wakes for it must find nothing left to wait for.
+                    // Before the loop is woken: it must find nothing left to wait for.
                     locked(&self.work).putting_back = false;
                     drop(hold);
+                    done();
                 }
             }
         }
@@ -637,7 +649,7 @@ mod tests {
         let release = mac.finder.hold_restarts();
         let (hold, exit) = crossbeam_channel::bounded(0);
 
-        mac.keeper.quit(hold);
+        mac.keeper.quit(hold, || {});
         mac.finder.wait_for_writes(2);
 
         // The preference is back while Finder still restarts, and the exit still waits.
@@ -662,6 +674,42 @@ mod tests {
     }
 
     #[test]
+    fn a_quit_wakes_the_loop_once_nothing_is_left_to_wait_for() {
+        let mac = Mac::new("quit-wakes", IconsSetting::Shown);
+        mac.set(false);
+        let release = mac.finder.hold_restarts();
+        // The loop's end of the wait and the keeper's own.
+        let (hold, exit) = crossbeam_channel::bounded::<()>(0);
+        let (wake, woken) = mpsc::channel();
+
+        mac.keeper.quit(hold.clone(), move || {
+            let _ = wake.send(());
+        });
+        mac.finder.wait_for_writes(2);
+        assert_eq!(
+            woken.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "Finder still restarts"
+        );
+
+        drop(release);
+        assert_eq!(woken.recv_timeout(Duration::from_secs(30)), Ok(()), "the loop is woken");
+        // What the loop finds when it wakes: nothing to wait for, and its own hold is the last one.
+        assert!(!mac.keeper.putting_back());
+        assert_eq!(
+            exit.try_recv(),
+            Err(TryRecvError::Empty),
+            "the loop still holds the exit"
+        );
+        drop(hold);
+        assert_eq!(
+            exit.try_recv(),
+            Err(TryRecvError::Disconnected),
+            "the keeper let go before it woke"
+        );
+    }
+
+    #[test]
     fn a_quit_during_a_hide_of_the_desktop_icons_undoes_it() {
         let mac = Mac::new("quit-during", IconsSetting::Shown);
         let release = mac.finder.hold_restarts();
@@ -669,7 +717,7 @@ mod tests {
         mac.finder.wait_for_writes(1);
         let (hold, exit) = crossbeam_channel::bounded(0);
 
-        mac.keeper.quit(hold);
+        mac.keeper.quit(hold, || {});
         drop(release);
 
         assert!(let_go(&exit));
@@ -722,7 +770,7 @@ mod tests {
         assert_eq!(mac.recorded(), Some(IconsSetting::Default));
         assert_eq!(mac.finder.writes().len(), 1, "a start changes nothing");
         let (hold, exit) = crossbeam_channel::bounded(0);
-        keeper.quit(hold);
+        keeper.quit(hold, || {});
         assert!(let_go(&exit));
         assert_eq!(mac.finder.setting_now(), IconsSetting::Default);
         assert_eq!(mac.recorded(), None);
@@ -747,7 +795,7 @@ mod tests {
         let (hold, exit) = crossbeam_channel::bounded(0);
 
         mac.keeper.adopt();
-        mac.keeper.quit(hold);
+        mac.keeper.quit(hold, || {});
 
         assert_eq!(exit.try_recv(), Err(TryRecvError::Disconnected), "nothing to wait for");
         assert!(!mac.keeper.putting_back());
