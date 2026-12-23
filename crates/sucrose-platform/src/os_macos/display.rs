@@ -3,8 +3,12 @@
 
 use std::ptr::NonNull;
 
-use objc2::{MainThreadMarker, rc::autoreleasepool};
-use objc2_app_kit::NSScreen;
+use objc2::{
+    MainThreadMarker, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::AnyObject,
+};
+use objc2_app_kit::{NSDeviceDescriptionKey, NSScreen};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CFUUID, CGRect};
 use objc2_core_graphics::{
     CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMirrorsDisplay, CGDisplayMode, CGError,
@@ -12,7 +16,7 @@ use objc2_core_graphics::{
     CGWindowListOption, kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowIsOnscreen, kCGWindowLayer,
     kCGWindowNumber, kCGWindowOwnerPID,
 };
-use objc2_foundation::{NSNumber, NSString};
+use objc2_foundation::{NSDictionary, NSNumber, NSString};
 
 use crate::{
     MonitorInfo,
@@ -35,7 +39,7 @@ struct ScreenDetails {
     id: CGDirectDisplayID,
     /// The visible frame, converted to CoreGraphics points.
     work: PointRect,
-    name: String,
+    name: Option<String>,
 }
 
 /// The connected monitors, the main one first. Works on any thread and without NSApplication; the work area and the
@@ -60,7 +64,7 @@ pub(super) fn displays() -> Vec<DisplayGeom> {
                 DisplayGeom {
                     id,
                     uuid: display_uuid(id),
-                    name: screen.map(|screen| screen.name.clone()),
+                    name: screen.and_then(|screen| screen.name.clone()),
                     bounds: point_rect(CGDisplayBounds(id)),
                     work: screen.map(|screen| screen.work),
                     scale: backing_scale(id),
@@ -135,12 +139,19 @@ fn screen_details(mtm: MainThreadMarker, main_height: f64) -> Vec<ScreenDetails>
         .to_vec()
         .into_iter()
         .filter_map(|screen| {
-            let number = screen.deviceDescription().objectForKey(&number_key)?;
+            // AppKit declares neither of the two as optional, and the binding would panic on nil. A screen the window
+            // server takes away while it is read is not worth the process, which this may run a callback of.
+            // SAFETY: a property of NSScreen without arguments, which returns a dictionary or nil.
+            let description: Option<Retained<NSDictionary<NSDeviceDescriptionKey, AnyObject>>> =
+                unsafe { msg_send![&*screen, deviceDescription] };
+            let number = description?.objectForKey(&number_key)?;
             let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
+            // SAFETY: likewise a string or nil.
+            let name: Option<Retained<NSString>> = unsafe { msg_send![&*screen, localizedName] };
             Some(ScreenDetails {
                 id,
                 work: cocoa_frame(point_rect(screen.visibleFrame()), main_height),
-                name: screen.localizedName().to_string(),
+                name: name.map(|name| name.to_string()),
             })
         })
         .collect()
