@@ -368,7 +368,8 @@ jobs:
           # The unit test crash::tests::child_entry_of_the_unwind_test (sucrose, sucrose-portal) aborts a child process on
           # purpose, so its reports are left out: every report collected here is unexpected.
           find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_tracer*' \
-            -o -name 'macos_render*' -o -name 'macos_main_thread*' -o -name 'macos_desktop*' -o -name 'macos_fixture*' \) \
+            -o -name 'macos_render*' -o -name 'macos_main_thread*' -o -name 'macos_reads*' -o -name 'macos_desktop*' \
+            -o -name 'macos_fixture*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-tracer/ \; || true
           if [ -f target/debug/sucrose ]; then
             otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true

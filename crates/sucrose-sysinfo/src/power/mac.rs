@@ -210,11 +210,17 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    #[allow(clippy::print_stdout)]
     fn the_power_state_of_this_mac_can_be_read() {
+        use std::io::Write as _;
+
         let status = crate::power_status().expect("the power state is read");
         let low_power = objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled();
-        println!("{status:?}, Low Power Mode {low_power}");
+        // Straight to the handle: the harness swallows what a passing test prints, and CI has to show it.
+        writeln!(
+            std::io::stderr(),
+            "macos_reads: power state {status:?}, Low Power Mode {low_power}"
+        )
+        .expect("stderr is writable");
         assert_eq!(status.saver_on, low_power);
     }
 }

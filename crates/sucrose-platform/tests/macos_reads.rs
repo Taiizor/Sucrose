@@ -1,9 +1,11 @@
 //! What the macOS platform layer reads and asks for, checked against the OS itself on a real macOS (a GitHub runner in
-//! CI). Nothing here needs the process main thread, so the default harness runs it. Each test prints what it measured.
+//! CI). Nothing here needs the process main thread, so the default harness runs it. Each test writes what it measured
+//! to stderr ([`report`]).
 #![cfg(target_os = "macos")]
 #![allow(clippy::print_stdout)]
 
 use std::{
+    fmt::Arguments,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -33,6 +35,12 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Writes what a test measured straight to the handle of stderr: the harness swallows what a passing test prints with
+/// `println!`, and the log of the CI run has to show these values.
+fn report(what: Arguments<'_>) {
+    writeln!(std::io::stderr(), "macos_reads: {what}").expect("stderr is writable");
 }
 
 /// Set for the child process of the clock test.
@@ -74,15 +82,15 @@ fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
         assert_eq!(own_assertions(), Vec::<String>::new(), "nothing is held at the start");
         platform.set_thread_awake(true).expect("the assertion is taken");
         let lines = own_assertions();
-        println!("macos_reads: held: {lines:?}");
+        report(format_args!("held: {lines:?}"));
         assert!(held(&lines), "{lines:?}");
         platform.set_thread_awake(true).expect("asking twice is accepted");
         let lines = own_assertions();
-        println!("macos_reads: held after asking twice: {lines:?}");
+        report(format_args!("held after asking twice: {lines:?}"));
         assert!(held(&lines), "asking twice keeps one: {lines:?}");
         platform.set_thread_awake(false).expect("the assertion is released");
         let lines = own_assertions();
-        println!("macos_reads: released: {lines:?}");
+        report(format_args!("released: {lines:?}"));
         assert!(lines.is_empty(), "{lines:?}");
     })
     .join()
@@ -92,13 +100,13 @@ fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
         let platform = sucrose_platform::current();
         platform.set_thread_awake(true).expect("the assertion is taken");
         let lines = own_assertions();
-        println!("macos_reads: held by a thread that ends: {lines:?}");
+        report(format_args!("held by a thread that ends: {lines:?}"));
         assert!(held(&lines), "{lines:?}");
     })
     .join()
     .expect("the thread that ends while it holds ends well");
     let lines = own_assertions();
-    println!("macos_reads: after that thread ended: {lines:?}");
+    report(format_args!("after that thread ended: {lines:?}"));
     assert!(lines.is_empty(), "the thread's end releases: {lines:?}");
 }
 
@@ -106,14 +114,14 @@ fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
 fn the_metal_devices_are_listed_and_the_default_is_one_of_them() {
     let platform = sucrose_platform::current();
     let adapters = platform.gpu_adapters();
-    println!("macos_reads: Metal devices {adapters:?}");
+    report(format_args!("Metal devices {adapters:?}"));
     assert!(!adapters.is_empty(), "Metal lists no device");
     for adapter in &adapters {
         assert!(!adapter.name.is_empty(), "{adapter:?}");
         assert_eq!(adapter.luid.len(), "0x00000000_0x00000000".len(), "{adapter:?}");
     }
     let default = platform.default_gpu_adapter().expect("Metal has a default device");
-    println!("macos_reads: default device {default:?}");
+    report(format_args!("default device {default:?}"));
     assert!(
         adapters.iter().any(|adapter| adapter.luid == default.luid),
         "{default:?} is not listed"
@@ -124,7 +132,7 @@ fn the_metal_devices_are_listed_and_the_default_is_one_of_them() {
 fn the_language_the_device_and_the_folders_of_this_mac_are_read() {
     let platform = sucrose_platform::current();
     let language = platform.os_ui_language();
-    println!("macos_reads: preferred language {language:?}");
+    report(format_args!("preferred language {language:?}"));
     let language = language.expect("macOS has a preferred language");
     assert!(
         Language::from_os_locale(&language).is_some(),
@@ -132,13 +140,13 @@ fn the_language_the_device_and_the_folders_of_this_mac_are_read() {
     );
 
     let device = sucrose_platform::device_names();
-    println!("macos_reads: device {device:?}");
+    report(format_args!("device {device:?}"));
     assert!(device.model.is_some_and(|model| !model.is_empty()), "hw.model is empty");
     assert_eq!(device.manufacturer.as_deref(), Some("Apple Inc."));
 
     assert!(platform.capabilities().known_folders);
     let folders = platform.known_folders();
-    println!("macos_reads: known folders {:?}", folders.entries);
+    report(format_args!("known folders {:?}", folders.entries));
     assert!(folders.case_insensitive);
     // The home folder's five, /Applications, /System and /Library.
     assert_eq!(folders.entries.len(), 8, "{:?}", folders.entries);
@@ -168,7 +176,7 @@ fn the_shared_clock_never_goes_back() {
     let (_, reading) = text.split_once(CLOCK_READING).expect("the child prints its reading");
     let digits: String = reading.chars().take_while(char::is_ascii_digit).collect();
     let child: u64 = digits.parse().expect("a number of nanoseconds");
-    println!("macos_reads: clock before {before}, child {child}, after {after}");
+    report(format_args!("clock before {before}, child {child}, after {after}"));
     assert!(before > 0);
     assert!(before <= child && child <= after, "{before} {child} {after}");
 }
@@ -185,7 +193,7 @@ fn an_address_that_is_not_https_is_refused() {
         "",
     ] {
         let answer = platform.open_url(address);
-        println!("macos_reads: open_url({address:?}) = {answer:?}");
+        report(format_args!("open_url({address:?}) = {answer:?}"));
         assert!(
             matches!(answer, Err(PlatformError::Failed { .. })),
             "{address:?}: {answer:?}"
@@ -202,7 +210,7 @@ fn system_settings_is_where_the_fallback_looks() {
         .expect("a file address")
         .replace("%20", " ");
     let found = Path::new(&path).is_dir();
-    println!("macos_reads: {path} is a folder: {found}");
+    report(format_args!("{path} is a folder: {found}"));
     assert!(found, "{path}");
 }
 
@@ -244,7 +252,9 @@ fn a_gif_gets_a_thumbnail_and_a_missing_file_an_error() {
     );
     assert_eq!(thumbnail.rgba.len(), width * height * 4);
     let (top, bottom) = (pixel(width / 2, height / 4), pixel(width / 2, height * 3 / 4));
-    println!("macos_reads: GIF thumbnail {width}x{height}, top {top:?}, bottom {bottom:?}");
+    report(format_args!(
+        "GIF thumbnail {width}x{height}, top {top:?}, bottom {bottom:?}"
+    ));
     assert!(
         top[0] > 150 && top[2] < 100 && top[3] == 255,
         "the top is not red: {top:?}"
@@ -255,7 +265,7 @@ fn a_gif_gets_a_thumbnail_and_a_missing_file_an_error() {
     );
 
     let missing = platform.shell_thumbnail(&scratch.0.join("missing.gif"), 1024);
-    println!("macos_reads: thumbnail of a missing file: {missing:?}");
+    report(format_args!("thumbnail of a missing file: {missing:?}"));
     assert!(matches!(missing, Err(PlatformError::Os { .. })), "{missing:?}");
 }
 
@@ -271,8 +281,7 @@ fn the_tone_video_thumbnail_is_reported() {
     } else {
         "no fixture".to_owned()
     };
-    // Straight to the handle, which the harness does not capture.
-    writeln!(std::io::stderr(), "macos_reads: tone video thumbnail {answer}").expect("stderr is writable");
+    report(format_args!("tone video thumbnail {answer}"));
 }
 
 /// A hosted Mac has one GPU: no choice, and nothing to write.
@@ -281,7 +290,7 @@ fn the_runner_has_no_gpu_choice() {
     let platform = sucrose_platform::current();
     let choice = platform.capabilities().gpu_preference;
     let reason = platform.gpu_preference_reason();
-    println!("macos_reads: gpu_preference {choice}, reason {reason:?}");
+    report(format_args!("gpu_preference {choice}, reason {reason:?}"));
     assert!(!choice);
     assert_eq!(reason, "one GPU");
 }
