@@ -360,8 +360,9 @@ jobs:
           cargo build --workspace --bins
           # Outside target/: rust-cache restores that folder with its subfolders and without their files.
           cargo xtask app-bundle --out "$RUNNER_TEMP/app"
+          # Moved, not copied: the system then knows one bundle with Sucrose's identifier.
           rm -rf /Applications/Sucrose.app
-          cp -R "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
+          mv "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       # The app is opened as a person opens it and works on the runner's real data folder, its Finder, desktop picture and
       # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1.
       - name: macOS app tests (Round B)
@@ -422,10 +423,10 @@ jobs:
           # next start ("Code Signature Invalid"), so the old bundle goes first.
           pkill -9 -f /Applications/Sucrose.app/Contents/MacOS/ || true
           rm -rf /Applications/Sucrose.app
-          cp -R "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
+          mv "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       - name: macOS login item, self-signed (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           SUCROSE_APP_TEST: "1"
           SUCROSE_APP_SIGNATURE: selfsigned

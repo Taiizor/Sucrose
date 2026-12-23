@@ -315,7 +315,7 @@ pub const APP: &str = "/Applications/Sucrose.app";
 const APP_PROGRAMS: &str = "/Applications/Sucrose.app/Contents/MacOS/";
 
 /// The tool that tells LaunchServices about an app.
-const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/\
+pub const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/\
                           Support/lsregister";
 
 /// rust.yml sets this beside the `CI=true` of GitHub; without both, [`AppUnderTest`] touches nothing.

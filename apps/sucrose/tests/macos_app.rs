@@ -18,6 +18,7 @@
 mod common;
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
@@ -28,8 +29,8 @@ use std::{
 use common::{
     log_instant, log_span,
     macos::{
-        APP, APP_THEME, AppUnderTest, Fixture, Program, TIMED_OUT, bundle_processes, evidence_dir, run_tool,
-        send_signal, wait_seen,
+        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, evidence_dir,
+        run_tool, send_signal, wait_seen,
     },
 };
 use serde_json::Value;
@@ -350,10 +351,99 @@ fn kept_status(log: &str) -> String {
         .to_owned()
 }
 
+/// The line of a login start that found the service.
+const ALREADY_RUNS: &str = "Sucrose already runs, the login start ends";
+
+/// The service's warning when it puts the file in the place of a login item that started nothing (D-079).
+const FELL_BACK: &str = "takes the place of the login item inside the app";
+
+/// Prints everything that could tell why macOS did not run the login item: launchd's job, the background task records,
+/// every copy of the app the system knows, the program's signature and what the system logged about it.
+fn explain_login(why: &str) {
+    println!("macos app: explaining the login item: {why}");
+    let (loaded, job) = launch_job();
+    println!("macos app: launchctl print, loaded={loaded}:\n{job}");
+    let (_, records) = run_tool("/usr/bin/sudo", &["-n", "/usr/bin/sfltool", "dumpbtm"]);
+    let ours: Vec<&str> = records
+        .split("\n\n")
+        .filter(|block| block.contains("dev.sucrose"))
+        .collect();
+    println!("macos app: background task records of Sucrose:\n{}", ours.join("\n\n"));
+    let (_, found) = run_tool(
+        "/usr/bin/mdfind",
+        &["kMDItemCFBundleIdentifier == 'dev.sucrose.Sucrose'"],
+    );
+    println!("macos app: bundles Spotlight knows:\n{found}");
+    let (_, dump) = run_tool(LSREGISTER, &["-dump"]);
+    let paths: BTreeSet<&str> = dump
+        .lines()
+        .filter(|line| line.contains("Sucrose.app"))
+        .map(str::trim)
+        .collect();
+    println!("macos app: lines of LaunchServices that name Sucrose.app: {paths:#?}");
+    let program = format!("{APP}/Contents/MacOS/sucrose");
+    let (_, signed) = run_tool("/usr/bin/codesign", &["-d", "-vvv", &program]);
+    println!("macos app: signature of the program:\n{signed}");
+    let (_, logged) = run_tool(
+        "/usr/bin/log",
+        &[
+            "show",
+            "--last",
+            "3m",
+            "--style",
+            "compact",
+            "--predicate",
+            "eventMessage CONTAINS[c] \"sucrose\" AND (process == \"launchd\" OR process == \"smd\" OR process == \
+             \"backgroundtaskmanagementd\" OR process == \"amfid\" OR process == \"kernel\" OR process == \
+             \"syspolicyd\" OR process == \"lsd\")",
+        ],
+    );
+    let lines: Vec<&str> = logged.lines().collect();
+    println!(
+        "macos app: the system log:\n{}",
+        lines[lines.len().saturating_sub(150)..].join("\n")
+    );
+    let domain = format!("gui/{}", current_uid());
+    let (_, disabled) = run_tool("/bin/launchctl", &["print-disabled", &domain]);
+    let ours: Vec<&str> = disabled.lines().filter(|line| line.contains("sucrose")).collect();
+    println!("macos app: labels of Sucrose that launchd holds disabled or enabled: {ours:?}");
+    let (_, system) = run_tool("/usr/bin/sw_vers", &[]);
+    println!("macos app: {system}");
+}
+
+/// What the new start entry did: `started-by-launchd` when the login start of the registration reached the service,
+/// `fell-back-to-file` when the service put the file in the item's place, `file-at-once` when macOS did not take the
+/// item, `neither` otherwise. While a login start is missing, what could explain it is printed.
+fn login_case(app: &AppUnderTest, already: usize) -> &'static str {
+    if app.agent_file().is_file() && !launch_job().0 {
+        return "file-at-once";
+    }
+    let look = || {
+        let log = app.service_log();
+        if log.matches(ALREADY_RUNS).count() > already {
+            Ok("started-by-launchd")
+        } else if log.contains(FELL_BACK) {
+            Ok("fell-back-to-file")
+        } else {
+            Err(log.lines().last().unwrap_or("an empty log").to_owned())
+        }
+    };
+    if let Ok(case) = wait_seen("login start of launchd", 10, look) {
+        return case;
+    }
+    explain_login("no login start 10 s after the registration");
+    match wait_seen("login start, or the file in the item's place", 60, look) {
+        Ok(case) => case,
+        Err(problem) => {
+            println!("macos app: {problem}");
+            "neither"
+        }
+    }
+}
+
 #[test]
 #[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
 fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
-    const ALREADY: &str = "Sucrose already runs, the login start ends";
     let signature = env::var("SUCROSE_APP_SIGNATURE").unwrap_or_else(|_| "adhoc".to_owned());
     let mut app = AppUnderTest::new("normal_startup_leaves_one_entry_and_no_second_sucrose", evidence_dir());
     let (_, signed) = run_tool("/usr/bin/codesign", &["-d", "-vv", "-r-", APP]);
@@ -365,10 +455,26 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     let service = app.wait_service();
     end_the_portal_of_the_opening(&app);
 
-    let already = app.service_log().matches(ALREADY).count();
+    let already = app.service_log().matches(ALREADY_RUNS).count();
     let info = set_startup(&mut app, StartupMode::Normal);
-    // Registering the item starts it at once; give launchd and the login start the time to do what they do.
-    thread::sleep(Duration::from_secs(10));
+    // Registering the item starts it at once. Either that login start reaches the service, or the service puts the file
+    // in the item's place 30 s later (D-079): both mean that start at login is on.
+    let case = login_case(&app, already);
+    println!("macos app: login item case={case}");
+    app.check(case != "neither", || {
+        "the login item started nothing and no file took its place".to_owned()
+    });
+    // A job that was taken back can be listed for a moment.
+    let wanted_loaded = case == "started-by-launchd";
+    let settled = wait_seen("one start entry", 15, || {
+        match (launch_job().0, app.agent_file().is_file()) {
+            (loaded, file) if loaded != file && loaded == wanted_loaded => Ok(()),
+            (loaded, file) => Err(format!("loaded={loaded} file={file}")),
+        }
+    });
+    if let Err(problem) = settled {
+        app.fail(format!("case {case}: {problem}"));
+    }
     let (loaded, job) = launch_job();
     let file = app.agent_file().is_file();
     println!("macos app: launchctl print, loaded={loaded}:\n{job}");
@@ -383,6 +489,12 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
         info.is_some_and(|info| info.disabled_by_os),
         kept_status(&app.service_log())
     );
+    if file {
+        println!(
+            "macos app: the LaunchAgent file:\n{}",
+            fs::read_to_string(app.agent_file()).unwrap_or_else(|error| error.to_string())
+        );
+    }
     app.check(matches!(entry, "bundled" | "file"), || {
         format!("start entries: {entry}")
     });
@@ -398,19 +510,6 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     app.check(portals.is_empty(), || {
         format!("a Portal came up by itself: {portals:?}")
     });
-    if entry == "bundled"
-        && let Err(problem) = wait_seen("login start of launchd", 30, || {
-            let count = app.service_log().matches(ALREADY).count();
-            if count > already {
-                Ok(())
-            } else {
-                Err(format!("{count} lines"))
-            }
-        })
-    {
-        app.fail(problem);
-    }
-
     // The entry starts Sucrose when none runs, as at a login.
     app.close();
     let session = format!("gui/{}", current_uid());
@@ -425,13 +524,33 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     };
     println!("macos app: the entry was started succeeded={started} {said}");
     app.check(started, || format!("launchctl could not start the entry: {said}"));
-    let again = app.wait_service();
+    let started_by_entry = wait_seen("Sucrose started by the entry", 60, || {
+        match app.pids(Program::Service)[..] {
+            [pid] => Ok(pid),
+            _ => Err(format!("processes {:?}", bundle_processes())),
+        }
+    });
+    let again = match started_by_entry {
+        Ok(pid) => pid,
+        Err(problem) => {
+            app.fail(format!("the {entry} entry started nothing: {problem}"));
+            explain_login("the entry started no Sucrose");
+            app.passed();
+            return;
+        }
+    };
+    println!("macos app: the {entry} entry started Sucrose pid={again}");
     if let Err(problem) = app.wait_service_log("Sucrose was started, the login start ends", 30) {
         app.fail(problem);
     }
     // Nothing is selected, so this start shows the Portal, as every start of Sucrose does then.
     app.portal_window(30);
     app.end_portal();
+    // The service a login start made does not go back from the file to the item.
+    if entry == "file" {
+        let stays = app.agent_file().is_file();
+        app.check(stays, || "the next service removed the LaunchAgent file".to_owned());
+    }
 
     let info = set_startup(&mut app, StartupMode::None);
     app.check(info.is_some_and(|info| info.mode == StartupMode::None), || {
@@ -714,6 +833,17 @@ fn set_background_image(app: &mut AppUnderTest, on: bool) {
     }
 }
 
+/// A folder the test made below the home folder; removed with what is in it when dropped.
+struct OwnFolder(PathBuf);
+
+impl Drop for OwnFolder {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            println!("macos app: cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
 /// Turns Background Image on and waits for a copy of Sucrose's own on the desktop, or off and waits for `before`.
 fn background_image(app: &mut AppUnderTest, fixture: &mut Fixture, on: bool, before: &Path) {
     set_background_image(app, on);
@@ -727,7 +857,15 @@ fn background_image(app: &mut AppUnderTest, fixture: &mut Fixture, on: bool, bef
     };
     match waited {
         Ok(path) => println!("macos app: Background Image {on}: the desktop shows {}", path.display()),
-        Err(problem) => app.fail(problem),
+        Err(problem) => {
+            println!(
+                "macos app: Background Image {on}: session locked={}, the folder of the copies:\n{}\nState.json: {}",
+                session_locked(),
+                listing(&copies),
+                fs::read_to_string(copies.join("State.json")).unwrap_or_else(|error| error.to_string())
+            );
+            app.fail(problem);
+        }
     }
 }
 
@@ -744,8 +882,11 @@ fn the_desktop_picture_is_set_and_comes_back_after_a_kill() {
     );
     let mut app = AppUnderTest::new("the_desktop_picture_is_set_and_comes_back_after_a_kill", evidence_dir());
 
-    // A plain picture file of the test's own: macOS brings such a path back, which it does not for its default.
-    let plain = app.home.join("Pictures").join("sucrose-app-test-plain.png");
+    // A plain picture file of the test's own, in a folder of its own (a runner image can lack ~/Pictures): macOS brings
+    // such a path back, which it does not for its default.
+    let pictures = OwnFolder(app.home.join("sucrose-app-test-pictures"));
+    fs::create_dir_all(&pictures.0).expect("the folder of the plain picture can be made");
+    let plain = pictures.0.join("plain.png");
     image::RgbImage::from_pixel(640, 400, image::Rgb([160, 40, 40]))
         .save(&plain)
         .expect("the plain picture can be written");
@@ -758,11 +899,13 @@ fn the_desktop_picture_is_set_and_comes_back_after_a_kill() {
             session_locked()
         );
         println!("macos app: not proven here: the_desktop_picture_is_set_and_comes_back_after_a_kill");
+        let (_, system) = run_tool("/usr/bin/sw_vers", &[]);
+        println!("macos app: {system}");
+        println!("macos app: displays {:?}", fixture.displays());
+        println!("macos app: the fixture said {:?}", fixture.notes());
+        app.screenshot("picture-not-taken.png");
         // Asked back all the same: a set can take effect late.
         fixture.send(&format!("picture set {}", original.display()));
-        if let Err(error) = fs::remove_file(&plain) {
-            println!("macos app: cannot remove the plain picture: {error}");
-        }
         return;
     }
     let (facts, before) = desktop_picture(&mut fixture);
@@ -809,9 +952,6 @@ fn the_desktop_picture_is_set_and_comes_back_after_a_kill() {
     fixture.send(&format!("picture set {}", original.display()));
     let given_back = wait_picture(&mut fixture, "runner's own picture", |path| path == original);
     println!("macos app: the runner's picture given back={given_back:?}");
-    if let Err(error) = fs::remove_file(&plain) {
-        println!("macos app: cannot remove the plain picture: {error}");
-    }
     app.passed();
 }
 
