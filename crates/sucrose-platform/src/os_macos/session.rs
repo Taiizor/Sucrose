@@ -2,8 +2,9 @@
 //! asks, and the observers go again when the rule does (D-008). The observers and what is kept of them belong to the
 //! main thread, where the loop and its handler run.
 //!
-//! The one look on a timer: from a delivered lock until its unlock, the session dictionary is read every
-//! [`LOOK_EVERY`], so that a lost unlock notification does not keep the wallpaper closed.
+//! The one look on a timer: from a lock until its unlock, the session dictionary is read every [`LOOK_EVERY`], so that
+//! a lost unlock notification does not keep the wallpaper closed. A lock is a delivered one, or the one the session
+//! already says when the watch is switched on.
 
 use std::{
     cell::{Cell, RefCell},
@@ -72,7 +73,8 @@ impl LoopSignals {
         if !on && MainThreadMarker::new().is_some() {
             LOCK.set(None);
         }
-        watch(&SESSION, on, || {
+        let starting = on && SESSION.with_borrow(Vec::is_empty);
+        let holds = watch(&SESSION, on, || {
             [
                 (Center::Distributed, SCREEN_LOCKED),
                 (Center::Distributed, SCREEN_UNLOCKED),
@@ -93,7 +95,12 @@ impl LoopSignals {
                 }))
             })
             .collect()
-        })
+        });
+        // A watch that begins while the screen is locked hears of no lock, and its unlock can be lost as any other.
+        if holds && starting && screen_is_locked() == Some(true) {
+            start_lock_look();
+        }
+        holds
     }
 
     /// [`LoopEvent::Power`] for sleep and wake. `true` when the state asked for holds.
@@ -133,7 +140,7 @@ fn screen_is_locked() -> Option<bool> {
     session_snapshot().map(|session| session.locked)
 }
 
-/// Looks after the lock that is about to be delivered, from what the session says now.
+/// Looks after a lock, one about to be delivered or one the watch began in, from what the session says now.
 fn start_lock_look() {
     let number = LOCKS.get() + 1;
     LOCKS.set(number);
@@ -168,6 +175,8 @@ fn lock_look(number: u64) {
         LockStep::Unlocked => {
             LOCK.set(None);
             tracing::info!("the screen is unlocked and no notification said so");
+            // The screen saver ends at an unlock too, and its observers missed the same notification.
+            saver_signal(SaverSignal::Unlocked);
             deliver(LoopEvent::Session(SessionEvent::Unlocked));
         }
     }
