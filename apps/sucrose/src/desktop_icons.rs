@@ -144,13 +144,7 @@ impl IconsKeeper {
     /// At the start of the service: a value a killed service left behind is kept while the icons are still hidden, and
     /// forgotten when the user has shown them meanwhile. Changes nothing of the OS.
     pub fn adopt(&self) {
-        if self.shared.stored().is_none() {
-            return;
-        }
-        if self.shared.os.setting().is_some_and(shows) {
-            self.shared.forget();
-            tracing::info!("the desktop icons were shown meanwhile, the value from before is forgotten");
-        } else {
+        if self.shared.stored().is_some() && !self.shared.forget_if_shown() {
             tracing::info!("the desktop icons are still hidden, the value from before is kept");
         }
     }
@@ -210,6 +204,10 @@ impl IconsKeeper {
         let Some(previous) = self.shared.stored() else {
             return;
         };
+        // Icons that are shown already, with no change running that could hide them again, are owed nothing.
+        if !gate.changing && self.shared.forget_if_shown() {
+            return;
+        }
         let result = self.shared.os.write(previous, false);
         // A change that still runs may write after this: its record stays, and the next start judges it.
         if !gate.changing {
@@ -242,7 +240,9 @@ impl IconsKeeper {
                     // A restart would hold the service loop, so only the preference goes back, as at a log out. This is
                     // the loop's own thread, which looks again when it is done with the quit: nothing has to wake it.
                     Job::Quit { hold, done: _ } => {
-                        if let Some(previous) = self.shared.stored() {
+                        if let Some(previous) = self.shared.stored()
+                            && !self.shared.forget_if_shown()
+                        {
                             let result = self.shared.os.write(previous, false);
                             self.shared.forget_once_written(previous);
                             report_put_back("quit", &result);
@@ -293,24 +293,27 @@ impl Shared {
         }
     }
 
-    /// Stores what the preference says, then writes `Hidden`. Icons that are hidden already keep what is recorded (nothing,
-    /// when the user hid them): Sucrose's own value is never stored.
+    /// Stores what the preference says, then writes `Hidden`. Icons that are hidden already are left alone, with no restart
+    /// of the file manager, and keep what is recorded (nothing, when the user hid them): Sucrose's own value is never
+    /// stored.
     fn hide(&self) -> Result<(), PlatformError> {
         let current = self
             .os
             .setting()
             .ok_or(PlatformError::Unsupported("hiding the desktop icons"))?;
-        self.change(IconsSetting::Hidden, || {
-            if current == IconsSetting::Hidden {
-                Ok(())
-            } else {
-                self.remember(current)
-            }
-        })
+        if current == IconsSetting::Hidden {
+            return Ok(());
+        }
+        self.change(IconsSetting::Hidden, || self.remember(current))
     }
 
-    /// Writes the value from before, or `Shown` when there is none because the user had hidden the icons.
+    /// Writes the value from before, or `Shown` when there is none because the user had hidden the icons. Icons that are
+    /// shown already are left alone, with no restart of the file manager.
     fn show(&self) -> Result<(), PlatformError> {
+        if self.os.setting().is_some_and(shows) {
+            self.forget_if_shown();
+            return Ok(());
+        }
         let previous = self.stored();
         let target = previous.unwrap_or(IconsSetting::Shown);
         let result = self.change(target, || Ok(()));
@@ -324,6 +327,9 @@ impl Shared {
         let Some(previous) = self.stored() else {
             return;
         };
+        if self.forget_if_shown() {
+            return;
+        }
         let result = self.change(previous, || Ok(()));
         self.forget_once_written(previous);
         report_put_back("quit", &result);
@@ -365,6 +371,19 @@ impl Shared {
         };
         desktop_state::update(folder, |state| state.icons_previous = Some(setting))
             .map_err(|error| failed(format!("the previous value cannot be stored: {error}")))
+    }
+
+    /// Whether the icons are shown now. A value from before that is still recorded then was overtaken (the user showed them
+    /// themselves): it is forgotten and nothing has to be written.
+    fn forget_if_shown(&self) -> bool {
+        if !self.os.setting().is_some_and(shows) {
+            return false;
+        }
+        if self.stored().is_some() {
+            self.forget();
+            tracing::info!("the desktop icons were shown meanwhile, the value from before is forgotten");
+        }
+        true
     }
 
     /// Removes the record once the preference holds `target` again, whether or not the file manager took it over.
@@ -617,6 +636,50 @@ mod tests {
         locked(&mac.finder.0).setting = IconsSetting::Shown;
         mac.set(false);
         assert_eq!(mac.recorded(), Some(IconsSetting::Shown));
+    }
+
+    #[test]
+    fn nothing_is_restarted_when_the_desktop_icons_already_are_as_asked() {
+        let mac = Mac::new("hidden-already", IconsSetting::Hidden);
+        assert_eq!(mac.set(false), (Some(false), false));
+        assert_eq!(mac.finder.writes(), []);
+        assert_eq!(mac.recorded(), None);
+
+        let mac = Mac::new("shown-already", IconsSetting::Default);
+        assert_eq!(mac.set(true), (Some(true), false));
+        assert_eq!(mac.finder.writes(), []);
+        assert_eq!(mac.finder.setting_now(), IconsSetting::Default, "absent stays absent");
+    }
+
+    #[test]
+    fn icons_the_user_showed_meanwhile_are_only_forgotten() {
+        // The desktop as the user leaves it: hidden by Sucrose, then shown by their own hand.
+        let overtaken = |tag: &str| {
+            let mac = Mac::new(tag, IconsSetting::Default);
+            mac.set(false);
+            locked(&mac.finder.0).setting = IconsSetting::Shown;
+            mac
+        };
+        let untouched = |mac: &Mac, way: &str| {
+            assert_eq!(mac.recorded(), None, "{way}");
+            assert_eq!(mac.finder.writes().len(), 1, "{way} writes and restarts nothing");
+            assert_eq!(mac.finder.setting_now(), IconsSetting::Shown, "{way}");
+        };
+
+        let mac = overtaken("shown-quit");
+        let (hold, exit) = crossbeam_channel::bounded(0);
+        mac.keeper.quit(hold, || {});
+        assert!(let_go(&exit));
+        mac.keeper.settle();
+        untouched(&mac, "a quit");
+
+        let mac = overtaken("shown-log-out");
+        mac.keeper.end_session();
+        untouched(&mac, "a log out");
+
+        let mac = overtaken("shown-show");
+        assert_eq!(mac.set(true), (Some(true), false));
+        untouched(&mac, "a show");
     }
 
     #[test]
