@@ -111,6 +111,14 @@ objc2-quartz-core = { workspace = true, features = [
     "CATransaction",
     "objc2-core-foundation",
 ] }
+# Start at login (os_macos/login_item.rs): the login item inside the app.
+objc2-service-management = { workspace = true, features = [
+    "std",
+    "SMAppService",
+    "SMErrors",
+    "objc2",
+    "objc2-foundation",
+] }
 # The menu bar icon and its native menu (D-31).
 tray-icon = { workspace = true }
 

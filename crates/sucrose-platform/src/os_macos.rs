@@ -1,8 +1,8 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
-//! thumbnail of a file, Finder's desktop icons, the desktop picture and the menu bar icon; the rest is still
-//! unsupported.rs.
+//! thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon and start at login; the rest is
+//! still unsupported.rs.
 
 mod awake;
 mod desktop_icons;
@@ -11,6 +11,7 @@ mod event_loop;
 mod foreground;
 mod gpu;
 mod hold;
+mod login_item;
 mod observers;
 mod os_wallpaper;
 mod save_dialog;
@@ -32,14 +33,15 @@ use crate::{
 
 pub use crate::unsupported::{AppProcess, RendererJob};
 pub(crate) use crate::unsupported::{
-    allow_set_foreground, autostart_state, current_session_id, cursor_position, disable_autostart, enable_autostart,
-    error_sound, init_dpi_awareness, legacy_entry, press_lands_on_desktop, primary_button, program_files_dir,
-    provider_registered, read_current_picture, receive_medium, refresh_desktop, run_verb, serve_medium,
-    set_lock_picture, show_error_box, spawn_detached, userinit_value, windows_ubr,
+    allow_set_foreground, current_session_id, cursor_position, error_sound, init_dpi_awareness, legacy_entry,
+    press_lands_on_desktop, primary_button, program_files_dir, provider_registered, read_current_picture,
+    receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, spawn_detached,
+    userinit_value, windows_ubr,
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
+pub(crate) use login_item::{autostart_state, disable_autostart, enable_autostart, repair_autostart};
 pub(crate) use save_dialog::pick_save_path;
 pub use session::LoopSignals;
 pub(crate) use shell::{device_names, monotonic_ns};

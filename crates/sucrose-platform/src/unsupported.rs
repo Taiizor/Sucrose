@@ -2,9 +2,11 @@
 //! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop, a desktop surface and session signals
 //! of its own (`os_macos/`) and takes only the other types from here.
 
+#[cfg(not(target_os = "macos"))]
+use std::path::PathBuf;
 use std::{
     io,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Child, Command},
     time::Duration,
 };
@@ -12,11 +14,14 @@ use std::{
 use crate::{
     AppWindow, AppWindowError, DpiAwareness, PlatformError,
     audio::SessionLevel,
-    autostart::{self, AutostartState, EntryKind},
     input::{InputEvent, MouseButton},
 };
 #[cfg(not(target_os = "macos"))]
-use crate::{Flow, LoopEnd, LoopEvent, Placement, RectPx, TrayAction, TrayEntry, TrayImages, input::ShellPress};
+use crate::{
+    Flow, LoopEnd, LoopEvent, Placement, RectPx, TrayAction, TrayEntry, TrayImages,
+    autostart::{self, AutostartState, EntryKind},
+    input::ShellPress,
+};
 
 #[cfg(not(target_os = "macos"))]
 /// A surface behind the desktop icons. Not available on this OS.
@@ -337,31 +342,20 @@ pub(crate) fn init_dpi_awareness() -> DpiAwareness {
     DpiAwareness::NotApplicable
 }
 
-/// The kind of start entry file this OS uses and the folder it lives under: the home folder for a macOS LaunchAgent,
-/// the config folder for a Linux XDG autostart file.
+/// The kind of start entry file this OS uses and the folder it lives under: the config folder, for an XDG autostart
+/// file. macOS has its own start entry (`os_macos/login_item.rs`).
+#[cfg(not(target_os = "macos"))]
 fn entry_target() -> Result<(EntryKind, PathBuf), PlatformError> {
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var_os("HOME").filter(|home| Path::new(home).is_absolute());
-        home.map(|home| (EntryKind::LaunchAgent, PathBuf::from(home)))
-            .ok_or(PlatformError::Unsupported("the home folder"))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        autostart::config_dir_from(
-            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )
-        .map(|dir| (EntryKind::Desktop, dir))
-        .ok_or(PlatformError::Unsupported("the config folder"))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        Err(PlatformError::Unsupported("start with the OS"))
-    }
+    autostart::config_dir_from(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+    .map(|dir| (EntryKind::Desktop, dir))
+    .ok_or(PlatformError::Unsupported("the config folder"))
 }
 
-/// Writes Sucrose's own LaunchAgent or XDG autostart file for `exe`.
+/// Writes Sucrose's own XDG autostart file for `exe`.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     if !exe.is_absolute() {
         return Err(PlatformError::Failed {
@@ -374,12 +368,14 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
 }
 
 /// Removes Sucrose's own entry file.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn disable_autostart() -> Result<(), PlatformError> {
     let (kind, base) = entry_target()?;
     autostart::remove_entry(kind, &base)
 }
 
 /// Reads Sucrose's own entry file.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn autostart_state(exe: &Path) -> AutostartState {
     entry_target().map_or_else(
         |_| AutostartState::default(),

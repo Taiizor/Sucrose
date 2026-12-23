@@ -1,7 +1,7 @@
 //! Starting with the OS, the service's side (TRAY-03, TRAY-04, D-08, D-35): what a `SetStartup` request does to Sucrose's
 //! own start entries and the settings, and what the Portal is told afterwards.
 //!
-//! Normal (the Run value), Scheduler (the task `\Sucrose\Sucrose.Service`) and Priority (Sucrose's path in the machine-wide
+//! Normal (the Run value; on macOS the login item inside the app or a LaunchAgent file, D-07, D-50), Scheduler (the task `\Sucrose\Sucrose.Service`) and Priority (Sucrose's path in the machine-wide
 //! Winlogon `Userinit` value, D-36) work. Exactly one entry stays after a change, the chosen mode's: the new entry is
 //! written first, the other modes' entries are removed after, so a failure never leaves the machine without the stored
 //! mode's entry. Priority is the one entry behind a permission prompt: writing or removing its token runs the typed
@@ -22,7 +22,10 @@
 use std::path::Path;
 
 use sucrose_ipc::portal::{StartupInfo, StartupMode, StartupRefusal};
-use sucrose_platform::{AutostartState, ElevateError, ElevatedVerb, PlatformError, autostart::SCHEDULER_TASK};
+use sucrose_platform::{
+    AutostartState, ElevateError, ElevatedVerb, PlatformError,
+    autostart::{OFF_ENTRY_STAYS, SCHEDULER_TASK},
+};
 
 use crate::settings_host::SettingsHost;
 
@@ -44,6 +47,11 @@ pub trait StartupOs {
     /// for "was it there" and "is it gone": [`StartupOs::state`] cannot tell an entry it cannot read, or one that starts
     /// another path, from a missing one.
     fn exists(&self, mode: StartupMode, exe: &Path) -> Result<bool, PlatformError>;
+    /// Whether an entry that the OS reports as turned off right after it was written is kept: on macOS it waits for the
+    /// person's approval and is shown with a note (D-19); elsewhere it is taken back.
+    fn off_entry_stays(&self) -> bool {
+        OFF_ENTRY_STAYS
+    }
 }
 
 /// The start entries of this OS.
@@ -418,7 +426,7 @@ fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs
 
     // 2. The read-back: what the OS keeps is what counts.
     let after = os.state(mode, exe);
-    if !after.entry_present || after.disabled_by_os {
+    if !after.entry_present || (after.disabled_by_os && !os.off_entry_stays()) {
         tracing::warn!(?mode, ?after, "the OS did not keep the new startup entry");
         remove_created(os, created);
         return Err(StartupChange::EntryNotKept);
@@ -653,6 +661,8 @@ mod tests {
         present: RefCell<Vec<StartupMode>>,
         /// The modes whose entry the OS reports as turned off.
         disabled: Vec<StartupMode>,
+        /// What an OS does that keeps such an entry (macOS): the rule of this one, whatever the tests run on.
+        keeps_off_entries: bool,
         fail_enable: Vec<StartupMode>,
         fail_disable: Vec<StartupMode>,
         /// What the entry looks like after a failed call: a call can fail half-way and still change the OS.
@@ -748,6 +758,10 @@ mod tests {
                 return Err(PlatformError::Unsupported("test: the entry cannot be read"));
             }
             Ok(self.has(mode))
+        }
+
+        fn off_entry_stays(&self) -> bool {
+            self.keeps_off_entries
         }
     }
 
@@ -1371,6 +1385,46 @@ mod tests {
 
         assert_eq!(stored(&host), 0);
         assert!(!os.has(SCHEDULER), "the new entry was taken back");
+    }
+
+    #[test]
+    fn an_entry_that_waits_for_approval_is_kept_on_macos() {
+        let scratch = Scratch::new("waits-for-approval");
+        let mut host = saved_host(&scratch, 0);
+        let os = FakeOs {
+            disabled: vec![NORMAL],
+            keeps_off_entries: true,
+            ..FakeOs::default()
+        };
+
+        let (change, told) = answer(&mut StartupRequests::default(), NORMAL, exe(), &os, &mut host);
+
+        assert_eq!(change, StartupChange::Enabled);
+        assert_eq!(stored(&host), 1);
+        assert!(os.has(NORMAL), "the entry stays for the person to allow");
+        assert!(told.disabled_by_os, "{told:?}");
+        assert!(
+            !os.calls().contains(&("disable", NORMAL)),
+            "nothing is taken back: {:?}",
+            os.calls()
+        );
+        // The rule of the real entries is the one of the OS the service runs on.
+        assert_eq!(SystemStartup.off_entry_stays(), cfg!(target_os = "macos"));
+    }
+
+    #[test]
+    fn an_entry_turned_off_by_windows_is_still_taken_back() {
+        let scratch = Scratch::new("turned-off-by-windows");
+        let mut host = saved_host(&scratch, 0);
+        let os = FakeOs {
+            disabled: vec![NORMAL],
+            ..FakeOs::default()
+        };
+
+        assert_eq!(set_startup(NORMAL, exe(), &os, &mut host), StartupChange::EntryNotKept);
+
+        assert_eq!(stored(&host), 0);
+        assert!(!os.has(NORMAL), "the new entry was taken back");
     }
 
     #[test]

@@ -1,10 +1,10 @@
 //! Starting Sucrose with the OS (TRAY-03, D-08, D-034).
 //!
 //! Sucrose writes its own start entry only when the user turns Normal startup on in the Portal: a Run value on Windows,
-//! a LaunchAgent on macOS and an XDG autostart file on Linux. The text of those entries is built by pure functions that
-//! run (and are tested) on every OS; the code that touches the registry or the folders sits behind
-//! [`enable_autostart`], [`disable_autostart`] and [`autostart_state`]. Entries of the C# app are never written,
-//! renamed or removed (D-08).
+//! the login item inside `Sucrose.app` on macOS (else a LaunchAgent file in the user's folder, D-07, D-50) and an XDG
+//! autostart file on Linux. The text of those entries is built by pure functions that run (and are tested) on every OS;
+//! the code that touches the registry, the folders or the OS's login items sits behind [`enable_autostart`],
+//! [`disable_autostart`] and [`autostart_state`]. Entries of the C# app are never written, renamed or removed (D-08).
 
 use std::{
     ffi::OsStr,
@@ -33,6 +33,10 @@ pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
 pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.plist";
 /// The one argument of the start at login on macOS, `sucrose --login` (06-CONTEXT D-52 item 4).
 pub const LOGIN_FLAG: &str = "--login";
+/// Whether a start entry that the OS turned off right after it was written stays: on macOS a new login item can wait for
+/// the person's approval in System Settings, and it is kept and shown as turned off (D-19). On Windows such an entry is
+/// taken back.
+pub const OFF_ENTRY_STAYS: bool = cfg!(target_os = "macos");
 /// The file name of the XDG autostart entry (D-034).
 pub const DESKTOP_FILE_NAME: &str = "sucrose.desktop";
 /// The name the desktop entry shows.
@@ -43,7 +47,8 @@ const DESKTOP_ENTRY_NAME: &str = "Sucrose";
 pub struct AutostartState {
     /// Sucrose's own entry for this executable exists.
     pub entry_present: bool,
-    /// The OS turned the entry off (Task Manager's Startup apps).
+    /// The OS turned the entry off (Task Manager's Startup apps) or holds it back until the person allows it (System
+    /// Settings, Login Items on macOS).
     pub disabled_by_os: bool,
     /// An entry of the C# app exists. [`autostart_state`] never looks for it; see [`legacy_entry`].
     pub legacy_entry: bool,
@@ -163,9 +168,15 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
-/// The LaunchAgent that starts `exe` with no arguments when the user logs in.
-pub fn launch_agent_plist(label: &str, exe: &str) -> String {
+/// The LaunchAgent that starts `exe` with `args` in a graphical session when the user logs in: the file written to
+/// `~/Library/LaunchAgents`. `AbandonProcessGroup` keeps launchd from ending what that start leaves running, as in
+/// [`bundled_agent_plist`].
+pub fn launch_agent_plist(label: &str, exe: &str, args: &[&str]) -> String {
     let (label, exe) = (xml_escape(label), xml_escape(exe));
+    let args: String = args
+        .iter()
+        .map(|arg| format!("\t\t<string>{}</string>\n", xml_escape(arg)))
+        .collect();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -176,9 +187,16 @@ pub fn launch_agent_plist(label: &str, exe: &str) -> String {
 \t<key>ProgramArguments</key>\n\
 \t<array>\n\
 \t\t<string>{exe}</string>\n\
+{args}\
 \t</array>\n\
 \t<key>RunAtLoad</key>\n\
 \t<true/>\n\
+\t<key>AbandonProcessGroup</key>\n\
+\t<true/>\n\
+\t<key>LimitLoadToSessionType</key>\n\
+\t<string>Aqua</string>\n\
+\t<key>ProcessType</key>\n\
+\t<string>Interactive</string>\n\
 </dict>\n\
 </plist>\n"
     )
@@ -280,7 +298,7 @@ pub fn config_dir_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
 pub fn entry_text(kind: EntryKind, exe: &Path) -> Result<String, PlatformError> {
     let text = exe_text(exe)?;
     Ok(match kind {
-        EntryKind::LaunchAgent => launch_agent_plist(LAUNCH_AGENT_LABEL, text),
+        EntryKind::LaunchAgent => launch_agent_plist(LAUNCH_AGENT_LABEL, text, &[LOGIN_FLAG]),
         EntryKind::Desktop => desktop_entry(DESKTOP_ENTRY_NAME, text),
     })
 }
@@ -341,7 +359,9 @@ pub fn entry_state(kind: EntryKind, base: &Path, exe: &Path) -> AutostartState {
     }
 }
 
-/// Turns Sucrose's own start entry on for `exe` (the running service's own path, never text from a client).
+/// Turns Sucrose's own start entry on for `exe` (the running service's own path, never text from a client). On macOS
+/// that is the login item inside the app when macOS accepts it, else the file; from a disk image or a temporary copy of
+/// the app nothing is made and this fails. A call can take long there, so it belongs on a worker.
 pub fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     crate::imp::enable_autostart(exe)
 }
@@ -355,6 +375,16 @@ pub fn disable_autostart() -> Result<(), PlatformError> {
 /// [`AutostartState::legacy_entry`] is false; ask [`legacy_entry`] for that.
 pub fn autostart_state(exe: &Path) -> AutostartState {
     crate::imp::autostart_state(exe)
+}
+
+/// macOS, at the service's start: removes a LaunchAgent file that stands beside a registered login item, and writes a
+/// file that names a moved or renamed app again while Normal startup is stored (`normal_stored`). A call can take long,
+/// so it belongs on a worker. Does nothing on Windows and Linux.
+pub fn repair_autostart(exe: &Path, normal_stored: bool) {
+    #[cfg(target_os = "macos")]
+    crate::imp::repair_autostart(exe, normal_stored);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (exe, normal_stored);
 }
 
 /// Registers the scheduled task `name` for the current user: it starts `exe`, with no arguments and its folder as

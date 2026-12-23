@@ -43,7 +43,7 @@ fn autostart_is_a_capability_on_every_supported_os() {
 
 #[test]
 fn autostart_plist_carries_the_label_the_escaped_path_and_run_at_load() {
-    let plist = launch_agent_plist("dev.sucrose.Sucrose", "/Applications/A & B <x>.app/sucrose");
+    let plist = launch_agent_plist("dev.sucrose.Sucrose", "/Applications/A & B <x>.app/sucrose", &["a<b"]);
 
     assert!(plist.contains("<string>dev.sucrose.Sucrose</string>"), "{plist}");
     assert!(
@@ -51,15 +51,20 @@ fn autostart_plist_carries_the_label_the_escaped_path_and_run_at_load() {
         "{plist}"
     );
     assert!(!plist.contains("A & B"), "the raw path must not appear: {plist}");
+    assert!(plist.contains("\t<string>a&lt;b</string>\n\t</array>"), "{plist}");
     assert!(plist.contains("<key>ProgramArguments</key>"), "{plist}");
     assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"), "{plist}");
 }
 
 #[test]
 fn autostart_plist_escapes_the_label_too() {
-    let plist = launch_agent_plist("a<b", "/x");
+    let plist = launch_agent_plist("a<b", "/x", &[]);
 
     assert!(plist.contains("<string>a&lt;b</string>"), "{plist}");
+    assert!(
+        plist.contains("<array>\n\t\t<string>/x</string>\n\t</array>"),
+        "{plist}"
+    );
 }
 
 #[test]

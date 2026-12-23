@@ -24,6 +24,8 @@ mod held_frame;
 mod icons_mac;
 #[cfg(any(target_os = "macos", test))]
 mod known_mac;
+#[cfg(any(target_os = "macos", test))]
+mod login_mac;
 #[cfg(any(windows, target_os = "macos"))]
 mod menu_book;
 #[cfg(target_os = "linux")]
@@ -72,8 +74,8 @@ pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{
     AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
-    enable_scheduler_task, legacy_entry, run_elevated, scheduler_task_exists, scheduler_task_state, userinit_exists,
-    userinit_state,
+    enable_scheduler_task, legacy_entry, repair_autostart, run_elevated, scheduler_task_exists, scheduler_task_state,
+    userinit_exists, userinit_state,
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;

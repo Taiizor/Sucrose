@@ -107,7 +107,7 @@ Known per-OS mechanisms:
 | Held frame of a Heavy pause (D-044) | `PrintWindow`, painted by the surface | `CGWindowListCreateImage` of the surface's own window, shown in a second window above it | not built | not built |
 | Audio loopback | WASAPI loopback | ScreenCaptureKit / Core Audio taps (permission) | PipeWire/PulseAudio monitor | same |
 | Media session | WinRT GlobalSystemMediaTransportControls | no public API (limited) | MPRIS (D-Bus) | MPRIS |
-| Autostart | registry Run / Task Scheduler / Winlogon `Userinit` (Priority, behind UAC; D-053) | LaunchAgent | XDG autostart | XDG autostart |
+| Autostart | registry Run / Task Scheduler / Winlogon `Userinit` (Priority, behind UAC; D-053) | the login item inside `Sucrose.app` (`SMAppService`), else a LaunchAgent file in the user's folder | XDG autostart | XDG autostart |
 | Tray icon and menu (tray-icon) | notification-area icon, grey while a rule holds the wallpaper; a double-click opens | menu bar item with a template image, dimmed while a rule holds the wallpaper; either button opens the menu. Both fill one native menu through `sucrose-platform`'s `MenuBook` | not built | not built |
 | Stay Awake | `SetThreadExecutionState` of one thread | one IOKit power assertion of that thread (`PreventUserIdleDisplaySleep`), listed by `pmset -g assertions` | not built | not built |
 | GPU preference | registry UserGpuPreferences per exe | nothing to write: the capability is true only on a Mac with two built-in GPUs, where the app stays on the discrete one; `MTLCopyAllDevices` lists the GPUs | not available | not available |
