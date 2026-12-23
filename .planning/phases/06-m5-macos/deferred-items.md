@@ -12,3 +12,7 @@
 - A rule that recovers does not re-apply another rule that still holds until the next evaluation
   status: open
   **What:** found while pinning the lock and sleep order for plan 06-10, read from `apps/sucrose/src/governor.rs` and `service.rs`, not run. When the Sleep rule holds the wallpaper (the sleep was announced before the lock) and the Mac or PC wakes still locked, the wake event only undoes Sleep; Lock acts at the next evaluation. With a polled rule armed (the default, Screen saver) that is the next 1 s tick; with only event rules armed no timer runs, so the wallpaper plays behind the lock screen until the next session event. Not specific to macOS: the Windows service takes the same path.
+
+- The renderer's "is the desktop in front" answers no on macOS when the desktop is in front
+  status: open
+  **What:** found by reading for plan 06-12, not run. `DesktopFocus::is_desktop` in `apps/sucrose/src/render.rs` (for `InputDesktop`) asks `foreground_window()` and requires a desktop window class, while macOS answers None for the desktop (the service's `desktop_has_focus` reads None as the desktop). Nothing is forwarded on macOS yet (raw input is unsupported there), so this matters when input forwarding comes (Round D).
