@@ -243,7 +243,7 @@ jobs:
           swiftc -swift-version 5 -O -framework AppKit -framework CoreGraphics -framework OpenGL \
             -Xcc -DGL_SILENCE_DEPRECATION xtask/data/macos-probe/RoundB.swift -o "$RUNNER_TEMP/round-b" \
             2>&1 | tee "$OUT/compile-round-b.log"
-      # The order goes from harmless to disruptive; Finder is last.
+      # The order goes from harmless to disruptive; Finder and the temp folder cleaning are last.
       - name: "Check: virtual display"
         if: ${{ !cancelled() }}
         timeout-minutes: 3
@@ -297,6 +297,213 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-b.sh"
           check desktop-picture 55
+      - name: Compile the login item program
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O -framework AppKit -framework ServiceManagement \
+            xtask/data/macos-probe/RoundBApp.swift -o "$RUNNER_TEMP/probe-app" \
+            2>&1 | tee "$OUT/compile-round-b-app.log"
+      - name: Build Probe.app and a throwaway certificate
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/Probe.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Library/LaunchAgents"
+          cp "$RUNNER_TEMP/probe-app" "$app/Contents/MacOS/probe"
+          cat > "$app/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleIdentifier</key><string>dev.sucrose.probe</string>
+            <key>CFBundleName</key><string>Probe</string>
+            <key>CFBundleExecutable</key><string>probe</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>CFBundleShortVersionString</key><string>1.0</string>
+            <key>LSUIElement</key><true/>
+            <key>LSMinimumSystemVersion</key><string>14.2</string>
+          </dict>
+          </plist>
+          PLIST
+          cat > "$app/Contents/Library/LaunchAgents/dev.sucrose.probe.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>Label</key><string>dev.sucrose.probe</string>
+            <key>BundleProgram</key><string>Contents/MacOS/probe</string>
+            <key>ProgramArguments</key>
+            <array>
+              <string>probe</string>
+              <string>--login</string>
+            </array>
+            <key>RunAtLoad</key><true/>
+            <key>AbandonProcessGroup</key><true/>
+            <key>LimitLoadToSessionType</key><string>Aqua</string>
+          </dict>
+          </plist>
+          PLIST
+          plutil -lint "$app/Contents/Info.plist" "$app/Contents/Library/LaunchAgents/dev.sucrose.probe.plist"
+
+          # A self-signed code signing certificate made here. It is never trusted, never uploaded and dies with the runner.
+          cd "$RUNNER_TEMP"
+          password=$(openssl rand -hex 16)
+          keychain_password=$(openssl rand -hex 16)
+          echo "::add-mask::$password"
+          echo "::add-mask::$keychain_password"
+          cat > certificate.cnf <<'CNF'
+          [req]
+          distinguished_name = name
+          x509_extensions = extensions
+          prompt = no
+          [name]
+          CN = Sucrose Probe Code Signing
+          [extensions]
+          basicConstraints = critical,CA:false
+          keyUsage = critical,digitalSignature
+          extendedKeyUsage = critical,codeSigning
+          CNF
+          openssl version
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout key.pem -out certificate.pem -days 2 -config certificate.cnf
+          # OpenSSL 3 needs -legacy for a file "security" can read; LibreSSL writes that form and has no such option.
+          legacy=""
+          case "$(openssl pkcs12 -help 2>&1 || true)" in
+            *-legacy*) legacy="-legacy" ;;
+          esac
+          openssl pkcs12 -export $legacy -inkey key.pem -in certificate.pem -out sign.p12 -passout "pass:$password"
+          keychain="$RUNNER_TEMP/probe.keychain-db"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import sign.p12 -k "$keychain" -P "$password" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          openssl x509 -in certificate.pem -noout -fingerprint -sha1 | sed 's/.*=//; s/://g' > identity
+          rm -f key.pem sign.p12
+          security find-identity -p codesigning "$keychain"
+      - name: "Check: login item, signed ad hoc and self-signed"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          cd "$OUT"
+          if [ ! -f "$RUNNER_TEMP/Probe.app/Contents/MacOS/probe" ]; then
+            echo "no Probe.app"
+            exit 1
+          fi
+          cat > "$RUNNER_TEMP/login-row.py" <<'PY'
+          import json
+          import os
+          import sys
+
+          signature, folder = sys.argv[1], sys.argv[2]
+
+
+          def text(name):
+              try:
+                  with open(os.path.join(folder, name), errors="replace") as handle:
+                      return handle.read().strip()
+              except OSError:
+                  return ""
+
+
+          def parsed(name):
+              try:
+                  return json.loads(text(name))
+              except ValueError:
+                  return text(name) or None
+
+
+          row = {"check": "login-" + signature}
+          for name in ("codesign-status", "verify-status", "sleep-before-unregister", "sleep-after-unregister"):
+              row[name.replace("-", "_")] = text(name) or None
+          for name in ("status-before", "register", "status-registered", "unregister", "status-unregistered"):
+              row[name.replace("-", "_")] = parsed(name + ".json")
+          for name in ("signature", "after-register", "btm"):
+              row[name.replace("-", "_")] = text(name + ".log").splitlines()
+          print(json.dumps(row, sort_keys=True))
+          PY
+          program=/Applications/Probe.app/Contents/MacOS/probe
+          label="gui/$(id -u)/dev.sucrose.probe"
+          # Is the process of "sleep 60" there?
+          running() {
+            if [ -z "$1" ]; then echo unknown; elif ps -p "$1" > /dev/null; then echo yes; else echo no; fi
+          }
+          for signature in adhoc selfsigned; do
+            echo "=== signature $signature"
+            facts="$RUNNER_TEMP/login-$signature"
+            rm -rf /Applications/Probe.app "$HOME/round-b" "$facts"
+            mkdir -p "$HOME/round-b" "$facts"
+            cp -R "$RUNNER_TEMP/Probe.app" /Applications/Probe.app
+            if [ "$signature" = adhoc ]; then
+              limited 60 codesign --force --sign - /Applications/Probe.app
+            else
+              limited 60 codesign --force --timestamp=none --keychain "$RUNNER_TEMP/probe.keychain-db" \
+                --sign "$(cat "$RUNNER_TEMP/identity")" --identifier dev.sucrose.probe /Applications/Probe.app
+            fi
+            echo "$LIMITED_STATUS" > "$facts/codesign-status"
+            limited 30 codesign --verify --strict --verbose=2 /Applications/Probe.app
+            echo "$LIMITED_STATUS" > "$facts/verify-status"
+            limited 30 codesign -d -r- -vv /Applications/Probe.app > "$facts/signature.log" 2>&1
+            cat "$facts/signature.log"
+            limited 30 "$program" --status > "$facts/status-before.json"
+            limited 30 "$program" --register > "$facts/register.json"
+            limited 30 "$program" --status > "$facts/status-registered.json"
+            cat "$facts/status-before.json" "$facts/register.json" "$facts/status-registered.json"
+            sleep 5
+            cp "$HOME/round-b/app.log" "$facts/after-register.log" 2> /dev/null || : > "$facts/after-register.log"
+            echo "--- app.log after register"
+            cat "$facts/after-register.log"
+            # launchd and the background task list are asked while the item is registered, under short limits, so that
+            # "sleep 60" is still running when it is looked at before "unregister".
+            sleep_pid=$(sed -n 's/^spawned sleep pid=\([0-9]*\).*/\1/p' "$facts/after-register.log" | tail -1)
+            if [ -n "$sleep_pid" ]; then ps -o pid,ppid,pgid,command -p "$sleep_pid" || true; fi
+            limited 15 launchctl print "$label"
+            limited 25 sudo sfltool dumpbtm > "$RUNNER_TEMP/btm.txt" 2>&1
+            grep 'dev.sucrose.probe' "$RUNNER_TEMP/btm.txt" > "$facts/btm.log" || echo "sfltool dumpbtm: no line names dev.sucrose.probe"
+            cat "$facts/btm.log"
+            running "$sleep_pid" | tee "$facts/sleep-before-unregister"
+            limited 30 "$program" --unregister > "$facts/unregister.json"
+            limited 30 "$program" --status > "$facts/status-unregistered.json"
+            cat "$facts/unregister.json" "$facts/status-unregistered.json"
+            sleep 3
+            running "$sleep_pid" | tee "$facts/sleep-after-unregister"
+            cp "$HOME/round-b/app.log" "$OUT/app-$signature.log" 2> /dev/null || true
+            if [ -n "$sleep_pid" ]; then kill "$sleep_pid" 2> /dev/null || true; fi
+            pkill -9 -f "$program" || true
+            python3 -I "$RUNNER_TEMP/login-row.py" "$signature" "$facts" >> "$OUT/round-b.jsonl"
+          done
+      - name: "Check: reopen of a running app"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          cd "$OUT"
+          rm -rf /Applications/Probe.app "$HOME/round-b"
+          mkdir -p "$HOME/round-b"
+          cp -R "$RUNNER_TEMP/Probe.app" /Applications/Probe.app
+          limited 60 codesign --force --sign - /Applications/Probe.app
+          limited 30 open /Applications/Probe.app
+          sleep 5
+          limited 30 open /Applications/Probe.app
+          sleep 5
+          cp "$HOME/round-b/app.log" app-reopen.log 2> /dev/null || echo "no app.log" > app-reopen.log
+          cat app-reopen.log
+          pgrep -fl /Applications/Probe.app || echo "no Probe process"
+          pkill -9 -f /Applications/Probe.app/Contents/MacOS/probe || true
+          python3 -I - >> round-b.jsonl <<'PY'
+          import json
+          import re
+
+          with open("app-reopen.log", errors="replace") as handle:
+              lines = handle.read().splitlines()
+          roles = [found.group(1) for found in (re.match(r"reopen .*role=(\w+)", line) for line in lines) if found]
+          print(json.dumps({"check": "reopen", "log": lines, "reopened": roles}, sort_keys=True))
+          PY
       - name: "Check: Finder restart"
         if: ${{ !cancelled() }}
         timeout-minutes: 3
@@ -318,6 +525,117 @@ jobs:
             fi
             killall Finder || true
           fi
+      - name: "Check: cleaning of the per-user temp folder"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          cd "$OUT"
+          plist=/System/Library/LaunchDaemons/com.apple.bsd.dirhelper.plist
+          plutil -p "$plist" 2>&1 | tee dirhelper-plist.log
+          cat > "$RUNNER_TEMP/dirhelper.py" <<'PY'
+          # make <temp> <ready>: the twelve entries, then holds the locks and the sockets.
+          # list <temp> <after>: which entries are left, as one JSON object.
+          # command: the program of the launchd job with its environment, one word per line.
+          import fcntl
+          import json
+          import os
+          import plistlib
+          import socket
+          import sys
+          import time
+
+          PLACES = {"folder": "round-b/", "beside": "round-b-"}
+          NAMES = [age + "-" + kind for age in ("old", "fresh") for kind in ("file", "locked", "socket")]
+
+
+          def make(temp, ready):
+              held = []
+              for place in PLACES.values():
+                  for name in NAMES:
+                      path = temp + place + name
+                      if name.endswith("-socket"):
+                          server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                          server.bind(path)
+                          server.listen(1)
+                          held.append(server)
+                          continue
+                      handle = open(path, "w")
+                      handle.write("probe\n")
+                      handle.flush()
+                      if name.endswith("-locked"):
+                          fcntl.flock(handle, fcntl.LOCK_EX)
+                          held.append(handle)
+                      else:
+                          handle.close()
+              open(ready, "w").close()
+              time.sleep(900)
+
+
+          def left(temp, after):
+              entries = {}
+              for label, place in PLACES.items():
+                  for name in NAMES:
+                      entries[label + "/" + name] = "survived" if os.path.lexists(temp + place + name) else "removed"
+              print(json.dumps({"check": "dirhelper", "after": after, "entries": entries}, sort_keys=True))
+
+
+          def command():
+              with open("/System/Library/LaunchDaemons/com.apple.bsd.dirhelper.plist", "rb") as handle:
+                  job = plistlib.load(handle)
+              words = [key + "=" + str(value) for key, value in job.get("EnvironmentVariables", {}).items()]
+              arguments = job.get("ProgramArguments") or [job["Program"]]
+              if "Program" in job:
+                  arguments = [job["Program"]] + arguments[1:]
+              print("\n".join(words + arguments))
+
+
+          if sys.argv[1] == "make":
+              make(sys.argv[2], sys.argv[3])
+          elif sys.argv[1] == "list":
+              left(sys.argv[2], sys.argv[3])
+          else:
+              command()
+          PY
+          temp=$(getconf DARWIN_USER_TEMP_DIR)
+          temp="${temp%/}/"
+          mkdir -m 700 "${temp}round-b"
+          rm -f "$RUNNER_TEMP/dirhelper.ready"
+          python3 -I "$RUNNER_TEMP/dirhelper.py" make "$temp" "$RUNNER_TEMP/dirhelper.ready" > dirhelper-holder.log 2>&1 &
+          holder=$!
+          for _ in $(seq 1 100); do
+            if [ -f "$RUNNER_TEMP/dirhelper.ready" ]; then break; fi
+            sleep 0.1
+          done
+          cat dirhelper-holder.log
+          # The "old" entries: access and modification time ten days back.
+          stamp=$(date -v-10d +%Y%m%d%H%M)
+          for place in round-b/ round-b-; do
+            for kind in file locked socket; do
+              touch -h -t "$stamp" "${temp}${place}old-${kind}" || echo "touch failed: ${place}old-${kind}"
+            done
+          done
+          for path in "${temp}"round-b/* "${temp}"round-b-*; do
+            stat -f '%N | %HT | accessed %Sa | modified %Sm | changed %Sc' "$path"
+          done | sed "s|$temp||" | tee dirhelper-times.log
+          python3 -I "$RUNNER_TEMP/dirhelper.py" list "$temp" nothing-run | tee -a round-b.jsonl
+          # As macOS runs it: the launchd job.
+          limited 60 sudo launchctl kickstart -k system/com.apple.bsd.dirhelper
+          sleep 30
+          limited 20 sudo launchctl print system/com.apple.bsd.dirhelper
+          python3 -I "$RUNNER_TEMP/dirhelper.py" list "$temp" kickstart | tee after-kickstart.json
+          cat after-kickstart.json >> round-b.jsonl
+          if ! grep -q '"removed"' after-kickstart.json; then
+            # The job cleans on its own schedule: its program with the environment of its plist.
+            words=()
+            while IFS= read -r word; do words+=("$word"); done < <(python3 -I "$RUNNER_TEMP/dirhelper.py" command)
+            echo "running: env ${words[*]}"
+            limited 120 sudo env "${words[@]}"
+            sleep 10
+            python3 -I "$RUNNER_TEMP/dirhelper.py" list "$temp" direct | tee -a round-b.jsonl
+          fi
+          kill "$holder" 2> /dev/null || true
       - name: Round B results
         if: ${{ !cancelled() }}
         shell: bash
