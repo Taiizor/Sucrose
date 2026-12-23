@@ -4,9 +4,9 @@ current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
 stopped_at: Completed 06-25-PLAN.md
-last_updated: "2026-12-23T21:57:09.000Z"
+last_updated: "2026-12-23T23:09:53.000Z"
 last_activity: 2026-12-24
-last_activity_desc: Login item debug session closed (06-25 follow-up)
+last_activity_desc: Upload test debug session closed (sucrose-http, before push 5)
 state_head: c8429bfe270b76aca93c7b4c90e1cd48261b29a1
 progress:
   total_phases: 8
@@ -30,8 +30,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 Phase: 06 (M5 — macOS) — EXECUTING
 Plan: 26 of 29
 Status: Ready to execute
-Last activity: 2026-12-24 — debug session macos-start-at-login-fails closed after two pushes of its own (runs 51416069991 and 51434798707); Phase 6 Round B stays at 25 of 29 plans, pushes 1 to 4 done
-Next step: first `/gsd-debug` for `upload_refuses_what_the_server_refuses` (crates/sucrose-http/tests/posts.rs:1662), which failed once on macos-15-intel in run 51434798707 with "Connection reset by peer" in place of status 422 (06 deferred-items.md; not investigated), because 06-29 needs a green run on every leg. Then `/gsd-execute-phase 6` for 06-26..06-29 (Round B, sequential; 06-09..06-25 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-24 — debug session http-upload-conn-reset-flaky closed without a push (8f13541e); the session macos-start-at-login-fails was closed the same day after two pushes of its own (runs 51416069991 and 51434798707). Phase 6 Round B stays at 25 of 29 plans, pushes 1 to 4 done
+Next step: `/gsd-execute-phase 6` for 06-26..06-29 (Round B, sequential; 06-09..06-25 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -924,6 +924,7 @@ Recent decisions affecting current work:
 - [Phase 5]: The maintainer deletes the two Round C test uploads and the three Round D UAT records on the store server.
 - [Phase 6]: RESOLVED 2026-12-24 (/gsd-debug, `.planning/debug/resolved/macos-start-at-login-fails.md`; 2d26f3eb, 37423c13, 88604c53): 06-25 push 4, the fallback file of start at login was removed again by the next service. The file and the login item had one label. Proven on all three macOS legs in run 51434798707 by `a_login_item_that_starts_nothing_gives_way_to_the_file`; a real login is RM-36
 - [Phase 6]: OPEN, watched (the maintainer's decision, 2026-12-23): launchd sometimes does not start the login item inside Sucrose.app on the hosted Intel images (7 of 16 attempts over four runs, 0 of 8 on macos-latest; seen again in run 51434798707 with the item's new label). Cause not known; the LaunchAgent file takes over and stays. Next look: a real Intel Mac (RM-35)
+- [Phase 6]: FIXED 2026-12-24 (/gsd-debug, `.planning/debug/resolved/http-upload-conn-reset-flaky.md`; 8f13541e, tests only): `upload_refuses_what_the_server_refuses` failed once on macos-15-intel, most likely because the test server closed a connection that was silent for 5 s (the server's part is proven, the stall on the runner is not). The macOS confirmation comes with push 5 (06-29). Known limitation accepted by the maintainer: an upload that the server refuses before it has read the whole file loses the refusal (06 deferred-items.md)
 - [Phase 6]: the next push also starts macos-probe.yml once (xtask/data/macos-probe/RoundBApp.swift is in its path filter); it is no gate, but it takes macOS runners beside push 5
 
 ### Quick Tasks Completed
