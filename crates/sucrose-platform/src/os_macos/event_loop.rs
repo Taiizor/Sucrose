@@ -271,8 +271,13 @@ impl EventLoop {
         }
         let app = autoreleasepool(|_| {
             let app = NSApplication::sharedApplication(mtm);
-            if !app.setActivationPolicy(NSApplicationActivationPolicy::Accessory) {
-                tracing::warn!("cannot make the process an accessory application, it may show a Dock icon");
+            // Inside a bundle whose Info.plist has LSUIElement the process is an accessory already, and setting the
+            // policy it has answers false: the policy that holds afterwards says whether there is a Dock icon.
+            if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+                app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+                if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {
+                    tracing::warn!("cannot make the process an accessory application, it may show a Dock icon");
+                }
             }
             app.finishLaunching();
             app
