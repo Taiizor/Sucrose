@@ -28,6 +28,10 @@ const TEMPORARY: &str = "State.json.tmp";
 /// for good is never used. Which record goes is [`DesktopState::add_picture`]'s rule.
 pub const PICTURE_LIMIT: usize = 32;
 
+/// How long a picture is owed to a Space that does not show its copy, in seconds: 30 days, counted from the first
+/// restore that did not meet the copy since Sucrose last set a picture ([`DesktopState::age_pictures`]).
+pub const OWED_SECONDS: u64 = 30 * 24 * 60 * 60;
+
 /// One desktop picture Sucrose set on a Space (D-51, D-52 item 3). The copy's own name is what tells, when a Space is
 /// open, which record it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +53,11 @@ pub struct PictureRecord {
     /// neither lose their file nor the way back. Such a record is owed nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+    /// Since when a restore has been missing this record's copy, in seconds since the Unix epoch; `None` while none has
+    /// since the last picture was set. After [`OWED_SECONDS`] the record is done: the person gave that Space another
+    /// picture, or closed it, and nothing would ever end the wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed_since: Option<u64>,
 }
 
 impl PictureRecord {
@@ -114,7 +123,12 @@ impl DesktopState {
             previous,
             layout,
             done: false,
+            owed_since: None,
         };
+        // Sucrose is setting pictures, so no record has been waiting in vain.
+        for waiting in &mut self.pictures {
+            waiting.owed_since = None;
+        }
         self.pictures.push(record.clone());
         let mut over = Vec::new();
         while self.pictures.len() > PICTURE_LIMIT {
@@ -144,6 +158,18 @@ impl DesktopState {
             .iter()
             .rev()
             .find(|record| record.display.eq_ignore_ascii_case(display) && !record.previous.as_os_str().is_empty())
+    }
+
+    /// Ages the records a restore left owed, at `now` (seconds since the Unix epoch): one that did not wait yet waits from
+    /// now on, and one that has waited [`OWED_SECONDS`] is done. It stays with its copy like every done record, so its
+    /// Space still gets its picture from a restore that finds it open.
+    pub fn age_pictures(&mut self, now: u64) {
+        for record in self.pictures.iter_mut().filter(|record| !record.done) {
+            match record.owed_since {
+                None => record.owed_since = Some(now),
+                Some(since) => record.done = now.saturating_sub(since) >= OWED_SECONDS,
+            }
+        }
     }
 
     /// Marks the record `id` done ([`PictureRecord::done`]).
@@ -367,6 +393,29 @@ mod tests {
             "then the oldest"
         );
         assert_eq!(state.pictures.len(), PICTURE_LIMIT);
+    }
+
+    #[test]
+    fn a_record_waits_thirty_days_from_the_restore_that_first_missed_it() {
+        let mut state = DesktopState::default();
+        state.add_picture("a", "png", PathBuf::from("/before.jpg"), None);
+        let waits = |state: &DesktopState| (state.pictures[0].owed_since, state.pictures[0].done);
+
+        state.age_pictures(1_000);
+        assert_eq!(waits(&state), (Some(1_000), false));
+        state.age_pictures(1_000 + OWED_SECONDS - 1);
+        assert_eq!(waits(&state), (Some(1_000), false));
+        // A clock that went back ends nothing.
+        state.age_pictures(10);
+        assert_eq!(waits(&state), (Some(1_000), false));
+
+        // A picture that is set again starts the wait anew.
+        state.add_picture("b", "png", PathBuf::from("/before.jpg"), None);
+        assert_eq!(waits(&state), (None, false));
+        state.age_pictures(2_000);
+        state.age_pictures(2_000 + OWED_SECONDS);
+        assert_eq!(waits(&state), (Some(2_000), true));
+        assert!(state.pictures.iter().all(|record| record.done));
     }
 
     #[test]

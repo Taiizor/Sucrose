@@ -233,7 +233,8 @@ impl OsWallpaperOps for SystemOps {
 /// on looking at the Spaces that are opened.
 ///
 /// Only the open Space of a display is read and written, so a record of another one waits until that Space is open
-/// while the service runs; one whose Space was closed for good waits until [desktop_state::PICTURE_LIMIT] pushes it out.
+/// while the service runs. The wait ends: a record that restores have missed for [desktop_state::OWED_SECONDS] is done,
+/// as that of a Space the person gave another picture or closed would otherwise wait for ever.
 #[derive(Debug)]
 pub struct SpacedOps<O> {
     /// The calls of the OS.
@@ -510,6 +511,11 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
                 }
             }
         }
+        // What no display showed waits, and not for ever ([DesktopState::age_pictures]).
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let _ = self.change(|state| state.age_pictures(now));
         match refused {
             Some(error) => Err(error),
             None => Ok(restored),
@@ -3778,8 +3784,13 @@ mod tests {
         (ran, saves)
     }
 
+    /// The records, without since when they wait: that is a time of the run.
     fn records(scratch: &Scratch) -> Vec<PictureRecord> {
-        desktop_state::load(&scratch.desktop()).pictures
+        let mut records = desktop_state::load(&scratch.desktop()).pictures;
+        for record in &mut records {
+            record.owed_since = None;
+        }
+        records
     }
 
     /// The copies in the folder, by name.
@@ -3801,6 +3812,7 @@ mod tests {
             previous: PathBuf::from(previous),
             layout: None,
             done: false,
+            owed_since: None,
         }
     }
 
@@ -4238,6 +4250,52 @@ mod tests {
         assert_eq!(writes(&log), Vec::<String>::new());
         assert!(ran.previous_unknown && !ran.owed_spaces);
         assert_eq!(records(&scratch), [record(0, "m-a", &default)]);
+    }
+
+    #[test]
+    fn a_picture_that_is_missed_for_thirty_days_is_owed_no_longer() {
+        let scratch = Scratch::new("end");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let chosen = picture_file(&scratch.0.join("chosen.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        let copy = ops.inner.monitors[0].file.clone();
+        // The person gave the Space another picture: its record is never met again.
+        ops.inner.monitors[0].file = PathBuf::from(&chosen);
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert!(ran.owed_spaces);
+        let since = || desktop_state::load(&scratch.desktop()).pictures[0].owed_since;
+        assert!(since().is_some(), "the wait has started");
+        let waited = |days: u64| {
+            desktop_state::update(&scratch.desktop(), |state| {
+                let now = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .expect("a clock after 1970");
+                state.pictures[0].owed_since = Some(now.as_secs() - days * 24 * 60 * 60);
+            })
+            .expect("the state");
+        };
+
+        waited(29);
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert!(ran.owed_spaces && records_left(&scratch.0));
+
+        waited(31);
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert!(!ran.owed_spaces && !ran.previous_unknown);
+        assert!(!records_left(&scratch.0), "no later start restores or watches");
+        assert_eq!(records(&scratch), [done_record(0, "m-a", &mine)]);
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&chosen)]);
+
+        // The record and its copy are still there: a restore that does find the copy gives the picture back.
+        ops.inner.monitors[0].file = copy;
+        run(&mut ops, &restore_job(&scratch));
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
     }
 
     #[test]
