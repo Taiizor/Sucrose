@@ -29,6 +29,7 @@ mod macos {
         os::unix::{fs::MetadataExt, process::ExitStatusExt},
         path::Path,
         process::{self, Command},
+        rc::Rc,
         thread,
         time::{Duration, Instant},
     };
@@ -36,13 +37,15 @@ mod macos {
     use dispatch2::DispatchQueue;
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSWorkspace,
-        NSWorkspaceWillPowerOffNotification,
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
+        NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use objc2_foundation::{NSNotificationCenter, NSNotificationName};
+    use objc2_foundation::{NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSString};
     use sucrose_platform::{
-        DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo, PlacementVerdict, PlatformError, RectPx,
+        DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo, PlacementVerdict, PlatformError,
+        PowerEvent, RectPx, SessionEvent, SessionSnapshot,
         macos::{WindowEntry, surface_level, window_server_windows},
     };
 
@@ -69,6 +72,8 @@ mod macos {
     const STEP_LIMIT: Duration = Duration::from_secs(15);
     /// The ticks a step's result has to stay as it is, so that a second event of the same kind fails it.
     const HOLD: u32 = 10;
+    /// How long nobody asks for the screen saver before the check that its observers went.
+    const QUIET: Duration = Duration::from_secs(13);
     /// The argument that makes this binary run the power-off check instead of the whole run.
     pub(super) const POWER_OFF_CHILD: &str = "--power-off-child";
     /// What the power-off child prints when its handler got [`LoopEvent::EndSession`].
@@ -363,13 +368,132 @@ mod macos {
         assert_eq!(status.signal(), Some(libc::SIGTERM), "{status:?}");
     }
 
+    fn post_distributed(name: &str) {
+        let center = NSDistributedNotificationCenter::defaultCenter();
+        // SAFETY: a notification without an object or user info; sent at once, as this process is not the active one.
+        unsafe {
+            center.postNotificationName_object_userInfo_deliverImmediately(&NSString::from_str(name), None, None, true);
+        }
+    }
+
+    /// Posts the six session and power notifications, the workspace ones by AppKit's own names, so that the names the
+    /// loop listens to are proven to be those.
+    fn post_session_and_power() {
+        post_distributed("com.apple.screenIsLocked");
+        post_distributed("com.apple.screenIsUnlocked");
+        // SAFETY: constants of AppKit that are never written.
+        let names = unsafe {
+            [
+                NSWorkspaceSessionDidResignActiveNotification,
+                NSWorkspaceSessionDidBecomeActiveNotification,
+                NSWorkspaceWillSleepNotification,
+                NSWorkspaceDidWakeNotification,
+            ]
+        };
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        for name in names {
+            post(&center, name);
+        }
+    }
+
+    const SESSION_AND_POWER: [LoopEvent; 6] = [
+        LoopEvent::Session(SessionEvent::Locked),
+        LoopEvent::Session(SessionEvent::Unlocked),
+        LoopEvent::Session(SessionEvent::ConsoleDisconnected),
+        LoopEvent::Session(SessionEvent::ConsoleConnected),
+        LoopEvent::Power(PowerEvent::Suspend),
+        LoopEvent::Power(PowerEvent::Resume),
+    ];
+
+    fn screen_saver() -> Option<bool> {
+        sucrose_platform::current().screen_saver_running()
+    }
+
+    /// Off the main thread nothing is switched on and the screen saver is not read.
+    fn session_signals_refused_off_the_main_thread(signals: LoopSignals) {
+        thread::spawn(move || {
+            assert!(!signals.watch_session(true));
+            assert!(!signals.watch_power(true));
+            assert_eq!(screen_saver(), None);
+        })
+        .join()
+        .expect("the thread ends");
+    }
+
+    /// What the runner's session looks like now.
+    fn snapshot_check() {
+        let platform = sucrose_platform::current();
+        assert!(platform.capabilities().performance_signals);
+        let snapshot = platform.session_snapshot();
+        eprintln!("macos_main_thread: session {snapshot:?}");
+        assert_eq!(
+            snapshot,
+            Some(SessionSnapshot {
+                locked: false,
+                console_connected: true,
+                remote: false,
+            })
+        );
+    }
+
+    /// The screen saver's state, posted to: no screen saver is started, and none runs on the runner.
+    fn screen_saver_steps() -> Vec<Step> {
+        let answers = |expected: bool| move |_: &[LoopEvent]| screen_saver() == Some(expected);
+        let posts = |name: &'static str| move || post_distributed(name);
+        let mut steps = vec![
+            step(
+                "the screen saver's start",
+                || {
+                    let before = screen_saver();
+                    eprintln!("macos_main_thread: screen saver before any notification: {before:?}");
+                    assert_eq!(before, Some(false));
+                    post_distributed("com.apple.screensaver.didstart");
+                },
+                answers(true),
+            ),
+            step("an unlock ends it", posts("com.apple.screenIsUnlocked"), answers(false)),
+            step("a second start", posts("com.apple.screensaver.didstart"), answers(true)),
+            step(
+                "the screen saver's end",
+                posts("com.apple.screensaver.didstop"),
+                answers(false),
+            ),
+            step("a third start", posts("com.apple.screensaver.didstart"), answers(true)),
+        ];
+        // Nobody asks for longer than the observers live without a question; the loop goes on, a new one would drop
+        // them by itself and prove nothing. Timed by the clock, not by ticks, which the OS may space out for an idle
+        // process.
+        let since = Rc::new(Cell::new(Instant::now()));
+        let start = Rc::clone(&since);
+        let mut quiet = step(
+            "no question",
+            move || start.set(Instant::now()),
+            move |_| since.get().elapsed() >= QUIET,
+        );
+        quiet.hold = 0;
+        steps.push(quiet);
+        steps.push(step(
+            "the observers went",
+            || {
+                let after = screen_saver();
+                eprintln!("macos_main_thread: screen saver after the observers went: {after:?}");
+                assert_eq!(after, Some(false), "the start was kept although nobody asked");
+            },
+            |_| true,
+        ));
+        steps
+    }
+
     /// The notifications this process can post itself, and the quit requests: that our subscriptions deliver, not that
     /// macOS posts them.
     fn notification_checks() {
         let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let signals = event_loop.signals();
+        session_signals_refused_off_the_main_thread(signals);
+        snapshot_check();
         a_child_still_ends_from_sigterm();
 
-        let steps = vec![
+        let mut steps = vec![
             step("a display change", post_screen_change, |seen| {
                 count(seen, LoopEvent::DisplayChanged) == 1
             }),
@@ -383,7 +507,28 @@ mod macos {
                 },
                 |seen| count(seen, LoopEvent::Quit) == 1 && count(seen, LoopEvent::EndSession) == 0,
             ),
+            step(
+                "session and power",
+                move || {
+                    for _ in 0..2 {
+                        assert!(signals.watch_session(true), "a second request changes nothing");
+                        assert!(signals.watch_power(true), "a second request changes nothing");
+                    }
+                    post_session_and_power();
+                },
+                |seen| SESSION_AND_POWER.iter().all(|event| count(seen, *event) == 1),
+            ),
+            step(
+                "session and power switched off",
+                move || {
+                    assert!(signals.watch_session(false));
+                    assert!(signals.watch_power(false));
+                    post_session_and_power();
+                },
+                |seen| !seen.iter().any(|event| SESSION_AND_POWER.contains(event)),
+            ),
         ];
+        steps.extend(screen_saver_steps());
         run_steps(event_loop, steps);
         eprintln!("macos_main_thread: notification checks passed");
     }
@@ -441,9 +586,6 @@ mod macos {
 
     fn event_loop_checks() {
         let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
-        let signals = event_loop.signals();
-        assert!(!signals.watch_session(true), "no session notifications yet");
-        assert!(!signals.watch_power(true), "no power notifications yet");
         assert!(matches!(
             event_loop.register_raw_input(true, true),
             Err(PlatformError::Unsupported("raw input"))

@@ -9,7 +9,9 @@ use objc2::{
     runtime::{NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::NSWorkspace;
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue, NSString};
+use objc2_foundation::{
+    NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSOperationQueue, NSString,
+};
 
 /// The notification center a name is posted on.
 #[derive(Debug, Clone, Copy)]
@@ -18,6 +20,8 @@ pub(super) enum Center {
     Default,
     /// The center of the shared NSWorkspace: the session, sleep, wake and the power-off notice.
     Workspace,
+    /// The notifications of other processes of this user: lock and the screen saver.
+    Distributed,
 }
 
 impl Center {
@@ -25,6 +29,7 @@ impl Center {
         match self {
             Self::Default => NSNotificationCenter::defaultCenter(),
             Self::Workspace => NSWorkspace::sharedWorkspace().notificationCenter(),
+            Self::Distributed => Retained::into_super(NSDistributedNotificationCenter::defaultCenter()),
         }
     }
 }

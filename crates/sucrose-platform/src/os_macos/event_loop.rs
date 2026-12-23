@@ -35,12 +35,14 @@ use objc2_core_foundation::{
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::NSPoint;
 
-use super::observers::{Center, Observer};
+use super::{
+    observers::{Center, Observer},
+    session::{self, LoopSignals},
+};
 use crate::{
     Flow, LoopEnd, LoopEvent, PlatformError,
     delivery::{Delivery, timer_seconds},
     session_mac::on_terminate,
-    unsupported::LoopSignals,
 };
 
 /// The handler of [`EventLoop::run`]; the lifetime of what it borrows is erased there.
@@ -56,7 +58,7 @@ thread_local! {
 }
 
 /// Hands `event` to the handler; only on the main thread.
-fn deliver(event: LoopEvent) {
+pub(super) fn deliver(event: LoopEvent) {
     if DELIVERY.with(|delivery| delivery.deliver(event)) == Flow::Exit {
         stop_application();
     }
@@ -239,7 +241,8 @@ impl EventLoop {
         LoopTimers
     }
 
-    /// A handle for the session and power notifications, which do not arrive on macOS yet.
+    /// A handle for the session and power notifications of this loop ([`LoopSignals::watch_session`],
+    /// [`LoopSignals::watch_power`]) that the handler can use while [`EventLoop::run`] owns the loop.
     pub fn signals(&self) -> LoopSignals {
         LoopSignals
     }
@@ -287,6 +290,7 @@ impl EventLoop {
 impl Drop for EventLoop {
     fn drop(&mut self) {
         self.app.setDelegate(None);
+        session::release();
         // As on Windows, where they belong to the loop's window, the timers end with the loop.
         TIMERS.with_borrow_mut(|timers| timers.drain().for_each(|(_, timer)| timer.invalidate()));
     }

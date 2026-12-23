@@ -1442,6 +1442,89 @@ mod tests {
         }
     }
 
+    /// The lock and sleep rules, both Close.
+    fn lock_and_sleep() -> Governor {
+        let mut rules = only(RuleCondition::Lock, PerformanceType::Close);
+        rules.actions[RuleCondition::Sleep as usize] = PerformanceType::Close;
+        Governor::new(rules)
+    }
+
+    fn session(locked: bool, asleep: bool) -> Signals {
+        Signals {
+            locked,
+            asleep,
+            ..Signals::default()
+        }
+    }
+
+    #[test]
+    fn a_wake_before_the_unlock_keeps_the_lock_rule() {
+        let all = ids(&["A"]);
+        let mut governor = lock_and_sleep();
+
+        assert_eq!(
+            governor.evaluate(&session(true, false), &all, false),
+            acts(&[("A", RuleAction::Close)])
+        );
+        assert!(governor.evaluate(&session(true, true), &all, false).is_empty());
+        assert!(
+            governor.evaluate(&session(true, false), &all, false).is_empty(),
+            "the wake"
+        );
+        assert_eq!(governor.state(), Some((RuleCondition::Lock, PerformanceType::Close)));
+        assert_eq!(
+            governor.evaluate(&session(false, false), &all, false),
+            acts(&[("A", RuleAction::Respawn)])
+        );
+        assert_eq!(governor.state(), None);
+    }
+
+    #[test]
+    fn sleep_and_lock_together_act_once() {
+        let all = ids(&["A"]);
+
+        // Both are known at one evaluation: the earlier condition in the legacy order acts, once.
+        let mut together = lock_and_sleep();
+        assert_eq!(
+            together.evaluate(&session(true, true), &all, false),
+            acts(&[("A", RuleAction::Close)])
+        );
+        assert_eq!(together.state(), Some((RuleCondition::Lock, PerformanceType::Close)));
+        assert!(together.evaluate(&session(true, true), &all, true).is_empty());
+
+        // The sleep is announced first and the lock right after it: nothing is done a second time.
+        let mut after_each_other = lock_and_sleep();
+        assert_eq!(
+            after_each_other.evaluate(&session(false, true), &all, false),
+            acts(&[("A", RuleAction::Close)])
+        );
+        assert!(after_each_other.evaluate(&session(true, true), &all, false).is_empty());
+        assert_eq!(
+            after_each_other.state(),
+            Some((RuleCondition::Sleep, PerformanceType::Close))
+        );
+    }
+
+    #[test]
+    fn a_lock_while_another_rule_holds_changes_nothing() {
+        let all = ids(&["A"]);
+        let mut rules = only(RuleCondition::Memory, PerformanceType::Pause);
+        rules.actions[RuleCondition::Lock as usize] = PerformanceType::Close;
+        let mut governor = Governor::new(rules);
+        assert_eq!(
+            run_until_it_acts(&mut governor, &memory(60.0), &all),
+            acts(&[("A", RuleAction::Pause)])
+        );
+
+        let locked = Signals {
+            locked: true,
+            ..memory(60.0)
+        };
+        assert!(governor.evaluate(&locked, &all, false).is_empty());
+        assert!(governor.evaluate(&locked, &all, true).is_empty());
+        assert_eq!(governor.state(), Some((RuleCondition::Memory, PerformanceType::Pause)));
+    }
+
     #[test]
     fn processor_and_graphics_loads_trigger_at_their_threshold_and_recover_below_it() {
         let all = ids(&["A"]);

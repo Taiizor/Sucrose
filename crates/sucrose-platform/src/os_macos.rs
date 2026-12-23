@@ -1,14 +1,15 @@
-//! macOS implementation: the event loop, the identity of the user, the monitors and the desktop surface; the rest is
-//! still unsupported.rs.
+//! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
+//! monitors and the desktop surface; the rest is still unsupported.rs.
 
 mod display;
 mod event_loop;
 mod observers;
+mod session;
 mod surface;
 
-use crate::{Capabilities, MonitorInfo, Platform, PlatformError};
+use crate::{Capabilities, MonitorInfo, Platform, PlatformError, SessionSnapshot};
 
-pub use crate::unsupported::{AppProcess, LoopSignals, RendererJob, Tray};
+pub use crate::unsupported::{AppProcess, RendererJob, Tray};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, autostart_state, current_session_id, cursor_position, device_names, disable_autostart,
     enable_autostart, error_sound, init_dpi_awareness, legacy_entry, monotonic_ns, pick_save_path,
@@ -18,6 +19,7 @@ pub(crate) use crate::unsupported::{
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
+pub use session::LoopSignals;
 pub use surface::{DesktopSurface, surface_level};
 
 pub(crate) struct Current;
@@ -33,12 +35,21 @@ impl Platform for Current {
             autostart: true,
             recycle_bin: true,
             system_window_buttons: true,
+            performance_signals: true,
             ..Capabilities::default()
         }
     }
 
     fn monitors(&self) -> Vec<MonitorInfo> {
         display::monitors()
+    }
+
+    fn session_snapshot(&self) -> Option<SessionSnapshot> {
+        session::session_snapshot()
+    }
+
+    fn screen_saver_running(&self) -> Option<bool> {
+        session::screen_saver_running()
     }
 
     fn user_key(&self) -> Result<String, PlatformError> {

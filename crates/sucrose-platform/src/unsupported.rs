@@ -1,6 +1,6 @@
 //! The desktop surface and event loop on OSes that have no wallpaper support yet: every call reports
-//! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop and a desktop surface of its own
-//! (`os_macos/`) and takes only the other types from here.
+//! [`PlatformError::Unsupported`] instead of pretending. macOS has an event loop, a desktop surface and session signals
+//! of its own (`os_macos/`) and takes only the other types from here.
 
 use std::{
     io,
@@ -163,10 +163,12 @@ impl LoopTimers {
     pub fn kill(&self, _id: u32) {}
 }
 
+#[cfg(not(target_os = "macos"))]
 /// Starts and stops the session and power notifications of an [`crate::EventLoop`]. Not available on this OS.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopSignals;
 
+#[cfg(not(target_os = "macos"))]
 impl LoopSignals {
     /// Registers nothing: `false`, the notifications are not on.
     pub fn watch_session(&self, _on: bool) -> bool {
