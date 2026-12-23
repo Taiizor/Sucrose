@@ -189,6 +189,10 @@ impl Platform for Current {
         os_wallpaper::restorable()
     }
 
+    fn os_picture_restorable(&self, picture: &Path) -> bool {
+        os_wallpaper::picture_restorable(picture)
+    }
+
     fn os_wallpaper_is_per_space(&self) -> bool {
         true
     }

@@ -1288,6 +1288,14 @@ pub trait Platform: Send + Sync {
         true
     }
 
+    /// Whether setting `picture`, one a monitor showed before, brings back what it showed then: the rule of
+    /// [`Platform::os_wallpaper_restorable`] for one path. False on macOS for the system's default desktop file, an
+    /// Aerial, a dynamic or a folder picture, which a path alone does not bring back (D-25).
+    fn os_picture_restorable(&self, picture: &Path) -> bool {
+        let _ = picture;
+        true
+    }
+
     /// Whether a desktop picture holds only for the Space that is open on a monitor (macOS, D-51), so what a picture
     /// replaced has to be kept Space by Space.
     fn os_wallpaper_is_per_space(&self) -> bool {

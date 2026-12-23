@@ -110,6 +110,12 @@ pub trait OsWallpaperOps {
         self.set_wallpaper(Some(monitor), file).map(|()| SpacePicture::Shown)
     }
 
+    /// Whether setting `picture`, one a monitor showed before, brings back what it showed then
+    /// ([Platform::os_picture_restorable]). Only [SpacedOps] asks for it.
+    fn can_bring_back(&self, _picture: &Path) -> bool {
+        true
+    }
+
     /// Gets what is ours for the job that starts, and adds to it what only these operations know.
     fn judge_by(&mut self, _ours: &mut Ours) {}
 
@@ -172,6 +178,10 @@ impl OsWallpaperOps for SystemOps {
         self.0.slideshow_active()
     }
 
+    fn can_bring_back(&self, picture: &Path) -> bool {
+        self.0.os_picture_restorable(picture)
+    }
+
     fn disable_slideshow(&mut self) -> Result<bool, OsWallpaperError> {
         self.0
             .disable_slideshow()
@@ -206,7 +216,9 @@ impl OsWallpaperOps for SystemOps {
 ///
 /// **A set of any other picture, and a restore** give each display that shows a recorded copy the picture of its record,
 /// laid as it was, and the record is done. A display that shows anything else is left alone. A record whose picture from
-/// before is not known or gone stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says so.
+/// before is not known, gone or one that its path does not bring back ([OsWallpaperOps::can_bring_back]: the system's
+/// default, an Aerial, a dynamic picture) stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says
+/// so: setting such a path would show another picture and call it restored.
 ///
 /// **A copy without a record** that a display shows (its record went at the limit) has the picture of the newest record
 /// of that display ([DesktopState::newest_of]), for a restore and as what a new record keeps; without one it stays and
@@ -330,6 +342,11 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         }
     }
 
+    /// Whether the picture from before of a record is there and setting it brings it back.
+    fn comes_back(&self, previous: &Path) -> bool {
+        previous.is_file() && self.inner.can_bring_back(previous)
+    }
+
     /// Marks `record` done: what was to be done on the Space that was written is done, and the copy stays for the other
     /// Spaces that may show it ([PictureRecord::done]). A record that cannot be marked stays owed.
     fn finish(&mut self, record: &PictureRecord) {
@@ -443,8 +460,9 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
                 );
                 continue;
             };
-            // The path goes to the picture call and nowhere else; one that is no file is only reported (T-06-46).
-            if !record.previous.is_file() {
+            // The path goes to the picture call and nowhere else; one that is no file is only reported (T-06-46), and so
+            // is one that the call would not bring back.
+            if !self.comes_back(&record.previous) {
                 self.previous_unknown = true;
                 tracing::info!(
                     monitor = %open.monitor_path,
@@ -545,7 +563,7 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
         desktop_state::load(&self.folder)
             .pictures
             .iter()
-            .any(|record| !record.done && record.previous.is_file())
+            .any(|record| !record.done && self.comes_back(&record.previous))
     }
 
     fn copies_left(&self) -> bool {
@@ -1786,6 +1804,11 @@ mod tests {
         fn disable_slideshow(&mut self) -> Result<bool, OsWallpaperError> {
             self.log.borrow_mut().push("disable_slideshow".to_owned());
             self.disable.clone()
+        }
+
+        /// The rule of macOS in short: a picture that changes with the time is not brought back by its path.
+        fn can_bring_back(&self, picture: &Path) -> bool {
+            picture.extension().is_none_or(|extension| extension != "heic")
         }
 
         fn set_wallpaper_over(
@@ -4123,6 +4146,35 @@ mod tests {
         assert!(ran.previous_unknown);
         assert_eq!(ops.inner.pictures(), [gone]);
         assert_eq!(writes(&log), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_previous_picture_that_a_path_does_not_bring_back_is_reported_and_not_set() {
+        let scratch = Scratch::new("refused");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        // What macOS answers when the person never chose a picture.
+        let default = scratch.0.join("DefaultDesktop.heic");
+        fs::write(&default, "a dynamic picture").expect("the system's picture");
+        let default = default.to_string_lossy().into_owned();
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &default)]);
+        let (ran, _) = run(
+            &mut ops,
+            &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
+        );
+        assert!(
+            !ran.owed_spaces,
+            "no Space is watched for a picture that cannot come back"
+        );
+        let shown = ops.inner.pictures();
+        log.borrow_mut().clear();
+
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+
+        assert_eq!(ops.inner.pictures(), shown, "the copy stays on show");
+        assert_eq!(writes(&log), Vec::<String>::new());
+        assert!(ran.previous_unknown && !ran.owed_spaces);
+        assert_eq!(records(&scratch), [record(0, "m-a", &default)]);
     }
 
     #[test]
