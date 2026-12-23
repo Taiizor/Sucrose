@@ -1,8 +1,10 @@
 name: macOS probe
 
-# The throwaway probe of 06-CONTEXT D-01 and D-38 (plan 06-01): can a desktop-level window be created,
-# seen and captured on the GitHub-hosted macOS images, and does OpenGL work there? It is a probe, not a
-# gate: the job continues on error and its verdict is read from probe.json.
+# The throwaway probes of 06-CONTEXT D-01, D-38 and D-49. Job `probe` (plan 06-01): can a desktop-level
+# window be created, seen and captured on the GitHub-hosted macOS images, and does OpenGL work there?
+# Job `round_b` (plan 06-09): the facts the design of Round B depends on (a second display, Span,
+# fullscreen, the screen saver, the desktop picture, Finder, the login item, the temp folder cleaning).
+# Neither is a gate: both continue on error and their verdicts are read from probe.json and round-b.json.
 #
 # Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
 # GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
@@ -156,3 +158,192 @@ jobs:
             *.png
             probe.json
             probe.log
+
+  round_b:
+    name: round B (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 25
+    env:
+      # Everything that is uploaded is written here.
+      OUT: ${{ github.workspace }}/round-b-out
+    steps:
+      - uses: actions/checkout@v7
+      # macOS has no `timeout`, and every check needs a time limit of its own: the functions are written to a file that
+      # each later step reads.
+      - name: Round B helpers and facts
+        shell: bash
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/round-b.sh" <<'HELPERS'
+          # Ends a process and everything it started.
+          kill_tree() {
+            local pid=$1 child
+            for child in $(pgrep -P "$pid" || true); do
+              kill_tree "$child"
+            done
+            kill -9 "$pid" 2>/dev/null || sudo -n kill -9 "$pid" 2>/dev/null || true
+          }
+          # limited <seconds> <command...>: runs the command, ends its process tree after the limit and prints
+          # "timeout: <command>". LIMITED_STATUS holds the exit status; the function itself never fails a step.
+          limited() {
+            local seconds=$1 ticks=0
+            shift
+            "$@" &
+            local pid=$!
+            while ps -p "$pid" > /dev/null 2>&1; do
+              if [ "$ticks" -ge $((seconds * 10)) ]; then
+                echo "timeout: $*" >&2
+                kill_tree "$pid"
+                break
+              fi
+              sleep 0.1
+              ticks=$((ticks + 1))
+            done
+            LIMITED_STATUS=0
+            wait "$pid" || LIMITED_STATUS=$?
+            echo "exit $LIMITED_STATUS: $*" >&2
+          }
+          # check <name> <seconds>: one desktop check of round-b under the limit. Its notes and its JSON object are
+          # printed, and the object is appended to round-b.jsonl.
+          check() {
+            local name=$1 seconds=$2
+            cd "$OUT"
+            if [ ! -x "$RUNNER_TEMP/round-b" ]; then
+              printf '{"check":"%s","ok":false,"error":"round-b did not compile"}\n' "$name" | tee -a round-b.jsonl
+              return 0
+            fi
+            limited "$seconds" "$RUNNER_TEMP/round-b" "$name" > "check-$name.json" 2> "check-$name.log"
+            # The window children of the fullscreen check, should one be left.
+            pkill -9 -f "$RUNNER_TEMP/round-b window" || true
+            echo "--- notes of $name"
+            cat "check-$name.log"
+            echo "--- result of $name"
+            cat "check-$name.json"
+            if [ -s "check-$name.json" ]; then
+              cat "check-$name.json" >> round-b.jsonl
+            else
+              printf '{"check":"%s","ok":false,"timeout":true}\n' "$name" | tee -a round-b.jsonl
+            fi
+          }
+          HELPERS
+          sw_vers
+          uname -m
+          swiftc --version
+          defaults read com.apple.spaces spans-displays || echo "spans-displays: not set (separate Spaces is the default)"
+      # The two Swift programs are compiled in steps of their own, so that one that does not compile leaves the checks of
+      # the other.
+      - name: Compile the desktop checks
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O -framework AppKit -framework CoreGraphics -framework OpenGL \
+            -Xcc -DGL_SILENCE_DEPRECATION xtask/data/macos-probe/RoundB.swift -o "$RUNNER_TEMP/round-b" \
+            2>&1 | tee "$OUT/compile-round-b.log"
+      # The order goes from harmless to disruptive; Finder is last.
+      - name: "Check: virtual display"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          check virtual-display 115
+      - name: "Check: span over two displays"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          check span 125
+      - name: "Check: fullscreen and zoomed windows"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          check fullscreen 105
+      - name: "Check: capture of the own windows"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          check capture 45
+      - name: "Check: screen saver notifications"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          (
+            sleep 6
+            echo "open -a ScreenSaverEngine"
+            open -a ScreenSaverEngine && echo "opened" || echo "open failed"
+            sleep 8
+            pgrep -lf ScreenSaverEngine || echo "no ScreenSaverEngine process"
+            killall ScreenSaverEngine || echo "killall failed"
+          ) > "$OUT/screensaver.log" 2>&1 &
+          check notifications 55
+          wait || true
+          cat "$OUT/screensaver.log"
+          killall ScreenSaverEngine 2>/dev/null || true
+      - name: "Check: desktop picture"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          check desktop-picture 55
+      - name: "Check: Finder restart"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-b.sh"
+          before=$(defaults read com.apple.finder CreateDesktop 2>/dev/null || echo absent)
+          check finder 90
+          # The check puts the preference back itself; this is for a check that was killed.
+          after=$(defaults read com.apple.finder CreateDesktop 2>/dev/null || echo absent)
+          echo "CreateDesktop before=$before after=$after"
+          if [ "$before" != "$after" ]; then
+            if [ "$before" = absent ]; then
+              defaults delete com.apple.finder CreateDesktop || true
+            elif [ "$before" = 0 ]; then
+              defaults write com.apple.finder CreateDesktop -bool false || true
+            else
+              defaults write com.apple.finder CreateDesktop -bool true || true
+            fi
+            killall Finder || true
+          fi
+      - name: Round B results
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cd "$OUT"
+          python3 -I - <<'PY'
+          import json
+
+          try:
+              with open("round-b.jsonl", errors="replace") as handle:
+                  lines = handle.read().splitlines()
+          except OSError:
+              lines = []
+          rows = []
+          for line in lines:
+              try:
+                  rows.append(json.loads(line))
+              except ValueError:
+                  rows.append({"check": "unreadable", "line": line})
+          with open("round-b.json", "w") as handle:
+              json.dump(rows, handle, indent=1, sort_keys=True)
+          for row in rows:
+              print("round-b " + json.dumps(row, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: round-b-${{ matrix.os }}
+          path: round-b-out
