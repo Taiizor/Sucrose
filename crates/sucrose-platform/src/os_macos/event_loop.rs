@@ -34,6 +34,7 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{
     CFAbsoluteTimeGetCurrent, CFRetained, CFRunLoop, CFRunLoopTimer, CFRunLoopTimerContext, kCFRunLoopCommonModes,
+    kCFRunLoopDefaultMode,
 };
 use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::NSPoint;
@@ -78,10 +79,20 @@ fn stop_application() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
-    let app = NSApplication::sharedApplication(mtm);
-    app.stop(None);
-    // `stop:` only sets a flag that `run` reads after it has handled an event. A timer or a dispatched block is no
-    // event, so one that does nothing is posted to the front of the queue.
+    // An open menu of the menu bar icon would hold the loop until the person closed it.
+    let menu = super::tray::close_menu();
+    NSApplication::sharedApplication(mtm).stop(None);
+    post_empty_event(mtm);
+    if menu {
+        // The menu that was closing may have taken that event, and a press that is no event (the keyboard's, VoiceOver's)
+        // leaves none behind: one more is posted once the loop is back in its default mode, after the menu.
+        post_empty_event_in_default_mode();
+    }
+}
+
+/// `stop:` only sets a flag that `run` reads after it has handled an event. A timer or a dispatched block is no event,
+/// so one that does nothing is posted to the front of the queue.
+fn post_empty_event(mtm: MainThreadMarker) {
     let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
         NSEventType::ApplicationDefined,
         NSPoint::new(0.0, 0.0),
@@ -94,8 +105,37 @@ fn stop_application() {
         0,
     );
     match event {
-        Some(event) => app.postEvent_atStart(&event, true),
+        Some(event) => NSApplication::sharedApplication(mtm).postEvent_atStart(&event, true),
         None => tracing::error!("cannot make the event that ends the message loop"),
+    }
+}
+
+/// The callout of the one-time timer of [`post_empty_event_in_default_mode`].
+extern "C-unwind" fn post_after_menu(_timer: *mut CFRunLoopTimer, _info: *mut c_void) {
+    if let Some(mtm) = MainThreadMarker::new() {
+        post_empty_event(mtm);
+    }
+}
+
+/// [`post_empty_event`] as soon as the main run loop runs in its default mode, which it does not while a menu is open.
+fn post_empty_event_in_default_mode() {
+    // SAFETY: no allocator means the default one; the callout has the signature of CFRunLoopTimerCallBack and reads no
+    // `info`, so there is no context.
+    let timer = unsafe {
+        CFRunLoopTimer::new(
+            None,
+            CFAbsoluteTimeGetCurrent(),
+            0.0,
+            0,
+            0,
+            Some(post_after_menu),
+            ptr::null_mut(),
+        )
+    };
+    // SAFETY: a constant of CoreFoundation, set before any code of the process runs and never written again.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    if let (Some(timer), Some(run_loop)) = (timer, CFRunLoop::main()) {
+        run_loop.add_timer(Some(&timer), mode);
     }
 }
 

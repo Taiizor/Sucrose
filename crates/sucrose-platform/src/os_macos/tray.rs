@@ -6,7 +6,7 @@
 //! whatever size the button has. tray-icon would instead lay a view of its own over the button and give the item a menu
 //! only while a click of that view opens it, so that view is taken off.
 
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::{cell::RefCell, mem::ManuallyDrop, sync::Arc};
 
 use objc2::{
     MainThreadMarker,
@@ -29,6 +29,21 @@ const ACCESSIBLE_NAME: &str = "Sucrose";
 
 /// The class of the view tray-icon 0.26.1 lays over the button to take the clicks itself.
 const CLICK_VIEW_CLASS: &str = "TaoTrayTarget";
+
+thread_local! {
+    /// The menu of the icon that exists now; only the main thread's copy is used.
+    static SHOWN_MENU: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
+}
+
+/// Closes the icon's menu when it is open; `true` when there is an icon with a menu. An open menu holds the message loop:
+/// it runs inside the press that opened it, and the loop ends only after that.
+pub(super) fn close_menu() -> bool {
+    let menu = SHOWN_MENU.with_borrow(Clone::clone);
+    if let Some(menu) = &menu {
+        menu.cancelTrackingWithoutAnimation();
+    }
+    menu.is_some()
+}
 
 /// What happens to the icon itself is not wanted. The view that reports it is taken off the button, and tray-icon still
 /// gets a handler: without one it keeps every event in a channel nothing reads.
@@ -122,6 +137,7 @@ impl Tray {
         let menu = menu.ok_or_else(|| failed("the menu has no native form"))?;
         // The book changes this one menu in place for as long as the icon lives.
         item.setMenu(Some(&menu));
+        SHOWN_MENU.set(Some(menu));
         button.setAccessibilityLabel(Some(&NSString::from_str(ACCESSIBLE_NAME)));
         Ok(())
     }
@@ -183,6 +199,7 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         menu_book::unwire(self.icon.id());
+        SHOWN_MENU.set(None);
         autoreleasepool(|_| {
             // SAFETY: this is the only drop of the two fields, and nothing reads them after it.
             unsafe {
