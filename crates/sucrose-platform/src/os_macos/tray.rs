@@ -1,13 +1,17 @@
 //! The menu bar icon of the service on macOS (D-31, D-32): the Brand kit's template image, 18 points high, which macOS
 //! tints for a light, dark or pressed menu bar, and the same menu as on Windows ([`MenuBook`]). Either mouse button opens
 //! the menu and there is no double-click action. macOS mirrors native menus by the system language.
+//!
+//! The menu belongs to the status item, so AppKit opens it: on either button, from the keyboard and on VoiceOver's press,
+//! whatever size the button has. tray-icon would instead lay a view of its own over the button and give the item a menu
+//! only while a click of that view opens it, so that view is taken off.
 
 use std::sync::Arc;
 
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::NSStatusBarButton;
-use objc2_foundation::NSSize;
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use objc2_app_kit::{NSAccessibility, NSMenu, NSStatusBarButton};
+use objc2_foundation::{NSSize, NSString};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder, TrayIconEvent, menu::ContextMenu};
 
 use crate::{
     PlatformError, TrayAction, TrayEntry, TrayImages,
@@ -17,8 +21,14 @@ use crate::{
 /// How high the icon is drawn in the menu bar, in points (06-UI-SPEC, Menu bar icon).
 const ICON_HEIGHT: f64 = 18.0;
 
-/// What happens to the icon itself is not wanted: either button opens the menu. tray-icon needs a handler all the same,
-/// without one it keeps every event, each move of the pointer over the icon included, in a channel nothing reads.
+/// The name VoiceOver reads for the item, which shows a picture only: the product's name, the same in every language.
+const ACCESSIBLE_NAME: &str = "Sucrose";
+
+/// The class of the view tray-icon 0.26.1 lays over the button to take the clicks itself.
+const CLICK_VIEW_CLASS: &str = "TaoTrayTarget";
+
+/// What happens to the icon itself is not wanted. The view that reports it is taken off the button, and tray-icon still
+/// gets a handler: without one it keeps every event in a channel nothing reads.
 fn ignore_icon_events(_event: TrayIconEvent) {}
 
 fn failed(message: impl Into<String>) -> PlatformError {
@@ -53,7 +63,8 @@ impl std::fmt::Debug for Tray {
 
 impl Tray {
     /// Shows the icon in the menu bar, dimmed while `paused`, with the tooltip and a menu of `entries`. Choosing an item
-    /// calls `on_action` on the main thread, so it must only hand the action over (for example to a channel).
+    /// calls `on_action` on the main thread, so it must only hand the action over (for example to a channel). Call it
+    /// while the loop runs: AppKit places an item made before that badly beside a fullscreen application.
     ///
     /// # Errors
     /// Off the main thread, when the template image cannot be read and when AppKit gives no status item.
@@ -73,20 +84,37 @@ impl Tray {
         menu.apply(entries)?;
         menu_book::install_handlers(ignore_icon_events);
         let tray = TrayIconBuilder::new()
-            // The item shows the menu the book keeps changing: both are handles to the same menu.
-            .with_menu(Box::new(menu.menu.clone()))
-            .with_menu_on_left_click(true)
-            .with_menu_on_right_click(true)
             .with_icon_templated(icon)
             .build()
             .map_err(|error| failed(error.to_string()))?;
         menu_book::wire(tray.id().clone(), &menu, Arc::new(on_action));
         let tray = Self { icon: tray, menu };
+        tray.give_menu()?;
         tray.size_image();
-        // After the size: this also fits the view tray-icon lays over the button for the clicks to the new frame.
         tray.set_tooltip(tooltip);
         tray.set_paused(paused);
         Ok(tray)
+    }
+
+    /// Gives the menu to the status item for good and takes tray-icon's click view off the button.
+    fn give_menu(&self) -> Result<(), PlatformError> {
+        let (Some(item), Some(button)) = (self.icon.ns_status_item(), self.button()) else {
+            return Err(failed("AppKit gives no status item"));
+        };
+        let views = button.subviews();
+        for index in 0..views.count() {
+            let view = views.objectAtIndex(index);
+            if view.class().name().to_bytes() == CLICK_VIEW_CLASS.as_bytes() {
+                view.removeFromSuperview();
+            }
+        }
+        // SAFETY: muda's `ns_menu` is the `NSMenu` of the book's menu, which is alive here; it is retained.
+        let menu = unsafe { Retained::retain(self.menu.menu.ns_menu().cast::<NSMenu>()) };
+        let menu = menu.ok_or_else(|| failed("the menu has no native form"))?;
+        // The book changes this one menu in place for as long as the icon lives.
+        item.setMenu(Some(&menu));
+        button.setAccessibilityLabel(Some(&NSString::from_str(ACCESSIBLE_NAME)));
+        Ok(())
     }
 
     /// The button of the status item, which draws the icon.

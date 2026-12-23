@@ -28,6 +28,7 @@ image = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "std",
+    "NSAccessibilityProtocols",
     "NSApplication",
     "NSButton",
     "NSCell",
@@ -37,6 +38,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSGraphics",
     "NSGraphicsContext",
     "NSImage",
+    "NSMenu",
     "NSPanel",
     "NSResponder",
     "NSRunningApplication",
