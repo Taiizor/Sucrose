@@ -1730,6 +1730,39 @@ fn upload_refuses_what_the_server_refuses() {
     );
 }
 
+/// The fixture has no time limit of its own: an upload whose connection stalls gets its answer once its bytes arrive. The fixture once
+/// closed the connection after 5 s without a byte, and the client read a reset instead of the status (seen on a macOS runner).
+#[test]
+fn an_upload_that_stalls_for_more_than_five_seconds_still_gets_its_answer() {
+    const STALL: Duration = Duration::from_millis(5_500);
+    let (server, counts) = upload_server();
+    let client = client_for(&server);
+    let scratch = Scratch::new("stall");
+    let theme = scratch.file("Rain.zip", 3000);
+    let mut stalls = 0;
+
+    let status = post_upload(
+        &client,
+        &server.url(),
+        GUID,
+        "Anime",
+        "26.11.22.1",
+        "Rain.zip",
+        &theme,
+        &AtomicBool::new(false),
+        // Called once for a file of one read, before its bytes are sent: the server has the head and waits for the body.
+        &mut |_, _| {
+            stalls += 1;
+            thread::sleep(STALL);
+        },
+    );
+
+    assert_eq!(status, Ok(200));
+    assert_eq!(stalls, 1, "one stall, longer than the old limit");
+    assert_eq!(server.requests().len(), 1, "one request, no retry");
+    assert_eq!(counts.lock().expect("counts").get(GUID), Some(&1));
+}
+
 #[test]
 fn upload_daily_limit_answers_422_after_three() {
     let (server, counts) = upload_server();

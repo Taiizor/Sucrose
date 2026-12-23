@@ -584,8 +584,13 @@ impl Drop for FakeServer {
     }
 }
 
+/// Reads one request and answers it. It waits for the bytes as long as the client keeps the connection: the time limits are the
+/// client's. A limit here would end a request whose connection only stalls, and the client would read a reset, not the answer.
+#[allow(
+    clippy::print_stderr,
+    reason = "why a request was lost belongs to the output of the failing test"
+)]
 fn serve(mut stream: TcpStream, handler: &Handler, seen: &Mutex<Vec<Recorded>>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut head = Vec::new();
     let mut byte = [0_u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
@@ -609,7 +614,11 @@ fn serve(mut stream: TcpStream, handler: &Handler, seen: &Mutex<Vec<Recorded>>) 
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
     let mut body = vec![0_u8; length];
-    if length > 0 && stream.read_exact(&mut body).is_err() {
+    if length > 0
+        && let Err(error) = stream.read_exact(&mut body)
+    {
+        // Shown when the test fails, so a connection that ended early is not mistaken for a lost answer.
+        eprintln!("fake server: the {length} bytes of {method} {path} did not arrive: {error}");
         return;
     }
     let recorded = Recorded {
