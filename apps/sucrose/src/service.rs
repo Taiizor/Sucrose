@@ -94,7 +94,7 @@ use crate::{
     settings_host::{SettingsHost, arguments_answer, check_in_library, describe},
     signals::{GraphicTarget, NetworkTarget, SignalWorker, Wants, graphic_targets},
     sound::{SOUND_TIMER, Scanner, Silence, SoundModule, SoundRules, heard_volume},
-    startup::{self, ReadStamp, StartupDone, StartupOs, StartupRead, StartupRequests, StartupWork, SystemStartup},
+    startup::{self, ReadStamp, StartupDone, StartupRead, StartupRequests, StartupWork, SystemStartup},
     store_ops::{StoreFetch, StoreParams, StoreWorker, SystemStore, take_cards, take_preview},
     supervisor::{
         Decision, Exhausted, ExitClass, Exited, RestartBudget, START_FAILED, ShellRestart, Supervisor, classify_exit,
@@ -497,18 +497,19 @@ fn start_library_ops(input: MaintainInput, notifier: &Notifier) -> bool {
 }
 
 /// Starts the `startup-legacy` thread that reads Sucrose's own start entry of the `stored` mode and looks for a start
-/// entry of the C# app. Neither runs on the main thread: the first asks the Task Scheduler, which has no time limit,
-/// and the second may start a short-lived process. The answer comes back as `Event::StartupLegacy` and carries `stamp`,
-/// which says when the read was ordered: one that a startup request overtook is not used for the entry. `false` when
-/// the thread cannot start.
-fn start_legacy_check(stored: StartupMode, stamp: ReadStamp, exe: &Path, notifier: &Notifier) -> bool {
+/// entry of the C# app. Neither runs on the main thread: the first asks the Task Scheduler, which has no time limit
+/// (on macOS a system daemon), and the second may start a short-lived process. With `repair` (the read at the service's
+/// start) the entry is put right before it is read. The answer comes back as `Event::StartupLegacy` and carries
+/// `stamp`, which says when the read was ordered: one that a startup request overtook is not used for the entry.
+/// `false` when the thread cannot start.
+fn start_legacy_check(stored: StartupMode, stamp: ReadStamp, exe: &Path, repair: bool, notifier: &Notifier) -> bool {
     let notifier = notifier.clone();
     let exe = exe.to_path_buf();
     let started = thread::Builder::new().name("startup-legacy".to_owned()).spawn(move || {
         let read = std::panic::catch_unwind(|| StartupRead {
             stored,
             stamp,
-            state: SystemStartup.state(stored, &exe),
+            state: startup::read_entry(&SystemStartup, stored, &exe, repair),
             legacy: sucrose_platform::legacy_entry(),
         })
         .unwrap_or_else(|_| {
@@ -2908,6 +2909,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // and what the workers last read. The C# entry is looked up only when the Portal asks (the General page opens).
     let startup_exe = std::env::current_exe().unwrap_or_default();
     let mut startup = StartupRequests::default();
+    // macOS only: the start entry is put right once, on the worker that also reads it (06-23). Without that worker the
+    // next start tries again, and no Portal is there yet to be told anything.
+    if cfg!(target_os = "macos") {
+        let _ = startup.refresh(&host, |stored, stamp| {
+            start_legacy_check(stored, stamp, &startup_exe, true, &notifier)
+        });
+    }
     if status.is_failure() {
         tracing::warn!(status = %status.text(), "no wallpaper, the service waits in the tray");
     }
@@ -4185,7 +4193,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // The answer comes with `Event::StartupLegacy`, or with the answer of the request
                                     // that runs; without a thread the last read is used.
                                     let now = startup.refresh(&host, |stored, stamp| {
-                                        start_legacy_check(stored, stamp, &startup_exe, &notifier)
+                                        start_legacy_check(stored, stamp, &startup_exe, false, &notifier)
                                     });
                                     if let Some(info) = now {
                                         portals.send(PortalEvent::Startup(info));
@@ -6168,6 +6176,22 @@ fn hello_catch_up(sent: &Assignment, current: &Assignment) -> HelloCatchUp {
     }
 }
 
+/// The first message of a connection, which says who the peer is (D-033). A peer that closes without one is not worth a
+/// warning: a login start (06-23) only looks whether the service answers.
+fn first_message(connection: &mut Connection) -> Option<ToService> {
+    match connection.recv() {
+        Ok(message) => Some(message),
+        Err(IpcError::Closed) => {
+            tracing::debug!("a connection closed without a message");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(%error, "dropping a connection whose first message is not valid");
+            None
+        }
+    }
+}
+
 /// Reads one connection until it ends. Whatever goes wrong here ends this connection only.
 fn read_connection(
     mut connection: Connection,
@@ -6176,12 +6200,8 @@ fn read_connection(
     assignments: &Mutex<HashMap<u8, Assignment>>,
     notifier: &Notifier,
 ) {
-    let first: ToService = match connection.recv() {
-        Ok(message) => message,
-        Err(error) => {
-            tracing::warn!(%error, "dropping a connection whose first message is not valid");
-            return;
-        }
+    let Some(first) = first_message(&mut connection) else {
+        return;
     };
     // The first message says which kind of peer this is (D-033); a renderer's Hello continues below.
     match &first {
@@ -12632,6 +12652,24 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         (value, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn a_login_probe_that_says_nothing_is_not_a_warning() {
+        let name = format!("Sucrose.Test.LoginProbe.{}", std::process::id());
+        let listener = Listener::bind(&name, None).expect("the test endpoint");
+        let client = sucrose_ipc::connect(&name).expect("the client connects");
+        let mut server = listener.accept().expect("the connection is taken");
+        drop(client);
+
+        let (message, log) = log_during(|| first_message(&mut server));
+
+        assert!(message.is_none());
+        assert!(
+            log.contains("DEBUG") && log.contains("a connection closed without a message"),
+            "{log}"
+        );
+        assert!(!log.contains("WARN"), "{log}");
     }
 
     #[test]

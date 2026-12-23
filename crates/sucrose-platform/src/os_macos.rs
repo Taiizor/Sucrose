@@ -21,7 +21,12 @@ mod surface;
 mod thumbnail;
 mod tray;
 
-use std::path::Path;
+use std::{
+    io,
+    os::unix::process::CommandExt as _,
+    path::Path,
+    process::{Child, Command},
+};
 
 use sucrose_core::guard::KnownFolders;
 
@@ -35,8 +40,8 @@ pub use crate::unsupported::{AppProcess, RendererJob};
 pub(crate) use crate::unsupported::{
     allow_set_foreground, current_session_id, cursor_position, error_sound, init_dpi_awareness, legacy_entry,
     press_lands_on_desktop, primary_button, program_files_dir, provider_registered, read_current_picture,
-    receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, spawn_detached,
-    userinit_value, windows_ubr,
+    receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, userinit_value,
+    windows_ubr,
 };
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
@@ -47,6 +52,24 @@ pub use session::LoopSignals;
 pub(crate) use shell::{device_names, monotonic_ns};
 pub use surface::{DesktopSurface, surface_level};
 pub use tray::Tray;
+
+/// Starts `cmd` in a session of its own, so that the end of the process that started it, or of the launchd job that one
+/// came from (the login start, `sucrose --login`), does not end it. Its stdin, stdout and stderr stay as the caller set
+/// them: the Portal hands its crash over a piped stdin. Only for programs that outlive their starter; the renderers are
+/// started by [`RendererJob`], in the service's session.
+pub(crate) fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
+    // SAFETY: the closure is all that runs in the forked child before `exec`: it calls `setsid`, which is
+    // async-signal-safe, and reads `errno`. It allocates nothing and takes no lock.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    cmd.spawn()
+}
 
 pub(crate) struct Current;
 
@@ -184,5 +207,30 @@ impl Platform for Current {
 
     fn default_gpu_adapter(&self) -> Option<GpuAdapter> {
         gpu::default_gpu_adapter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    #[test]
+    #[allow(clippy::print_stdout, reason = "the log of a macOS runner shows what was measured")]
+    fn a_detached_child_has_a_session_of_its_own() {
+        let mut command = Command::new("/bin/sleep");
+        command.arg("30");
+        let mut child = super::spawn_detached(&mut command).expect("sleep starts");
+        let pid = i32::try_from(child.id()).expect("a process id");
+
+        // SAFETY: `getsid` takes a process id and only reads; the child is not waited for yet, so the id is still its.
+        let session = unsafe { libc::getsid(pid) };
+        // SAFETY: as above, for this process.
+        let own = unsafe { libc::getsid(0) };
+        let _ = child.kill();
+        let _ = child.wait();
+
+        println!("os_macos: the detached child {pid} is in session {session}, this process in {own}");
+        assert_eq!(session, pid, "the child leads a session of its own");
+        assert_ne!(session, own);
     }
 }

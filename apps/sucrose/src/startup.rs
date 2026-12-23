@@ -52,12 +52,19 @@ pub trait StartupOs {
     fn off_entry_stays(&self) -> bool {
         OFF_ENTRY_STAYS
     }
+    /// At the service's start on macOS: a LaunchAgent file beside a registered login item goes, and a file that names a
+    /// place the app has left is written again while Normal is stored. Nothing elsewhere.
+    fn repair(&self, _exe: &Path, _normal_stored: bool) {}
 }
 
 /// The start entries of this OS.
 pub struct SystemStartup;
 
 impl StartupOs for SystemStartup {
+    fn repair(&self, exe: &Path, normal_stored: bool) {
+        sucrose_platform::repair_autostart(exe, normal_stored);
+    }
+
     fn enable(&self, mode: StartupMode, exe: &Path) -> Result<(), PlatformError> {
         match mode {
             StartupMode::Normal => sucrose_platform::enable_autostart(exe),
@@ -283,7 +290,16 @@ pub enum StartupDone {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadStamp(u64);
 
-/// What the `startup-legacy` worker read for a `RefreshStartup`.
+/// What the `startup-legacy` worker reads about Sucrose's own entry of `stored`. At the service's start (`repair`) the
+/// entry is put right first, so what is read is what stays.
+pub fn read_entry(os: &dyn StartupOs, stored: StartupMode, exe: &Path, repair: bool) -> AutostartState {
+    if repair {
+        os.repair(exe, stored == StartupMode::Normal);
+    }
+    os.state(stored, exe)
+}
+
+/// What the `startup-legacy` worker read for a `RefreshStartup` or at the service's start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartupRead {
     /// The stored mode the entry was read for.
@@ -762,6 +778,16 @@ mod tests {
 
         fn off_entry_stays(&self) -> bool {
             self.keeps_off_entries
+        }
+
+        /// Writes a missing Normal entry again while Normal is stored, as the repair does with a file that names an old
+        /// place.
+        fn repair(&self, _: &Path, normal_stored: bool) {
+            let told = if normal_stored { NORMAL } else { StartupMode::None };
+            self.calls.borrow_mut().push(("repair", told));
+            if normal_stored {
+                self.set(NORMAL, true);
+            }
         }
     }
 
@@ -1385,6 +1411,25 @@ mod tests {
 
         assert_eq!(stored(&host), 0);
         assert!(!os.has(SCHEDULER), "the new entry was taken back");
+    }
+
+    #[test]
+    fn the_repair_runs_before_the_state_is_read() {
+        let os = FakeOs::default();
+
+        // A read for the Portal repairs nothing.
+        assert!(!read_entry(&os, NORMAL, exe(), false).entry_present);
+        assert_eq!(os.calls(), []);
+
+        // The read at the start sees what the repair left.
+        assert!(read_entry(&os, NORMAL, exe(), true).entry_present);
+        assert_eq!(os.calls(), [("repair", NORMAL)]);
+
+        // With another stored mode the repair is told so, and writes nothing again.
+        let os = FakeOs::default();
+        assert!(!read_entry(&os, StartupMode::None, exe(), true).entry_present);
+        assert_eq!(os.calls(), [("repair", StartupMode::None)]);
+        assert!(!os.has(NORMAL));
     }
 
     #[test]

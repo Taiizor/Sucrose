@@ -333,7 +333,9 @@ impl RendererJob {
     }
 }
 
-/// A plain spawn: no OS here opens a console window for a child of a GUI process.
+/// A plain spawn: no OS here opens a console window for a child of a GUI process. macOS has its own, which gives the
+/// child a session of its own.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn spawn_detached(cmd: &mut Command) -> io::Result<Child> {
     cmd.spawn()
 }
