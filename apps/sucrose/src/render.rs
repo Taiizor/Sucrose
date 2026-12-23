@@ -523,6 +523,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // The service owns the session and power rules; a renderer never registers for them.
         // The OS ends the session: the service leaves nothing to clean up for a renderer, which ends with it.
         LoopEvent::DisplayChanged
+        | LoopEvent::SpaceChanged
         | LoopEvent::ShellRestarted
         | LoopEvent::Session(_)
         | LoopEvent::Power(_)

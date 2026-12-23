@@ -183,6 +183,11 @@ impl LoopSignals {
     pub fn watch_power(&self, _on: bool) -> bool {
         false
     }
+
+    /// Registers nothing: `false`, the notifications are not on.
+    pub fn watch_spaces(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 #[cfg(not(target_os = "macos"))]

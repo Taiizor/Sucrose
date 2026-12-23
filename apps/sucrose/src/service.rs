@@ -404,7 +404,7 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
                 not_ready: false,
                 set: Vec::new(),
                 previous_unknown: false,
-                owed_spaces: false,
+                owed_spaces: driver.owes_spaces(),
             },
             saved,
         );
@@ -2977,6 +2977,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
     // is active; an OS without the capability is never asked.
     let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
+    // What an earlier run could not put back because its Space was not open (macOS, D-51): the open ones get it at the
+    // first look when Background Image is off, the others when they are opened.
+    if platform.os_wallpaper_is_per_space() && data_root.as_deref().is_some_and(os_wallpaper::records_left) {
+        os_picture.records_found();
+    }
+    // Whether the change of the open Space is watched, which it is only while a Space is owed its picture (D-008).
+    let mut watching_spaces = false;
     // Held from the moment the service starts to close until the Windows picture worker has nothing left to do, and on macOS
     // until the desktop icons are given back (D-23): the shutdown worker waits for it, for at most OS_PICTURE_EXIT_WAIT,
     // before it repaints the desktop (`start_shutdown`).
@@ -5344,6 +5351,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             Flow::Continue
         }
+        // Another Space is open on a display: it gets its picture from before, if it is one that is owed (D-51).
+        LoopEvent::SpaceChanged => {
+            if !quitting {
+                let saved = host.settings().engine.background_image_path.clone();
+                if let Some((generation, job)) = os_picture.space_opened(&saved) {
+                    start_os_picture(&mut os_picture, generation, job, &saved, &notifier);
+                }
+            }
+            Flow::Continue
+        }
         // Only a renderer registers for raw input; the service never does.
         LoopEvent::Input(_) => Flow::Continue,
         // Lock, user switch, log off and remote connections act at once through the governor (PERF-02).
@@ -5470,6 +5487,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
         follow_os_picture(&mut os_picture, &mut host, &fleet, data_root.as_deref(), &notifier, quitting);
+        let watch = !quitting && os_picture.watches_spaces();
+        if watch != watching_spaces {
+            // A refused registration is logged by the platform; it is not retried on every event.
+            watching_spaces = watch;
+            loop_signals.watch_spaces(watch);
+        }
         // The shutdown worker is let go as soon as no job of the Windows picture runs and the desktop icons are not being
         // given back: at once when nothing was to put back.
         if !os_picture.busy() && !icons.as_ref().is_some_and(IconsKeeper::putting_back) {

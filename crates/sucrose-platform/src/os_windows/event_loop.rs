@@ -419,6 +419,11 @@ impl LoopSignals {
     pub fn watch_power(&self, on: bool) -> bool {
         session::watch_power(self.hwnd, on)
     }
+
+    /// Registers nothing: `false`, Windows posts no [`LoopEvent::SpaceChanged`].
+    pub fn watch_spaces(&self, _on: bool) -> bool {
+        false
+    }
 }
 
 /// Wakes or stops an [`EventLoop`] from any thread.

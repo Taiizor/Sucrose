@@ -1,5 +1,6 @@
-//! Lock, user switch, sleep and wake, the session as it is now, and the screen saver. Nothing is observed until a rule
-//! asks, and the observers go again when the rule does (D-008). The observers and what is kept of them belong to the
+//! Lock, user switch, sleep and wake, the session as it is now, the screen saver, and the change of the open Space.
+//! Nothing is observed until a rule or a picture that is still owed asks, and the observers go again when that ends
+//! (D-008). The observers and what is kept of them belong to the
 //! main thread, where the loop and its handler run.
 //!
 //! The one look on a timer: from a lock until its unlock, the session dictionary is read every [`LOOK_EVERY`], so that
@@ -37,12 +38,16 @@ use crate::{
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// The screen saver's observers go when nobody has asked for longer than this.
 const UNASKED: Duration = Duration::from_secs(5);
+/// What the workspace posts after another Space was opened on a display.
+const SPACE_CHANGED: &str = "NSWorkspaceActiveSpaceDidChangeNotification";
 
 thread_local! {
     /// The observers of lock, unlock and user switch; empty while no rule needs them.
     static SESSION: RefCell<Vec<Observer>> = const { RefCell::new(Vec::new()) };
     /// The observers of sleep and wake.
     static POWER: RefCell<Vec<Observer>> = const { RefCell::new(Vec::new()) };
+    /// The observer of the open Space; empty while no picture is owed to one.
+    static SPACES: RefCell<Vec<Observer>> = const { RefCell::new(Vec::new()) };
     /// The screen saver, while somebody asks.
     static SAVER: RefCell<Option<Saver>> = const { RefCell::new(None) };
     /// Counts the [`Saver`]s made, so that the look of a dropped one ends.
@@ -61,8 +66,8 @@ struct Saver {
     asked: Instant,
 }
 
-/// Starts and stops the session and power notifications of an [`crate::EventLoop`]. A change is made at once, on the
-/// main thread; on any other thread nothing changes.
+/// Starts and stops the session, power and Space notifications of an [`crate::EventLoop`]. A change is made at once, on
+/// the main thread; on any other thread nothing changes.
 #[derive(Debug, Clone, Copy)]
 pub struct LoopSignals;
 
@@ -117,13 +122,24 @@ impl LoopSignals {
                 .collect()
         })
     }
+
+    /// [`LoopEvent::SpaceChanged`] for another Space opened on a display. `true` when the state asked for holds.
+    pub fn watch_spaces(&self, on: bool) -> bool {
+        watch(&SPACES, on, || {
+            vec![Observer::new(
+                Center::Workspace,
+                &NSString::from_str(SPACE_CHANGED),
+                || deliver(LoopEvent::SpaceChanged),
+            )]
+        })
+    }
 }
 
 /// Makes or drops the observers of one slot. No borrow of the slot is held while observers are made or dropped, and
 /// none of theirs while an event is delivered: the handler may switch them off from inside their own call.
 fn watch(slot: &'static LocalKey<RefCell<Vec<Observer>>>, on: bool, observers: impl FnOnce() -> Vec<Observer>) -> bool {
     if MainThreadMarker::new().is_none() {
-        tracing::warn!("session and power notifications are only switched on the main thread");
+        tracing::warn!("session, power and Space notifications are only switched on the main thread");
         return false;
     }
     if !on {
@@ -187,6 +203,7 @@ pub(super) fn release() {
     LOCK.set(None);
     drop(SESSION.with_borrow_mut(mem::take));
     drop(POWER.with_borrow_mut(mem::take));
+    drop(SPACES.with_borrow_mut(mem::take));
     drop(SAVER.with_borrow_mut(Option::take));
 }
 

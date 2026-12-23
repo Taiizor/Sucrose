@@ -310,6 +310,8 @@ pub enum LoopEvent {
     /// A monitor was plugged in or removed, its resolution or DPI changed, or the work area changed. Bursts are
     /// normal: the receiver debounces.
     DisplayChanged,
+    /// macOS opened another Space on a display; only while [`LoopSignals::watch_spaces`] is on.
+    SpaceChanged,
     /// The shell (explorer.exe) started again, so everything it owned, including the desktop surface, is gone.
     ShellRestarted,
     /// The timer with this id (see [`LoopTimers::set`]) fired.
