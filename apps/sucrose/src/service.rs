@@ -2709,11 +2709,6 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         engines,
     );
     fleet.configure(Placement::from_settings(host.settings()), plan.others);
-    // False only on macOS with separate Spaces; the setting changes only with a log out, so it is read once (D-075).
-    fleet.one_window = platform.one_window_spans_monitors();
-    if !fleet.one_window {
-        tracing::info!("one window cannot show a picture over several monitors, Span uses one renderer per monitor");
-    }
     let mut status = plan.status;
 
     // The main thread only pumps messages and drains the channel (D-012): IPC reads and child waits run on threads
@@ -2721,6 +2716,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut event_loop = EventLoop::new().context("cannot start the message loop")?;
     // The service closes its renderers before it ends; a renderer keeps the OS's own answer to such a request.
     event_loop.quit_on_termination();
+    // False only on macOS with separate Spaces; the setting changes only with a log out, so it is read once (D-075).
+    // Read after the message loop exists: on macOS that is when the process has its NSApplication.
+    fleet.one_window = platform.one_window_spans_monitors();
+    if !fleet.one_window {
+        tracing::info!("one window cannot show a picture over several monitors, Span uses one renderer per monitor");
+    }
     let (sender, receiver) = crossbeam_channel::unbounded();
     let notifier = Notifier {
         sender,
