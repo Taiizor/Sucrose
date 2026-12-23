@@ -335,8 +335,14 @@ impl EndpointKeeper {
     /// is. When another listener holds the lock by then, nothing is touched ([`Checked::AnotherService`]).
     ///
     /// # Errors
-    /// When the OS refuses a step, and `PermissionDenied` for a link in place of the folder, the lock or the socket.
+    /// When the OS refuses a step, and `PermissionDenied` for a link in place of the folder, the lock or the socket. A
+    /// check that bound the socket again answers [`Checked::Rebound`] also when the times cannot be renewed.
     pub fn check(&mut self) -> Result<Checked, IpcError> {
+        self.check_with(sucrose_platform::touch)
+    }
+
+    /// [`EndpointKeeper::check`] with the call that renews the times of one file.
+    fn check_with(&mut self, touch: impl Fn(&Path) -> io::Result<()>) -> Result<Checked, IpcError> {
         let folder = user_folder(&self.base, self.uid);
         let mut folder_there = found_at(&folder)?.is_some();
         let mut lock = match found_at(&self.lock)? {
@@ -383,7 +389,14 @@ impl EndpointKeeper {
             }
         }
         for path in [&self.socket, &self.lock, &folder] {
-            sucrose_platform::touch(path)?;
+            if let Err(error) = touch(path) {
+                // A listener that was just bound takes its socket file with it when it is dropped, so from here it has
+                // to reach the caller.
+                if rebound.is_none() {
+                    return Err(error.into());
+                }
+                tracing::warn!(%error, "the times of a file of the service endpoint cannot be renewed");
+            }
         }
         Ok(match rebound {
             Some(listener) => Checked::Rebound(listener),
@@ -662,6 +675,27 @@ mod tests {
             let again = rebound(keeper.check());
             assert_eq!(mode_of(&folder), 0o700);
             talk(again.inner, &base.0);
+        }
+
+        #[test]
+        fn a_rebound_socket_stays_when_its_times_cannot_be_renewed() {
+            let refuse = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+            let base = Scratch::new();
+            let (listener, mut keeper) = kept(&base.0);
+            let [_, _, socket] = files(&base.0);
+            fs::remove_file(&socket).expect("the socket goes");
+
+            let again = rebound(keeper.check_with(refuse));
+
+            drop(listener);
+            assert!(socket.exists(), "the new socket stays");
+            talk(again.inner, &base.0);
+
+            // With nothing bound anew the refusal is the answer.
+            let other = Scratch::new();
+            let (_listener, mut keeper) = kept(&other.0);
+            let checked = keeper.check_with(refuse);
+            assert!(matches!(checked, Err(IpcError::Io(_))), "{checked:?}");
         }
 
         #[test]
