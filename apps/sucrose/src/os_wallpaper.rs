@@ -131,6 +131,11 @@ pub trait OsWallpaperOps {
     fn owed_spaces(&self) -> bool {
         false
     }
+
+    /// Whether the job finished a record: its copy stays and may be on show on other Spaces.
+    fn copies_left(&self) -> bool {
+        false
+    }
 }
 
 /// [OsWallpaperOps] over the platform of the running OS.
@@ -205,7 +210,8 @@ impl OsWallpaperOps for SystemOps {
 ///
 /// **A done record** and its copy stay until [desktop_state::PICTURE_LIMIT] pushes them out: the copy can be on show on
 /// other Spaces too, and each of them gets the picture back from it at a restore that finds it open. It is owed nothing
-/// ([PictureRecord::done]).
+/// ([PictureRecord::done]), and a job that finished one says so ([OsWallpaperOps::copies_left]), so that the service goes
+/// on looking at the Spaces that are opened.
 ///
 /// Only the open Space of a display is read and written, so a record of another one waits until that Space is open
 /// while the service runs; one whose Space was closed for good waits until [desktop_state::PICTURE_LIMIT] pushes it out.
@@ -219,6 +225,8 @@ pub struct SpacedOps<O> {
     ours: Ours,
     /// [OsWallpaperOps::previous_unknown].
     previous_unknown: bool,
+    /// [OsWallpaperOps::copies_left], of the job that runs.
+    copies_left: bool,
 }
 
 impl<O: OsWallpaperOps> SpacedOps<O> {
@@ -229,6 +237,7 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             folder,
             ours: Ours::default(),
             previous_unknown: false,
+            copies_left: false,
         }
     }
 
@@ -241,13 +250,9 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
         Ok(displays)
     }
 
-    /// Whether `picture` lies in the folder of the copies, however macOS spells its way there.
+    /// Whether `picture` lies in the folder of the copies ([in_copies]).
     fn in_folder(&self, picture: &Path) -> bool {
-        lies_under(picture, &self.folder)
-            || picture
-                .parent()
-                .and_then(|parent| fs::canonicalize(parent).ok())
-                .is_some_and(|parent| fs::canonicalize(&self.folder).is_ok_and(|folder| folder == parent))
+        in_copies(&self.folder, picture)
     }
 
     /// The record of the copy `picture`, when it is one.
@@ -323,8 +328,10 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
 
     /// Marks `record` done: what was to be done on the Space that was written is done, and the copy stays for the other
     /// Spaces that may show it ([PictureRecord::done]). A record that cannot be marked stays owed.
-    fn finish(&self, record: &PictureRecord) {
-        let _ = self.change(|state| state.finish_picture(record.id));
+    fn finish(&mut self, record: &PictureRecord) {
+        if self.change(|state| state.finish_picture(record.id)).is_ok() {
+            self.copies_left = true;
+        }
     }
 
     /// Sets a copy of `source` on the open Space of the display `monitor`, looking again when another Space came up before
@@ -486,6 +493,8 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
     }
 
     fn judge_by(&mut self, ours: &mut Ours) {
+        // Called once as each job starts.
+        self.copies_left = false;
         ours.desktop.clone_from(&self.folder);
         self.ours.clone_from(ours);
     }
@@ -514,6 +523,19 @@ impl<O: OsWallpaperOps> OsWallpaperOps for SpacedOps<O> {
             .iter()
             .any(|record| !record.done && record.previous.is_file())
     }
+
+    fn copies_left(&self) -> bool {
+        self.copies_left
+    }
+}
+
+/// Whether `picture` lies in `folder`, the folder of the copies, however macOS spells its way there.
+fn in_copies(folder: &Path, picture: &Path) -> bool {
+    lies_under(picture, folder)
+        || picture
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok())
+            .is_some_and(|parent| fs::canonicalize(folder).is_ok_and(|folder| folder == parent))
 }
 
 /// A monitor that plays a theme: its shell path (the display path's device path) and the theme's folder name.
@@ -652,6 +674,13 @@ pub(crate) fn single_name(folder: &str) -> bool {
         (parts.next(), parts.next()),
         (Some(std::path::Component::Normal(_)), None)
     ) && !folder.contains(['/', '\\'])
+}
+
+/// Whether an open Space shows a copy of the data folder `data_root`, by what the displays show now (`shown`): only then
+/// can a look at a Space that was opened put anything back ([Driver::space_opened]).
+pub fn shows_a_copy(data_root: &Path, shown: &[OsWallpaper]) -> bool {
+    let folder = data_root.join(desktop_state::FOLDER);
+    shown.iter().any(|display| in_copies(&folder, &display.file))
 }
 
 /// Whether an earlier run left records of pictures to put back in the data folder `data_root`.
@@ -1107,6 +1136,8 @@ pub struct Ran {
     pub previous_unknown: bool,
     /// Records of pictures to put back remain ([SpacedOps]).
     pub owed_spaces: bool,
+    /// The job finished a record: its copy may be on show on other Spaces ([OsWallpaperOps::copies_left]).
+    pub copies_left: bool,
 }
 
 /// Runs a job: the restore first, then the apply, then the slideshow rule. Returns why the apply failed, if it did,
@@ -1152,6 +1183,7 @@ pub fn run_job(
     }
     ran.previous_unknown = ops.previous_unknown();
     ran.owed_spaces = ops.owed_spaces();
+    ran.copies_left = ops.copies_left();
     ran
 }
 
@@ -1170,6 +1202,8 @@ pub struct Finished {
     pub previous_unknown: bool,
     /// Records of pictures to put back remain ([Ran::owed_spaces]).
     pub owed_spaces: bool,
+    /// The job finished a record ([Ran::copies_left]).
+    pub copies_left: bool,
 }
 
 /// Starts a job on a short-lived thread; `deliver` gets the outcome, also when the job panics. `false` when the
@@ -1198,6 +1232,7 @@ pub fn spawn_job(
             set: ran.set,
             previous_unknown: ran.previous_unknown,
             owed_spaces: ran.owed_spaces,
+            copies_left: ran.copies_left,
         });
     });
     match started {
@@ -1255,10 +1290,12 @@ pub enum Hold {
 /// it set are remembered.
 ///
 /// **Spaces** (macOS, D-51). A picture holds only for the Space that is open, so a restore leaves records of the other
-/// Spaces behind. While one remains and the restore condition holds (Background Image off or no wallpaper placed),
-/// [Driver::watches_spaces] asks the service to watch for another Space, and each one that is opened
-/// ([Driver::space_opened]) hands out one restore-only job, after the running job when there is one. A start that finds
-/// records ([Driver::records_found]) puts back what is on show at its first look when Background Image is off.
+/// Spaces behind. While one remains, and for the rest of the run once a job has finished a record (another Space can show
+/// the same copy: a new one takes over the open one's picture), and the restore condition holds (Background Image off or
+/// no wallpaper placed), [Driver::watches_spaces] asks the service to watch for another Space, and each one that is opened
+/// showing a copy ([Driver::space_opened]) hands out one restore-only job, after the running job when there is one. A
+/// start that finds records ([Driver::records_found]) puts back what is on show at its first look when Background Image
+/// is off.
 ///
 /// **A picture that is lost** (the job says the picture from before is not known or gone) is told to the Portal once
 /// for each time Background Image goes off after it was on ([Next::tell_previous_unknown]): by the restore of that
@@ -1303,6 +1340,8 @@ pub struct Driver {
     /// A record of a picture to put back remains: what the last job said, or what the start found
     /// ([Driver::records_found]).
     records_owed: bool,
+    /// A job of this run finished a record: its copy may be on show on a Space that was not looked at.
+    copies_out: bool,
     /// A Space was opened while a job ran: it is looked at when that job has ended.
     space_waits: bool,
     /// The person turned Background Image off and no picture has been reported as lost for that yet
@@ -1344,6 +1383,7 @@ impl Driver {
             owed: false,
             nudged: false,
             records_owed: false,
+            copies_out: false,
             space_waits: false,
             tell_owed: false,
         }
@@ -1483,16 +1523,18 @@ impl Driver {
         self.records_owed
     }
 
-    /// Whether the change of the open Space is to be watched: a picture is still owed to a Space and it is not to show
-    /// one of Sucrose's (Background Image off or no wallpaper placed).
+    /// Whether the change of the open Space is to be watched: a picture is still owed to a Space, or a copy may be on show
+    /// on one that was not looked at, and it is not to show one of Sucrose's (Background Image off or no wallpaper
+    /// placed).
     pub fn watches_spaces(&self) -> bool {
-        self.capable && self.records_owed && self.last.as_ref().is_some_and(|last| !last.applies())
+        self.capable && (self.records_owed || self.copies_out) && self.last.as_ref().is_some_and(|last| !last.applies())
     }
 
-    /// Another Space was opened on a display. Returns the restore that starts now: none while no Space is watched, and
-    /// none while a job runs, after which it starts ([Driver::done]).
-    pub fn space_opened(&mut self, saved: &str) -> Option<(u64, Job)> {
-        if !self.watches_spaces() {
+    /// Another Space was opened on a display. Returns the restore that starts now: none while no Space is watched, none
+    /// while no display shows a copy (`shows_a_copy`, asked only while a Space is watched: one read of the pictures, so
+    /// that a switch of the Space costs no job), and none while a job runs, after which it starts ([Driver::done]).
+    pub fn space_opened(&mut self, saved: &str, shows_a_copy: impl FnOnce() -> bool) -> Option<(u64, Job)> {
+        if !self.watches_spaces() || !shows_a_copy() {
             return None;
         }
         if self.running.is_some() {
@@ -1515,6 +1557,7 @@ impl Driver {
         for file in &finished.set {
             remember(&mut self.set, file);
         }
+        self.copies_out |= finished.copies_left;
         if self.running != Some(finished.generation) {
             tracing::debug!(generation = finished.generation, "a result of an older job was ignored");
             return Next {
@@ -3008,6 +3051,7 @@ mod tests {
             set,
             previous_unknown: false,
             owed_spaces: false,
+            copies_left: false,
         }
     }
 
@@ -3020,6 +3064,7 @@ mod tests {
             set: ran.set.clone(),
             previous_unknown: ran.previous_unknown,
             owed_spaces: ran.owed_spaces,
+            copies_left: ran.copies_left,
         }
     }
 
@@ -4027,7 +4072,7 @@ mod tests {
         let log = new_log();
         let mut ops = Fake::new(&log, &[]);
         assert!(ops.restore_recorded().is_none());
-        assert!(!ops.previous_unknown() && !ops.owed_spaces());
+        assert!(!ops.previous_unknown() && !ops.owed_spaces() && !ops.copies_left());
     }
 
     /// What the service wants of the picture in the scratch folders: the thumbnail of `theme` on the display, per display.
@@ -4079,7 +4124,7 @@ mod tests {
 
         // The first Space is opened again.
         ops.inner.monitors[0].file = first_space;
-        let handed = driver.space_opened("");
+        let handed = driver.space_opened("", || true);
         assert!(
             handed
                 .as_ref()
@@ -4089,7 +4134,40 @@ mod tests {
 
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
         assert!(records(&scratch).iter().all(|record| record.done));
-        assert!(!driver.watches_spaces());
+        assert!(!driver.owes_spaces());
+        // Another Space can still show one of the copies, so the watch goes on, and a Space without one costs no job.
+        assert!(driver.watches_spaces());
+        assert!(driver.space_opened("", || false).is_none());
+    }
+
+    #[test]
+    fn a_space_that_took_the_copy_over_is_still_watched_after_the_turn_off() {
+        let scratch = Scratch::new("taken-over");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        let mut driver = Driver::new(true);
+        let handed = driver.follow(playing(&scratch, true, Some("A")), "");
+        assert!(settle(&mut driver, &mut ops, handed).is_none());
+        let copy = ops.inner.monitors[0].file.clone();
+
+        // A new Space takes the picture over, and the setting is turned off while that one is open.
+        let handed = driver.follow(playing(&scratch, false, Some("A")), "");
+        assert!(settle(&mut driver, &mut ops, handed).is_none());
+        assert_eq!(records(&scratch), [done_record(0, "m-a", &mine)]);
+        assert!(!driver.owes_spaces() && driver.watches_spaces());
+
+        // The first Space is opened again: it still shows the copy.
+        ops.inner.monitors[0].file = copy;
+        let shown = ops.inner.monitors.clone();
+        let handed = driver.space_opened("", || shows_a_copy(&scratch.0, &shown));
+        assert!(settle(&mut driver, &mut ops, handed).is_none());
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
+
+        // A Space with the user's picture is looked at, and nothing more.
+        let shown = ops.inner.monitors.clone();
+        assert!(driver.space_opened("", || shows_a_copy(&scratch.0, &shown)).is_none());
     }
 
     #[test]
@@ -4118,7 +4196,7 @@ mod tests {
         assert!(!ends(&mut driver, handed, true), "a stop says nothing");
         let handed = driver.follow(off(), "");
         assert!(ends(&mut driver, handed, true), "the turn off");
-        let handed = driver.space_opened("");
+        let handed = driver.space_opened("", || true);
         assert!(!ends(&mut driver, handed, true), "said once");
 
         // On and off again: it is said again, this time by the Space that is opened after the turn off.
@@ -4126,7 +4204,7 @@ mod tests {
         assert!(!ends(&mut driver, handed, false));
         let handed = driver.follow(off(), "");
         assert!(!ends(&mut driver, handed, false), "nothing lost on the open Space");
-        let handed = driver.space_opened("");
+        let handed = driver.space_opened("", || true);
         assert!(
             ends(&mut driver, handed, true),
             "the first restore that meets the lost picture"
@@ -4147,7 +4225,7 @@ mod tests {
             ..finished(generation, Vec::new())
         };
         let mut driver = Driver::new(true);
-        assert!(!driver.watches_spaces() && driver.space_opened("").is_none());
+        assert!(!driver.watches_spaces() && driver.space_opened("", || true).is_none());
 
         // While the thumbnails are on show nothing is watched, whatever is recorded.
         let (apply, _) = driver.follow(playing(&scratch, true, Some("A")), "").expect("an apply");
@@ -4159,11 +4237,11 @@ mod tests {
             .follow(playing(&scratch, false, Some("A")), "")
             .expect("a restore");
         assert!(driver.watches_spaces());
-        assert!(driver.space_opened("").is_none(), "a job runs");
+        assert!(driver.space_opened("", || true).is_none(), "a job runs");
         let (again, job) = driver.done(&owed(restore, true), "").job.expect("the Space's restore");
         assert!(job.restore && job.apply.is_none() && !job.live);
         assert!(driver.done(&owed(again, false), "").job.is_none(), "once");
-        assert!(!driver.watches_spaces() && driver.space_opened("").is_none());
+        assert!(!driver.watches_spaces() && driver.space_opened("", || true).is_none());
 
         // A wallpaper that stops while the setting is on is watched too.
         let (apply, _) = driver.follow(playing(&scratch, true, Some("A")), "").expect("an apply");
@@ -4171,6 +4249,19 @@ mod tests {
         let (stop, _) = driver.follow(playing(&scratch, true, None), "").expect("a restore");
         driver.done(&owed(stop, true), "");
         assert!(driver.watches_spaces());
+
+        // A job that finished a record leaves its copy behind, so the Spaces stay watched for the rest of the run.
+        let (apply, _) = driver.follow(playing(&scratch, true, Some("A")), "").expect("an apply");
+        driver.done(&owed(apply, false), "");
+        let (restore, _) = driver
+            .follow(playing(&scratch, false, Some("A")), "")
+            .expect("a restore");
+        let finished = Finished {
+            copies_left: true,
+            ..owed(restore, false)
+        };
+        driver.done(&finished, "");
+        assert!(!driver.owes_spaces() && driver.watches_spaces());
 
         // An OS that cannot set the picture watches nothing.
         let mut unable = Driver::new(false);
@@ -4194,7 +4285,7 @@ mod tests {
         let chosen = PathBuf::from(picture_file(&scratch.0.join("chosen.png")));
         ops.inner.monitors[0].file = chosen.clone();
         log.borrow_mut().clear();
-        let handed = driver.space_opened("");
+        let handed = driver.space_opened("", || true);
         assert!(settle(&mut driver, &mut ops, handed).is_none());
 
         assert_eq!(ops.inner.pictures(), [chosen]);
@@ -4218,7 +4309,7 @@ mod tests {
         ops.inner.monitors[0].file = first_space.clone();
         log.borrow_mut().clear();
 
-        assert!(driver.space_opened("").is_none());
+        assert!(driver.space_opened("", || true).is_none());
         assert!(!driver.watches_spaces());
         assert!(driver.follow(playing(&scratch, true, Some("B")), "").is_none());
         assert_eq!(ops.inner.pictures(), [first_space]);
@@ -4251,6 +4342,6 @@ mod tests {
 
         assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
         assert!(!records_left(&scratch.0));
-        assert!(!driver.watches_spaces());
+        assert!(!driver.owes_spaces() && driver.watches_spaces());
     }
 }

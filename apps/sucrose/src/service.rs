@@ -412,6 +412,7 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
                 set: Vec::new(),
                 previous_unknown: false,
                 owed_spaces: driver.owes_spaces(),
+                copies_left: false,
             },
             saved,
         );
@@ -5415,11 +5416,18 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             announce_runtime(&mut portals, &mut last_runtime, &host, &fleet, &supervisor, tray.is_some());
             Flow::Continue
         }
-        // Another Space is open on a display: it gets its picture from before, if it is one that is owed (D-51).
+        // Another Space is open on a display: one that shows a copy gets its picture from before (D-51).
         LoopEvent::SpaceChanged => {
             if !quitting {
                 let saved = host.settings().engine.background_image_path.clone();
-                if let Some((generation, job)) = os_picture.space_opened(&saved) {
+                let shows_a_copy = || {
+                    data_root.as_deref().is_some_and(|root| {
+                        platform
+                            .os_wallpapers()
+                            .is_ok_and(|shown| os_wallpaper::shows_a_copy(root, &shown))
+                    })
+                };
+                if let Some((generation, job)) = os_picture.space_opened(&saved, shows_a_copy) {
                     start_os_picture(&mut os_picture, generation, job, &saved, &notifier);
                 }
             }
@@ -18386,6 +18394,7 @@ mod tests {
             set: Vec::new(),
             previous_unknown: false,
             owed_spaces: false,
+            copies_left: false,
         };
         // The look asks for an apply on both monitors, which runs to its end.
         let applies = |driver: &mut OsPicture, fleet: &Fleet, step: &str| {
