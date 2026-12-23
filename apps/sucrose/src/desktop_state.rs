@@ -25,7 +25,7 @@ const FILE: &str = "State.json";
 const TEMPORARY: &str = "State.json.tmp";
 
 /// The most picture records kept: macOS does not say publicly which Space is open, so a record of a Space that was closed
-/// for good is never used. The oldest goes first.
+/// for good is never used. Which record goes is [`DesktopState::add_picture`]'s rule.
 pub const PICTURE_LIMIT: usize = 32;
 
 /// One desktop picture Sucrose set on a Space (D-51, D-52 item 3). The copy's own name is what tells, when a Space is
@@ -49,6 +49,15 @@ pub struct PictureRecord {
     /// neither lose their file nor the way back. Such a record is owed nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+}
+
+impl PictureRecord {
+    /// Whether both gave the same way back: the same display, the same picture from before, laid the same.
+    fn same_way_back(&self, other: &Self) -> bool {
+        self.display.eq_ignore_ascii_case(&other.display)
+            && self.previous == other.previous
+            && self.layout == other.layout
+    }
 }
 
 /// What the state file records. A file of a version that knows fewer fields reads with the others empty, and a field a
@@ -78,7 +87,12 @@ fn is_zero(number: &u64) -> bool {
 impl DesktopState {
     /// Records a picture for `display` whose Space showed `previous` laid as `layout`, and names its copy with
     /// `extension` (none when empty). Returns the record and those that no longer fit in [`PICTURE_LIMIT`], whose copies
-    /// the caller removes: the oldest done ones go first, then the oldest.
+    /// the caller removes.
+    ///
+    /// Every theme change adds a record, so what has to survive is each way back, not each copy: a record whose way back
+    /// a newer one of the same display holds goes first (a done one before an owed one), and only when there is none does
+    /// the oldest done one, and at last the oldest, go. A Space that still shows the copy of a record that went gets the
+    /// picture of [`DesktopState::newest_of`] its display.
     pub fn add_picture(
         &mut self,
         display: &str,
@@ -104,10 +118,32 @@ impl DesktopState {
         self.pictures.push(record.clone());
         let mut over = Vec::new();
         while self.pictures.len() > PICTURE_LIMIT {
-            let at = self.pictures.iter().position(|record| record.done).unwrap_or(0);
-            over.push(self.pictures.remove(at));
+            over.push(self.pictures.remove(self.first_to_go()));
         }
         (record, over)
+    }
+
+    /// Which record gives way at the limit, by the rule of [`DesktopState::add_picture`].
+    fn first_to_go(&self) -> usize {
+        let held_by_a_newer_one = |at: &usize| {
+            let record = &self.pictures[*at];
+            self.pictures[at + 1..].iter().any(|newer| record.same_way_back(newer))
+        };
+        let all = 0..self.pictures.len();
+        all.clone()
+            .find(|at| self.pictures[*at].done && held_by_a_newer_one(at))
+            .or_else(|| all.clone().find(held_by_a_newer_one))
+            .or_else(|| self.pictures.iter().position(|record| record.done))
+            .unwrap_or(0)
+    }
+
+    /// The newest record of `display` that knows a picture from before: the best that is known for a copy the display
+    /// shows that has no record.
+    pub fn newest_of(&self, display: &str) -> Option<&PictureRecord> {
+        self.pictures
+            .iter()
+            .rev()
+            .find(|record| record.display.eq_ignore_ascii_case(display) && !record.previous.as_os_str().is_empty())
     }
 
     /// Marks the record `id` done ([`PictureRecord::done`]).
@@ -331,6 +367,29 @@ mod tests {
             "then the oldest"
         );
         assert_eq!(state.pictures.len(), PICTURE_LIMIT);
+    }
+
+    #[test]
+    fn a_way_back_that_only_one_record_holds_outlives_the_limit() {
+        let ids = |records: &[PictureRecord]| records.iter().map(|record| record.id).collect::<Vec<_>>();
+        let mut state = DesktopState::default();
+        // One Space keeps its own picture while the theme changes over and over on another.
+        state.add_picture("a", "png", PathBuf::from("/first.jpg"), None);
+        state.finish_picture(0);
+        state.add_picture("b", "png", PathBuf::from("/other-display.jpg"), None);
+        for _ in 0..3 * PICTURE_LIMIT {
+            state.add_picture("a", "png", PathBuf::from("/second.jpg"), None);
+        }
+
+        assert_eq!(state.pictures.len(), PICTURE_LIMIT);
+        assert_eq!(ids(&state.pictures)[..3], [0, 1, 68]);
+        assert_eq!(state.newest_of("A").map(|record| record.id), Some(97));
+        assert_eq!(state.newest_of("b").map(|record| record.id), Some(1));
+        assert_eq!(state.newest_of("c"), None);
+
+        // A record that knows no picture from before is no answer.
+        state.add_picture("b", "png", PathBuf::new(), None);
+        assert_eq!(state.newest_of("b").map(|record| record.id), Some(1));
     }
 
     #[test]

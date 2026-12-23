@@ -208,6 +208,10 @@ impl OsWallpaperOps for SystemOps {
 /// laid as it was, and the record is done. A display that shows anything else is left alone. A record whose picture from
 /// before is not known or gone stays, the copy stays on show, and [OsWallpaperOps::previous_unknown] says so.
 ///
+/// **A copy without a record** that a display shows (its record went at the limit) has the picture of the newest record
+/// of that display ([DesktopState::newest_of]), for a restore and as what a new record keeps; without one it stays and
+/// [OsWallpaperOps::previous_unknown] says so.
+///
 /// **A done record** and its copy stay until [desktop_state::PICTURE_LIMIT] pushes them out: the copy can be on show on
 /// other Spaces too, and each of them gets the picture back from it at a restore that finds it open. It is owed nothing
 /// ([PictureRecord::done]), and a job that finished one says so ([OsWallpaperOps::copies_left]), so that the service goes
@@ -356,11 +360,16 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
     /// Sets a copy of `source` on the Space that `open` was read from, with the record of what that Space showed first.
     /// `false` when another Space is open by now: nothing was written and nothing is recorded.
     fn set_copy_over(&mut self, open: &OsWallpaper, source: &Path) -> Result<bool, OsWallpaperError> {
-        let earlier = self.record_shown(&desktop_state::load(&self.folder), &open.file);
+        let state = desktop_state::load(&self.folder);
+        let earlier = self.record_shown(&state, &open.file);
         let (previous, layout) = match &earlier {
             Some(record) => (record.previous.clone(), record.layout.clone()),
-            // A copy without a record: what was there before is not known, and a copy is never kept as it.
-            None if self.in_folder(&open.file) => (PathBuf::new(), None),
+            // A copy without a record (its record went at the limit, or the state was lost) has the way back of the
+            // newest record of its display, and none without one: a copy is never kept as the picture from before.
+            None if self.in_folder(&open.file) => state
+                .newest_of(&open.monitor_path)
+                .map(|record| (record.previous.clone(), record.layout.clone()))
+                .unwrap_or_default(),
             None => (open.file.clone(), open.layout.clone()),
         };
         let extension = source
@@ -420,7 +429,18 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             let Some(open) = self.open_on(&named.monitor_path)? else {
                 continue;
             };
-            let Some(record) = self.record_shown(&state, &open.file) else {
+            if !self.in_folder(&open.file) {
+                continue;
+            }
+            // A copy without a record gets what the newest record of its display holds; that record is another copy's and
+            // is left as it is.
+            let own = self.record_shown(&state, &open.file);
+            let Some(record) = own.clone().or_else(|| state.newest_of(&open.monitor_path).cloned()) else {
+                self.previous_unknown = true;
+                tracing::info!(
+                    monitor = %open.monitor_path,
+                    "the picture from before is not known or gone, the picture stays"
+                );
                 continue;
             };
             // The path goes to the picture call and nowhere else; one that is no file is only reported (T-06-46).
@@ -440,7 +460,11 @@ impl<O: OsWallpaperOps> SpacedOps<O> {
             {
                 Ok(SpacePicture::Shown) => {
                     restored += 1;
-                    self.finish(&record);
+                    // The copy that was on show may be on other Spaces too.
+                    self.copies_left = true;
+                    if let Some(own) = &own {
+                        self.finish(own);
+                    }
                 }
                 // Another Space came up between the look and the write: nothing was written, and the record waits.
                 Ok(SpacePicture::OtherSpace) => {
@@ -4032,6 +4056,73 @@ mod tests {
             &apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A"),
         );
         assert_eq!(records(&scratch)[0].previous, PathBuf::new());
+    }
+
+    #[test]
+    fn theme_changes_never_lose_the_picture_of_the_user() {
+        let scratch = Scratch::new("cycle");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let first = picture_file(&scratch.0.join("first.png"));
+        let second = picture_file(&scratch.0.join("second.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &first)]);
+        let apply = apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A");
+        run(&mut ops, &apply);
+        let first_space = ops.inner.monitors[0].file.clone();
+        // Another Space is open now, and its theme changes far past the limit.
+        ops.inner.monitors[0].file = PathBuf::from(&second);
+        for _ in 0..2 * desktop_state::PICTURE_LIMIT {
+            run(&mut ops, &apply);
+        }
+        assert_eq!(records(&scratch).len(), desktop_state::PICTURE_LIMIT);
+        assert_eq!(
+            records(&scratch)[0],
+            record(0, "m-a", &first),
+            "the only record of the first Space stays"
+        );
+        run(&mut ops, &restore_job(&scratch));
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&second)]);
+
+        ops.inner.monitors[0].file = first_space;
+        run(&mut ops, &restore_job(&scratch));
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&first)]);
+    }
+
+    #[test]
+    fn a_copy_without_a_record_gets_the_picture_of_the_newest_record_of_its_display() {
+        let scratch = Scratch::new("unrecorded");
+        theme_folder(&scratch.library(), "A", "thumb.png", Some(image::ImageFormat::Png));
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        let apply = apply_job(&scratch, DisplayScreenType::PerDisplay, &["m-a"], "A");
+        run(&mut ops, &apply);
+        // A copy whose record went at the limit.
+        let gone = scratch.desktop().join("picture-900.png");
+
+        ops.inner.monitors[0].file = gone.clone();
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert_eq!(ops.inner.pictures(), [PathBuf::from(&mine)]);
+        assert!(!ran.previous_unknown && ran.copies_left);
+        assert_eq!(
+            records(&scratch),
+            [record(0, "m-a", &mine)],
+            "the other copy's record waits"
+        );
+
+        // A theme change over such a copy keeps the same way back.
+        ops.inner.monitors[0].file = gone.clone();
+        run(&mut ops, &apply);
+        assert_eq!(records(&scratch)[1], record(1, "m-a", &mine));
+
+        // No record of the display at all: it stays, and that is said.
+        fs::remove_file(scratch.desktop().join("State.json")).expect("the records go");
+        ops.inner.monitors[0].file = gone.clone();
+        log.borrow_mut().clear();
+        let (ran, _) = run(&mut ops, &restore_job(&scratch));
+        assert!(ran.previous_unknown);
+        assert_eq!(ops.inner.pictures(), [gone]);
+        assert_eq!(writes(&log), Vec::<String>::new());
     }
 
     #[test]
