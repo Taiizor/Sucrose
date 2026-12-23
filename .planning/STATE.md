@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-12-PLAN.md
-last_updated: "2026-12-23T02:15:21.248Z"
+stopped_at: Completed 06-13-PLAN.md
+last_updated: "2026-12-23T04:38:44.322Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 3f63988fed7016106da5f4d17b6f0e79cace0bbd
+state_head: 658a541eb83bc538a7019b41937256431c5f567a
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 304
+  completed_plans: 305
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 13 of 29
+Plan: 14 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -361,6 +361,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P10 | 22 min | 2 tasks | 11 files |
 | Phase 06 P11 | 19min | 2 tasks | 11 files |
 | Phase 06 P12 | 11min | 2 tasks | 9 files |
+| Phase 06 P13 | 2h 9m | 3 tasks | 21 files |
 
 ## Accumulated Context
 
@@ -810,6 +811,10 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-11: the macOS held frame refuses a picture that is not 32 bpp with 8 bits per channel (Heavy stays Light); D-044 amended, no new decision number
 - [Phase 06]: 06-12: the macOS window in front is one of the frontmost application's own layer-0 windows, a covering one first; a covered display is taken whole, and a window below a notch counts only with no menu bar listed on that display
 - [Phase 06]: 06-12: the Focus and desktop-sound rules act on macOS with the D-13 approximation; render.rs DesktopFocus still reads the macOS desktop as not the desktop (deferred to Round D)
+- [Phase 06]: 06-13: SIGTERM becomes Quit only for the macOS service; a renderer keeps the default action so the service starts it again
+- [Phase 06]: 06-13: on macOS a covering window of the frontmost app counts as fullscreen at level 0 or above (widens the 06-12 rule); fallback and Finder rule stay on level 0
+- [Phase 06]: 06-13: the macOS power-off notice is believed for 60 s; a lock is also checked against the session dictionary every 5 s
+- [Phase 06]: 06-13: the screen saver test is the last desktop step on the macOS legs (it leaves the session locked); 06-17, 06-25 and 06-26 add theirs before it
 
 ### Pending Todos
 
@@ -928,6 +933,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T02:14:41.264Z
-Stopped at: Completed 06-12-PLAN.md
+Last session: 2026-12-23T04:37:51.050Z
+Stopped at: Completed 06-13-PLAN.md
 Resume file: None
