@@ -32,7 +32,7 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::{
-    Connection, IpcError, Listener, blob,
+    Checked, Connection, EndpointKeeper, IpcError, Listener, blob,
     frame::{MAX_FRAME, encoded_len},
     portal::{
         CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, ExportOutcome, Launch,
@@ -578,6 +578,18 @@ const STARTUP_EXIT_WAIT_MS: u32 = 20_000;
 
 /// The loop timer of the property writes (8): the working copy of an edited theme is written at most every 300 ms.
 const PROPERTIES_TIMER: u32 = 8;
+
+/// The loop timer that keeps the endpoint files of a Unix service (12; 1 to 11 are taken): first 5 s after the start, then
+/// every hour, which is one wake of an idle service an hour (D-080). Where the endpoint is no file, on Windows, it is
+/// never set.
+const ENDPOINT_TIMER: u32 = 12;
+
+/// When the endpoint files are looked at first.
+const ENDPOINT_FIRST_MS: u32 = 5_000;
+
+/// How often the endpoint files are looked at after that: far below the three days after which macOS removes a file of the
+/// temporary folder.
+const ENDPOINT_EVERY_MS: u32 = 60 * 60 * 1000;
 
 /// Where the one-time import of the C# property caches (D-20) is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2869,10 +2881,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         assignments: Arc::clone(&assignments),
         notifier: notifier.clone(),
     };
-    thread::Builder::new()
-        .name("ipc-accept".to_owned())
-        .spawn(move || accept_loop(&listener, &accept))
-        .context("cannot start the accept thread")?;
+    // What keeps the endpoint's files where it has any (Unix); taken before the listener moves to its thread.
+    let mut endpoint_keeper = listener.keeper();
+    let endpoint_timer = endpoint_first_timer(endpoint_keeper.as_ref());
+    start_accepting(listener, accept.clone()).context("cannot start the accept thread")?;
+    let mut endpoint_warned = false;
 
     let tray_proxy = event_loop.proxy();
     // The data folder the service runs on (`SUCROSE_DATA_DIR` when set): an empty library location means its `Library` folder.
@@ -3001,6 +3014,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The engine report last offered to the Portal, so that only a change is sent; reset when a Portal registers or asks.
     let mut last_engines: Option<EngineReportView> = None;
     let timers = event_loop.timers();
+    run_timers(&timers, endpoint_timer.into_iter().collect());
     // The memory report exists only while a Portal is connected (D-19): nothing runs until one registers.
     let mut memory = MemoryModule::default();
     module_off("memory");
@@ -4852,6 +4866,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     MEMORY_TIMER,
                     SOUND_TIMER,
                     CYCLING_TIMER,
+                    ENDPOINT_TIMER,
                 ] {
                                 timers.kill(id);
                             }
@@ -5188,6 +5203,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     MEMORY_TIMER,
                     SOUND_TIMER,
                     CYCLING_TIMER,
+                    ENDPOINT_TIMER,
                 ] {
                     timers.kill(id);
                 }
@@ -5370,6 +5386,20 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             if devtools_pending.take().is_some() {
                 tracing::warn!("a renderer did not answer Open DevTools in time");
                 portals.send(PortalEvent::DevToolsResult { opened: false });
+            }
+            Flow::Continue
+        }
+        // The endpoint files of a Unix service stay young, and a lost socket is bound again (D-080).
+        LoopEvent::Timer(ENDPOINT_TIMER) => {
+            if let Some(keeper) = &mut endpoint_keeper {
+                timers.set(ENDPOINT_TIMER, ENDPOINT_EVERY_MS);
+                keep_endpoint(
+                    keeper.check(),
+                    |listener| start_accepting(listener, accept.clone()),
+                    &mut endpoint_warned,
+                );
+            } else {
+                timers.kill(ENDPOINT_TIMER);
             }
             Flow::Continue
         }
@@ -6110,7 +6140,52 @@ impl RendererControl for ProcessRenderers {
     }
 }
 
+/// The timer that looks at the endpoint files first; none where there is nothing to keep.
+fn endpoint_first_timer(keeper: Option<&EndpointKeeper>) -> Option<TimerCommand> {
+    keeper.map(|_| TimerCommand::Arm {
+        id: ENDPOINT_TIMER,
+        ms: ENDPOINT_FIRST_MS,
+    })
+}
+
+/// What a check of the endpoint files leaves to do ([`EndpointKeeper::check`]): a listener that was bound again is handed
+/// to `accept`, and a state that cannot be repaired is warned about once, not every hour (`warned`).
+fn keep_endpoint(
+    checked: Result<Checked, IpcError>,
+    accept: impl FnOnce(Listener) -> std::io::Result<()>,
+    warned: &mut bool,
+) {
+    match checked {
+        Ok(Checked::Fresh) => tracing::debug!("the service endpoint files are kept"),
+        Ok(Checked::Rebound(listener)) => match accept(listener) {
+            Ok(()) => tracing::info!("the service endpoint was missing and is bound again"),
+            Err(error) => tracing::warn!(%error, "the service endpoint is bound again, but nothing accepts on it"),
+        },
+        Ok(Checked::LockRenewed) => tracing::info!("the lock of the service endpoint was missing and is taken again"),
+        Ok(Checked::AnotherService) => {
+            if !std::mem::replace(warned, true) {
+                tracing::warn!("another Sucrose holds the service endpoint now, it is left alone");
+            }
+        }
+        Err(error) => {
+            if !std::mem::replace(warned, true) {
+                tracing::warn!(%error, "the service endpoint cannot be kept");
+            }
+        }
+    }
+}
+
+/// Starts a thread that accepts on `listener`: one at the start, and one more for each listener that a lost socket is
+/// bound with again. An earlier one waits on its socket, which no client can reach any more.
+fn start_accepting(listener: Listener, accept: Accept) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("ipc-accept".to_owned())
+        .spawn(move || accept_loop(&listener, &accept))
+        .map(drop)
+}
+
 /// What the accept thread and the reader threads need.
+#[derive(Clone)]
 struct Accept {
     renderers: SharedRenderers,
     supervisor: Arc<Supervisor>,
@@ -12660,6 +12735,79 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         (value, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    #[test]
+    fn the_endpoint_timer_exists_only_where_the_endpoint_has_files() {
+        let name = format!("Sucrose.Test.Keeper.{}", std::process::id());
+        let listener = Listener::bind(&name, None).expect("the test endpoint");
+
+        let keeper = listener.keeper();
+
+        assert_eq!(keeper.is_some(), cfg!(unix), "a named pipe is no file");
+        assert_eq!(
+            endpoint_first_timer(keeper.as_ref()),
+            cfg!(unix).then_some(TimerCommand::Arm {
+                id: ENDPOINT_TIMER,
+                ms: 5_000,
+            })
+        );
+        // The id is nobody else's.
+        for other in [
+            TOPOLOGY_DEBOUNCE,
+            TOPOLOGY_SETTLE,
+            GOVERNOR_TIMER,
+            MEMORY_TIMER,
+            CLOSE_TIMER,
+            MOVE_TIMER,
+            DEVTOOLS_TIMER,
+            PROPERTIES_TIMER,
+            SOUND_TIMER,
+            STARTUP_EXIT_TIMER,
+            CYCLING_TIMER,
+        ] {
+            assert_ne!(ENDPOINT_TIMER, other);
+        }
+    }
+
+    #[test]
+    fn a_rebound_endpoint_gets_an_accept_thread_of_its_own() {
+        let name = format!("Sucrose.Test.Rebound.{}", std::process::id());
+        let listener = Listener::bind(&name, None).expect("the test endpoint");
+        let (accepted, on_accept) = crossbeam_channel::bounded(1);
+        let mut warned = false;
+
+        keep_endpoint(
+            Ok(Checked::Rebound(listener)),
+            |listener| {
+                thread::Builder::new()
+                    .spawn(move || accepted.send(listener.accept().map(drop)))
+                    .map(drop)
+            },
+            &mut warned,
+        );
+
+        let _client = sucrose_ipc::connect(&name).expect("the client connects");
+        on_accept
+            .recv_timeout(Duration::from_secs(10))
+            .expect("a thread accepts on the new listener")
+            .expect("the connection is taken");
+
+        // Every other answer starts no thread, and what cannot be repaired is warned about once.
+        let ((), log) = log_during(|| {
+            for checked in [
+                Ok(Checked::Fresh),
+                Ok(Checked::LockRenewed),
+                Ok(Checked::AnotherService),
+                Ok(Checked::AnotherService),
+                Err(IpcError::Closed),
+            ] {
+                keep_endpoint(checked, |_| panic!("no new listener"), &mut warned);
+            }
+        });
+        assert!(warned);
+        assert_eq!(log.matches("WARN").count(), 1, "{log}");
+        assert!(log.contains("another Sucrose holds the service endpoint now"), "{log}");
     }
 
     #[test]
