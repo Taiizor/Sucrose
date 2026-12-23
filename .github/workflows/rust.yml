@@ -364,7 +364,8 @@ jobs:
           rm -rf /Applications/Sucrose.app
           mv "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       # The app is opened as a person opens it and works on the runner's real data folder, its Finder, desktop picture and
-      # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1.
+      # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1. The test that changes the
+      # app itself has a step of its own below.
       - name: macOS app tests (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 30
@@ -375,7 +376,7 @@ jobs:
         run: |
           rm -rf target/macos-app
           mkdir -p target/macos-app
-          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture
+          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file
       # D-50: the startup test once more with a self-signed certificate made here (the steps proven in macos-probe.yml). It
       # is never trusted and never uploaded and dies with the runner; no secret of the project is used.
       - name: Sign Sucrose.app with a throwaway certificate (Round B)
@@ -434,13 +435,27 @@ jobs:
         run: |
           mkdir -p target/macos-app/selfsigned
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --exact normal_startup_leaves_one_entry_and_no_second_sucrose
+      # D-079: the LaunchAgent file takes the place of a login item that starts nothing, and stays. launchd starts the item on
+      # most runners, so the test makes one that starts nothing: a copy of the app with another word in its LaunchAgent, signed
+      # ad hoc again, stands in /Applications while it runs. It puts the app back and leaves no entry; after it no step needs
+      # Sucrose.app, so a run that is cut off disturbs none.
+      - name: macOS login item that starts nothing (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          SUCROSE_APP_TEST: "1"
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/fallback
+        run: |
+          mkdir -p target/macos-app/fallback
+          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --exact a_login_item_that_starts_nothing_gives_way_to_the_file
       # The open question of 06-25: on the hosted Intel images launchd does not always start the login item inside
-      # Sucrose.app, while the small app of macos-probe.yml started there. That app is registered here on the same runner,
-      # after Sucrose, in four ways, each one thing away from the one before: built in place and run by its path (path);
-      # built in place and opened through LaunchServices, as Sucrose is (open); built and signed elsewhere and moved to
-      # /Applications, as Sucrose.app is (moved); copied there instead, as Sucrose.app was in the run where macos-15-intel
-      # started it (copied). Each has an identifier, a label and a file name of its own, so that macOS makes records of its
-      # own for it. The program names that file, so it is built once per way: swiftc took 103 s for it on macos-15-intel
+      # Sucrose.app, while the small app of macos-probe.yml started there. In run 51416069991 it started everywhere, so this
+      # step runs only beside a dead item: when the service's log of one of the two startup tests above says that the file took
+      # the item's place. That app is then registered on the same runner, after Sucrose, in four ways, each one thing away from
+      # the one before: built in place and run by its path (path); built in place and opened through LaunchServices, as Sucrose
+      # is (open); built and signed elsewhere and moved to /Applications, as Sucrose.app is (moved); copied there instead, as
+      # Sucrose.app was in the run where macos-15-intel started it (copied). Each has an identifier, a label and a file name of
+      # its own, so that macOS makes records of its own for it. The program names that file, so it is built once per way: swiftc took 103 s for it on macos-15-intel
       # and 82 s on macos-26-intel, hence the time limit. This step only prints and proves nothing about Sucrose by itself;
       # it goes when the question is settled.
       - name: macOS login item of the probe app (Round B)
@@ -450,6 +465,12 @@ jobs:
         shell: bash
         run: |
           set +e
+          startup=normal_startup_leaves_one_entry_and_no_second_sucrose
+          if ! grep -rqsF 'takes the place of the login item inside the app' \
+            "target/macos-app/$startup" "target/macos-app/selfsigned/$startup"; then
+            echo "macos app: probe not run: no log of the startup tests says that the login item of Sucrose was dead"
+            exit 0
+          fi
           buddy=/usr/libexec/PlistBuddy
           lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
           for way in path open moved copied; do
