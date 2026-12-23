@@ -413,6 +413,7 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
                 previous_unknown: false,
                 owed_spaces: driver.owes_spaces(),
                 copies_left: false,
+                restored: false,
             },
             saved,
         );
@@ -4758,7 +4759,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         arm_properties_timer(&props, &timers, &mut props_timer_armed);
                     }
                     Event::OsPicture(finished) => {
-                        if finished.previous_unknown || finished.owed_spaces {
+                        if finished.not_back_everywhere() {
                             tracing::info!(
                                 previous_unknown = finished.previous_unknown,
                                 owed_spaces = finished.owed_spaces,
@@ -18695,6 +18696,7 @@ mod tests {
             previous_unknown: false,
             owed_spaces: false,
             copies_left: false,
+            restored: false,
         };
         // The look asks for an apply on both monitors, which runs to its end.
         let applies = |driver: &mut OsPicture, fleet: &Fleet, step: &str| {

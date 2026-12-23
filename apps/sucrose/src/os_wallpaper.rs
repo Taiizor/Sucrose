@@ -1270,6 +1270,16 @@ pub struct Finished {
     pub owed_spaces: bool,
     /// The job finished a record ([Ran::copies_left]).
     pub copies_left: bool,
+    /// The job was to put pictures back ([Job::restore]).
+    pub restored: bool,
+}
+
+impl Finished {
+    /// Whether the job leaves a picture that should be back and is not: one from before that is lost, or, after a
+    /// restore, one that waits for its Space. Records that remain after a set are the normal state.
+    pub fn not_back_everywhere(&self) -> bool {
+        self.previous_unknown || (self.restored && self.owed_spaces)
+    }
 }
 
 /// Starts a job on a short-lived thread; `deliver` gets the outcome, also when the job panics. `false` when the
@@ -1299,6 +1309,7 @@ pub fn spawn_job(
             previous_unknown: ran.previous_unknown,
             owed_spaces: ran.owed_spaces,
             copies_left: ran.copies_left,
+            restored: job.restore,
         });
     });
     match started {
@@ -3148,6 +3159,7 @@ mod tests {
             previous_unknown: false,
             owed_spaces: false,
             copies_left: false,
+            restored: false,
         }
     }
 
@@ -3161,6 +3173,7 @@ mod tests {
             previous_unknown: ran.previous_unknown,
             owed_spaces: ran.owed_spaces,
             copies_left: ran.copies_left,
+            restored: false,
         }
     }
 
@@ -4416,6 +4429,29 @@ mod tests {
         // Another Space can still show one of the copies, so the watch goes on, and a Space without one costs no job.
         assert!(driver.watches_spaces());
         assert!(driver.space_opened("", || false).is_none());
+    }
+
+    #[test]
+    fn records_that_remain_after_a_set_are_not_reported_as_a_picture_left_behind() {
+        let set = Finished {
+            owed_spaces: true,
+            ..finished(1, Vec::new())
+        };
+        assert!(!set.not_back_everywhere(), "the normal state while a picture is set");
+        assert!(
+            Finished { restored: true, ..set }.not_back_everywhere(),
+            "a Space still waits"
+        );
+        let done = Finished {
+            restored: true,
+            ..finished(2, Vec::new())
+        };
+        assert!(!done.not_back_everywhere());
+        let lost = Finished {
+            previous_unknown: true,
+            ..finished(3, Vec::new())
+        };
+        assert!(lost.not_back_everywhere());
     }
 
     #[test]
