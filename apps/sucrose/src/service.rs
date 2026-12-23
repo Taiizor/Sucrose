@@ -2713,7 +2713,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
 
     // The main thread only pumps messages and drains the channel (D-012): IPC reads and child waits run on threads
     // of their own and wake it through the proxy.
-    let event_loop = EventLoop::new().context("cannot start the message loop")?;
+    let mut event_loop = EventLoop::new().context("cannot start the message loop")?;
+    // The service closes its renderers before it ends; a renderer keeps the OS's own answer to such a request.
+    event_loop.quit_on_termination();
     let (sender, receiver) = crossbeam_channel::unbounded();
     let notifier = Notifier {
         sender,

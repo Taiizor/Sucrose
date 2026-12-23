@@ -94,6 +94,9 @@ impl EventLoop {
         Err(PlatformError::Unsupported("event loop"))
     }
 
+    /// Does nothing: there is no loop to deliver a quit to.
+    pub fn quit_on_termination(&mut self) {}
+
     /// A handle that can stop the loop from another thread.
     pub fn proxy(&self) -> LoopProxy {
         LoopProxy

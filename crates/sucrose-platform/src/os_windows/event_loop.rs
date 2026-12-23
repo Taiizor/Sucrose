@@ -321,6 +321,9 @@ impl EventLoop {
         raw_input::register(self.hwnd, mouse, keyboard)
     }
 
+    /// Does nothing: Windows asks a program to end with window messages, which the loop's window gets already.
+    pub fn quit_on_termination(&mut self) {}
+
     /// A handle that wakes or stops this loop from any thread.
     pub fn proxy(&self) -> LoopProxy {
         LoopProxy {

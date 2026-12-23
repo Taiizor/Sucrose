@@ -6,10 +6,11 @@
 //! nested inside the handler may see timers but no wake or quit before the outer call returns.
 //!
 //! What the OS announces to every process is observed as long as the loop exists, because no setting turns it off: a
-//! display change ([`LoopEvent::DisplayChanged`], one or several per change, so the receiver debounces), a quit request
-//! through the application delegate (a log out, restart or shutdown is [`LoopEvent::EndSession`], any other one
-//! [`LoopEvent::Quit`]) and SIGTERM (also [`LoopEvent::Quit`]). The loop itself ends with `stop:`, never with
-//! `terminate:`, so its own end does not pass the delegate.
+//! display change ([`LoopEvent::DisplayChanged`], one or several per change, so the receiver debounces) and a quit
+//! request through the application delegate (a log out, restart or shutdown is [`LoopEvent::EndSession`], any other
+//! one [`LoopEvent::Quit`]). SIGTERM is [`LoopEvent::Quit`] only for a loop that asked for it
+//! ([`EventLoop::quit_on_termination`]). The loop itself ends with `stop:`, never with `terminate:`, so its own end
+//! does not pass the delegate.
 
 use std::{
     cell::RefCell,
@@ -141,7 +142,7 @@ extern "C" fn terminate_asked(_context: *mut c_void) {
     deliver(LoopEvent::Quit);
 }
 
-/// SIGTERM (from launchd, a shutdown or `kill`) as [`LoopEvent::Quit`].
+/// SIGTERM (from launchd, a shutdown or `kill`) as [`LoopEvent::Quit`], while it lives.
 #[derive(Debug)]
 struct Termination {
     source: DispatchRetained<DispatchSource>,
@@ -196,7 +197,8 @@ pub struct EventLoop {
     _delegate: Retained<AppDelegate>,
     _display_changes: Observer,
     _power_off: Observer,
-    _termination: Termination,
+    /// Set by [`EventLoop::quit_on_termination`].
+    termination: Option<Termination>,
 }
 
 impl EventLoop {
@@ -238,8 +240,18 @@ impl EventLoop {
             _power_off: Observer::on_posting_thread(Center::Workspace, power_off, || {
                 POWER_OFF.store(true, Ordering::SeqCst);
             }),
-            _termination: Termination::watch(),
+            termination: None,
         })
+    }
+
+    /// From here on SIGTERM (from launchd or `kill`) does not end the process but arrives as [`LoopEvent::Quit`], for
+    /// as long as the loop exists. The service asks for it, so that it closes its renderers first. A renderer does not:
+    /// ended by SIGTERM it has to count as ended by a signal, which the service answers with a new one, and not as a
+    /// clean exit, which it leaves alone.
+    pub fn quit_on_termination(&mut self) {
+        if self.termination.is_none() {
+            self.termination = Some(Termination::watch());
+        }
     }
 
     /// A handle for the timers of this loop ([`LoopTimers::set`] arrives as [`LoopEvent::Timer`] every `ms`

@@ -1032,8 +1032,24 @@ mod macos {
 
     /// The notifications this process can post itself, and the quit requests: that our subscriptions deliver, not that
     /// macOS posts them.
+    /// The handler SIGTERM has now.
+    fn sigterm_handler() -> libc::sighandler_t {
+        // SAFETY: with no new action sigaction only fills `current`, for which all zeroes is a value.
+        let mut current: libc::sigaction = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid out pointer and no new action.
+        let read = unsafe { libc::sigaction(libc::SIGTERM, std::ptr::null(), &mut current) };
+        assert_eq!(read, 0, "cannot read what SIGTERM does");
+        current.sa_sigaction
+    }
+
     fn notification_checks() {
-        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let mut event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        // A loop that did not ask, as a renderer's, leaves SIGTERM alone.
+        assert_eq!(sigterm_handler(), libc::SIG_DFL, "a loop takes SIGTERM unasked");
+        event_loop.quit_on_termination();
+        event_loop.quit_on_termination();
+        assert_ne!(sigterm_handler(), libc::SIG_DFL, "the loop did not take SIGTERM");
+        eprintln!("macos_main_thread: SIGTERM is taken only on request");
         let signals = event_loop.signals();
         session_signals_refused_off_the_main_thread(signals);
         snapshot_check();
