@@ -743,6 +743,15 @@ fn union_bounds(displays: &[FixtureDisplay]) -> [f64; 4] {
     [left, top, right - left, bottom - top]
 }
 
+/// Whether "Displays have separate Spaces" is off, as the preference behind it says (`spans-displays` is 1; unset, the
+/// default, is separate Spaces).
+fn spaces_span_displays() -> bool {
+    Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.spaces", "spans-displays"])
+        .output()
+        .is_ok_and(|output| output.stdout.trim_ascii() == b"1")
+}
+
 /// What follows `picture=` on the last attach line of `log`.
 fn attached_picture(log: &str) -> String {
     let attached = lines_with(log, &["desktop surface attached"]);
@@ -808,6 +817,12 @@ fn span_shows_one_picture_over_two_displays() {
         println!("macos desktop: {line}");
     }
     if one_window {
+        // No silent pass: one renderer is right only where the setting really is off (the hosted images have it on).
+        assert!(
+            spaces_span_displays(),
+            "one window is taken to span, but displays have separate Spaces here: {}",
+            desktop.log()
+        );
         thread::sleep(Duration::from_secs(3));
         assert_eq!(desktop.connected().len(), 1, "one renderer: {}", desktop.log());
         desktop.stop();
