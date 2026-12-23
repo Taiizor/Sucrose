@@ -108,6 +108,7 @@ Known per-OS mechanisms:
 | Audio loopback | WASAPI loopback | ScreenCaptureKit / Core Audio taps (permission) | PipeWire/PulseAudio monitor | same |
 | Media session | WinRT GlobalSystemMediaTransportControls | no public API (limited) | MPRIS (D-Bus) | MPRIS |
 | Autostart | registry Run / Task Scheduler / Winlogon `Userinit` (Priority, behind UAC; D-053) | LaunchAgent | XDG autostart | XDG autostart |
+| Stay Awake | `SetThreadExecutionState` of one thread | one IOKit power assertion of that thread (`PreventUserIdleDisplaySleep`), listed by `pmset -g assertions` | not built | not built |
 | GPU preference | registry UserGpuPreferences per exe | not available (capability false) | not available | not available |
 
 A monitor carries the GDI device name (`\\.\DISPLAYn`) as `id`, which the surface slot map and the topology diff key on, and a stable id (`MonitorInfo::stable_id`: the display path's `monitorDevicePath` from `QueryDisplayConfig`, falling back to the GDI name when the OS reports none) that settings use to remember a monitor across restarts and replugs (D-08). The EDID key (manufacturer letters and product code) is read alongside for diagnostics and as a possible second key.

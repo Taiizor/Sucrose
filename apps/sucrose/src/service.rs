@@ -3322,7 +3322,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                             // Stay Awake turned off or on asks the helper for the power override or its removal,
                                             // through the OS's own prompt, on the worker's thread. Only this accepted change asks:
                                             // a start, Reset Settings, Restore Settings and the migration never do (legacy).
+                                            // The override is Windows' own, so an OS without the elevated helper asks for
+                                            // none: the accepted change is all there is (D-002).
                                             if matches!(stored, SettingChange::StayAwake(_))
+                                                && platform.capabilities().priority_startup
                                                 && let Some(verb) = power_override::wanted_verb(
                                                     stay_awake_before,
                                                     host.settings().engine.stay_awake,

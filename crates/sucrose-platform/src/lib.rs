@@ -363,8 +363,8 @@ pub struct Capabilities {
     /// the row is shown turned off with the reason ("Not available on" and the OS name, D-002).
     pub desktop_icons: bool,
     /// The system can be kept awake while a wallpaper plays ([`Platform::set_thread_awake`]): the Stay Awake row (DESK-11).
-    /// Windows only until Phases 6 and 7 add their own call; where this is `false` the row is shown turned off with the
-    /// reason, never faked (D-002).
+    /// Windows (the thread's execution state) and macOS (a power assertion); Linux has no call of its own until Phase 7.
+    /// Where this is `false` the row is shown turned off with the reason, never faked (D-002).
     pub keep_awake: bool,
     /// The OS desktop picture can be set from the theme's thumbnail and the OS slideshow turned off
     /// ([`Platform::set_os_wallpaper`], [`Platform::disable_slideshow`]): the Windows Slideshow and Background Image rows

@@ -1,7 +1,8 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
-//! monitors, the window in front and the desktop surface with the held frame of a Heavy pause; the rest is still
-//! unsupported.rs.
+//! monitors, the window in front, the desktop surface with the held frame of a Heavy pause and the power assertion of
+//! Stay Awake; the rest is still unsupported.rs.
 
+mod awake;
 mod display;
 mod event_loop;
 mod foreground;
@@ -41,6 +42,7 @@ impl Platform for Current {
             system_window_buttons: true,
             performance_signals: true,
             fullscreen_detection: true,
+            keep_awake: true,
             ..Capabilities::default()
         }
     }
@@ -67,5 +69,9 @@ impl Platform for Current {
 
     fn user_key(&self) -> Result<String, PlatformError> {
         Ok(crate::current_uid().to_string())
+    }
+
+    fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
+        awake::set_thread_awake(on)
     }
 }

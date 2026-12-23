@@ -185,6 +185,11 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         skipped(NAME, "this OS has no keep awake request");
         return;
     }
+    // macOS keeps itself awake with a power assertion, which `tests/macos_reads.rs` of sucrose-platform reads back.
+    if platform.system_execution_state().is_none() {
+        skipped(NAME, "this OS has no system execution state to read");
+        return;
+    }
     let service = TestService::start(
         "stay-awake",
         &json!({ "Engine": { "Video": "MpvPlayerLive", "StayAwake": true, "WallpaperLoop": true } }),
