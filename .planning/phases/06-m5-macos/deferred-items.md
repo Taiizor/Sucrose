@@ -34,3 +34,15 @@
 - A save panel that macOS cannot make holds the service's main thread for a minute
   status: open
   **What:** run 51282086036 (06-17), check (macos-26-intel, x86_64): `+[NSSavePanel savePanel]` took 60 s and answered nil ("the save panel showed after None, answer Some(None) after 60.117014437s"); in run 51272336570 the same leg ended the process there. Since 06-17 Create Log File then gives no file and logs a warning, and Sucrose goes on. The call has to be made on the main thread, so while it blocks the menu bar icon does not answer and the service handles no rule, display or renderer event; the renderers are processes of their own and play on. The person gets no message. Seen on one hosted image only, never on a real Mac (06-REAL-MAC, the Create Log File row).
+
+- On macOS a switch to a Space with the same old picture right after a set reads as "kept" and turns Background Image off
+  status: open
+  **What:** finding D of the review of 06-19, fixed only in part by 06-24 (`e0dd5aac`): when the person switches Spaces between the set and the read-back and the other Space shows the same picture as the one that was written (every Space with one wallpaper, the usual case), the answer is the old picture, the apply fails and Background Image goes off with the toast. A possible follow-up: try the set once more on that answer before failing. An empty answer of macOS also stays a failure. Not run on a Mac.
+
+- A Portal that started a service does not wait for it on Unix
+  status: open
+  **What:** seen while fixing the service's side in 06-25 (`fix(06-23): wait for the Portals the service started`): `apps/sucrose-portal/src/ipc.rs` `start_service` drops the child of `spawn_detached`, so a service that a still open Portal started and that then ends stays a zombie of that Portal until it ends. Read, not run.
+
+- A scratch service that turns Normal startup off removes the person's own start entry on macOS
+  status: open
+  **What:** 06-25 refuses to register and to repair while `SUCROSE_DATA_DIR` is set; turning startup off is not refused, so a scratch service whose Portal chooses "off" still unregisters the item inside the app and removes `~/Library/LaunchAgents/dev.sucrose.Sucrose.plist`. Windows and Linux entries have no such guard either. Read, not run.
