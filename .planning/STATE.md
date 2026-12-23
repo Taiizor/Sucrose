@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-22-PLAN.md
-last_updated: "2026-12-23T12:41:06.555Z"
+stopped_at: Completed 06-23-PLAN.md
+last_updated: "2026-12-23T13:17:27.158Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: e8ee4d7b03b4cce89101cff5e4054ea0a21e8e43
+state_head: 9155971d29a9e15209ff0b2ca66807d6b9a80423
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 314
+  completed_plans: 315
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 23 of 29
+Plan: 24 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -371,6 +371,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P20 | 70min | 2 tasks | 25 files |
 | Phase 06 P21 | 24 min | 2 tasks | 12 files |
 | Phase 06 P22 | 16 min | 2 tasks | 15 files |
+| Phase 06 P23 | 22 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -847,6 +848,8 @@ Recent decisions affecting current work:
 - [Phase 06]: A permission note rereads its state at window activation only while its page is shown and the note shows (06-21)
 - [Phase 06]: 06-22: macOS's reopen event is handled by all three processes of Sucrose.app (D-078): the service as for a second sucrose, a renderer by asking it, the Portal by raising itself; the Portal also activates itself on a Focus on macOS except for the Update window
 - [Phase 06]: 06-22: cargo xtask app-bundle builds the development Sucrose.app (ad hoc or SUCROSE_MAC_SIGN_IDENTITY, replaces only a dev.sucrose.Sucrose bundle); its agent names sucrose --login, which is parsed from 06-23 on
+- [Phase 06]: [06-23] D-079: on macOS Normal startup registers the login item inside Sucrose.app, else writes a LaunchAgent file, never both; the status after registering decides
+- [Phase 06]: [06-23] sucrose --login starts Sucrose in a session of its own only when no service answers; an item waiting for approval is kept on macOS only
 
 ### Pending Todos
 
@@ -965,6 +968,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T12:40:18.617Z
-Stopped at: Completed 06-22-PLAN.md
+Last session: 2026-12-23T13:16:24.929Z
+Stopped at: Completed 06-23-PLAN.md
 Resume file: None
