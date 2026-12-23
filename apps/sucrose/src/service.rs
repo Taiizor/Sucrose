@@ -419,6 +419,29 @@ fn start_os_picture(driver: &mut OsPicture, generation: u64, job: os_wallpaper::
     }
 }
 
+/// Looks at the pictures of the open Spaces while one is watched, and starts the restore they call for. `true` when they
+/// were read and none was a copy of Sucrose's, which macOS may still answer for the Space that is being left.
+fn look_at_open_spaces(
+    driver: &mut OsPicture,
+    saved: &str,
+    data_root: Option<&Path>,
+    platform: &dyn sucrose_platform::Platform,
+    notifier: &Notifier,
+) -> bool {
+    let shows_a_copy = || {
+        data_root.is_some_and(|root| {
+            platform
+                .os_wallpapers()
+                .is_ok_and(|shown| os_wallpaper::shows_a_copy(root, &shown))
+        })
+    };
+    let (started, saw_none) = driver.space_looked(saved, shows_a_copy);
+    if let Some((generation, job)) = started {
+        start_os_picture(driver, generation, job, saved, notifier);
+    }
+    saw_none
+}
+
 /// Looks at what the Windows picture and the slideshow rule are asked for and starts the worker when that changed
 /// (DESK-09). A service that closes (`quitting`) asks for what a stopped wallpaper asks for: with Background Image on
 /// and a wallpaper placed that is one restore of the saved picture, and nothing else is started from then on.
@@ -583,6 +606,13 @@ const PROPERTIES_TIMER: u32 = 8;
 /// every hour, which is one wake of an idle service an hour (D-080). Where the endpoint is no file, on Windows, it is
 /// never set.
 const ENDPOINT_TIMER: u32 = 12;
+
+/// The loop timer of the second look at a Space (macOS): armed once by a Space change whose first look saw no copy of
+/// Sucrose's, and gone when it has fired ([`os_wallpaper::Driver::space_looked`]).
+const SPACE_TIMER: u32 = 13;
+
+/// How long after that change the Space is looked at again.
+const SPACE_LOOK_AGAIN_MS: u32 = 1_000;
 
 /// When the endpoint files are looked at first.
 const ENDPOINT_FIRST_MS: u32 = 5_000;
@@ -4890,6 +4920,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     SOUND_TIMER,
                     CYCLING_TIMER,
                     ENDPOINT_TIMER,
+                    SPACE_TIMER,
                 ] {
                                 timers.kill(id);
                             }
@@ -5227,6 +5258,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     SOUND_TIMER,
                     CYCLING_TIMER,
                     ENDPOINT_TIMER,
+                    SPACE_TIMER,
                 ] {
                     timers.kill(id);
                 }
@@ -5413,6 +5445,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             Flow::Continue
         }
         // The endpoint files of a Unix service stay young, and a lost socket is bound again (D-080).
+        // Once: only the next Space change arms it again.
+        LoopEvent::Timer(SPACE_TIMER) => {
+            timers.kill(SPACE_TIMER);
+            if !quitting {
+                let saved = &host.settings().engine.background_image_path;
+                look_at_open_spaces(&mut os_picture, saved, data_root.as_deref(), platform.as_ref(), &notifier);
+            }
+            Flow::Continue
+        }
         LoopEvent::Timer(ENDPOINT_TIMER) => {
             if let Some(keeper) = &mut endpoint_keeper {
                 timers.set(ENDPOINT_TIMER, ENDPOINT_EVERY_MS);
@@ -5472,16 +5513,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Another Space is open on a display: one that shows a copy gets its picture from before (D-51).
         LoopEvent::SpaceChanged => {
             if !quitting {
-                let saved = host.settings().engine.background_image_path.clone();
-                let shows_a_copy = || {
-                    data_root.as_deref().is_some_and(|root| {
-                        platform
-                            .os_wallpapers()
-                            .is_ok_and(|shown| os_wallpaper::shows_a_copy(root, &shown))
-                    })
-                };
-                if let Some((generation, job)) = os_picture.space_opened(&saved, shows_a_copy) {
-                    start_os_picture(&mut os_picture, generation, job, &saved, &notifier);
+                let saved = &host.settings().engine.background_image_path;
+                if look_at_open_spaces(&mut os_picture, saved, data_root.as_deref(), platform.as_ref(), &notifier) {
+                    timers.set(SPACE_TIMER, SPACE_LOOK_AGAIN_MS);
                 }
             }
             Flow::Continue
@@ -12788,6 +12822,7 @@ mod tests {
             SOUND_TIMER,
             STARTUP_EXIT_TIMER,
             CYCLING_TIMER,
+            SPACE_TIMER,
         ] {
             assert_ne!(ENDPOINT_TIMER, other);
         }

@@ -1611,6 +1611,20 @@ impl Driver {
         Some(self.start(job))
     }
 
+    /// [`Driver::space_opened`], and whether the Space is to be looked at once more, a moment later: macOS can still
+    /// answer for the Space that is being left while it posts the change, and a look that saw no copy would then leave the
+    /// copy on the Space that came up until that Space is opened again. `true` only after a look that was made and saw
+    /// none.
+    pub fn space_looked(&mut self, saved: &str, shows_a_copy: impl FnOnce() -> bool) -> (Option<(u64, Job)>, bool) {
+        let mut saw_none = false;
+        let job = self.space_opened(saved, || {
+            let shows = shows_a_copy();
+            saw_none = !shows;
+            shows
+        });
+        (job, saw_none)
+    }
+
     /// A job ended. The files it set are remembered as ours. A failed apply turns Background Image off only when it still
     /// is what was asked: a result that comes after a newer request (a job waiting, or the setting changed meanwhile)
     /// changes nothing (05-08 review N-1). The request that failed is remembered as it was asked, so the same request
@@ -4402,6 +4416,33 @@ mod tests {
         // Another Space can still show one of the copies, so the watch goes on, and a Space without one costs no job.
         assert!(driver.watches_spaces());
         assert!(driver.space_opened("", || false).is_none());
+    }
+
+    #[test]
+    fn a_space_that_shows_no_copy_yet_is_looked_at_once_more() {
+        let scratch = Scratch::new("looked-again");
+        let mine = picture_file(&scratch.0.join("mine.png"));
+        let log = new_log();
+        let mut ops = spaced(&scratch, &log, &[("m-a", &mine)]);
+        let mut driver = Driver::new(true);
+        two_spaces(&scratch, &mut driver, &mut ops);
+        let handed = driver.follow(playing(&scratch, false, Some("B")), "");
+        assert!(settle(&mut driver, &mut ops, handed).is_none());
+
+        // macOS still answers for the Space being left: nothing starts, and one more look is asked for.
+        assert!(matches!(driver.space_looked("", || false), (None, true)));
+        // The later look sees the copy.
+        let (handed, again) = driver.space_looked("", || true);
+        assert!(handed.is_some() && !again);
+        // A copy seen while that job runs waits for it, so there is nothing to look for again.
+        assert!(matches!(driver.space_looked("", || true), (None, false)));
+
+        // Where no Space is watched nothing is read.
+        let mut idle = Driver::new(true);
+        assert!(matches!(
+            idle.space_looked("", || panic!("the pictures were read")),
+            (None, false)
+        ));
     }
 
     #[test]
