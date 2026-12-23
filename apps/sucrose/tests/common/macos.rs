@@ -24,7 +24,7 @@ use sucrose_ipc::{
     protocol::ToService,
     service_endpoint_for,
 };
-use sucrose_platform::autostart::LAUNCH_AGENT_LABEL;
+use sucrose_platform::autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL};
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
@@ -854,14 +854,11 @@ impl AppUnderTest {
     }
 
     fn remove_what_it_made(&self) {
-        let (booted_out, said) = run_tool(
-            "/bin/launchctl",
-            &[
-                "bootout",
-                &format!("gui/{}/{LAUNCH_AGENT_LABEL}", sucrose_platform::current_uid()),
-            ],
-        );
-        println!("macos app: launchctl bootout succeeded={booted_out} {said}");
+        for label in [BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL] {
+            let job = format!("gui/{}/{label}", sucrose_platform::current_uid());
+            let (booted_out, said) = run_tool("/bin/launchctl", &["bootout", &job]);
+            println!("macos app: launchctl bootout {label} succeeded={booted_out} {said}");
+        }
         for path in [self.agent_file(), self.data.clone()] {
             let removed = if path.is_dir() {
                 fs::remove_dir_all(&path)

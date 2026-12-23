@@ -4,7 +4,7 @@
 //! service.
 //!
 //! Nothing here runs on a person's Mac: every test is ignored and `AppUnderTest` refuses without `CI=true` and
-//! `SUCROSE_APP_TEST=1`. rust.yml builds the app, copies it to `/Applications` and runs
+//! `SUCROSE_APP_TEST=1`. rust.yml builds the app, moves it to `/Applications` and runs
 //! `cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture`. The app is started by macOS, so
 //! it never has `SUCROSE_DATA_DIR`: it works on the runner's real data folder. `SUCROSE_DESKTOP_EVIDENCE` (an absolute
 //! path) takes screenshots and the logs, `SUCROSE_APP_SIGNATURE` names how the copy was signed (`adhoc` or
@@ -35,7 +35,10 @@ use common::{
 };
 use serde_json::Value;
 use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome};
-use sucrose_platform::{autostart::LAUNCH_AGENT_LABEL, current_uid, user_temp_dir};
+use sucrose_platform::{
+    autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL},
+    current_uid, user_temp_dir,
+};
 
 /// The lines of the three processes that can be told of a second open.
 const REOPEN_LINES: [(&str, &str, &str); 3] = [
@@ -315,19 +318,24 @@ fn opening_it_again_brings_the_portal_forward() {
     app.passed();
 }
 
-/// Whether launchd has a job with Sucrose's label in the user's session, and what it says about it.
-fn launch_job() -> (bool, String) {
-    let label = format!("gui/{}/{LAUNCH_AGENT_LABEL}", current_uid());
-    run_tool("/bin/launchctl", &["print", &label])
+/// Whether launchd has a job with `label` in the user's session, and what it says about it.
+fn launch_job(label: &str) -> (bool, String) {
+    run_tool("/bin/launchctl", &["print", &format!("gui/{}/{label}", current_uid())])
+}
+
+/// [`launch_job`] of the login item inside the app.
+fn item_job() -> (bool, String) {
+    launch_job(BUNDLED_AGENT_LABEL)
 }
 
 /// Asks for the startup mode `mode` as the Portal does, and returns the service's answer about it.
 fn set_startup(app: &mut AppUnderTest, mode: StartupMode) -> Option<StartupInfo> {
-    // The one Startup event after the request is its answer: the mode asked for, or the stored one when it failed.
+    // The answer names the mode asked for, or why it was refused. What the service read about its entry at its start can
+    // still arrive before it: that one names the stored mode, which is never the one asked for here.
     let answer = app.session(
         &format!("SetStartup({mode:?})"),
         Some(PortalRequest::SetStartup(mode)),
-        |event| matches!(event, PortalEvent::Startup(_)),
+        move |event| matches!(event, PortalEvent::Startup(info) if info.mode == mode || info.refusal.is_some()),
     );
     match answer {
         Ok(events) => events.iter().rev().find_map(|event| match event {
@@ -357,18 +365,53 @@ const ALREADY_RUNS: &str = "Sucrose already runs, the login start ends";
 /// The service's warning when it puts the file in the place of a login item that started nothing (D-079).
 const FELL_BACK: &str = "takes the place of the login item inside the app";
 
-/// Prints everything that could tell why macOS did not run the login item: launchd's job, the background task records,
-/// every copy of the app the system knows, the program's signature and what the system logged about it.
-fn explain_login(why: &str) {
-    println!("macos app: explaining the login item: {why}");
-    let (loaded, job) = launch_job();
-    println!("macos app: launchctl print, loaded={loaded}:\n{job}");
+/// The service's line about the LaunchAgent file it found at its start, with what macOS said about the item.
+const FILE_SEEN: &str = "start at login: a LaunchAgent file is in the user's folder";
+
+/// Prints what macOS keeps and what its daemons logged about Sucrose's start entries: the background task records of
+/// the app, of the item inside it and of the file, and one line per log entry. It is printed where the item starts and
+/// where it does not, so that two runners can be compared.
+fn entry_facts(after: &str) {
     let (_, records) = run_tool("/usr/bin/sudo", &["-n", "/usr/bin/sfltool", "dumpbtm"]);
     let ours: Vec<&str> = records
         .split("\n\n")
         .filter(|block| block.contains("dev.sucrose"))
         .collect();
-    println!("macos app: background task records of Sucrose:\n{}", ours.join("\n\n"));
+    println!(
+        "macos app: background task records of Sucrose after {after}:\n{}",
+        ours.join("\n\n")
+    );
+    let (_, logged) = run_tool(
+        "/usr/bin/log",
+        &[
+            "show",
+            "--last",
+            "2m",
+            "--style",
+            "compact",
+            "--predicate",
+            "eventMessage CONTAINS[c] \"sucrose\" AND (process == \"launchd\" OR process == \"smd\" OR process == \
+             \"backgroundtaskmanagementd\" OR process == \"amfid\" OR process == \"syspolicyd\")",
+        ],
+    );
+    // An entry starts with its time; the lines below it repeat the property list of the agent.
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.starts_with(|first: char| first.is_ascii_digit()))
+        .collect();
+    println!(
+        "macos app: the system log after {after}:\n{}",
+        lines[lines.len().saturating_sub(120)..].join("\n")
+    );
+}
+
+/// Prints everything that could tell why macOS did not run the login item: launchd's job, [`entry_facts`], every copy of
+/// the app the system knows and the program's signature.
+fn explain_login(why: &str) {
+    println!("macos app: explaining the login item: {why}");
+    let (loaded, job) = item_job();
+    println!("macos app: launchctl print, loaded={loaded}:\n{job}");
+    entry_facts(why);
     let (_, found) = run_tool(
         "/usr/bin/mdfind",
         &["kMDItemCFBundleIdentifier == 'dev.sucrose.Sucrose'"],
@@ -384,25 +427,6 @@ fn explain_login(why: &str) {
     let program = format!("{APP}/Contents/MacOS/sucrose");
     let (_, signed) = run_tool("/usr/bin/codesign", &["-d", "-vvv", &program]);
     println!("macos app: signature of the program:\n{signed}");
-    let (_, logged) = run_tool(
-        "/usr/bin/log",
-        &[
-            "show",
-            "--last",
-            "3m",
-            "--style",
-            "compact",
-            "--predicate",
-            "eventMessage CONTAINS[c] \"sucrose\" AND (process == \"launchd\" OR process == \"smd\" OR process == \
-             \"backgroundtaskmanagementd\" OR process == \"amfid\" OR process == \"kernel\" OR process == \
-             \"syspolicyd\" OR process == \"lsd\")",
-        ],
-    );
-    let lines: Vec<&str> = logged.lines().collect();
-    println!(
-        "macos app: the system log:\n{}",
-        lines[lines.len().saturating_sub(150)..].join("\n")
-    );
     let domain = format!("gui/{}", current_uid());
     let (_, disabled) = run_tool("/bin/launchctl", &["print-disabled", &domain]);
     let ours: Vec<&str> = disabled.lines().filter(|line| line.contains("sucrose")).collect();
@@ -411,33 +435,122 @@ fn explain_login(why: &str) {
     println!("macos app: {system}");
 }
 
-/// What the new start entry did: `started-by-launchd` when the login start of the registration reached the service,
-/// `fell-back-to-file` when the service put the file in the item's place, `file-at-once` when macOS did not take the
-/// item, `neither` otherwise. While a login start is missing, what could explain it is printed.
-fn login_case(app: &AppUnderTest, already: usize) -> &'static str {
-    if app.agent_file().is_file() && !launch_job().0 {
+/// How often the log says so far that a login start found the service, and that the file took the item's place.
+#[derive(Debug, Clone, Copy)]
+struct LoginLines {
+    reached: usize,
+    fell_back: usize,
+}
+
+fn login_lines(app: &AppUnderTest) -> LoginLines {
+    let log = app.service_log();
+    LoginLines {
+        reached: log.matches(ALREADY_RUNS).count(),
+        fell_back: log.matches(FELL_BACK).count(),
+    }
+}
+
+/// What the new start entry did since `before`: `started-by-launchd` when the login start of the registration reached
+/// the service, `fell-back-to-file` when the service put the file in the item's place, `file-at-once` when macOS did not
+/// take the item, `neither` otherwise. While a login start is missing, what could explain it is printed (`explain`).
+fn login_case(app: &AppUnderTest, before: LoginLines, explain: bool) -> &'static str {
+    if app.agent_file().is_file() && !item_job().0 {
         return "file-at-once";
     }
     let look = || {
-        let log = app.service_log();
-        if log.matches(ALREADY_RUNS).count() > already {
+        let now = login_lines(app);
+        if now.reached > before.reached {
             Ok("started-by-launchd")
-        } else if log.contains(FELL_BACK) {
+        } else if now.fell_back > before.fell_back {
             Ok("fell-back-to-file")
         } else {
-            Err(log.lines().last().unwrap_or("an empty log").to_owned())
+            Err(app.service_log().lines().last().unwrap_or("an empty log").to_owned())
         }
     };
     if let Ok(case) = wait_seen("login start of launchd", 10, look) {
         return case;
     }
-    explain_login("no login start 10 s after the registration");
+    if explain {
+        explain_login("no login start 10 s after the registration");
+    }
     match wait_seen("login start, or the file in the item's place", 60, look) {
         Ok(case) => case,
         Err(problem) => {
             println!("macos app: {problem}");
             "neither"
         }
+    }
+}
+
+/// Waits until one start entry is left and says which: the job of the item where launchd started it (`case`), else the
+/// file. A job that was taken back can be listed for a moment.
+fn one_entry(app: &mut AppUnderTest, case: &str) -> &'static str {
+    app.check(case != "neither", || {
+        "the login item started nothing and no file took its place".to_owned()
+    });
+    let wanted_loaded = case == "started-by-launchd";
+    let settled = wait_seen("one start entry", 15, || {
+        match (item_job().0, app.agent_file().is_file()) {
+            (loaded, file) if loaded != file && loaded == wanted_loaded => Ok(()),
+            (loaded, file) => Err(format!("loaded={loaded} file={file}")),
+        }
+    });
+    if let Err(problem) = settled {
+        app.fail(format!("case {case}: {problem}"));
+    }
+    let entry = match (item_job().0, app.agent_file().is_file()) {
+        (true, false) => "bundled",
+        (false, true) => "file",
+        (true, true) => "both",
+        (false, false) => "none",
+    };
+    app.check(matches!(entry, "bundled" | "file"), || {
+        format!("start entries: {entry}")
+    });
+    entry
+}
+
+/// Waits until the service that started last has looked at its start entries, the `looks`th look at the file in the log,
+/// and checks that it left the file where it is.
+fn file_stays(app: &mut AppUnderTest, looks: usize, who: &str) {
+    let looked = wait_seen("look at the LaunchAgent file", 30, || {
+        let log = app.service_log();
+        let seen: Vec<&str> = log.lines().filter(|line| line.contains(FILE_SEEN)).collect();
+        match seen.last() {
+            Some(line) if seen.len() >= looks => Ok((*line).to_owned()),
+            _ => Err(format!("{} of {looks} looks", seen.len())),
+        }
+    });
+    match looked {
+        Ok(line) => println!("macos app: {who} looked at the file: {line}"),
+        Err(problem) => app.fail(format!("{who}: {problem}")),
+    }
+    // What it decided is done right after that line.
+    thread::sleep(Duration::from_secs(2));
+    let stays = app.agent_file().is_file();
+    app.check(stays, || format!("{who} removed the LaunchAgent file"));
+}
+
+/// Turns startup off and waits until no start entry is left. The job of the file is one this test may have loaded, as a
+/// login does; it stays loaded until it is booted out, and the file is what the next login reads.
+fn startup_off(app: &mut AppUnderTest) {
+    let info = set_startup(app, StartupMode::None);
+    app.check(info.is_some_and(|info| info.mode == StartupMode::None), || {
+        format!("the answer to startup off: {info:?}")
+    });
+    if launch_job(LAUNCH_AGENT_LABEL).0 {
+        let job = format!("gui/{}/{LAUNCH_AGENT_LABEL}", current_uid());
+        let (removed, said) = run_tool("/bin/launchctl", &["bootout", &job]);
+        println!("macos app: bootout of the file's job succeeded={removed} {said}");
+    }
+    let agent = app.agent_file();
+    if let Err(problem) = wait_seen("end of the start entry", 30, || {
+        match (agent.is_file(), item_job().0, launch_job(LAUNCH_AGENT_LABEL).0) {
+            (false, false, false) => Ok(()),
+            (file, item, job) => Err(format!("file={file} item loaded={item} job of the file loaded={job}")),
+        }
+    }) {
+        app.fail(problem);
     }
 }
 
@@ -455,49 +568,27 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     let service = app.wait_service();
     end_the_portal_of_the_opening(&app);
 
-    let already = app.service_log().matches(ALREADY_RUNS).count();
+    let before = login_lines(&app);
     let info = set_startup(&mut app, StartupMode::Normal);
     // Registering the item starts it at once. Either that login start reaches the service, or the service puts the file
     // in the item's place 30 s later (D-079): both mean that start at login is on.
-    let case = login_case(&app, already);
+    let case = login_case(&app, before, true);
     println!("macos app: login item case={case}");
-    app.check(case != "neither", || {
-        "the login item started nothing and no file took its place".to_owned()
-    });
-    // A job that was taken back can be listed for a moment.
-    let wanted_loaded = case == "started-by-launchd";
-    let settled = wait_seen("one start entry", 15, || {
-        match (launch_job().0, app.agent_file().is_file()) {
-            (loaded, file) if loaded != file && loaded == wanted_loaded => Ok(()),
-            (loaded, file) => Err(format!("loaded={loaded} file={file}")),
-        }
-    });
-    if let Err(problem) = settled {
-        app.fail(format!("case {case}: {problem}"));
-    }
-    let (loaded, job) = launch_job();
-    let file = app.agent_file().is_file();
+    let entry = one_entry(&mut app, case);
+    let (loaded, job) = item_job();
     println!("macos app: launchctl print, loaded={loaded}:\n{job}");
-    let entry = match (loaded, file) {
-        (true, false) => "bundled",
-        (false, true) => "file",
-        (true, true) => "both",
-        (false, false) => "none",
-    };
     println!(
         "macos app: login item signature={signature} entry={entry} disabled_by_os={} status={}",
         info.is_some_and(|info| info.disabled_by_os),
         kept_status(&app.service_log())
     );
-    if file {
+    if entry == "file" {
         println!(
             "macos app: the LaunchAgent file:\n{}",
             fs::read_to_string(app.agent_file()).unwrap_or_else(|error| error.to_string())
         );
     }
-    app.check(matches!(entry, "bundled" | "file"), || {
-        format!("start entries: {entry}")
-    });
+    entry_facts("the registration");
     app.check(
         info.is_some_and(|info| info.mode == StartupMode::Normal && info.entry_present),
         || format!("the answer to Normal startup: {info:?}"),
@@ -519,7 +610,7 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     } else {
         run_tool(
             "/bin/launchctl",
-            &["kickstart", &format!("{session}/{LAUNCH_AGENT_LABEL}")],
+            &["kickstart", &format!("{session}/{BUNDLED_AGENT_LABEL}")],
         )
     };
     println!("macos app: the entry was started succeeded={started} {said}");
@@ -546,39 +637,54 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     // Nothing is selected, so this start shows the Portal, as every start of Sucrose does then.
     app.portal_window(30);
     app.end_portal();
-    // The service a login start made does not go back from the file to the item.
     if entry == "file" {
-        let stays = app.agent_file().is_file();
-        app.check(stays, || "the next service removed the LaunchAgent file".to_owned());
+        // The service a login start made does not go back from the file to the item.
+        file_stays(&mut app, 1, "the next service");
+        entry_facts("the start by the file");
     }
 
-    let info = set_startup(&mut app, StartupMode::None);
-    app.check(info.is_some_and(|info| info.mode == StartupMode::None), || {
-        format!("the answer to startup off: {info:?}")
-    });
-    if entry == "file" {
-        // The job this test loaded stays loaded until it is booted out; the file is what a login would read.
-        let (removed, said) = run_tool(
-            "/bin/launchctl",
-            &["bootout", &format!("{session}/{LAUNCH_AGENT_LABEL}")],
-        );
-        println!("macos app: bootout of the job of the test succeeded={removed} {said}");
-    }
-    let agent = app.agent_file();
-    if let Err(problem) = wait_seen("end of the start entry", 30, || {
-        match (agent.is_file(), launch_job().0) {
-            (false, false) => Ok(()),
-            (file, loaded) => Err(format!("file={file} loaded={loaded}")),
-        }
-    }) {
-        app.fail(problem);
-    }
+    startup_off(&mut app);
     thread::sleep(Duration::from_secs(2));
     let services = app.pids(Program::Service);
     app.check(services == [again], || {
         format!("services after startup off: {services:?}")
     });
+    if entry == "file" {
+        startup_on_again(&mut app);
+    }
+    // What the service and macOS said about the entries, also when every proof holds.
+    let log = app.service_log();
+    let said: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("start at login") || line.contains("login item"))
+        .collect();
+    println!(
+        "macos app: the service's lines about start at login:\n{}",
+        said.join("\n")
+    );
     app.passed();
+}
+
+/// Where the file took the item's place: turning startup on again, in the service the file's login start made, tries the
+/// item anew and it has to prove itself again; a file that takes its place again also outlives an ordinary start.
+fn startup_on_again(app: &mut AppUnderTest) {
+    let before = login_lines(app);
+    let info = set_startup(app, StartupMode::Normal);
+    app.check(
+        info.is_some_and(|info| info.mode == StartupMode::Normal && info.entry_present),
+        || format!("the answer to Normal startup again: {info:?}"),
+    );
+    let case = login_case(app, before, false);
+    let entry = one_entry(app, case);
+    println!("macos app: startup on again case={case} entry={entry}");
+    app.close();
+    app.open();
+    app.wait_service();
+    end_the_portal_of_the_opening(app);
+    if entry == "file" {
+        file_stays(app, 2, "a service a person opened");
+    }
+    startup_off(app);
 }
 
 /// Finder's preference for the desktop icons, `None` while it is not set.
