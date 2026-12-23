@@ -65,18 +65,30 @@ jobs:
             arch: aarch64
           # tracer_screenshot: 06-PROBE.md (probe run 51064149715) found capture case `a` on all three macOS images, so the
           # macOS tracer (06-08) takes screenshots of the runner's desktop there.
+          # virtual_display, virtual_display_2x, screen_saver: what the image can do, the b_virtual_display,
+          # b_virtual_display_2x and b_screen_saver lines of 06-PROBE.md (probe run 51208480858). The macOS desktop tests
+          # (06-13) run what needs one only where it is true.
           - os: macos-latest
             arch: aarch64
             tracer_screenshot: true
+            virtual_display: true
+            virtual_display_2x: true
+            screen_saver: true
           # D-40: clippy and the tests run natively on x86_64 too. `cache_key` separates these two legs' Rust caches.
           - os: macos-15-intel
             arch: x86_64
             cache_key: macos-15-intel
             tracer_screenshot: true
+            virtual_display: true
+            virtual_display_2x: true
+            screen_saver: true
           - os: macos-26-intel
             arch: x86_64
             cache_key: macos-26-intel
             tracer_screenshot: true
+            virtual_display: true
+            virtual_display_2x: true
+            screen_saver: true
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -282,9 +294,12 @@ jobs:
         run: |
           rm -rf target/tone-video
           cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force
-      # --no-fail-fast: one failing test binary no longer hides the later ones.
+      # --no-fail-fast: one failing test binary no longer hides the later ones. On macOS the variable asks
+      # tests/macos_main_thread.rs of sucrose-platform for its checks with a second, virtual display (06-11).
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        env:
+          SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
         run: cargo test --workspace --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       # D-09: the built program must name macOS 14.2 as its minimum. "Build the tests" has built it already, for the
       # integration tests of apps/sucrose. No `cargo build -p` here: -p resolves features differently and rebuilds.
@@ -317,8 +332,32 @@ jobs:
         run: |
           mkdir -p target/macos-tracer
           cargo test --workspace --test macos_tracer -- --ignored --test-threads=1 --nocapture
-      # What explains a failed macOS step besides the job log: the crash reports macOS wrote, the run paths of the program,
-      # the libmpv folder beside it and the tracer's scratch logs.
+      # Round B on a runner's desktop (06-13): a second (virtual) display that comes and goes, the fullscreen and lock
+      # rules, the held frame of a Heavy pause and a killed service. The test process reads these variables, the app never
+      # does; an integration test runs in its package's folder, so the evidence folder is named with an absolute path.
+      - name: macOS desktop tests (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 20
+        env:
+          SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
+          SUCROSE_TEST_VIRTUAL_DISPLAY_2X: ${{ matrix.virtual_display_2x && '1' || '' }}
+          SUCROSE_TEST_SCREEN_SAVER: ${{ matrix.screen_saver && '1' || '' }}
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-desktop
+        run: |
+          mkdir -p target/macos-desktop
+          cargo test --workspace --test macos_desktop -- --ignored --test-threads=1 --nocapture --skip the_screen_saver_pauses_the_wallpaper
+      # A started screen saver leaves the runner's session locked for the rest of the job (probe run 51208480858: the lock
+      # followed the start and nothing ended it), so its test has a step of its own, the LAST one that needs the desktop.
+      # Later plans (06-17, 06-25, 06-26) add their desktop steps BEFORE it.
+      - name: "macOS screen saver test (Round B, last: it locks the session)"
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        env:
+          SUCROSE_TEST_SCREEN_SAVER: ${{ matrix.screen_saver && '1' || '' }}
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-desktop
+        run: cargo test --workspace --test macos_desktop -- --ignored --test-threads=1 --nocapture --exact the_screen_saver_pauses_the_wallpaper
+      # What explains a failed macOS step besides the job log: the crash reports macOS wrote (those of the desktop tests and
+      # their fixture too), the run paths of the program, the libmpv folder beside it and the tracer's scratch logs.
       - name: Collect the macOS tracer evidence
         if: ${{ always() && runner.os == 'macOS' }}
         shell: bash
@@ -329,7 +368,7 @@ jobs:
           # The unit test crash::tests::child_entry_of_the_unwind_test (sucrose, sucrose-portal) aborts a child process on
           # purpose, so its reports are left out: every report collected here is unexpected.
           find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_tracer*' \
-            -o -name 'macos_render*' -o -name 'macos_main_thread*' \) \
+            -o -name 'macos_render*' -o -name 'macos_main_thread*' -o -name 'macos_desktop*' -o -name 'macos_fixture*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-tracer/ \; || true
           if [ -f target/debug/sucrose ]; then
             otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true
@@ -345,6 +384,27 @@ jobs:
         with:
           name: macos-tracer-${{ matrix.os }}
           path: target/macos-tracer/
+          if-no-files-found: warn
+      # The screenshots of both displays are in target/macos-desktop already; the logs of every scratch service of the
+      # desktop tests go beside them, a folder per test.
+      - name: Collect the macOS desktop logs (Round B)
+        if: ${{ always() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          mkdir -p target/macos-desktop
+          for log in target/tmp/portal/macos-desktop-*/Log; do
+            [ -d "$log" ] || continue
+            folder="target/macos-desktop/$(basename "$(dirname "$log")")"
+            mkdir -p "$folder"
+            cp -R "$log" "$folder/"
+          done
+          ls -lR target/macos-desktop
+      - name: Upload the macOS desktop evidence
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-desktop-${{ matrix.os }}
+          path: target/macos-desktop/
           if-no-files-found: warn
       # D-054: the elevated helper is run with administrator rights from the per-user App folder, so its import table may name only
       # KnownDLLs, ntdll and API sets. A dependency that pulls another library into it turns this step red.

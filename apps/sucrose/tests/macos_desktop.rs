@@ -1,6 +1,9 @@
 //! The desktop behaviour of Round B (06-13) on a macOS runner, end to end: the real service plays the tone video while
-//! displays come and go, another application covers one, and it is killed. `macos_fixture` of `sucrose-platform` makes
-//! the second (virtual) display and the fullscreen windows.
+//! displays come and go, another application covers one, the screen is locked, the screen saver starts and the service
+//! is killed. `macos_fixture` of `sucrose-platform` makes the second (virtual) display and the fullscreen windows and
+//! posts the lock notifications.
+//!
+//! `the_screen_saver_pauses_the_wallpaper` leaves a runner's session locked, so rust.yml runs it alone and last.
 //!
 //! The tests play real wallpapers, so they are ignored, and rust.yml runs them on the macOS legs:
 //! `cargo test --workspace --test macos_desktop -- --ignored --test-threads=1 --nocapture`. They need what the tracer
@@ -20,6 +23,7 @@ mod common;
 use std::{
     env,
     path::{Path, PathBuf},
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -34,8 +38,9 @@ use common::{
     wait_until_gone, write_video_theme,
 };
 use serde_json::{Value, json};
+use sucrose_core::settings::{FullScreenAction, RuleCondition};
 use sucrose_engine_mpv::loader::LIBRARY_NAMES;
-use sucrose_ipc::portal::UseOutcome;
+use sucrose_ipc::portal::{PortalRequest, SettingChange, UseOutcome};
 use sucrose_platform::macos::{WindowEntry, surface_level, window_server_windows};
 
 /// The Video theme written into every scratch library.
@@ -46,6 +51,9 @@ const FIRST_FRAME: &str = "mpv rendered first frame";
 
 /// How long a new display may take to get its renderer and surface, and how long one that goes may take to lose them.
 const DISPLAY_LIMIT: u64 = 15;
+
+/// How long a rule may take to act after its cause began or ended.
+const RULE_LIMIT: u64 = 15;
 
 /// How long a renderer may take to end after its service stopped or was killed.
 const END_LIMIT: f64 = 10.0;
@@ -201,6 +209,47 @@ impl Desktop {
         );
     }
 
+    /// The service log lines `what` (`rule active`, `rule recovered`) of `condition`.
+    fn rule_lines(&self, condition: RuleCondition, what: &str) -> Vec<String> {
+        let wanted = format!("condition={condition:?}");
+        lines_with(&self.log(), &[what, &wanted])
+            .into_iter()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Waits for a `what` line (`rule active`, `rule recovered`) of `condition` after the `before` there were, and
+    /// returns it.
+    fn wait_rule(&self, what: &str, condition: RuleCondition, before: usize) -> String {
+        let started = Instant::now();
+        let line = wait_until(&format!("'{what}' for {condition:?}"), RULE_LIMIT, || {
+            self.rule_lines(condition, what)
+                .get(before)
+                .cloned()
+                .ok_or_else(|| format!("service log: {}", self.log()))
+        });
+        println!("macos desktop: after {:.1} s: {line}", started.elapsed().as_secs_f64());
+        line
+    }
+
+    /// How often the renderer of `slot` logged that its pause state became `paused`.
+    fn pauses(&self, slot: u32, paused: bool) -> usize {
+        let wanted = format!("paused={paused}");
+        lines_with(&self.slot_log(slot), &["pause changed", &wanted]).len()
+    }
+
+    fn wait_pause(&self, slot: u32, paused: bool, before: usize) {
+        wait_until(
+            &format!("pause changed paused={paused} of slot {slot}"),
+            RULE_LIMIT,
+            || {
+                (self.pauses(slot, paused) > before)
+                    .then_some(())
+                    .ok_or_else(|| self.slot_log(slot))
+            },
+        );
+    }
+
     /// Fails when a renderer ended although the test stopped none.
     fn no_renderer_ended(&self) {
         let log = self.log();
@@ -209,12 +258,15 @@ impl Desktop {
 
     /// Stops the service and requires every renderer it started to end.
     fn stop(self) {
-        let Self { portal, service, logs } = self;
+        let Self {
+            logs: _logs,
+            portal,
+            service,
+        } = self;
         let renderers = spawned(&service_log(&service));
         drop(portal);
         drop(service);
         all_end(&renderers);
-        drop(logs);
     }
 }
 
@@ -439,7 +491,12 @@ fn a_killed_service_leaves_no_renderer() {
     };
     let desktop = Desktop::start("killed", &no_rules());
     let renderers = desktop.playing(count);
-    let Desktop { portal, service, logs } = desktop;
+    // Bound in this order, so that the logs are dropped after the service and print what it wrote last.
+    let Desktop {
+        logs: _logs,
+        portal,
+        service,
+    } = desktop;
 
     // SIGKILL: the service says nothing to its renderers, and macOS has no job object that would end them. The end of
     // the service's connection does.
@@ -485,6 +542,357 @@ fn a_killed_service_leaves_no_renderer() {
     let renderers = spawned(&service_log(&service));
     drop(service);
     all_end(&renderers);
-    drop(logs);
+    passed(NAME);
+}
+
+/// The processor time of the process `pid` so far in seconds, from `ps` (`m:ss.cc`).
+fn cpu_seconds(pid: u32) -> Option<f64> {
+    let output = Command::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    let text = String::from_utf8(output.stdout).ok()?;
+    text.trim()
+        .split(':')
+        .try_fold(0.0, |total, part| Some(total * 60.0 + part.parse::<f64>().ok()?))
+}
+
+/// The processor time the service took over ten 1 s samples, in percent of one processor. Differences of the time it
+/// has used, not the decaying average of `ps -o %cpu`, which would still hold what its start took.
+fn service_cpu(service: &TestService) -> f64 {
+    let pid = service.pid();
+    let read = || cpu_seconds(pid).unwrap_or_else(|| panic!("ps does not know the service {pid}"));
+    let (started, first) = (Instant::now(), read());
+    let mut last = first;
+    for _ in 0..10 {
+        thread::sleep(Duration::from_secs(1));
+        last = read();
+        println!("macos desktop sample service_cpu_time_s={last:.2}");
+    }
+    (last - first) / started.elapsed().as_secs_f64() * 100.0
+}
+
+/// What the logs already say about the fullscreen rule, read before the window that makes it act is shown.
+struct Before {
+    active: usize,
+    recovered: usize,
+    paused: usize,
+    resumed: usize,
+}
+
+impl Before {
+    fn read(desktop: &Desktop, renderer: Renderer) -> Self {
+        Self {
+            active: desktop.rule_lines(RuleCondition::FullScreen, "rule active").len(),
+            recovered: desktop.rule_lines(RuleCondition::FullScreen, "rule recovered").len(),
+            paused: desktop.pauses(renderer.slot, true),
+            resumed: desktop.pauses(renderer.slot, false),
+        }
+    }
+}
+
+/// The fullscreen rule acts on the covering window of another application shown after `before` was read, and lets go
+/// when it closes: `covering` names the window in the lines.
+fn covered_and_uncovered(
+    desktop: &Desktop,
+    fixture: &mut Fixture,
+    renderer: Renderer,
+    before: &Before,
+    covering: &str,
+) {
+    const CONDITION: RuleCondition = RuleCondition::FullScreen;
+    let line = desktop.wait_rule("rule active", CONDITION, before.active);
+    assert!(line.contains("action=Pause"), "{covering}: {line}");
+    desktop.wait_pause(renderer.slot, true, before.paused);
+    fixture.expect("window close", "window closed");
+    desktop.wait_rule("rule recovered", CONDITION, before.recovered);
+    desktop.wait_pause(renderer.slot, false, before.resumed);
+    println!("macos desktop: {covering}: paused and, after it closed, playing again");
+}
+
+#[test]
+#[ignore = "plays a wallpaper on the runner's desktop and covers it with a window; rust.yml runs it on the macOS legs"]
+fn a_fullscreen_app_pauses_the_wallpaper_and_its_end_resumes_it() {
+    const NAME: &str = "a_fullscreen_app_pauses_the_wallpaper_and_its_end_resumes_it";
+    let mut fixture = Fixture::start();
+    let mut desktop = Desktop::start("fullscreen", &no_rules());
+    let renderer = desktop.playing(1)[0];
+    // What the service takes for a playing wallpaper, past its start.
+    thread::sleep(Duration::from_secs(5));
+    let idle = service_cpu(&desktop.service);
+    desktop
+        .portal
+        .request(&PortalRequest::Change(SettingChange::PerformanceAction {
+            condition: RuleCondition::FullScreen,
+            action: FullScreenAction::Pause,
+        }));
+    thread::sleep(Duration::from_secs(3));
+    let armed = service_cpu(&desktop.service);
+    println!("macos desktop measurement service_cpu_idle={idle:.2} service_cpu_fullscreen_rule={armed:.2}");
+    assert!(
+        desktop.rule_lines(RuleCondition::FullScreen, "rule active").is_empty(),
+        "nothing covers the display yet: {}",
+        desktop.log()
+    );
+
+    let before = Before::read(&desktop, renderer);
+    fixture.expect("window borderless 0", "window shown");
+    covered_and_uncovered(
+        &desktop,
+        &mut fixture,
+        renderer,
+        &before,
+        "a borderless fullscreen window",
+    );
+
+    let noted = fixture.notes().len();
+    let before = Before::read(&desktop, renderer);
+    fixture.expect("window native", "window shown");
+    // Its note is written before the answer, but it comes through another pipe.
+    let entered = wait_until("the fixture's note about native fullscreen", 5, || {
+        fixture.notes()[noted..]
+            .iter()
+            .find_map(|note| note.split("entered fullscreen: ").nth(1).map(str::to_owned))
+            .ok_or_else(|| format!("{:?}", fixture.notes()))
+    });
+    if entered == "true" {
+        covered_and_uncovered(&desktop, &mut fixture, renderer, &before, "a native fullscreen window");
+    } else {
+        println!("macos desktop: native fullscreen not reached on this image, its rule is not tested");
+        fixture.expect("window close", "window closed");
+    }
+    desktop.no_renderer_ended();
+    desktop.stop();
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "plays wallpapers on two displays and covers one with a window; rust.yml runs it on the macOS legs"]
+fn the_affected_monitor_scope_pauses_only_the_covered_display() {
+    const NAME: &str = "the_affected_monitor_scope_pauses_only_the_covered_display";
+    const CONDITION: RuleCondition = RuleCondition::FullScreen;
+    if !virtual_displays() {
+        not_tested(
+            NAME,
+            "no virtual display on this image (SUCROSE_TEST_VIRTUAL_DISPLAY is not 1)",
+        );
+        return;
+    }
+    let mut fixture = Fixture::start();
+    let id = fixture.add_display(1920, 1080, 1);
+    let desktop = Desktop::start(
+        "affected-monitor",
+        &json!({
+            "Backgroundog": rules_resume_except(&[
+                ("FullScreenPerformance", json!("Pause")),
+                ("FullScreenScope", json!("AffectedMonitor")),
+            ]),
+        }),
+    );
+    let renderers = desktop.playing(2);
+    let monitor = format!("CGDisplay{id}");
+    let (covered, other): (Vec<Renderer>, Vec<Renderer>) = renderers
+        .iter()
+        .partition(|renderer| desktop.monitor_of(renderer.slot) == monitor);
+    let (&[covered], &[other]) = (covered.as_slice(), other.as_slice()) else {
+        panic!("one renderer for {monitor} and one for the other display: {renderers:?}");
+    };
+    let displays = fixture.displays();
+    let index = displays
+        .iter()
+        .position(|display| display.id == id)
+        .unwrap_or_else(|| panic!("no display {id} among {displays:?}"));
+
+    fixture.expect(&format!("window borderless {index}"), "window shown");
+    let line = desktop.wait_rule("rule active", CONDITION, 0);
+    assert!(line.contains(&format!("\"{monitor}\"")), "{line}");
+    let other_monitor = desktop.monitor_of(other.slot);
+    assert!(!line.contains(&format!("\"{other_monitor}\"")), "{line}");
+    desktop.wait_pause(covered.slot, true, 0);
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        desktop.pauses(other.slot, true),
+        0,
+        "the uncovered display paused: {}",
+        desktop.slot_log(other.slot)
+    );
+    fixture.expect("window close", "window closed");
+    desktop.wait_rule("rule recovered", CONDITION, 0);
+    desktop.wait_pause(covered.slot, false, 0);
+    assert_eq!(desktop.pauses(other.slot, true), 0, "{}", desktop.slot_log(other.slot));
+    desktop.no_renderer_ended();
+    desktop.stop();
+    fixture.expect("display remove", "display removed");
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "plays a wallpaper on the runner's desktop and posts the lock notifications; rust.yml runs it on the macOS legs"]
+fn a_posted_lock_pauses_and_the_unlock_resumes() {
+    const NAME: &str = "a_posted_lock_pauses_and_the_unlock_resumes";
+    const CONDITION: RuleCondition = RuleCondition::Lock;
+    let mut fixture = Fixture::start();
+    let desktop = Desktop::start(
+        "lock",
+        &json!({ "Backgroundog": rules_resume_except(&[("LockPerformance", json!("Pause"))]) }),
+    );
+    let renderer = desktop.playing(1)[0];
+
+    // It proves the subscription, not that macOS sends the notification when the screen is locked.
+    println!("macos desktop: the lock notification was posted by the test");
+    fixture.expect("post lock", "posted ");
+    let line = desktop.wait_rule("rule active", CONDITION, 0);
+    assert!(line.contains("action=Pause"), "{line}");
+    desktop.wait_pause(renderer.slot, true, 0);
+    // The session never says locked here, so the look for a lost unlock has to leave this lock as it is.
+    thread::sleep(Duration::from_secs(12));
+    assert!(
+        desktop.rule_lines(CONDITION, "rule recovered").is_empty(),
+        "the posted lock ended by itself: {}",
+        desktop.log()
+    );
+    fixture.expect("post unlock", "posted ");
+    desktop.wait_rule("rule recovered", CONDITION, 0);
+    desktop.wait_pause(renderer.slot, false, 0);
+    desktop.no_renderer_ended();
+    desktop.stop();
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "plays a wallpaper on the runner's desktop with the Heavy pause type; rust.yml runs it on the macOS legs"]
+fn a_heavy_pause_holds_the_picture_and_releases_it() {
+    const NAME: &str = "a_heavy_pause_holds_the_picture_and_releases_it";
+    const HELD: &str = "heavy pause engine=\"Mpv\"";
+    const KEPT: &str = "heavy pause keeps the picture";
+    let mut fixture = Fixture::start();
+    let desktop = Desktop::start(
+        "heavy",
+        &json!({
+            "Backgroundog": rules_resume_except(&[
+                ("LockPerformance", json!("Pause")),
+                ("PausePerformanceType", json!("Heavy")),
+            ]),
+        }),
+    );
+    let renderer = desktop.playing(1)[0];
+    // Some frames on screen before the picture is copied.
+    thread::sleep(Duration::from_secs(3));
+    println!("macos desktop: the lock notification was posted by the test");
+    fixture.expect("post lock", "posted ");
+    let line = wait_until("held or kept picture of the Heavy pause", WAIT_SECONDS, || {
+        let log = desktop.slot_log(renderer.slot);
+        log.lines()
+            .find(|line| line.contains(HELD) || line.contains(KEPT))
+            .map(str::to_owned)
+            .ok_or(log)
+    });
+    println!("macos desktop: {line}");
+    let held = !line.contains(KEPT);
+    if held {
+        let share = field_number(&line, "frame");
+        assert!(
+            share.is_some_and(|share| share >= 0.01),
+            "the held picture is black: {line}"
+        );
+        println!("macos desktop: the Heavy pause holds the picture, share {share:?}");
+    } else {
+        println!(
+            "macos desktop: the Heavy pause keeps the picture on this image: {:?}",
+            lines_with(&desktop.slot_log(renderer.slot), &["captured"])
+        );
+    }
+    fixture.expect("post unlock", "posted ");
+    desktop.wait_pause(renderer.slot, false, 0);
+    if held {
+        let released = wait_until("held frame released", WAIT_SECONDS, || {
+            let log = desktop.slot_log(renderer.slot);
+            log.lines()
+                .find(|line| line.contains("held frame released"))
+                .map(str::to_owned)
+                .ok_or(log)
+        });
+        println!("macos desktop: {released}");
+    }
+    desktop.no_renderer_ended();
+    desktop.stop();
+    passed(NAME);
+}
+
+/// The process ids of the screen saver's program that run now.
+fn screen_savers() -> Vec<u32> {
+    let output = Command::new("pgrep")
+        .args(["-x", "ScreenSaverEngine"])
+        .output()
+        .expect("pgrep runs");
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .filter_map(|pid| pid.parse().ok())
+        .collect()
+}
+
+/// It starts the real screen saver, which leaves a runner's session locked: nothing that needs the desktop may run
+/// after it in the same job.
+#[test]
+#[ignore = "starts the screen saver and leaves the session locked; rust.yml runs it alone and last on the macOS legs"]
+fn the_screen_saver_pauses_the_wallpaper() {
+    const NAME: &str = "the_screen_saver_pauses_the_wallpaper";
+    const CONDITION: RuleCondition = RuleCondition::ScreenSaver;
+    if !asked("SUCROSE_TEST_SCREEN_SAVER") {
+        not_tested(
+            NAME,
+            "no screen saver on this image (SUCROSE_TEST_SCREEN_SAVER is not 1)",
+        );
+        return;
+    }
+    // Every other rule at Resume, the Lock rule too: macOS locks the session when its screen saver starts.
+    let desktop = Desktop::start(
+        "screen-saver",
+        &json!({ "Backgroundog": rules_resume_except(&[("ScreenSaverPerformance", json!("Pause"))]) }),
+    );
+    let renderer = desktop.playing(1)[0];
+    // The rule's first ticks make the observers of the screen saver.
+    thread::sleep(Duration::from_secs(5));
+    let status = Command::new("open")
+        .args(["-a", "ScreenSaverEngine"])
+        .status()
+        .expect("open runs");
+    assert!(status.success(), "open -a ScreenSaverEngine: {status}");
+    let line = desktop.wait_rule("rule active", CONDITION, 0);
+    assert!(line.contains("action=Pause"), "{line}");
+    desktop.wait_pause(renderer.slot, true, 0);
+    // Past one look of the service at the screen saver's process, which it has to have seen before its end counts.
+    thread::sleep(Duration::from_secs(7));
+    let engines = screen_savers();
+    println!("macos desktop: ScreenSaverEngine processes {engines:?}");
+    for engine in &engines {
+        let status = Command::new("kill")
+            .arg(engine.to_string())
+            .status()
+            .expect("kill runs");
+        println!("macos desktop: kill {engine}: {status}");
+    }
+    let ended = Instant::now();
+    while desktop.rule_lines(CONDITION, "rule recovered").is_empty() && ended.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(500));
+    }
+    // What happens at the end is printed, not required: `didstop` did not arrive on any image of the probe, and whether
+    // the workspace lists the screen saver's process is not known.
+    match desktop.rule_lines(CONDITION, "rule recovered").first() {
+        Some(line) => println!(
+            "macos desktop: after the screen saver was ended the rule recovered ({:.1} s): {line}",
+            ended.elapsed().as_secs_f64()
+        ),
+        None => println!(
+            "macos desktop: after the screen saver was ended the wallpaper stayed paused for 30 s; processes left {:?}",
+            screen_savers()
+        ),
+    }
+    for line in lines_with(&desktop.log(), &["screen saver"]) {
+        println!("macos desktop: {line}");
+    }
+    desktop.no_renderer_ended();
+    desktop.stop();
     passed(NAME);
 }
