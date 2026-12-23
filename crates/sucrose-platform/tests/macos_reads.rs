@@ -52,8 +52,9 @@ const CLOCK_READING: &str = "child clock ";
 /// The reason the platform layer gives its power assertion.
 const ASSERTION_NAME: &str = "Sucrose: a wallpaper is playing";
 
-/// The lines `pmset -g assertions` prints for assertions of this process. A runner has assertions of other processes,
-/// so only the own pid counts.
+/// The lines `pmset -g assertions` prints for this process's assertions of the platform layer's name. A runner has
+/// assertions of other processes, and a framework loaded into this one (Quick Look, Metal) may take one of its own while
+/// another test runs, so both the pid and the name have to match.
 fn own_assertions() -> Vec<String> {
     let output = Command::new("/usr/bin/pmset")
         .args(["-g", "assertions"])
@@ -63,7 +64,7 @@ fn own_assertions() -> Vec<String> {
     let own = format!("pid {}(", std::process::id());
     String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter(|line| line.contains(&own))
+        .filter(|line| line.contains(&own) && line.contains(ASSERTION_NAME))
         .map(str::to_owned)
         .collect()
 }
@@ -72,9 +73,7 @@ fn own_assertions() -> Vec<String> {
 fn an_assertion_is_listed_while_it_is_held_and_gone_after() {
     let platform = sucrose_platform::current();
     assert!(platform.capabilities().keep_awake);
-    let held = |lines: &[String]| {
-        lines.len() == 1 && lines[0].contains("PreventUserIdleDisplaySleep") && lines[0].contains(ASSERTION_NAME)
-    };
+    let held = |lines: &[String]| lines.len() == 1 && lines[0].contains("PreventUserIdleDisplaySleep");
     // The assertion belongs to the thread that took it, so each half runs on a thread of its own, joined before the
     // next read: a join returns after the thread's own values are dropped.
     thread::spawn(move || {
