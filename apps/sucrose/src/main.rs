@@ -65,7 +65,8 @@ use std::{
 
 use anyhow::Context as _;
 use sucrose_core::crash_report::AppKind;
-use sucrose_platform::autostart::{LOGIN_FLAG, OFF_ENTRY_STAYS};
+use sucrose_ipc::{portal::Launch, protocol::ToService};
+use sucrose_platform::autostart::{FROM_LOGIN_FLAG, LOGIN_FLAG, OFF_ENTRY_STAYS};
 
 // The service's own locale set (D-24): the legacy Launcher texts and the service's keys. Missing texts read in English.
 rust_i18n::i18n!("locales", fallback = "en");
@@ -100,6 +101,8 @@ fn parse_mode_on(args: &[String], macos: bool) -> Result<Mode, String> {
         [] => Ok(Mode::Service { open_portal: true }),
         [flag] if flag == "--no-portal" => Ok(Mode::Service { open_portal: false }),
         [flag] if macos && flag == LOGIN_FLAG => Ok(Mode::Login),
+        // The service a login start makes: the normal one, which reads the word itself (D-079).
+        [flag] if macos && flag == FROM_LOGIN_FLAG => Ok(Mode::Service { open_portal: true }),
         [flag, slot] if flag == "--render" => slot
             .parse()
             .map(Mode::Render)
@@ -142,12 +145,15 @@ fn login_with(answers: impl FnOnce() -> bool, spawn: impl FnOnce() -> io::Result
     }
 }
 
-/// Whether the service of this user answers a connection. Nothing is asked of it: a second `sucrose` would open the
-/// Portal, which a login start never does.
+/// Whether the service of this user answers a connection, and tells it that the start entry ran (D-079). Nothing is
+/// asked of it: a second `sucrose` would open the Portal, which a login start never does.
 fn service_answers() -> bool {
     let connected = sucrose_ipc::service_endpoint().and_then(|endpoint| sucrose_ipc::connect(&endpoint.name));
     match connected {
-        Ok(connection) => {
+        Ok(mut connection) => {
+            if let Err(error) = connection.send(&ToService::Launch(Launch::LoginStart)) {
+                tracing::debug!(%error, "the service was not told of the login start");
+            }
             thread::sleep(LOGIN_HOLD);
             drop(connection);
             true
@@ -159,11 +165,15 @@ fn service_answers() -> bool {
     }
 }
 
-/// Starts this program without arguments, as the normal Sucrose in a session of its own, so it stays when this start and
-/// its launchd job end.
+/// Starts this program as the normal Sucrose in a session of its own, so it stays when this start and its launchd job
+/// end. Its one argument says that a login start made it.
 fn start_sucrose() -> io::Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    command
+        .arg(FROM_LOGIN_FLAG)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     sucrose_platform::spawn_detached(&mut command).map(|_| ())
 }
 
@@ -253,6 +263,12 @@ mod tests {
             assert!(parse_mode_on(&args(bad), true).is_err(), "{bad:?}");
         }
         assert_eq!(parse_mode(&args(&["--login"])).is_ok(), cfg!(target_os = "macos"));
+        // What the login start starts is the service, on the one OS that has a login start.
+        assert_eq!(
+            parse_mode_on(&args(&["--from-login"]), true),
+            Ok(Mode::Service { open_portal: true })
+        );
+        assert!(parse_mode_on(&args(&["--from-login"]), false).is_err());
         // The other command lines read the same on every OS.
         for macos in [false, true] {
             assert_eq!(

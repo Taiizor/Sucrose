@@ -478,6 +478,95 @@ fn choose(mode: StartupMode, stored: StartupMode, exe: &Path, os: &dyn StartupOs
     })
 }
 
+/// Whether the login item macOS newly took really starts Sucrose (macOS, D-079). Registering it runs `sucrose --login`
+/// at once, which tells the running service. macOS can call an item enabled that launchd cannot start: then no such
+/// word comes, and the LaunchAgent file takes the item's place. The service looks once for each registration.
+#[derive(Debug, Default)]
+pub struct LoginCheck {
+    /// A login start made this service: the entry that did works, nothing is checked.
+    started_by_login: bool,
+    /// A login start reached the service since the last work that may register was ordered.
+    reached: bool,
+    state: LoginCheckState,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LoginCheckState {
+    #[default]
+    Idle,
+    /// The item was registered and its login start is waited for.
+    Waiting,
+    /// The file is being written in the item's place.
+    Replacing,
+}
+
+impl LoginCheck {
+    /// The check of a service; `started_by_login` when a login start made it.
+    pub fn new(started_by_login: bool) -> Self {
+        Self {
+            started_by_login,
+            ..Self::default()
+        }
+    }
+
+    /// Work that may register the item goes to its worker: a login start from now on counts for it, also one that comes
+    /// before the worker's answer. `true` when the wait for an earlier registration ends by this and its timer has to
+    /// stop.
+    pub fn ordered(&mut self) -> bool {
+        self.reached = false;
+        self.stop_waiting()
+    }
+
+    /// A `sucrose --login` reached the service. `true` when a wait ends by it and its timer has to stop.
+    pub fn login_start(&mut self) -> bool {
+        self.reached = true;
+        self.stop_waiting()
+    }
+
+    /// Work ended; `registered`: macOS newly took the item and called it enabled. `true` when the wait starts.
+    pub fn registered(&mut self, registered: bool) -> bool {
+        if !registered || self.started_by_login || self.reached || self.state != LoginCheckState::Idle {
+            return false;
+        }
+        self.state = LoginCheckState::Waiting;
+        true
+    }
+
+    /// The wait is over. `true` when the file has to take the item's place: the wait still ran and Normal startup is
+    /// still the stored mode (`normal_stored`).
+    pub fn waited(&mut self, normal_stored: bool) -> bool {
+        if self.state != LoginCheckState::Waiting {
+            return false;
+        }
+        self.state = if normal_stored {
+            LoginCheckState::Replacing
+        } else {
+            LoginCheckState::Idle
+        };
+        normal_stored
+    }
+
+    /// The file is written, or could not be.
+    pub fn replaced(&mut self) {
+        if self.state == LoginCheckState::Replacing {
+            self.state = LoginCheckState::Idle;
+        }
+    }
+
+    /// Whether the service must not leave yet: a start at login that may not work would stay as it is.
+    pub fn holds_exit(&self) -> bool {
+        self.state != LoginCheckState::Idle
+    }
+
+    fn stop_waiting(&mut self) -> bool {
+        let waited = self.state == LoginCheckState::Waiting;
+        if waited {
+            self.state = LoginCheckState::Idle;
+        }
+        waited
+    }
+}
+
 /// The loop's side of startup with the OS: which request is on a worker, and what the workers last read. The loop
 /// thread itself never asks the OS, so nothing here blocks it.
 #[derive(Debug, Default)]
@@ -904,6 +993,53 @@ mod tests {
         fn exists(&self, mode: StartupMode, exe: &Path) -> Result<bool, PlatformError> {
             self.inner.exists(mode, exe)
         }
+    }
+
+    #[test]
+    fn an_item_that_starts_nothing_gives_way_to_the_file_once() {
+        let mut check = LoginCheck::new(false);
+        // Nothing was newly registered: nothing is waited for.
+        check.ordered();
+        assert!(!check.registered(false) && !check.holds_exit());
+
+        // Registered and no login start: the file takes its place, once for this registration.
+        check.ordered();
+        assert!(check.registered(true));
+        assert!(check.holds_exit());
+        assert!(check.waited(true));
+        assert!(!check.waited(true));
+        assert!(check.holds_exit(), "the file is still being written");
+        check.replaced();
+        assert!(!check.holds_exit());
+        assert!(!check.waited(true));
+
+        // A login start in time ends the wait, after the worker's answer or before it.
+        check.ordered();
+        assert!(check.registered(true));
+        assert!(check.login_start());
+        assert!(!check.waited(true) && !check.holds_exit());
+        check.ordered();
+        assert!(!check.login_start());
+        assert!(!check.registered(true));
+
+        // Startup turned off meanwhile: nothing is written.
+        check.ordered();
+        assert!(check.registered(true));
+        assert!(!check.waited(false) && !check.holds_exit());
+
+        // A new request ends the wait for the earlier one.
+        check.ordered();
+        assert!(check.registered(true));
+        assert!(check.ordered());
+        assert!(!check.waited(true));
+    }
+
+    #[test]
+    fn a_service_a_login_start_made_checks_nothing() {
+        let mut check = LoginCheck::new(true);
+        check.ordered();
+        assert!(!check.registered(true));
+        assert!(!check.waited(true) && !check.holds_exit());
     }
 
     #[test]

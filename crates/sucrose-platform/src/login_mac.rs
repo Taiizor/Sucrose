@@ -98,6 +98,12 @@ pub(crate) fn register_with_retries(
     status
 }
 
+/// Whether registering the item starts it now: macOS did not have it before and calls it enabled, so launchd runs its
+/// `sucrose --login` at once. A register of an item macOS has already starts nothing.
+pub(crate) const fn starts_at_registration(before: ItemStatus, after: ItemStatus) -> bool {
+    !before.is_registered() && matches!(after, ItemStatus::Enabled)
+}
+
 /// Why nothing is registered while the data folder is overridden (`SUCROSE_DATA_DIR`, `data_dir` is its value): neither
 /// entry carries an environment, so what it starts at login, and at once when it is registered, would be a second
 /// Sucrose on the person's own data. `None` without an override.
@@ -150,11 +156,13 @@ pub(crate) enum Repair {
 }
 
 /// What to do at the service's start. `file.entry_present` says that the file exists, whatever it names.
+/// `may_go_back` is false where the file stands in for an item that did not start, and in a service a login start made.
 pub(crate) fn plan_repair(
     status: Option<ItemStatus>,
     file: AutostartState,
     named: Named,
     normal_stored: bool,
+    may_go_back: bool,
 ) -> Repair {
     if !file.entry_present {
         Repair::Nothing
@@ -162,7 +170,7 @@ pub(crate) fn plan_repair(
         Repair::RemoveFile
     } else if !normal_stored || named == Named::Another {
         Repair::Nothing
-    } else if status.is_some() && !file.disabled_by_os {
+    } else if status.is_some() && !file.disabled_by_os && may_go_back {
         // Inside a bundle. A file the person turned off is left alone: the item would turn start at login on again.
         Repair::UseItem
     } else if named == Named::Gone {
@@ -188,7 +196,9 @@ pub(crate) fn place_refusal(exe: &Path, read_only: bool) -> Option<&'static str>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::autostart::{EntryKind, entry_text};
+    use crate::autostart::{
+        EntryKind, entry_path, entry_stands_in, entry_state, entry_text, write_entry, write_stand_in_entry,
+    };
 
     /// Every status there is.
     const ALL: [ItemStatus; 4] = [
@@ -271,38 +281,41 @@ mod tests {
             for named in [Named::This, Named::Another, Named::Gone] {
                 for normal_stored in [false, true] {
                     assert_eq!(
-                        plan_repair(Some(status), FILE, named, normal_stored),
+                        plan_repair(Some(status), FILE, named, normal_stored, true),
                         Repair::RemoveFile,
                         "{status:?}"
                     );
                 }
             }
-            assert_eq!(plan_repair(Some(status), NO_FILE, Named::Gone, true), Repair::Nothing);
+            assert_eq!(
+                plan_repair(Some(status), NO_FILE, Named::Gone, true, true),
+                Repair::Nothing
+            );
         }
     }
 
     #[test]
     fn a_file_with_an_old_path_is_written_again() {
         // Outside a bundle there is no item to go back to.
-        assert_eq!(plan_repair(None, FILE, Named::Gone, true), Repair::RewriteFile);
+        assert_eq!(plan_repair(None, FILE, Named::Gone, true, true), Repair::RewriteFile);
         // The file that names this program is right.
-        assert_eq!(plan_repair(None, FILE, Named::This, true), Repair::Nothing);
+        assert_eq!(plan_repair(None, FILE, Named::This, true, true), Repair::Nothing);
         for status in [None, Some(ItemStatus::NotRegistered), Some(ItemStatus::NotFound)] {
             // A stored mode that is not Normal asks for nothing.
             assert_eq!(
-                plan_repair(status, FILE, Named::Gone, false),
+                plan_repair(status, FILE, Named::Gone, false, true),
                 Repair::Nothing,
                 "{status:?}"
             );
             // A program that is there keeps its entry: another copy of the app does not take it over.
             assert_eq!(
-                plan_repair(status, FILE, Named::Another, true),
+                plan_repair(status, FILE, Named::Another, true, true),
                 Repair::Nothing,
                 "{status:?}"
             );
             // No file: nothing is made up at a start.
             assert_eq!(
-                plan_repair(status, NO_FILE, Named::Gone, true),
+                plan_repair(status, NO_FILE, Named::Gone, true, true),
                 Repair::Nothing,
                 "{status:?}"
             );
@@ -318,18 +331,18 @@ mod tests {
         for status in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
             for named in [Named::This, Named::Gone] {
                 assert_eq!(
-                    plan_repair(Some(status), FILE, named, true),
+                    plan_repair(Some(status), FILE, named, true, true),
                     Repair::UseItem,
                     "{status:?}"
                 );
             }
             // What the person turned off stays off: only the place in the file may be put right.
             assert_eq!(
-                plan_repair(Some(status), turned_off, Named::This, true),
+                plan_repair(Some(status), turned_off, Named::This, true, true),
                 Repair::Nothing
             );
             assert_eq!(
-                plan_repair(Some(status), turned_off, Named::Gone, true),
+                plan_repair(Some(status), turned_off, Named::Gone, true, true),
                 Repair::RewriteFile
             );
         }
@@ -396,6 +409,59 @@ mod tests {
                 (never, 1 + REGISTER_RETRIES as usize, REGISTER_RETRIES as usize)
             );
         }
+    }
+
+    #[test]
+    fn a_stand_in_file_or_a_login_started_service_does_not_go_back_to_the_item() {
+        for status in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
+            assert_eq!(
+                plan_repair(Some(status), FILE, Named::This, true, false),
+                Repair::Nothing
+            );
+            // What is wrong with the file itself is still put right.
+            assert_eq!(
+                plan_repair(Some(status), FILE, Named::Gone, true, false),
+                Repair::RewriteFile
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_new_registration_that_is_enabled_starts_the_item() {
+        for before in [ItemStatus::NotRegistered, ItemStatus::NotFound] {
+            assert!(starts_at_registration(before, ItemStatus::Enabled));
+            for after in [
+                ItemStatus::NeedsApproval,
+                ItemStatus::NotRegistered,
+                ItemStatus::NotFound,
+            ] {
+                assert!(!starts_at_registration(before, after), "{after:?}");
+            }
+        }
+        for before in [ItemStatus::Enabled, ItemStatus::NeedsApproval] {
+            for after in ALL {
+                assert!(!starts_at_registration(before, after), "{before:?} {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stand_in_file_is_the_same_entry() {
+        let base = std::env::temp_dir().join(format!("sucrose-login-stand-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let exe = Path::new("/Applications/Sucrose.app/Contents/MacOS/sucrose");
+        let plain = entry_text(EntryKind::LaunchAgent, exe).expect("a usable path");
+
+        write_stand_in_entry(&base, exe).expect("written");
+
+        assert!(entry_stands_in(&base));
+        assert!(entry_state(EntryKind::LaunchAgent, &base, exe).entry_present);
+        let written = std::fs::read_to_string(entry_path(EntryKind::LaunchAgent, &base)).expect("the file");
+        assert_ne!(written, plain);
+        assert_eq!(launch_agent_program(&written).as_deref(), Some(exe));
+        write_entry(EntryKind::LaunchAgent, &base, exe).expect("written");
+        assert!(!entry_stands_in(&base));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -78,6 +78,9 @@ pub enum Launch {
     /// Sent by the setup at its Closing stage: the service closes every Sucrose application as Close Applications does, so the setup
     /// can swap the program folder, as the legacy Bundle closed Sucrose itself (05-103). Appended after [`Launch::ForegroundGranted`].
     CloseForUpdate,
+    /// Sent by `sucrose --login` on macOS to a service that runs already: the start entry ran (D-079). It is not
+    /// answered. Appended after [`Launch::CloseForUpdate`].
+    LoginStart,
 }
 
 /// The service's answer to a [`Launch`].
@@ -3592,6 +3595,7 @@ mod tests {
         assert_eq!(index(&Launch::OpenPortal { page: None }), 0);
         assert_eq!(index(&Launch::ForegroundGranted { page: None }), 1);
         assert_eq!(index(&Launch::CloseForUpdate), 2);
+        assert_eq!(index(&Launch::LoginStart), 3);
         assert_eq!(index(&LaunchReply::Opened), 0);
         assert_eq!(index(&LaunchReply::PortalRunning { pid: 1 }), 1);
         assert_eq!(index(&LaunchReply::Refused { reason: String::new() }), 2);

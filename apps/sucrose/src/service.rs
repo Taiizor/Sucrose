@@ -168,6 +168,12 @@ enum Event {
     /// The person opened the app while it runs ([`LoopEvent::Reopen`]): handled as a launch without a page, with no
     /// launcher that waits for an answer.
     Reopen,
+    /// A `sucrose --login` found this service running (macOS, [`Launch::LoginStart`]).
+    LoginStart,
+    /// The wait for the login start of a newly registered login item is over ([`LOGIN_TIMER`]).
+    LoginCheckDue,
+    /// The worker that puts the LaunchAgent file in the login item's place ended; why it could not, if so.
+    LoginReplaced(Result<(), String>),
     /// A launcher (the setup at its Closing stage) asked the service to close every Sucrose application for its install
     /// ([`Launch::CloseForUpdate`], 05-103). The answer goes back through `reply`.
     SetupClose {
@@ -557,6 +563,25 @@ fn start_legacy_check(stored: StartupMode, stamp: ReadStamp, exe: &Path, repair:
     }
 }
 
+/// Starts the `login-replace` thread that puts the LaunchAgent file in the place of a login item macOS does not start
+/// ([`sucrose_platform::replace_login_item_with_file`]). The outcome comes back as `Event::LoginReplaced`. `false` when
+/// the thread cannot start.
+fn start_login_replace(exe: &Path, notifier: &Notifier) -> bool {
+    let notifier = notifier.clone();
+    let exe = exe.to_path_buf();
+    let started = thread::Builder::new().name("login-replace".to_owned()).spawn(move || {
+        let done = sucrose_platform::replace_login_item_with_file(&exe).map_err(|error| error.to_string());
+        notifier.send(Event::LoginReplaced(done));
+    });
+    match started {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!(%error, "cannot start the login-replace thread");
+            false
+        }
+    }
+}
+
 /// Starts the `startup-change` thread for the OS steps of a startup request (`startup::run`): writing, reading back and
 /// removing start entries asks the registry and the Task Scheduler, and a mode behind a permission prompt waits for the
 /// user, so none of it runs on the main thread. The outcome comes back as `Event::StartupChange`, also when the worker
@@ -611,6 +636,14 @@ const ENDPOINT_TIMER: u32 = 12;
 /// The loop timer of the second look at a Space (macOS): armed once by a Space change whose first look saw no copy of
 /// Sucrose's, and gone when it has fired ([`os_wallpaper::Driver::space_looked`]).
 const SPACE_TIMER: u32 = 13;
+
+/// The loop timer of the wait for the login start of a newly registered login item (macOS): armed once for a
+/// registration and gone when it has fired ([`startup::LoginCheck`]).
+const LOGIN_TIMER: u32 = 14;
+
+/// How long that wait is. launchd runs the item the moment it is registered, so a start that works takes a second or
+/// two; the rest is margin for a busy Mac.
+const LOGIN_CHECK_MS: u32 = 30_000;
 
 /// How long after that change the Space is looked at again.
 const SPACE_LOOK_AGAIN_MS: u32 = 1_000;
@@ -2981,9 +3014,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // and what the workers last read. The C# entry is looked up only when the Portal asks (the General page opens).
     let startup_exe = std::env::current_exe().unwrap_or_default();
     let mut startup = StartupRequests::default();
+    // macOS only: a newly registered login item has to start Sucrose, else the file takes its place (D-079). A service
+    // that a login start made checks nothing.
+    let mut login_check = startup::LoginCheck::new(
+        std::env::args_os().any(|argument| argument == sucrose_platform::autostart::FROM_LOGIN_FLAG),
+    );
     // macOS only: the start entry is put right once, on the worker that also reads it (06-23). Without that worker the
     // next start tries again, and no Portal is there yet to be told anything.
     if cfg!(target_os = "macos") {
+        // No wait runs yet, so there is no timer to stop.
+        login_check.ordered();
         let _ = startup.refresh(&host, |stored, stamp| {
             start_legacy_check(stored, stamp, &startup_exe, true, &notifier)
         });
@@ -4256,6 +4296,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // The answer comes with `Event::StartupChange`; a request that starts no worker
                                     // (another one runs, or no thread) changes nothing and is answered here.
                                     let now = startup.request(mode, &host, |work| {
+                                        if login_check.ordered() {
+                                            timers.kill(LOGIN_TIMER);
+                                        }
                                         start_startup_change(work, &startup_exe, &notifier)
                                     });
                                     if let Some(info) = now {
@@ -4695,6 +4738,33 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         if let Some(info) = startup.on_read(read, &host) {
                             portals.send(PortalEvent::Startup(info));
                         }
+                        // The repair at the start may have gone back to the item inside the app.
+                        if login_check.registered(sucrose_platform::login_item_newly_registered()) {
+                            timers.set(LOGIN_TIMER, LOGIN_CHECK_MS);
+                        }
+                    }
+                    Event::LoginStart => {
+                        tracing::info!("start at login: a login start reached the service");
+                        if login_check.login_start() {
+                            timers.kill(LOGIN_TIMER);
+                            check_exit = true;
+                        }
+                    }
+                    Event::LoginCheckDue => {
+                        let stored = StartupMode::from_run_startup(host.settings().general.run_startup);
+                        if login_check.waited(stored == StartupMode::Normal)
+                            && !start_login_replace(&startup_exe, &notifier)
+                        {
+                            login_check.replaced();
+                        }
+                        check_exit = true;
+                    }
+                    Event::LoginReplaced(done) => {
+                        if let Err(error) = done {
+                            tracing::warn!(%error, "start at login: the file could not take the login item's place");
+                        }
+                        login_check.replaced();
+                        check_exit = true;
                     }
                     Event::StartupChange(done) => {
                         // The setting is saved here, on this thread; the answer goes to whichever Portal is connected
@@ -4707,6 +4777,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             timers.kill(STARTUP_EXIT_TIMER);
                             startup_exit_armed = false;
                             portals.send(PortalEvent::Startup(info));
+                        }
+                        // After the answer: the switch in the Portal does not wait for the login start.
+                        if login_check.registered(sucrose_platform::login_item_newly_registered()) {
+                            timers.set(LOGIN_TIMER, LOGIN_CHECK_MS);
                         }
                     }
                     Event::SoundOthers(playing) => {
@@ -4926,6 +5000,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     CYCLING_TIMER,
                     ENDPOINT_TIMER,
                     SPACE_TIMER,
+                    LOGIN_TIMER,
                 ] {
                                 timers.kill(id);
                             }
@@ -5202,6 +5277,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             if check_exit
                 && !quitting
                 && fleet.library_move.is_none()
+                && !login_check.holds_exit()
                 && should_exit(
                     tray.is_some(),
                     fleet.wallpaper_wanted(),
@@ -5264,6 +5340,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     CYCLING_TIMER,
                     ENDPOINT_TIMER,
                     SPACE_TIMER,
+                    LOGIN_TIMER,
                 ] {
                     timers.kill(id);
                 }
@@ -5457,6 +5534,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 let saved = &host.settings().engine.background_image_path;
                 look_at_open_spaces(&mut os_picture, saved, data_root.as_deref(), platform.as_ref(), &notifier);
             }
+            Flow::Continue
+        }
+        // Once for a registration; what follows is decided where the events are.
+        LoopEvent::Timer(LOGIN_TIMER) => {
+            timers.kill(LOGIN_TIMER);
+            notifier.send(Event::LoginCheckDue);
             Flow::Continue
         }
         LoopEvent::Timer(ENDPOINT_TIMER) => {
@@ -6476,6 +6559,8 @@ enum LaunchRoute {
     },
     /// Close every Sucrose application for the setup's install (05-103).
     CloseForUpdate,
+    /// A login start found this service: the start entry ran (D-079). No answer.
+    LoginStart,
     /// A message that is not a request: the connection is dropped.
     Unexpected,
 }
@@ -6485,6 +6570,7 @@ fn launch_route(launch: Launch) -> LaunchRoute {
     match launch {
         Launch::OpenPortal { page } => LaunchRoute::OpenPortal { page },
         Launch::CloseForUpdate => LaunchRoute::CloseForUpdate,
+        Launch::LoginStart => LaunchRoute::LoginStart,
         Launch::ForegroundGranted { .. } => LaunchRoute::Unexpected,
     }
 }
@@ -6512,6 +6598,11 @@ fn serve_launcher(mut connection: Connection, notifier: &Notifier, launch: Launc
     let sent = match launch_route(launch) {
         LaunchRoute::OpenPortal { page } => notifier.send(Event::Launch { page, reply }),
         LaunchRoute::CloseForUpdate => notifier.send(Event::SetupClose { reply }),
+        // The login start does not wait for an answer.
+        LaunchRoute::LoginStart => {
+            notifier.send(Event::LoginStart);
+            return;
+        }
         LaunchRoute::Unexpected => {
             tracing::warn!("a launcher started with a foreground grant instead of a request, dropping the connection");
             return;
@@ -10276,6 +10367,7 @@ mod tests {
             }
         );
         assert_eq!(launch_route(Launch::CloseForUpdate), LaunchRoute::CloseForUpdate);
+        assert_eq!(launch_route(Launch::LoginStart), LaunchRoute::LoginStart);
         assert_eq!(
             launch_route(Launch::ForegroundGranted { page: None }),
             LaunchRoute::Unexpected
@@ -12844,6 +12936,7 @@ mod tests {
             STARTUP_EXIT_TIMER,
             CYCLING_TIMER,
             SPACE_TIMER,
+            LOGIN_TIMER,
         ] {
             assert_ne!(ENDPOINT_TIMER, other);
         }

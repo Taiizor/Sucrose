@@ -43,6 +43,14 @@
   status: open
   **What:** seen while fixing the service's side in 06-25 (`fix(06-23): wait for the Portals the service started`): `apps/sucrose-portal/src/ipc.rs` `start_service` drops the child of `spawn_detached`, so a service that a still open Portal started and that then ends stays a zombie of that Portal until it ends. Read, not run.
 
+- A macOS login item that stops starting after it once worked is not noticed
+  status: open
+  **What:** the check of D-079 (06-25) runs only when an item is newly registered. An update that replaces `Sucrose.app` registers nothing, so an item that launchd then refuses (as `EX_CONFIG` on the hosted macOS 26 Intel image) stays "on" and starts nothing. Round E's installer or updater should unregister and register the item after it replaced the app. Read, not run.
+
+- macOS writes Windows-only engine lines into its service log
+  status: open
+  **What:** seen in the app test logs of CI run 51370611473: `Visual C++ Redistributable arch=...` and `WebView2 Runtime floor=...` at INFO on macOS, from engine detection. Harmless words in a person's log.
+
 - A scratch service that turns Normal startup off removes the person's own start entry on macOS
   status: open
   **What:** 06-25 refuses to register and to repair while `SUCROSE_DATA_DIR` is set; turning startup off is not refused, so a scratch service whose Portal chooses "off" still unregisters the item inside the app and removes `~/Library/LaunchAgents/dev.sucrose.Sucrose.plist`. Windows and Linux entries have no such guard either. Read, not run.

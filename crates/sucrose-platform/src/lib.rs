@@ -74,8 +74,8 @@ pub use app::{AppWindow, AppWindowError};
 pub use audio::{clamp_level, descendants};
 pub use autostart::{
     AutostartState, autostart_state, disable_autostart, disable_scheduler_task, enable_autostart,
-    enable_scheduler_task, legacy_entry, repair_autostart, run_elevated, scheduler_task_exists, scheduler_task_state,
-    userinit_exists, userinit_state,
+    enable_scheduler_task, legacy_entry, login_item_newly_registered, repair_autostart, replace_login_item_with_file,
+    run_elevated, scheduler_task_exists, scheduler_task_state, userinit_exists, userinit_state,
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;

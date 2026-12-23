@@ -46,7 +46,9 @@ pub(crate) use crate::unsupported::{
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
-pub(crate) use login_item::{autostart_state, disable_autostart, enable_autostart, repair_autostart};
+pub(crate) use login_item::{
+    autostart_state, disable_autostart, enable_autostart, repair_autostart, replace_item_with_file, take_new_login_item,
+};
 pub(crate) use save_dialog::pick_save_path;
 pub use session::LoopSignals;
 pub(crate) use shell::{device_names, monotonic_ns};

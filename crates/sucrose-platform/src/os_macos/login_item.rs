@@ -12,7 +12,10 @@ use std::{
     mem::MaybeUninit,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
 };
 
@@ -25,6 +28,9 @@ use crate::{
     autostart::{self, AutostartState, BUNDLED_AGENT_FILE, EntryKind},
     login_mac::{self, ItemStatus, Keep, Named, Repair},
 };
+
+/// A registration since the last look started the item: see [`take_new_login_item`].
+static NEW_ITEM: AtomicBool = AtomicBool::new(false);
 
 /// One change or repair at a time: each reads what is there and then writes.
 static ENTRIES: Mutex<()> = Mutex::new(());
@@ -167,6 +173,7 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
     let _one = one_at_a_time();
     autoreleasepool(|_| {
         let item = bundle_of(exe).map(|_| item());
+        let before = item.as_deref().map(status_of);
         // The item may have been unregistered a moment ago (startup off and on again), which macOS finishes later.
         let after = item
             .as_deref()
@@ -174,6 +181,9 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
         match login_mac::plan_enable(item.is_some(), after) {
             Keep::Bundled => {
                 autostart::remove_entry(EntryKind::LaunchAgent, &home)?;
+                if let (Some(before), Some(after)) = (before, after) {
+                    note_registration(before, after);
+                }
                 tracing::info!(status = ?after, "start at login: the login item inside the app is kept");
             }
             Keep::File => {
@@ -185,6 +195,41 @@ pub(crate) fn enable_autostart(exe: &Path) -> Result<(), PlatformError> {
                 tracing::info!(status = ?after, "start at login: the LaunchAgent file in the user's folder is kept");
             }
         }
+        Ok(())
+    })
+}
+
+/// Remembers a registration that starts the item, for the service to watch for its login start.
+fn note_registration(before: ItemStatus, after: ItemStatus) {
+    if login_mac::starts_at_registration(before, after) {
+        NEW_ITEM.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether a registration since the last call started the item.
+pub(crate) fn take_new_login_item() -> bool {
+    NEW_ITEM.swap(false, Ordering::SeqCst)
+}
+
+/// For an item macOS calls enabled and did not start: it is unregistered and the LaunchAgent file, marked as its
+/// stand-in, takes its place. An item that was turned off or unregistered meanwhile is left as it is.
+pub(crate) fn replace_item_with_file(exe: &Path) -> Result<(), PlatformError> {
+    let home = home()?;
+    let _one = one_at_a_time();
+    autoreleasepool(|_| {
+        if bundle_of(exe).is_none() {
+            return Ok(());
+        }
+        let item = item();
+        if status_of(&item) != ItemStatus::Enabled {
+            return Ok(());
+        }
+        unregister(&item)?;
+        autostart::write_stand_in_entry(&home, exe)?;
+        tracing::warn!(
+            reason = "macOS calls the item enabled and no login start came from it",
+            "start at login: the LaunchAgent file in the user's folder takes the place of the login item inside the app"
+        );
         Ok(())
     })
 }
@@ -239,7 +284,9 @@ pub(crate) fn repair_autostart(exe: &Path, normal_stored: bool) {
             legacy_entry: false,
         };
         let named = named_by_the_file(&home, exe);
-        match login_mac::plan_repair(bundled_status(exe), file, named, normal_stored) {
+        let from_login = std::env::args_os().any(|argument| argument == autostart::FROM_LOGIN_FLAG);
+        let may_go_back = !from_login && !autostart::entry_stands_in(&home);
+        match login_mac::plan_repair(bundled_status(exe), file, named, normal_stored, may_go_back) {
             Repair::Nothing => {}
             Repair::RemoveFile => report(
                 autostart::remove_entry(EntryKind::LaunchAgent, &home),
@@ -270,6 +317,7 @@ fn use_item(exe: &Path, home: &Path) -> bool {
         return false;
     }
     let item = item();
+    let before = status_of(&item);
     let after = register(&item);
     if !after.is_registered() {
         // Whatever macOS kept of the refused item goes, so it cannot start a second Sucrose later.
@@ -282,6 +330,7 @@ fn use_item(exe: &Path, home: &Path) -> bool {
         autostart::remove_entry(EntryKind::LaunchAgent, home),
         "start at login: macOS takes the login item inside the app now, the file was removed",
     );
+    note_registration(before, after);
     true
 }
 

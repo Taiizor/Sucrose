@@ -33,6 +33,13 @@ pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
 pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.plist";
 /// The one argument of the start at login on macOS, `sucrose --login` (06-CONTEXT D-52 item 4).
 pub const LOGIN_FLAG: &str = "--login";
+/// The argument of the Sucrose a login start starts when none runs, on macOS: that start entry works, so nothing checks
+/// it, and the service does not go back from a file that stands in for the login item.
+pub const FROM_LOGIN_FLAG: &str = "--from-login";
+/// The line of a LaunchAgent file that stands in for a login item macOS did not start (D-079). The entry is the same
+/// with and without it.
+const STAND_IN_MARK: &str =
+    "<!-- Sucrose: macOS did not start the login item inside the app, this file stands in for it. -->\n";
 /// Whether a start entry that the OS turned off right after it was written stays: on macOS a new login item can wait for
 /// the person's approval in System Settings, and it is kept and shown as turned off (D-19). On Windows such an entry is
 /// taken back.
@@ -326,7 +333,23 @@ fn io_failure(context: &'static str, error: &std::io::Error) -> PlatformError {
 /// Writes Sucrose's own entry file for `exe` (the folders are created), through a temporary file in the same folder
 /// so a reader never sees half of it.
 pub fn write_entry(kind: EntryKind, base: &Path, exe: &Path) -> Result<(), PlatformError> {
-    let text = entry_text(kind, exe)?;
+    write_entry_text(kind, base, &entry_text(kind, exe)?)
+}
+
+/// Writes the LaunchAgent file for `exe` as the stand-in for a login item macOS did not start: the same entry with a
+/// line that says so ([`entry_stands_in`]).
+pub fn write_stand_in_entry(base: &Path, exe: &Path) -> Result<(), PlatformError> {
+    let text = entry_text(EntryKind::LaunchAgent, exe)?.replacen("<plist", &format!("{STAND_IN_MARK}<plist"), 1);
+    write_entry_text(EntryKind::LaunchAgent, base, &text)
+}
+
+/// Whether the LaunchAgent file below `base` stands in for a login item macOS did not start.
+pub fn entry_stands_in(base: &Path) -> bool {
+    std::fs::read_to_string(entry_path(EntryKind::LaunchAgent, base)).is_ok_and(|text| text.contains(STAND_IN_MARK))
+}
+
+/// Writes `text` to the entry file of `kind` below `base`.
+fn write_entry_text(kind: EntryKind, base: &Path, text: &str) -> Result<(), PlatformError> {
     let path = entry_path(kind, base);
     let folder = path.parent().ok_or_else(|| unusable("the entry has no folder"))?;
     std::fs::create_dir_all(folder).map_err(|error| io_failure("creating the startup folder", &error))?;
@@ -352,7 +375,9 @@ pub fn entry_state(kind: EntryKind, base: &Path, exe: &Path) -> AutostartState {
     let Ok(expected) = entry_text(kind, exe) else {
         return AutostartState::default();
     };
-    let entry_present = std::fs::read_to_string(entry_path(kind, base)).is_ok_and(|found| found == expected);
+    // A stand-in file starts the same program the same way.
+    let entry_present = std::fs::read_to_string(entry_path(kind, base))
+        .is_ok_and(|found| found.replacen(STAND_IN_MARK, "", 1) == expected);
     AutostartState {
         entry_present,
         ..AutostartState::default()
@@ -387,6 +412,31 @@ pub fn repair_autostart(exe: &Path, normal_stored: bool) {
     crate::imp::repair_autostart(exe, normal_stored);
     #[cfg(not(target_os = "macos"))]
     let _ = (exe, normal_stored);
+}
+
+/// macOS: whether a login item was newly registered since the last call and macOS called it enabled. Registering it
+/// starts `sucrose --login` at once, so the caller can tell an item that starts nothing. `false` on Windows and Linux.
+pub fn login_item_newly_registered() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::imp::take_new_login_item();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// macOS: takes the login item inside the app back and writes the LaunchAgent file in its place, for an item macOS
+/// called enabled and did not start. Does nothing when the item is not enabled any more, and nothing on Windows and
+/// Linux. A call can take long, so it belongs on a worker.
+///
+/// # Errors
+/// When macOS does not unregister the item or the file cannot be written.
+pub fn replace_login_item_with_file(exe: &Path) -> Result<(), PlatformError> {
+    #[cfg(target_os = "macos")]
+    return crate::imp::replace_item_with_file(exe);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = exe;
+        Ok(())
+    }
 }
 
 /// Registers the scheduled task `name` for the current user: it starts `exe`, with no arguments and its folder as
