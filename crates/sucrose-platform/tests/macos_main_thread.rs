@@ -429,7 +429,21 @@ mod macos {
         eprintln!("macos_main_thread: held frame checks passed share={share}");
     }
 
-    /// The test helper beside this binary (`examples/macos_fixture.rs`), driven over its stdin.
+    /// The example the test build made. Cargo puts a test binary some folders below the profile folder (how many depends
+    /// on the toolchain) and the examples in the profile folder's `examples`, so the folders above this binary are tried.
+    fn fixture_program() -> PathBuf {
+        let own = env::current_exe().expect("the own path");
+        let name = format!("examples/macos_fixture{}", env::consts::EXE_SUFFIX);
+        let tried: Vec<PathBuf> = own.ancestors().skip(1).map(|folder| folder.join(&name)).collect();
+        tried.iter().find(|path| path.is_file()).cloned().unwrap_or_else(|| {
+            panic!(
+                "no macos_fixture above {}, tried {tried:?}; cargo test builds it",
+                own.display()
+            )
+        })
+    }
+
+    /// The test helper `examples/macos_fixture.rs`, driven over its stdin.
     struct Fixture {
         child: Child,
         commands: Option<ChildStdin>,
@@ -438,13 +452,7 @@ mod macos {
 
     impl Fixture {
         fn start() -> Self {
-            // `cargo test` builds the examples too: they sit in `examples`, beside the `deps` folder of this binary.
-            let own = env::current_exe().expect("the own path");
-            let program: PathBuf = own
-                .parent()
-                .and_then(Path::parent)
-                .expect("the binary sits two folders below the profile folder")
-                .join("examples/macos_fixture");
+            let program = fixture_program();
             let mut child = Command::new(&program)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

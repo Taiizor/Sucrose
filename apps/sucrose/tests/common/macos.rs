@@ -163,6 +163,20 @@ pub struct FixtureDisplay {
     pub scale: f64,
 }
 
+/// The example the test build made. Cargo puts a test binary some folders below the profile folder (how many depends
+/// on the toolchain) and the examples in the profile folder's `examples`, so the folders above this binary are tried.
+fn fixture_program() -> PathBuf {
+    let own = env::current_exe().expect("the own path");
+    let name = format!("examples/macos_fixture{}", env::consts::EXE_SUFFIX);
+    let tried: Vec<PathBuf> = own.ancestors().skip(1).map(|folder| folder.join(&name)).collect();
+    tried.iter().find(|path| path.is_file()).cloned().unwrap_or_else(|| {
+        panic!(
+            "no macos_fixture above {}, tried {tried:?}; cargo test --workspace --no-run builds it",
+            own.display()
+        )
+    })
+}
+
 /// The `macos_fixture` example (`crates/sucrose-platform/examples/macos_fixture.rs`), driven over its stdin. It runs its
 /// own AppKit loop, so what it reports about the displays is current. Its virtual display and its window go with it.
 pub struct Fixture {
@@ -173,25 +187,15 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// Starts the helper the test build made: it lies in `examples`, beside the `deps` folder of this test binary.
+    /// Starts the helper the test build made.
     pub fn start() -> Self {
-        let own = env::current_exe().expect("the own path");
-        let program = own
-            .parent()
-            .and_then(Path::parent)
-            .expect("the binary sits two folders below the profile folder")
-            .join("examples/macos_fixture");
+        let program = fixture_program();
         let mut child = Command::new(&program)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap_or_else(|error| {
-                panic!(
-                    "cannot start {}: {error}; cargo test --workspace --no-run builds it",
-                    program.display()
-                )
-            });
+            .unwrap_or_else(|error| panic!("cannot start {}: {error}", program.display()));
         let commands = child.stdin.take();
         let (sender, answers) = mpsc::channel();
         let out = child.stdout.take().expect("stdout is piped");
