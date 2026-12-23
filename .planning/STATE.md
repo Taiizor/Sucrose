@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Phase 6 Round B planned (06-09..06-29)
-last_updated: "2026-12-23T00:08:53.785Z"
+stopped_at: Completed 06-09-PLAN.md
+last_updated: "2026-12-23T00:53:04.618Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 0df7d47231bfa187a9e3d5022509e5b935eedef8
+state_head: a8c906399c0310ada304529f4462f9ecbb8d0cf2
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 300
+  completed_plans: 301
   percent: 63
 ---
 
@@ -28,8 +28,8 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 9 of 29
-Status: Executing Phase 06
+Plan: 10 of 29
+Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
@@ -357,6 +357,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P06 | 16 min | 2 tasks | 9 files |
 | Phase 06 P07 | 32min | 3 tasks | 11 files |
 | Phase 06 P08 | 2h 24min | 3 tasks | 13 files |
+| Phase 06 P09 | 36 min | 3 tasks | 5 files |
 
 ## Accumulated Context
 
@@ -795,6 +796,10 @@ Recent decisions affecting current work:
 - [Phase 06]: The macOS tracer proves playback by the service and renderer logs, the window server list, a restart after a kill and two screenshots half a loop of the video apart
 - [Phase 06]: A dropped macOS surface releases its window and view inside the drop autorelease pool; released outside it, the window server kept listing the window
 - [Phase 06]: rust.yml runs the macOS engine test and tracer with --workspace --test (no rebuild), and a failed libmpv fetch does not skip the rest of the leg
+- [Phase 06]: 06-09: one window cannot span two displays with separate Spaces on; two clipped windows show their own parts for a layer and for OpenGL (06-14 builds one renderer per monitor)
+- [Phase 06]: 06-09: the screen saver posts didstart and screenIsLocked but no didstop on any hosted image; 06-10 must not rely on didstop, and a runner test that starts the screen saver goes last in its job
+- [Phase 06]: 06-09: SMAppService registers the bundled agent signed ad hoc and self-signed on the hosted images; --login arrives and a child in its own session survives unregister
+- [Phase 06]: 06-09: adding a virtual display changes the arm64 runner's main display size; runner tests read the display rectangles again after adding one
 
 ### Pending Todos
 
@@ -913,6 +918,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-22T23:46:00.000Z
-Stopped at: Phase 6 Round B planned (06-09..06-29)
+Last session: 2026-12-23T00:52:07.746Z
+Stopped at: Completed 06-09-PLAN.md
 Resume file: None
