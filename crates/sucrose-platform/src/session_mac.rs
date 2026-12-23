@@ -71,6 +71,34 @@ pub(crate) fn on_terminate(power_off: bool) -> (LoopEvent, bool) {
     }
 }
 
+/// What the looks after a delivered lock have seen. macOS may drop a distributed notification, and a lock whose unlock
+/// is lost would keep the wallpaper closed until the next one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LockLook {
+    /// The session dictionary has said locked since the lock was delivered.
+    said_locked: bool,
+}
+
+/// What one look at the session dictionary leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LockStep {
+    /// Look again later.
+    Wait(LockLook),
+    /// The unlock was not announced: deliver it and stop looking.
+    Unlocked,
+}
+
+/// The step after a look that read `locked`, `None` when there is no session dictionary. An unlock is concluded only
+/// from a dictionary that has said locked before: one that never says it (a lock another program posted, as the tests
+/// do) proves nothing, so that lock stays until its unlock is announced.
+pub(crate) fn lock_look_after(look: LockLook, locked: Option<bool>) -> LockStep {
+    match locked {
+        Some(true) => LockStep::Wait(LockLook { said_locked: true }),
+        Some(false) if look.said_locked => LockStep::Unlocked,
+        Some(false) | None => LockStep::Wait(look),
+    }
+}
+
 /// Whether the screen saver runs, kept from what was seen of it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ScreenSaver {
@@ -194,6 +222,36 @@ mod tests {
         assert_eq!(snapshot_of(None, None), unlocked);
         assert!(snapshot_of(Some(true), Some(true)).locked);
         assert!(!snapshot_of(Some(false), None).console_connected);
+    }
+
+    /// The step after all of `reads`, one look after another; it stops at the first unlock.
+    fn looks(reads: &[Option<bool>]) -> LockStep {
+        reads
+            .iter()
+            .fold(LockStep::Wait(LockLook::default()), |step, locked| match step {
+                LockStep::Wait(look) => lock_look_after(look, *locked),
+                LockStep::Unlocked => LockStep::Unlocked,
+            })
+    }
+
+    #[test]
+    fn a_lost_unlock_is_seen_once_the_session_has_said_locked() {
+        assert_eq!(looks(&[Some(true), Some(false)]), LockStep::Unlocked);
+        assert_eq!(looks(&[Some(true), Some(true), None, Some(false)]), LockStep::Unlocked);
+        // The dictionary may say locked only after the notification.
+        assert_eq!(looks(&[Some(false), Some(true), Some(false)]), LockStep::Unlocked);
+        assert!(matches!(looks(&[Some(true), Some(true)]), LockStep::Wait(_)));
+    }
+
+    #[test]
+    fn a_lock_the_session_never_confirms_stays() {
+        assert!(matches!(
+            looks(&[Some(false), Some(false), Some(false)]),
+            LockStep::Wait(_)
+        ));
+        assert!(matches!(looks(&[None, Some(false), None]), LockStep::Wait(_)));
+        // No dictionary is no answer, not an unlock.
+        assert!(matches!(looks(&[Some(true), None]), LockStep::Wait(_)));
     }
 
     #[test]

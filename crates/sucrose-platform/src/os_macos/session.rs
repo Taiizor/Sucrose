@@ -1,6 +1,9 @@
 //! Lock, user switch, sleep and wake, the session as it is now, and the screen saver. Nothing is observed until a rule
 //! asks, and the observers go again when the rule does (D-008). The observers and what is kept of them belong to the
 //! main thread, where the loop and its handler run.
+//!
+//! The one look on a timer: from a delivered lock until its unlock, the session dictionary is read every
+//! [`LOOK_EVERY`], so that a lost unlock notification does not keep the wallpaper closed.
 
 use std::{
     cell::{Cell, RefCell},
@@ -21,15 +24,15 @@ use super::{
     observers::{Center, Observer},
 };
 use crate::{
-    LoopEvent, SessionSnapshot,
+    LoopEvent, SessionEvent, SessionSnapshot,
     session_mac::{
-        DID_WAKE, SCREEN_LOCKED, SCREEN_SAVER_ENGINE, SCREEN_SAVER_STARTED, SCREEN_SAVER_STOPPED, SCREEN_UNLOCKED,
-        SESSION_BECAME_ACTIVE, SESSION_RESIGNED, SaverSignal, ScreenSaver, WILL_SLEEP, power_event_of,
-        screen_saver_after, session_event_of, snapshot_of,
+        DID_WAKE, LockLook, LockStep, SCREEN_LOCKED, SCREEN_SAVER_ENGINE, SCREEN_SAVER_STARTED, SCREEN_SAVER_STOPPED,
+        SCREEN_UNLOCKED, SESSION_BECAME_ACTIVE, SESSION_RESIGNED, SaverSignal, ScreenSaver, WILL_SLEEP,
+        lock_look_after, power_event_of, screen_saver_after, session_event_of, snapshot_of,
     },
 };
 
-/// How often the screen saver's observers are looked after while they exist.
+/// How often the screen saver's observers are looked after while they exist, and the session after a lock.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// The screen saver's observers go when nobody has asked for longer than this.
 const UNASKED: Duration = Duration::from_secs(5);
@@ -43,6 +46,10 @@ thread_local! {
     static SAVER: RefCell<Option<Saver>> = const { RefCell::new(None) };
     /// Counts the [`Saver`]s made, so that the look of a dropped one ends.
     static SAVERS: Cell<u64> = const { Cell::new(0) };
+    /// The look after a delivered lock: its number and what it has seen. `None` while not locked or not watching.
+    static LOCK: Cell<Option<(u64, LockLook)>> = const { Cell::new(None) };
+    /// Counts the looks started, so that a scheduled one that was ended does nothing.
+    static LOCKS: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What is kept of the screen saver between two questions.
@@ -62,6 +69,9 @@ impl LoopSignals {
     /// [`LoopEvent::Session`] for lock, unlock and the console going to another user and back. `true` when the state
     /// asked for holds.
     pub fn watch_session(&self, on: bool) -> bool {
+        if !on && MainThreadMarker::new().is_some() {
+            LOCK.set(None);
+        }
         watch(&SESSION, on, || {
             [
                 (Center::Distributed, SCREEN_LOCKED),
@@ -73,6 +83,12 @@ impl LoopSignals {
             .filter_map(|(center, name)| {
                 let event = session_event_of(name)?;
                 Some(Observer::new(center, &NSString::from_str(name), move || {
+                    // Before the event is delivered: the handler may switch the watch off from inside that call.
+                    match event {
+                        SessionEvent::Locked => start_lock_look(),
+                        SessionEvent::Unlocked => LOCK.set(None),
+                        _ => {}
+                    }
                     deliver(LoopEvent::Session(event));
                 }))
             })
@@ -112,8 +128,54 @@ fn watch(slot: &'static LocalKey<RefCell<Vec<Observer>>>, on: bool, observers: i
     true
 }
 
+/// Whether the session dictionary says the screen is locked, `None` without one.
+fn screen_is_locked() -> Option<bool> {
+    session_snapshot().map(|session| session.locked)
+}
+
+/// Looks after the lock that is about to be delivered, from what the session says now.
+fn start_lock_look() {
+    let number = LOCKS.get() + 1;
+    LOCKS.set(number);
+    // The first read cannot conclude an unlock: it only notes whether the session says locked already.
+    if let LockStep::Wait(look) = lock_look_after(LockLook::default(), screen_is_locked()) {
+        LOCK.set(Some((number, look)));
+        lock_look_later(number);
+    }
+}
+
+fn lock_look_later(number: u64) {
+    let scheduled = DispatchTime::try_from(LOOK_EVERY)
+        .is_ok_and(|when| DispatchQueue::main().after(when, move || lock_look(number)).is_ok());
+    if !scheduled {
+        tracing::warn!("cannot look after the lock, only its notification can end it");
+    }
+}
+
+/// The look the main queue makes every [`LOOK_EVERY`] while lock `number` waits for its unlock.
+fn lock_look(number: u64) {
+    let Some((current, look)) = LOCK.get() else {
+        return;
+    };
+    if current != number {
+        return;
+    }
+    match autoreleasepool(|_| lock_look_after(look, screen_is_locked())) {
+        LockStep::Wait(look) => {
+            LOCK.set(Some((number, look)));
+            lock_look_later(number);
+        }
+        LockStep::Unlocked => {
+            LOCK.set(None);
+            tracing::info!("the screen is unlocked and no notification said so");
+            deliver(LoopEvent::Session(SessionEvent::Unlocked));
+        }
+    }
+}
+
 /// Drops every observer of this thread: called when the loop goes.
 pub(super) fn release() {
+    LOCK.set(None);
     drop(SESSION.with_borrow_mut(mem::take));
     drop(POWER.with_borrow_mut(mem::take));
     drop(SAVER.with_borrow_mut(Option::take));
