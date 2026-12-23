@@ -15,7 +15,7 @@ use objc2::{MainThreadMarker, rc::Retained, rc::autoreleasepool, runtime::AnyObj
 use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
 use objc2_core_foundation::{CFRetained, CFType, CGRect};
 use objc2_core_graphics::{
-    CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGRectNull, CGWindowImageOption,
+    CGBitmapInfo, CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGRectNull, CGWindowImageOption,
     CGWindowListOption,
 };
 use objc2_foundation::{NSInteger, NSRect};
@@ -164,7 +164,10 @@ fn share_of(image: &CGImage) -> Result<f32, PlatformError> {
         CGImageAlphaInfo::NoneSkipFirst,
     ]
     .contains(&alpha);
-    let little_endian = CGImage::byte_order_info(image) == CGImageByteOrderInfo::Order32Little;
+    // From the bitmap info, which every macOS answers; `CGImageGetByteOrderInfo` is newer and would be imported
+    // whether the OS of the deployment target has it or not.
+    let order = CGImage::bitmap_info(image).0 & CGBitmapInfo::ByteOrderInfoMask.0;
+    let little_endian = order == CGImageByteOrderInfo::Order32Little.0;
     let provider = CGImage::data_provider(image).ok_or_else(|| failed("the picture has no data"))?;
     // A copy, which lives only for the count below.
     let data = CGDataProvider::data(Some(&provider)).ok_or_else(|| failed("the picture cannot be read"))?;
