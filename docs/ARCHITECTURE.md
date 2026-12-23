@@ -181,6 +181,7 @@ pub trait Engine {
 - The library location comes from the settings (legacy: `Setting/Library.json` → `Location`).
 - File formats: see `FEATURES.md` → "Formats and contracts".
 - The lock screen keeps its own folder, `%ProgramFiles%\Sucrose\LockScreen`, written by the elevated helper and the DLL (see "Lock screen" under the platform layer); nothing of it lives in the data folder except the still-image state.
+- `Desktop/` in the data folder (macOS only) holds what Sucrose changed on the user's desktop and what was there before, outside the settings and the cache, so it survives a crash, a reset and Clear Cache. `Desktop/State.json` records Finder's `CreateDesktop` preference from before Hide desktop icons changed it (D-076); the service is its only writer, and it removes the value only after it was put back or once the user has shown the icons themselves.
 
 ## Threading, errors, logging (D-012)
 

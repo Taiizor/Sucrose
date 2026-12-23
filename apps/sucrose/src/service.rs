@@ -832,9 +832,9 @@ fn arm_startup_exit_wait(done: bool, startup_holds: bool, armed: &mut bool) -> b
 
 /// Whether what the route that closes the service waits for is over. Close Applications waits for the renderers and the
 /// Portal (`closing`); Quit has no `closing` and waits for the renderers only (`quit_done`). Both wait while the
-/// Windows picture is still being put back (`picture_held`): that hold ends when no job of the Windows picture runs
-/// any more, and at the latest when the shutdown worker stopped waiting for it ([`OS_PICTURE_EXIT_WAIT`]), so a
-/// service with no renderer to close does not exit before the restore it owes has run.
+/// Windows picture, or on macOS the desktop icons, are still being put back (`picture_held`): that hold ends when no job
+/// of either runs any more, and at the latest when the shutdown worker stopped waiting for it ([`OS_PICTURE_EXIT_WAIT`]),
+/// so a service with no renderer to close does not exit before the restore it owes has run.
 fn exit_work_done(quit_done: bool, closing: Option<&Closing>, picture_held: bool) -> bool {
     !picture_held && (quit_done || closing.is_some_and(Closing::done))
 }
@@ -2813,6 +2813,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // keeper, nothing is written and the icons are switched on this thread as before. Its thread exists only while a
     // request runs (D-008).
     let icons = IconsKeeper::for_platform(sucrose_platform::current(), data_root.as_deref());
+    // What a killed service left to give back (D-23).
+    if let Some(keeper) = &icons {
+        keeper.adopt();
+    }
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
     let mut tray_memo = TrayMemo::default();
     let first_menu = tray_state(&host, &fleet, &supervisor, false, &mut tray_memo, data_root.as_deref());
@@ -2971,8 +2975,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The Windows picture and slideshow rows (DESK-09): nothing is written while Background Image is off and no slideshow
     // is active; an OS without the capability is never asked.
     let mut os_picture = OsPicture::new(platform.capabilities().os_wallpaper);
-    // Held from the moment the service starts to close until the Windows picture worker has nothing left to do: the
-    // shutdown worker waits for it, for at most OS_PICTURE_EXIT_WAIT, before it repaints the desktop (`start_shutdown`).
+    // Held from the moment the service starts to close until the Windows picture worker has nothing left to do, and on macOS
+    // until the desktop icons are given back (D-23): the shutdown worker waits for it, for at most OS_PICTURE_EXIT_WAIT,
+    // before it repaints the desktop (`start_shutdown`).
     let mut os_picture_exit: Option<Sender<()>> = None;
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
@@ -4761,6 +4766,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             closing_portal = portals.registered_pid();
                             closing = Some(Closing::new(supervisor.pids().len(), closing_portal.is_some()));
                             let (hold, os_picture_done) = crossbeam_channel::bounded(0);
+                            // The exit waits for the desktop icons as it does for the Windows picture (D-23).
+                            if let Some(keeper) = &icons {
+                                keeper.quit(hold.clone());
+                            }
                             os_picture_exit = Some(hold);
                             start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
                             if let Some(pid) = closing_portal {
@@ -5079,6 +5088,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 marker.end();
             }
             tracing::info!("the OS ends the session");
+            // The process ends right after this: the desktop icons preference goes back here, on the loop, and the
+            // file manager is not restarted (D-23).
+            if let Some(keeper) = &icons {
+                keeper.end_session();
+            }
             Flow::Continue
         }
         LoopEvent::Quit => {
@@ -5103,6 +5117,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     timers.kill(id);
                 }
                 let (hold, os_picture_done) = crossbeam_channel::bounded(0);
+                // The exit waits for the desktop icons as it does for the Windows picture (D-23).
+                if let Some(keeper) = &icons {
+                    keeper.quit(hold.clone());
+                }
                 os_picture_exit = Some(hold);
                 start_shutdown(&renderers, &supervisor, &notifier, os_picture_done);
             }
@@ -5443,8 +5461,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // The Windows picture and the slideshow rule follow the settings and the wallpapers that are placed, after every
         // event (DESK-09). A service that closes puts the saved picture back here, once.
         follow_os_picture(&mut os_picture, &mut host, &fleet, data_root.as_deref(), &notifier, quitting);
-        // The shutdown worker is let go as soon as no job of the Windows picture runs: at once when nothing was to put back.
-        if !os_picture.busy() {
+        // The shutdown worker is let go as soon as no job of the Windows picture runs and the desktop icons are not being
+        // given back: at once when nothing was to put back.
+        if !os_picture.busy() && !icons.as_ref().is_some_and(IconsKeeper::putting_back) {
             os_picture_exit = None;
         }
         flow
@@ -5850,18 +5869,19 @@ fn handle_property_request(
 /// (DESK-09). The restore is one read of the shell and one set for each monitor that shows a thumbnail, and it runs
 /// while the renderers close (up to [`SHUTDOWN_GRACE`]), so this is what a slow shell gets on top of that; a shell that
 /// hangs holds the exit for this long and no longer. Chosen, not measured: no agent may write the real desktop picture.
-/// The wait for a startup request is four times as long because that one waits for a person at a prompt.
+/// The wait for a startup request is four times as long because that one waits for a person at a prompt. The same bound
+/// holds for the desktop icons of macOS (D-23), whose preference is written before Finder is restarted.
 const OS_PICTURE_EXIT_WAIT: Duration = Duration::from_secs(5);
 
-/// Waits until the service loop lets go of `done` (no job of the Windows picture runs any more), for at most `wait`.
-/// `false`, with a warning, when the picture was not put back in time: the exit goes on without it and the worker ends
-/// with the process.
+/// Waits until the service loop and the desktop icons keeper let go of `done` (no job of the Windows picture runs any more
+/// and the icons are given back), for at most `wait`. `false`, with a warning, when that did not happen in time: the exit
+/// goes on without it and the worker ends with the process.
 fn wait_for_os_picture(done: &Receiver<()>, wait: Duration) -> bool {
     match done.recv_timeout(wait) {
         Err(RecvTimeoutError::Timeout) => {
             tracing::warn!(
                 waited_s = wait.as_secs(),
-                "the Windows picture was not put back in time, the service exits without waiting for it"
+                "the desktop was not put back in time, the service exits without waiting for it"
             );
             false
         }
@@ -5871,10 +5891,10 @@ fn wait_for_os_picture(done: &Receiver<()>, wait: Duration) -> bool {
 }
 
 /// Closes every renderer on a worker thread, so the message loop (and with it the tray) stays responsive while a
-/// renderer takes its time (T-02-20). `os_picture_done` is let go by the service loop once the Windows picture is put back
-/// (or nothing was to put back): the worker waits for it, bounded by [`OS_PICTURE_EXIT_WAIT`], before it repaints the
-/// desktop, so the repaint never applies a thumbnail again, and before it reports the end of the shutdown, so the
-/// service does not exit in the middle of the restore.
+/// renderer takes its time (T-02-20). `os_picture_done` is let go by the service loop once the Windows picture is put back,
+/// and on macOS by the desktop icons keeper once the icons are (or nothing was to put back): the worker waits for it,
+/// bounded by [`OS_PICTURE_EXIT_WAIT`], before it repaints the desktop, so the repaint never applies a thumbnail again,
+/// and before it reports the end of the shutdown, so the service does not exit in the middle of the restore.
 fn start_shutdown(
     renderers: &SharedRenderers,
     supervisor: &Arc<Supervisor>,

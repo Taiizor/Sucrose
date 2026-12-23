@@ -4,6 +4,10 @@
 //! so a change runs on a thread of its own, one at a time in the order asked, and the service loop never waits for it; the
 //! thread exists only while a request runs (D-008). Windows and Linux have no such preference: no keeper is made there and
 //! the service sends its command as before.
+//!
+//! The value from before goes back when the Portal turns the toggle off, when Sucrose quits ([`IconsKeeper::quit`], with a
+//! restart) and when the session ends ([`IconsKeeper::end_session`], the preference only: the file manager reads it at the
+//! next login). A service that was killed leaves the record, and the next one judges it ([`IconsKeeper::adopt`]).
 
 use std::{
     collections::VecDeque,
@@ -13,6 +17,7 @@ use std::{
     thread,
 };
 
+use crossbeam_channel::Sender;
 use sucrose_ipc::portal::PortalEvent;
 use sucrose_platform::{IconsSetting, Platform, PlatformError};
 
@@ -48,6 +53,8 @@ type Reply = Box<dyn FnOnce(PortalEvent) + Send>;
 enum Job {
     /// The Portal asks to show or to hide the icons.
     Set { visible: bool, reply: Reply },
+    /// Sucrose quits: the value from before goes back, and `hold` is let go when that is done.
+    Quit { hold: Sender<()> },
 }
 
 #[derive(Default)]
@@ -56,6 +63,20 @@ struct Work {
     queue: VecDeque<Job>,
     /// Whether the thread exists: one thread carries out the queue, and none exists while there is nothing to do.
     running: bool,
+    /// Sucrose quits: nothing more is changed for the Portal.
+    closing: bool,
+    /// The quit's job is queued or running.
+    putting_back: bool,
+}
+
+/// What the thread and the service loop have to agree on around a write. Never held while the file manager restarts, which
+/// waits for the loop.
+#[derive(Default)]
+struct Gate {
+    /// The session is ending: nothing writes the preference after the value from before.
+    ended: bool,
+    /// The thread is changing the preference and the file manager.
+    changing: bool,
 }
 
 struct Shared {
@@ -64,6 +85,7 @@ struct Shared {
     folder: Option<PathBuf>,
     work: Mutex<Work>,
     idle: Condvar,
+    gate: Mutex<Gate>,
 }
 
 /// Hides and shows the desktop icons and keeps the user's own value until it is given back.
@@ -87,6 +109,14 @@ fn failed(message: String) -> PlatformError {
     }
 }
 
+/// Logs how giving the value from before back went, and on which way.
+fn report_put_back(reason: &'static str, result: &Result<(), PlatformError>) {
+    match result {
+        Ok(()) => tracing::info!(reason, "desktop icons put back"),
+        Err(error) => tracing::warn!(reason, %error, "desktop icons not put back whole"),
+    }
+}
+
 impl IconsKeeper {
     /// The keeper of this OS with its state under `data_dir`, or `None` where the OS has no preference to give back.
     pub fn for_platform(platform: Box<dyn Platform>, data_dir: Option<&Path>) -> Option<Self> {
@@ -103,21 +133,82 @@ impl IconsKeeper {
                 folder,
                 work: Mutex::default(),
                 idle: Condvar::new(),
+                gate: Mutex::default(),
             }),
+        }
+    }
+
+    /// At the start of the service: a value a killed service left behind is kept while the icons are still hidden, and
+    /// forgotten when the user has shown them meanwhile. Changes nothing of the OS.
+    pub fn adopt(&self) {
+        if self.shared.stored().is_none() {
+            return;
+        }
+        if self.shared.os.setting().is_some_and(shows) {
+            self.shared.forget();
+            tracing::info!("the desktop icons were shown meanwhile, the value from before is forgotten");
+        } else {
+            tracing::info!("the desktop icons are still hidden, the value from before is kept");
         }
     }
 
     /// Shows or hides the icons on the worker thread, after the changes asked before; `reply` gets the answer for the
     /// Portal with the state read back. Never waits for the file manager.
     pub fn set(&self, visible: bool, reply: impl FnOnce(PortalEvent) + Send + 'static) {
-        self.push(Job::Set {
-            visible,
-            reply: Box::new(reply),
-        });
+        let work = locked(&self.shared.work);
+        if work.closing {
+            drop(work);
+            reply(
+                self.shared
+                    .answer(visible, Err(failed("Sucrose is closing".to_owned()))),
+            );
+            return;
+        }
+        self.push(
+            work,
+            Job::Set {
+                visible,
+                reply: Box::new(reply),
+            },
+        );
     }
 
-    fn push(&self, job: Job) {
+    /// Sucrose quits: gives the value from before back on the worker thread, with a restart, after the changes asked before,
+    /// and lets go of `hold` when that is done, so that the exit can wait for it. The preference is written before the file
+    /// manager restarts, so an exit that stops waiting leaves the right value. Without a record and with no change running
+    /// there is nothing to do, and `hold` is let go at once.
+    pub fn quit(&self, hold: Sender<()>) {
         let mut work = locked(&self.shared.work);
+        work.closing = true;
+        if !work.running && self.shared.stored().is_none() {
+            return;
+        }
+        work.putting_back = true;
+        self.push(work, Job::Quit { hold });
+    }
+
+    /// Whether the value from before is still being put back for [`IconsKeeper::quit`].
+    pub fn putting_back(&self) -> bool {
+        locked(&self.shared.work).putting_back
+    }
+
+    /// The OS ends the session (a log out, a restart, a shutdown): writes the value from before on the calling thread and
+    /// leaves the file manager alone, which reads it at the next login. Nothing changes the preference after this.
+    pub fn end_session(&self) {
+        let mut gate = locked(&self.shared.gate);
+        gate.ended = true;
+        let Some(previous) = self.shared.stored() else {
+            return;
+        };
+        let result = self.shared.os.write(previous, false);
+        // A change that still runs may write after this: its record stays, and the next start judges it.
+        if !gate.changing {
+            self.shared.forget_once_written(previous);
+        }
+        report_put_back("log out", &result);
+    }
+
+    fn push(&self, mut work: MutexGuard<'_, Work>, job: Job) {
         work.queue.push_back(job);
         if work.running {
             return;
@@ -130,10 +221,24 @@ impl IconsKeeper {
         if let Err(error) = started {
             tracing::warn!(%error, "the desktop icons thread cannot start");
             work.running = false;
+            work.putting_back = false;
             let jobs = mem::take(&mut work.queue);
             drop(work);
-            for Job::Set { visible, reply } in jobs {
-                reply(self.shared.answer(visible, Err(failed("no thread".to_owned()))));
+            for job in jobs {
+                match job {
+                    Job::Set { visible, reply } => {
+                        reply(self.shared.answer(visible, Err(failed("no thread".to_owned()))));
+                    }
+                    // A restart would hold the service loop, so only the preference goes back, as at a log out.
+                    Job::Quit { hold } => {
+                        if let Some(previous) = self.shared.stored() {
+                            let result = self.shared.os.write(previous, false);
+                            self.shared.forget_once_written(previous);
+                            report_put_back("quit", &result);
+                        }
+                        drop(hold);
+                    }
+                }
             }
         }
     }
@@ -166,6 +271,12 @@ impl Shared {
                     let result = if visible { self.show() } else { self.hide() };
                     reply(self.answer(visible, result));
                 }
+                Job::Quit { hold } => {
+                    self.put_back_at_quit();
+                    // Before the hold goes: the loop that wakes for it must find nothing left to wait for.
+                    locked(&self.work).putting_back = false;
+                    drop(hold);
+                }
             }
         }
     }
@@ -177,20 +288,51 @@ impl Shared {
             .os
             .setting()
             .ok_or(PlatformError::Unsupported("hiding the desktop icons"))?;
-        if current != IconsSetting::Hidden {
-            self.remember(current)?;
-        }
-        self.os.write(IconsSetting::Hidden, true)
+        self.change(IconsSetting::Hidden, || {
+            if current == IconsSetting::Hidden {
+                Ok(())
+            } else {
+                self.remember(current)
+            }
+        })
     }
 
     /// Writes the value from before, or `Shown` when there is none because the user had hidden the icons.
     fn show(&self) -> Result<(), PlatformError> {
         let previous = self.stored();
         let target = previous.unwrap_or(IconsSetting::Shown);
-        let result = self.os.write(target, true);
+        let result = self.change(target, || Ok(()));
         if previous.is_some() {
             self.forget_once_written(target);
         }
+        result
+    }
+
+    fn put_back_at_quit(&self) {
+        let Some(previous) = self.stored() else {
+            return;
+        };
+        let result = self.change(previous, || Ok(()));
+        self.forget_once_written(previous);
+        report_put_back("quit", &result);
+    }
+
+    /// Runs `before`, then writes `target` with a restart of the file manager, unless the session is ending.
+    fn change(
+        &self,
+        target: IconsSetting,
+        before: impl FnOnce() -> Result<(), PlatformError>,
+    ) -> Result<(), PlatformError> {
+        {
+            let mut gate = locked(&self.gate);
+            if gate.ended {
+                return Err(failed("the session is ending".to_owned()));
+            }
+            before()?;
+            gate.changing = true;
+        }
+        let result = self.os.write(target, true);
+        locked(&self.gate).changing = false;
         result
     }
 
@@ -250,8 +392,12 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
 
+    use crossbeam_channel::{RecvTimeoutError, TryRecvError};
     use sucrose_platform::Capabilities;
 
     use super::*;
@@ -267,6 +413,8 @@ mod tests {
         setting: IconsSetting,
         restart_fails: bool,
         writes: Vec<(IconsSetting, bool, Option<IconsSetting>)>,
+        /// A restart does not end while this channel is open.
+        restart_waits: Option<crossbeam_channel::Receiver<()>>,
     }
 
     impl FakeFinder {
@@ -276,6 +424,22 @@ mod tests {
 
         fn setting_now(&self) -> IconsSetting {
             locked(&self.0).setting
+        }
+
+        /// From now on a restart lasts until what this returns is dropped.
+        fn hold_restarts(&self) -> Sender<()> {
+            let (release, waits) = crossbeam_channel::bounded(0);
+            locked(&self.0).restart_waits = Some(waits);
+            release
+        }
+
+        /// Returns once the preference was written `count` times.
+        fn wait_for_writes(&self, count: usize) {
+            let until = Instant::now() + Duration::from_secs(30);
+            while self.writes().len() < count {
+                assert!(Instant::now() < until, "no write number {count}");
+                thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 
@@ -289,7 +453,20 @@ mod tests {
             let recorded = desktop_state::load(&finder.folder).icons_previous;
             finder.writes.push((setting, restart, recorded));
             finder.setting = setting;
-            if restart && finder.restart_fails {
+            if !restart {
+                return Ok(());
+            }
+            let fails = finder.restart_fails;
+            let waits = finder.restart_waits.clone();
+            drop(finder);
+            if let Some(waits) = waits {
+                assert_ne!(
+                    waits.recv_timeout(Duration::from_secs(30)),
+                    Err(RecvTimeoutError::Timeout),
+                    "a restart that nobody released"
+                );
+            }
+            if fails {
                 return Err(failed("Finder did not come back".to_owned()));
             }
             Ok(())
@@ -311,6 +488,7 @@ mod tests {
                 setting,
                 restart_fails: false,
                 writes: Vec::new(),
+                restart_waits: None,
             })));
             let keeper = Self::keeper(&scratch, &finder);
             Self {
@@ -445,6 +623,137 @@ mod tests {
         assert_eq!(mac.set(true), (Some(true), true));
         assert_eq!(mac.finder.setting_now(), IconsSetting::Default);
         assert_eq!(mac.recorded(), None, "the preference holds the user's value again");
+    }
+
+    /// Whether the exit's hold is gone within 30 s.
+    fn let_go(exit: &crossbeam_channel::Receiver<()>) -> bool {
+        exit.recv_timeout(Duration::from_secs(30)) == Err(RecvTimeoutError::Disconnected)
+    }
+
+    #[test]
+    fn a_quit_restores_and_holds_the_exit_until_finder_is_back() {
+        let mac = Mac::new("quit", IconsSetting::Default);
+        mac.set(false);
+        let release = mac.finder.hold_restarts();
+        let (hold, exit) = crossbeam_channel::bounded(0);
+
+        mac.keeper.quit(hold);
+        mac.finder.wait_for_writes(2);
+
+        // The preference is back while Finder still restarts, and the exit still waits.
+        assert_eq!(mac.finder.setting_now(), IconsSetting::Default);
+        assert!(mac.keeper.putting_back());
+        assert_eq!(
+            exit.recv_timeout(Duration::from_millis(50)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        drop(release);
+        assert!(let_go(&exit), "the exit is let go once Finder is back");
+        assert!(!mac.keeper.putting_back());
+        mac.keeper.settle();
+        assert_eq!(
+            mac.finder.writes().last(),
+            Some(&(IconsSetting::Default, true, Some(IconsSetting::Default)))
+        );
+        assert_eq!(mac.recorded(), None);
+        // Nothing is changed for a request that comes after the quit.
+        assert_eq!(mac.set(false), (Some(true), true));
+        assert_eq!(mac.finder.writes().len(), 2);
+    }
+
+    #[test]
+    fn a_quit_during_a_hide_of_the_desktop_icons_undoes_it() {
+        let mac = Mac::new("quit-during", IconsSetting::Shown);
+        let release = mac.finder.hold_restarts();
+        mac.keeper.set(false, |_| {});
+        mac.finder.wait_for_writes(1);
+        let (hold, exit) = crossbeam_channel::bounded(0);
+
+        mac.keeper.quit(hold);
+        drop(release);
+
+        assert!(let_go(&exit));
+        mac.keeper.settle();
+        assert_eq!(mac.finder.setting_now(), IconsSetting::Shown);
+        assert_eq!(mac.recorded(), None);
+    }
+
+    #[test]
+    fn a_log_out_writes_the_value_without_restarting_finder() {
+        let mac = Mac::new("log-out", IconsSetting::Shown);
+        mac.set(false);
+
+        mac.keeper.end_session();
+
+        assert_eq!(
+            mac.finder.writes().last(),
+            Some(&(IconsSetting::Shown, false, Some(IconsSetting::Shown))),
+            "the preference only"
+        );
+        assert_eq!(mac.recorded(), None);
+        assert_eq!(
+            mac.set(false),
+            (Some(true), true),
+            "nothing is changed after the session's end"
+        );
+        assert_eq!(mac.finder.writes().len(), 2);
+
+        // While a change still runs the record stays, whatever that change writes afterwards.
+        let mac = Mac::new("log-out-during", IconsSetting::Default);
+        let release = mac.finder.hold_restarts();
+        mac.keeper.set(false, |_| {});
+        mac.finder.wait_for_writes(1);
+        mac.keeper.end_session();
+        assert_eq!(mac.finder.setting_now(), IconsSetting::Default);
+        assert_eq!(mac.recorded(), Some(IconsSetting::Default));
+        drop(release);
+        mac.keeper.settle();
+    }
+
+    #[test]
+    fn a_start_after_a_kill_keeps_the_previous_value() {
+        let mac = Mac::new("kill", IconsSetting::Default);
+        mac.set(false);
+
+        // The service is killed: the next one has the same folder and the same Finder.
+        let keeper = Mac::keeper(&mac.scratch, &mac.finder);
+        keeper.adopt();
+
+        assert_eq!(mac.recorded(), Some(IconsSetting::Default));
+        assert_eq!(mac.finder.writes().len(), 1, "a start changes nothing");
+        let (hold, exit) = crossbeam_channel::bounded(0);
+        keeper.quit(hold);
+        assert!(let_go(&exit));
+        assert_eq!(mac.finder.setting_now(), IconsSetting::Default);
+        assert_eq!(mac.recorded(), None);
+    }
+
+    #[test]
+    fn a_start_after_the_user_showed_the_icons_forgets_it() {
+        let mac = Mac::new("shown-meanwhile", IconsSetting::Default);
+        mac.set(false);
+        locked(&mac.finder.0).setting = IconsSetting::Shown;
+
+        let keeper = Mac::keeper(&mac.scratch, &mac.finder);
+        keeper.adopt();
+
+        assert_eq!(mac.recorded(), None);
+        assert_eq!(mac.finder.writes().len(), 1);
+    }
+
+    #[test]
+    fn a_quit_without_a_record_touches_nothing() {
+        let mac = Mac::new("no-record", IconsSetting::Hidden);
+        let (hold, exit) = crossbeam_channel::bounded(0);
+
+        mac.keeper.adopt();
+        mac.keeper.quit(hold);
+
+        assert_eq!(exit.try_recv(), Err(TryRecvError::Disconnected), "nothing to wait for");
+        assert!(!mac.keeper.putting_back());
+        mac.keeper.end_session();
+        assert_eq!(mac.finder.writes(), []);
+        assert!(!mac.scratch.0.join(desktop_state::FOLDER).exists());
     }
 
     /// An OS with no preference to give back, as Windows and Linux are.
