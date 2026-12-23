@@ -23,8 +23,9 @@ pub const WAIT_SECONDS: u64 = 60;
 /// How long `screencapture` may take before it is stopped.
 const SCREENSHOT_LIMIT: Duration = Duration::from_secs(20);
 
-/// How long the fixture may take to answer a command.
-const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+/// How long the fixture may take to answer a command. Longer than the 10 s it waits twice for a new display (and the 12 s
+/// for fullscreen), so that its own `error` answer is what a failing test shows.
+const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
 /// How long the fixture may take to end after its stdin ended.
 const FIXTURE_END_LIMIT: Duration = Duration::from_secs(30);
