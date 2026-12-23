@@ -119,17 +119,35 @@ pub(crate) fn monitors_from(displays: &[DisplayGeom]) -> Vec<MonitorInfo> {
         .collect()
 }
 
-/// The display that holds the centre of `rect`; `None` for an empty rectangle and for one on no display.
+/// The display that holds the centre of `rect`, else the one `rect` covers most: one window over the union of unevenly
+/// arranged displays can have its centre on none of them. `None` for an empty rectangle and for one that overlaps no
+/// display.
 pub(crate) fn display_for(rect: RectPx, displays: &[DisplayGeom], factor: f64) -> Option<usize> {
     if rect.right <= rect.left || rect.bottom <= rect.top {
         return None;
     }
     let middle = |from: i32, to: i32| (i64::from(from) + i64::from(to)).div_euclid(2);
     let (x, y) = (middle(rect.left, rect.right), middle(rect.top, rect.bottom));
-    displays.iter().position(|display| {
-        let bounds = pixel_rect(display.bounds, factor);
+    let bounds: Vec<RectPx> = displays
+        .iter()
+        .map(|display| pixel_rect(display.bounds, factor))
+        .collect();
+    let holds_centre = |bounds: &RectPx| {
         (i64::from(bounds.left)..i64::from(bounds.right)).contains(&x)
             && (i64::from(bounds.top)..i64::from(bounds.bottom)).contains(&y)
+    };
+    let covered = |bounds: &RectPx| {
+        rect.intersection(bounds).map_or(0, |part| {
+            // The edges come from the OS, so the area is computed without trusting their size.
+            (i64::from(part.right) - i64::from(part.left)).saturating_mul(i64::from(part.bottom) - i64::from(part.top))
+        })
+    };
+    bounds.iter().position(holds_centre).or_else(|| {
+        // The first of equally covered displays: `max_by_key` keeps the last of them.
+        (0..bounds.len())
+            .rev()
+            .filter(|&index| covered(&bounds[index]) > 0)
+            .max_by_key(|&index| covered(&bounds[index]))
     })
 }
 
@@ -296,9 +314,26 @@ mod tests {
         assert_eq!(display_for(pixels(0, 0, 1920, 1080), &[], 1.0), None);
         assert_eq!(
             display_for(pixels(i32::MIN, i32::MIN, i32::MAX, i32::MAX), &displays, 1.0),
-            None,
-            "no overflow"
+            Some(0),
+            "no overflow: it covers both alike"
         );
+    }
+
+    #[test]
+    fn a_union_with_its_centre_on_no_display_belongs_to_the_one_it_covers_most() {
+        // A laptop beside a portrait monitor that is shifted up.
+        let displays = [
+            display(1, points(0.0, 0.0, 1512.0, 982.0), 1.0, true),
+            display(2, points(1512.0, -1500.0, 1080.0, 1920.0), 1.0, false),
+        ];
+        let union = pixels(0, -1500, 2592, 982);
+
+        assert_eq!(display_for(union, &displays, 1.0), Some(1));
+        // The order of the displays does not decide.
+        let turned = [displays[1].clone(), displays[0].clone()];
+        assert_eq!(display_for(union, &turned, 1.0), Some(0));
+        // A rectangle that touches a display at an edge only overlaps nothing.
+        assert_eq!(display_for(pixels(-100, 0, 0, 982), &displays, 1.0), None);
     }
 
     #[test]

@@ -314,7 +314,8 @@ fn watch(state: &Rc<State>) -> [Observer; 2] {
 
 impl DesktopSurface {
     /// Shows a black window behind the desktop icons, covering `rect` (see [`RectPx`]), on the display that holds the
-    /// centre of the rectangle. Only the process main thread can, and the window appears as its run loop runs.
+    /// centre of the rectangle, else on the one it covers most. Only the process main thread can, and the window appears
+    /// as its run loop runs.
     ///
     /// # Errors
     /// Off the main thread, and for a rectangle on no display.
