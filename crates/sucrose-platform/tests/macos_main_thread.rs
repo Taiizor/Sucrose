@@ -26,23 +26,29 @@ mod macos {
         cell::Cell,
         collections::{HashSet, VecDeque},
         env, fs,
+        io::{BufRead, BufReader, Write},
         os::unix::{fs::MetadataExt, process::ExitStatusExt},
-        path::Path,
-        process::{self, Command},
+        path::{Path, PathBuf},
+        process::{self, Child, ChildStdin, Command, Stdio},
+        ptr,
         rc::Rc,
+        sync::mpsc,
         thread,
         time::{Duration, Instant},
     };
 
     use dispatch2::DispatchQueue;
-    use objc2::MainThreadMarker;
+    use objc2::{MainThreadMarker, rc::Retained};
     use objc2_app_kit::{
-        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSWorkspace, NSWorkspaceDidWakeNotification,
+        NSApplication, NSApplicationDidChangeScreenParametersNotification, NSView, NSWindow, NSWorkspace,
+        NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
         NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
         NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use objc2_foundation::{NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSString};
+    use objc2_foundation::{
+        NSDistributedNotificationCenter, NSNotificationCenter, NSNotificationName, NSPoint, NSRect, NSSize, NSString,
+    };
     use sucrose_platform::{
         DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo, PlacementVerdict, PlatformError,
         PowerEvent, RectPx, SessionEvent, SessionSnapshot,
@@ -50,7 +56,7 @@ mod macos {
     };
 
     /// A loop that never ends fails the run instead of hanging it.
-    const WATCHDOG: Duration = Duration::from_secs(120);
+    const WATCHDOG: Duration = Duration::from_secs(180);
     /// The repeating timer the loop is checked with.
     const TICK: u32 = 7;
     /// Set twice: the second, far longer interval replaces the first, so it never fires.
@@ -78,6 +84,10 @@ mod macos {
     pub(super) const POWER_OFF_CHILD: &str = "--power-off-child";
     /// What the power-off child prints when its handler got [`LoopEvent::EndSession`].
     const ENDED: &str = "macos_main_thread: the power-off child got EndSession";
+    /// The variable that asks for the checks with a second, virtual display (the fixture's).
+    const VIRTUAL_DISPLAY: &str = "SUCROSE_TEST_VIRTUAL_DISPLAY";
+    /// How long the fixture may take to answer a command.
+    const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
     pub(super) fn run() {
         thread::spawn(|| {
@@ -91,6 +101,7 @@ mod macos {
         power_off_check();
         identity_checks();
         surface_checks();
+        display_checks();
     }
 
     /// The displays, one desktop surface on the main one and what the window server says about its window.
@@ -148,6 +159,8 @@ mod macos {
             "a rectangle on no display is refused"
         );
 
+        put_back_checks(&surface, primary.work, factor);
+
         drop(surface);
         // The window has to leave the screen. The window server may go on listing it, off screen (run 51117374998, all
         // three macOS images, after 5 s), so that is printed and not required; a slow runner gets up to 5 s.
@@ -168,6 +181,301 @@ mod macos {
             "a window stays on screen: {left:?}"
         );
         eprintln!("macos_main_thread: surface checks passed");
+    }
+
+    /// The window of a surface, through the view whose address is its handle.
+    fn window_of(surface: &DesktopSurface) -> Retained<NSWindow> {
+        view_of(surface).window().expect("the view is in a window")
+    }
+
+    fn view_of(surface: &DesktopSurface) -> &NSView {
+        let address = usize::try_from(surface.native_handle()).expect("a pointer fits");
+        // SAFETY: the handle is the exposed address of the content view the live surface owns, the borrow of the surface
+        // keeps it alive, and this is the main thread.
+        unsafe { &*ptr::with_exposed_provenance::<NSView>(address) }
+    }
+
+    /// `rect` in the window server's points, as x, y, width and height.
+    fn points_of(rect: RectPx, factor: f64) -> [f64; 4] {
+        [rect.left, rect.top, rect.width(), rect.height()].map(|edge| f64::from(edge) / factor)
+    }
+
+    fn at(entry: &WindowEntry, want: [f64; 4]) -> bool {
+        entry
+            .bounds
+            .iter()
+            .zip(want)
+            .all(|(got, want)| (got - want).abs() <= 1.0)
+    }
+
+    fn entry_of(number: u32) -> WindowEntry {
+        let windows = window_server_windows(process::id());
+        *find_window(&windows, number).unwrap_or_else(|| panic!("no window {number} in {windows:?}"))
+    }
+
+    /// Runs the loop until the server lists the window of `number` at `want` and at the surface's level.
+    fn wait_for_window_at(number: u32, want: [f64; 4], what: &str) {
+        let started = Instant::now();
+        loop {
+            run_loop_for(Duration::from_millis(300));
+            let entry = entry_of(number);
+            if at(&entry, want) && entry.layer == surface_level() {
+                eprintln!("macos_main_thread: {what}: {entry:?} after {:?}", started.elapsed());
+                return;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "{what}: {entry:?}, expected bounds {want:?} at level {}",
+                surface_level()
+            );
+        }
+    }
+
+    /// A window moved and re-levelled behind the surface's back is put back after a display change and after a Space
+    /// change, both posted by the test: that the surface listens and puts back, not that macOS posts them.
+    fn put_back_checks(surface: &DesktopSurface, rect: RectPx, factor: f64) {
+        let number = surface.window_number();
+        let want = points_of(rect, factor);
+        // SAFETY: a constant of AppKit that is never written.
+        let space = unsafe { NSWorkspaceActiveSpaceDidChangeNotification };
+        let changes: [(&str, &dyn Fn()); 2] = [
+            ("put back after a display change", &post_screen_change),
+            ("put back after a Space change", &|| {
+                post(&NSWorkspace::sharedWorkspace().notificationCenter(), space);
+            }),
+        ];
+        for (what, change) in changes {
+            let window = window_of(surface);
+            window.setFrame_display(NSRect::new(NSPoint::new(40.0, 40.0), NSSize::new(200.0, 150.0)), true);
+            window.setLevel(0);
+            run_loop_for(Duration::from_millis(500));
+            let moved = entry_of(number);
+            eprintln!("macos_main_thread: moved away: {moved:?}");
+            assert!(!at(&moved, want), "the test did not move the window: {moved:?}");
+            change();
+            wait_for_window_at(number, want, what);
+        }
+    }
+
+    /// The count of windows over several attach and drop cycles, and, when the runner has one, a second display.
+    fn display_checks() {
+        let platform = sucrose_platform::current();
+        let monitors = platform.monitors();
+        let primary = monitors.first().expect("the OS reports a monitor");
+        cycle_checks(primary.rect);
+        if env::var_os(VIRTUAL_DISPLAY).is_some_and(|value| value == "1") {
+            second_display_checks();
+        } else {
+            eprintln!("macos_main_thread: second display not tested");
+        }
+        eprintln!("macos_main_thread: display checks passed");
+    }
+
+    /// Surfaces are attached and dropped on every display change, so none may stay in the window server's list.
+    fn cycle_checks(rect: RectPx) {
+        run_loop_for(Duration::from_secs(1));
+        let before = window_server_windows(process::id()).len();
+        let mut left = Vec::new();
+        for cycle in 1..=5 {
+            let surface = DesktopSurface::attach(rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+            run_loop_for(Duration::from_millis(300));
+            drop(surface);
+            let started = Instant::now();
+            loop {
+                run_loop_for(Duration::from_millis(100));
+                left = window_server_windows(process::id());
+                if left.len() == before || started.elapsed() > Duration::from_secs(5) {
+                    break;
+                }
+            }
+            eprintln!(
+                "macos_main_thread: cycle {cycle}: {} windows after {:?}",
+                left.len(),
+                started.elapsed()
+            );
+        }
+        eprintln!(
+            "macos_main_thread: windows before the cycles {before}, after {}",
+            left.len()
+        );
+        assert_eq!(
+            left.len(),
+            before,
+            "windows left behind by five attach and drop cycles: {left:?}"
+        );
+    }
+
+    /// The test helper beside this binary (`examples/macos_fixture.rs`), driven over its stdin.
+    struct Fixture {
+        child: Child,
+        commands: Option<ChildStdin>,
+        answers: mpsc::Receiver<String>,
+    }
+
+    impl Fixture {
+        fn start() -> Self {
+            // `cargo test` builds the examples too: they sit in `examples`, beside the `deps` folder of this binary.
+            let own = env::current_exe().expect("the own path");
+            let program: PathBuf = own
+                .parent()
+                .and_then(Path::parent)
+                .expect("the binary sits two folders below the profile folder")
+                .join("examples/macos_fixture");
+            let mut child = Command::new(&program)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap_or_else(|error| panic!("cannot start {}: {error}", program.display()));
+            let commands = child.stdin.take();
+            let out = child.stdout.take().expect("stdout is piped");
+            let (sender, answers) = mpsc::channel();
+            thread::spawn(move || {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else {
+                        break;
+                    };
+                    if sender.send(line).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                commands,
+                answers,
+            }
+        }
+
+        /// Sends `command` and returns the answer, running the loop meanwhile so that this process sees what changes.
+        fn send(&mut self, command: &str) -> String {
+            let commands = self.commands.as_mut().expect("the fixture is running");
+            writeln!(commands, "{command}")
+                .and_then(|()| commands.flush())
+                .unwrap_or_else(|error| panic!("cannot send '{command}': {error}"));
+            let started = Instant::now();
+            loop {
+                match self.answers.try_recv() {
+                    Ok(answer) => {
+                        eprintln!("macos_main_thread: fixture: {command} -> {answer}");
+                        return answer;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => panic!("the fixture ended at '{command}'"),
+                }
+                assert!(started.elapsed() < ANSWER_LIMIT, "no answer to '{command}'");
+                run_loop_for(Duration::from_millis(200));
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // The end of its stdin ends the fixture, and with it its display and window.
+            drop(self.commands.take());
+            match self.child.wait() {
+                Ok(status) => eprintln!("macos_main_thread: the fixture ended with {status}"),
+                Err(error) => eprintln!("macos_main_thread: cannot wait for the fixture: {error}"),
+            }
+        }
+    }
+
+    /// Runs the loop until the platform reports `count` monitors.
+    fn wait_for_monitors(count: usize) -> Vec<MonitorInfo> {
+        let started = Instant::now();
+        loop {
+            run_loop_for(Duration::from_millis(500));
+            let monitors = sucrose_platform::current().monitors();
+            if monitors.len() == count {
+                eprintln!("macos_main_thread: monitors {monitors:?}");
+                return monitors;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "expected {count} monitors: {monitors:?}"
+            );
+        }
+    }
+
+    /// RectPx is points times the largest backing scale, which the dpi carries.
+    fn factor_of(monitors: &[MonitorInfo]) -> f64 {
+        f64::from(monitors.iter().map(|monitor| monitor.dpi).max().unwrap_or(96)) / 96.0
+    }
+
+    /// Adds the fixture's display and returns the monitors with the new one second.
+    fn add_display(fixture: &mut Fixture, scale: u32) -> Vec<MonitorInfo> {
+        let answer = fixture.send(&format!("display add 1920 1080 {scale}"));
+        let id = answer
+            .strip_prefix("display added ")
+            .unwrap_or_else(|| panic!("no display was added: {answer}"));
+        let mut monitors = wait_for_monitors(2);
+        // Which display is the main one does not change the checks: the new one is found by its id.
+        monitors.sort_by_key(|monitor| monitor.id == format!("CGDisplay{id}"));
+        assert_eq!(monitors[1].id, format!("CGDisplay{id}"), "{monitors:?}");
+        monitors
+    }
+
+    /// One surface on each of two displays, at 1x and at 2x, over adding and removing the second one.
+    fn second_display_checks() {
+        let monitors = sucrose_platform::current().monitors();
+        assert_eq!(monitors.len(), 1, "the runner has one display: {monitors:?}");
+        let mut fixture = Fixture::start();
+        // It stays on the first display through every change, as the renderer of that display does.
+        let first = DesktopSurface::attach(monitors[0].rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+
+        for scale in [1, 2] {
+            let monitors = add_display(&mut fixture, scale);
+            let (main, added) = (&monitors[0], &monitors[1]);
+            let factor = factor_of(&monitors);
+            for monitor in &monitors {
+                let uuid = monitor.device_path.as_deref().unwrap_or_default();
+                assert_eq!(uuid.len(), 36, "{monitor:?}");
+            }
+            assert_ne!(main.device_path, added.device_path, "{monitors:?}");
+            assert_eq!(added.dpi, 96 * scale, "{monitors:?}");
+            assert_eq!(main.rect.intersection(&added.rect), None, "{monitors:?}");
+
+            // The service sends the renderer that stayed its new rectangle.
+            let placement = first
+                .set_rect(main.rect)
+                .unwrap_or_else(|error| panic!("cannot move to the first display: {error}"));
+            assert_eq!(placement.verdict, PlacementVerdict::Shown, "{placement:?}");
+            let second = DesktopSurface::attach(added.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+            let second_points = points_of(added.rect, factor);
+            wait_for_window_at(first.window_number(), points_of(main.rect, factor), "first display");
+            wait_for_window_at(second.window_number(), second_points, "second display");
+
+            let answer = fixture.send("display remove");
+            assert_eq!(answer, "display removed");
+            wait_for_monitors(1);
+            run_loop_for(Duration::from_secs(2));
+            eprintln!(
+                "macos_main_thread: with its display gone: {:?}",
+                entry_of(second.window_number())
+            );
+
+            // The same display again, and no rectangle from the service in between.
+            let again = add_display(&mut fixture, scale);
+            let returned = points_of(again[1].rect, factor_of(&again));
+            if returned == second_points {
+                wait_for_window_at(second.window_number(), second_points, "back on the returned display");
+            } else {
+                eprintln!(
+                    "macos_main_thread: the display came back at {returned:?}, not at {second_points:?}: \
+                     the return is not checked"
+                );
+            }
+
+            drop(second);
+            let answer = fixture.send("display remove");
+            assert_eq!(answer, "display removed");
+            let monitors = wait_for_monitors(1);
+            first
+                .set_rect(monitors[0].rect)
+                .unwrap_or_else(|error| panic!("cannot move back: {error}"));
+            eprintln!("macos_main_thread: second display at {scale}x checked");
+        }
+        let answer = fixture.send("quit");
+        assert_eq!(answer, "quitting");
     }
 
     /// Checks what the platform reports about the displays and returns the primary one.

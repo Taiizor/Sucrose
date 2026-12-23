@@ -1,20 +1,32 @@
 //! The desktop surface on macOS: one borderless window at the desktop level on one display. It lies under every
 //! application window and under the Finder's icons, ignores the mouse (clicks reach the Finder, D-27) and never takes
 //! the key focus or activates the process.
+//!
+//! AppKit moves a window whose display goes away, and a change of the displays or of the Space must not leave the
+//! wallpaper somewhere else, so the surface watches for both and puts itself back.
 
-use std::{mem::ManuallyDrop, time::Duration};
+use std::{
+    cell::Cell,
+    mem::ManuallyDrop,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 use objc2::{
     MainThreadMarker, MainThreadOnly,
     rc::{Retained, autoreleasepool},
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSApplication, NSApplicationDidChangeScreenParametersNotification, NSBackingStoreType, NSColor, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize};
 
-use super::display;
+use super::{
+    display,
+    observers::{Center, Observer},
+};
 use crate::{
     Placement, PlatformError, RectPx,
     geometry::{
@@ -35,19 +47,37 @@ pub fn surface_level() -> i32 {
     CGWindowLevelForKey(SURFACE_LEVEL_KEY)
 }
 
+/// How far, in points, a window may sit from its place before it is moved back.
+const FRAME_TOLERANCE: f64 = 0.5;
+
 /// A window behind the desktop icons of one display. It lives on the main thread (AppKit's windows are not `Send`).
 #[derive(Debug)]
 pub struct DesktopSurface {
-    /// Released by `drop` inside its autorelease pool, as `view` is.
-    window: ManuallyDrop<Retained<NSWindow>>,
+    /// The observers of display and Space changes; they go before the window does.
+    observers: ManuallyDrop<[Observer; 2]>,
+    /// Released by `drop` inside its autorelease pool, as the other fields are.
+    state: ManuallyDrop<Rc<State>>,
     /// The window's content view, which an engine draws into.
     view: ManuallyDrop<Retained<NSView>>,
+}
+
+/// What the surface and its observers share, on the main thread.
+#[derive(Debug)]
+struct State {
+    window: Retained<NSWindow>,
+    /// The rectangle of the last `attach` or `set_rect`, in CoreGraphics points: it stays what it is when the factor
+    /// between points and [`RectPx`] changes with the displays.
+    points: Cell<PointRect>,
+    /// Set while the window is being put back: setting a frame can post a notification that comes back here.
+    busy: Cell<bool>,
 }
 
 /// Where a [`RectPx`] lies on the connected displays.
 struct Target {
     /// The window frame in Cocoa's points (origin at the bottom-left corner of the main display).
     frame: NSRect,
+    /// The same rectangle in CoreGraphics points (origin at the top-left corner of the main display).
+    points: PointRect,
     factor: f64,
     main_height: f64,
     /// The display that holds the centre of the rectangle, and its backing scale.
@@ -80,10 +110,11 @@ fn target(rect: RectPx) -> Result<Target, PlatformError> {
         return Err(cannot_attach(format!("no display holds the rectangle {rect:?}")));
     };
     let main_height = display::main_height();
-    let points = cocoa_frame(points_of(rect, factor), main_height);
+    let points = points_of(rect, factor);
     let on_display = pixel_rect(holder.bounds, factor);
     Ok(Target {
-        frame: NSRect::new(NSPoint::new(points.x, points.y), NSSize::new(points.w, points.h)),
+        frame: ns_rect(cocoa_frame(points, main_height)),
+        points,
         factor,
         main_height,
         display: on_display,
@@ -95,9 +126,131 @@ fn target(rect: RectPx) -> Result<Target, PlatformError> {
     })
 }
 
+fn ns_rect(rect: PointRect) -> NSRect {
+    NSRect::new(NSPoint::new(rect.x, rect.y), NSSize::new(rect.w, rect.h))
+}
+
 /// The window's frame read back, in CoreGraphics points (the space of the window server's bounds).
 fn frame_points(window: &NSWindow, main_height: f64) -> PointRect {
     cocoa_frame(display::point_rect(window.frame()), main_height)
+}
+
+/// Whether an edge or a size of `got` is more than [`FRAME_TOLERANCE`] away from `want`.
+fn differs(got: PointRect, want: PointRect) -> bool {
+    [got.x - want.x, got.y - want.y, got.w - want.w, got.h - want.h]
+        .iter()
+        .any(|difference| difference.abs() > FRAME_TOLERANCE)
+}
+
+/// On every Space, unmoved by Mission Control and left out of the window cycle.
+fn collection_behavior() -> NSWindowCollectionBehavior {
+    NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::Stationary
+        | NSWindowCollectionBehavior::IgnoresCycle
+}
+
+/// A black borderless window at the surface's level with the frame `frame`, which ignores the mouse and cannot become
+/// key. It is not on screen yet.
+fn wallpaper_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
+    // SAFETY: on the main thread. What AppKit asks of a window made in code is that it is not also released by
+    // `close`, which is turned off right below.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            frame,
+            NSWindowStyleMask::Borderless,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    // SAFETY: the `Retained` owns the window, so closing it must not release it a second time.
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setFrame_display(frame, true);
+    window.setLevel(surface_level() as NSInteger);
+    window.setCollectionBehavior(collection_behavior());
+    window.setIgnoresMouseEvents(true);
+    // "Hide Others" must not take the wallpaper away.
+    window.setCanHide(false);
+    window.setOpaque(true);
+    window.setBackgroundColor(Some(&NSColor::blackColor()));
+    window.setHasShadow(false);
+    window
+}
+
+impl State {
+    /// Puts the window back as `attach` or `set_rect` left it, after a display or a Space change (D-27). While no
+    /// display holds its rectangle it stays where the OS put it, and goes back when the display returns.
+    fn reassert(&self) {
+        if self.busy.replace(true) {
+            return;
+        }
+        autoreleasepool(|_| self.put_back());
+        self.busy.set(false);
+    }
+
+    fn put_back(&self) {
+        let displays = display::displays();
+        let factor = virtual_factor(&displays);
+        let points = self.points.get();
+        if display_for(pixel_rect(points, factor), &displays, factor).is_none() {
+            tracing::debug!(frame_points = ?points, "no display holds the desktop surface now");
+            return;
+        }
+        let main_height = display::main_height();
+        let wanted = cocoa_frame(points, main_height);
+        let window = &self.window;
+        // Only what differs is set, so that nothing done here can post its way back into a loop.
+        let mut changed = false;
+        if window.level() != surface_level() as NSInteger {
+            window.setLevel(surface_level() as NSInteger);
+            changed = true;
+        }
+        if window.collectionBehavior() != collection_behavior() {
+            window.setCollectionBehavior(collection_behavior());
+            changed = true;
+        }
+        if !window.ignoresMouseEvents() {
+            window.setIgnoresMouseEvents(true);
+            changed = true;
+        }
+        if differs(display::point_rect(window.frame()), wanted) {
+            window.setFrame_display(ns_rect(wanted), true);
+            changed = true;
+        }
+        window.orderFrontRegardless();
+        if changed {
+            tracing::info!(
+                window = window.windowNumber(),
+                level = window.level(),
+                frame_points = ?frame_points(window, main_height),
+                wanted_points = ?points,
+                "desktop surface put back"
+            );
+        }
+    }
+}
+
+/// Calls [`State::reassert`] when the displays or the active Space change, for as long as the surface lives.
+fn watch(state: &Rc<State>) -> [Observer; 2] {
+    let handler = || {
+        let state: Weak<State> = Rc::downgrade(state);
+        move || {
+            if let Some(state) = state.upgrade() {
+                state.reassert();
+            }
+        }
+    };
+    // SAFETY: constants of AppKit that are never written.
+    let (displays, space) = unsafe {
+        (
+            NSApplicationDidChangeScreenParametersNotification,
+            NSWorkspaceActiveSpaceDidChangeNotification,
+        )
+    };
+    [
+        Observer::new(Center::Default, displays, handler()),
+        Observer::new(Center::Workspace, space, handler()),
+    ]
 }
 
 impl DesktopSurface {
@@ -114,36 +267,10 @@ impl DesktopSurface {
             let target = target(rect)?;
             // AppKit needs its application object before it makes a window.
             NSApplication::sharedApplication(mtm);
-            // SAFETY: on the main thread. What AppKit asks of a window made in code is that it is not also released
-            // by `close`, which is turned off right below.
-            let window = unsafe {
-                NSWindow::initWithContentRect_styleMask_backing_defer(
-                    NSWindow::alloc(mtm),
-                    target.frame,
-                    NSWindowStyleMask::Borderless,
-                    NSBackingStoreType::Buffered,
-                    false,
-                )
-            };
-            // SAFETY: the `Retained` owns the window, so closing it must not release it a second time.
-            unsafe { window.setReleasedWhenClosed(false) };
+            let window = wallpaper_window(mtm, target.frame);
             let Some(view) = window.contentView() else {
                 return Err(cannot_attach("the window has no content view"));
             };
-            window.setFrame_display(target.frame, true);
-            window.setLevel(surface_level() as NSInteger);
-            // On every Space, unmoved by Mission Control and left out of the window cycle.
-            window.setCollectionBehavior(
-                NSWindowCollectionBehavior::CanJoinAllSpaces
-                    | NSWindowCollectionBehavior::Stationary
-                    | NSWindowCollectionBehavior::IgnoresCycle,
-            );
-            window.setIgnoresMouseEvents(true);
-            // "Hide Others" must not take the wallpaper away.
-            window.setCanHide(false);
-            window.setOpaque(true);
-            window.setBackgroundColor(Some(&NSColor::blackColor()));
-            window.setHasShadow(false);
             // Ordered in without activating the process or making the window key.
             window.orderFrontRegardless();
             tracing::info!(
@@ -154,8 +281,14 @@ impl DesktopSurface {
                 rect = ?rect,
                 "desktop surface attached"
             );
+            let state = Rc::new(State {
+                window,
+                points: Cell::new(target.points),
+                busy: Cell::new(false),
+            });
             Ok(Self {
-                window: ManuallyDrop::new(window),
+                observers: ManuallyDrop::new(watch(&state)),
+                state: ManuallyDrop::new(state),
                 view: ManuallyDrop::new(view),
             })
         })
@@ -168,7 +301,7 @@ impl DesktopSurface {
 
     /// The window's number in the window server's list; 0 while the window has none.
     pub fn window_number(&self) -> u32 {
-        u32::try_from(self.window.windowNumber()).unwrap_or(0)
+        u32::try_from(self.state.window.windowNumber()).unwrap_or(0)
     }
 
     /// Never true: a borderless window cannot become key.
@@ -188,8 +321,10 @@ impl DesktopSurface {
     pub fn set_rect(&self, rect: RectPx) -> Result<Placement, PlatformError> {
         autoreleasepool(|_| {
             let target = target(rect)?;
-            self.window.setFrame_display(target.frame, true);
-            let actual = pixel_rect(frame_points(&self.window, target.main_height), target.factor);
+            // Before the window moves: what a notification of the move puts back is the new rectangle.
+            self.state.points.set(target.points);
+            self.state.window.setFrame_display(target.frame, true);
+            let actual = pixel_rect(frame_points(&self.state.window, target.main_height), target.factor);
             Ok(Placement {
                 target: rect,
                 local: rect,
@@ -231,13 +366,16 @@ impl DesktopSurface {
 impl Drop for DesktopSurface {
     fn drop(&mut self) {
         autoreleasepool(|_| {
-            self.window.orderOut(None);
-            self.window.close();
+            // SAFETY: `drop` runs once and the observers are not read after this. No handler runs now: they run on
+            // this thread, from its run loop.
+            unsafe { ManuallyDrop::drop(&mut self.observers) };
+            self.state.window.orderOut(None);
+            self.state.window.close();
             // Released here and not after `drop` returns: what AppKit autoreleases while it frees a window needs a pool,
             // and the main thread of a renderer has none of its own.
             // SAFETY: `drop` runs once and neither field is read after this.
             unsafe {
-                ManuallyDrop::drop(&mut self.window);
+                ManuallyDrop::drop(&mut self.state);
                 ManuallyDrop::drop(&mut self.view);
             }
         });

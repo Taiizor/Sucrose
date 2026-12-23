@@ -1,0 +1,500 @@
+//! The test helper of the macOS runner checks (plan 06-11): a second display, and another application's fullscreen
+//! windows. It is not part of the product. The private classes of CoreGraphics that make a virtual display
+//! (`CGVirtualDisplay` and its descriptor, settings and mode) are used here only, never in the library or in a program
+//! of Sucrose (06-CONTEXT D-52 item 5); they are looked up at run time.
+//!
+//! It reads one command per line on stdin, carries it out on the main thread and answers with one line on stdout:
+//!
+//! - `display add <width> <height> <scale>` (points, and 1 or 2) → `display added <CGDirectDisplayID>`
+//! - `display remove` → `display removed`
+//! - `window borderless <display index>`, `window zoomed`, `window native` → `window shown pid=<pid>`
+//! - `window close` → `window closed`
+//! - `quit` → `quitting`
+//!
+//! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
+//! window behind. Notes go to stderr.
+
+#![allow(unsafe_code)]
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    println!("macOS only");
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    imp::run();
+}
+
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::{
+        cell::Cell,
+        ffi::CStr,
+        io::{self, BufRead, Write},
+        process,
+        ptr::NonNull,
+        rc::Rc,
+        sync::mpsc::{self, TryRecvError},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use block2::RcBlock;
+    use dispatch2::DispatchQueue;
+    use objc2::{
+        MainThreadMarker, MainThreadOnly, msg_send,
+        rc::{Allocated, Retained, autoreleasepool},
+        runtime::{AnyClass, AnyObject, Sel},
+        sel,
+    };
+    use objc2_app_kit::{
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSScreen, NSWindow,
+        NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowStyleMask,
+    };
+    use objc2_core_graphics::{
+        CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
+        CGConfigureOption, CGDisplayMirrorsDisplay, CGError,
+    };
+    use objc2_foundation::{
+        NSArray, NSDate, NSDefaultRunLoopMode, NSNotification, NSNotificationCenter, NSNumber, NSPoint, NSRect, NSSize,
+        NSString, NSValue,
+    };
+
+    /// How long a display may take to appear or to go, and a window to enter fullscreen.
+    const LIMIT: Duration = Duration::from_secs(10);
+    const FULLSCREEN_LIMIT: Duration = Duration::from_secs(12);
+    /// How long the main thread has to end by itself after stdin ended.
+    const EXIT_LIMIT: Duration = Duration::from_secs(20);
+
+    pub(super) fn run() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            eprintln!("macos_fixture: not on the main thread");
+            process::exit(1);
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        app.finishLaunching();
+        pump(&app, Duration::from_millis(500));
+
+        let (sender, commands) = mpsc::channel();
+        thread::spawn(move || {
+            for line in io::stdin().lock().lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+            drop(sender);
+            // A main thread that is stuck in AppKit must not keep the process, and with it the display, alive.
+            thread::sleep(EXIT_LIMIT);
+            eprintln!("macos_fixture: still running after stdin ended, ending");
+            process::exit(1);
+        });
+
+        let mut fixture = Fixture {
+            mtm,
+            app,
+            display: None,
+            window: None,
+        };
+        loop {
+            pump(&fixture.app, Duration::from_millis(50));
+            let line = match commands.try_recv() {
+                Ok(line) => line,
+                Err(TryRecvError::Empty) => continue,
+                Err(TryRecvError::Disconnected) => break,
+            };
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let quit = words == ["quit"];
+            let answer = if quit {
+                Ok("quitting".to_owned())
+            } else {
+                fixture.carry_out(&words)
+            };
+            let answer = answer.unwrap_or_else(|reason| format!("error {reason}"));
+            let mut out = io::stdout().lock();
+            if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+                break;
+            }
+            if quit {
+                break;
+            }
+        }
+        fixture.close_window();
+        if fixture.display.is_some()
+            && let Err(reason) = fixture.remove_display()
+        {
+            eprintln!("macos_fixture: {reason}");
+        }
+    }
+
+    /// Serves AppKit's events for `time`, so that windows are drawn and notifications arrive.
+    fn pump(app: &NSApplication, time: Duration) {
+        let deadline = Instant::now() + time;
+        loop {
+            autoreleasepool(|_| {
+                // SAFETY: a constant of Foundation that is never written.
+                let mode = unsafe { NSDefaultRunLoopMode };
+                let until = NSDate::dateWithTimeIntervalSinceNow(0.02);
+                if let Some(event) =
+                    app.nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::Any, Some(&until), mode, true)
+                {
+                    app.sendEvent(&event);
+                }
+            });
+            if Instant::now() >= deadline {
+                break;
+            }
+        }
+    }
+
+    /// Pumps until `done` holds; `false` after `limit`.
+    fn pump_until(app: &NSApplication, limit: Duration, done: impl Fn() -> bool) -> bool {
+        let started = Instant::now();
+        while !done() {
+            if started.elapsed() > limit {
+                return false;
+            }
+            pump(app, Duration::from_millis(100));
+        }
+        true
+    }
+
+    struct Fixture {
+        mtm: MainThreadMarker,
+        app: Retained<NSApplication>,
+        display: Option<VirtualDisplay>,
+        window: Option<Retained<NSWindow>>,
+    }
+
+    /// A virtual display: it lasts as long as the last reference to it.
+    struct VirtualDisplay {
+        id: u32,
+        display: Retained<AnyObject>,
+    }
+
+    /// Which window `window <kind>` shows.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Borderless(usize),
+        Zoomed,
+        Native,
+    }
+
+    impl Fixture {
+        fn carry_out(&mut self, words: &[&str]) -> Result<String, String> {
+            match words {
+                ["display", "add", width, height, scale] => {
+                    let number = |word: &str| word.parse::<u32>().map_err(|error| format!("{word}: {error}"));
+                    let id = self.add_display(number(width)?, number(height)?, number(scale)?)?;
+                    Ok(format!("display added {id}"))
+                }
+                ["display", "remove"] => {
+                    self.remove_display()?;
+                    Ok("display removed".to_owned())
+                }
+                ["window", "borderless", index] => {
+                    let index = index.parse().map_err(|error| format!("{index}: {error}"))?;
+                    self.show_window(Kind::Borderless(index))
+                }
+                ["window", "zoomed"] => self.show_window(Kind::Zoomed),
+                ["window", "native"] => self.show_window(Kind::Native),
+                ["window", "close"] => {
+                    self.close_window();
+                    Ok("window closed".to_owned())
+                }
+                _ => Err("unknown command".to_owned()),
+            }
+        }
+
+        /// The order of calls of the probe that worked on all four images (06-PROBE.md, `b_virtual_display`).
+        fn add_display(&mut self, width: u32, height: u32, scale: u32) -> Result<u32, String> {
+            if self.display.is_some() {
+                return Err("a display is added already".to_owned());
+            }
+            if !matches!(scale, 1 | 2) || width == 0 || height == 0 || width > 8192 || height > 8192 {
+                return Err("a size in points up to 8192 and a scale of 1 or 2".to_owned());
+            }
+            let made = autoreleasepool(|_| make_display(width, height, scale))?;
+            let id = made.id;
+            self.display = Some(made);
+            let (app, mtm) = (&self.app, self.mtm);
+            if !pump_until(app, LIMIT, || screen_of(mtm, id).is_some()) {
+                // A new display may join as a mirror of the main one.
+                if CGDisplayMirrorsDisplay(id) != 0 {
+                    unmirror(id)?;
+                }
+                if !pump_until(app, LIMIT, || screen_of(mtm, id).is_some()) {
+                    return Err(format!("display {id} did not become a screen"));
+                }
+            }
+            if let Some(screen) = screen_of(mtm, id) {
+                eprintln!(
+                    "macos_fixture: display {id} frame {:?} scale {}",
+                    screen.frame(),
+                    screen.backingScaleFactor()
+                );
+            }
+            Ok(id)
+        }
+
+        fn remove_display(&mut self) -> Result<(), String> {
+            let Some(VirtualDisplay { id, display }) = self.display.take() else {
+                return Err("there is no display to remove".to_owned());
+            };
+            autoreleasepool(|_| drop(display));
+            let mtm = self.mtm;
+            if pump_until(&self.app, LIMIT, || screen_of(mtm, id).is_none()) {
+                Ok(())
+            } else {
+                Err(format!("display {id} did not go away"))
+            }
+        }
+
+        fn show_window(&mut self, kind: Kind) -> Result<String, String> {
+            self.close_window();
+            let mtm = self.mtm;
+            let screens = NSScreen::screens(mtm).to_vec();
+            let index = match kind {
+                Kind::Borderless(index) => index,
+                Kind::Zoomed | Kind::Native => 0,
+            };
+            let screen = screens
+                .get(index)
+                .ok_or_else(|| format!("there is no screen {index}"))?;
+            let area = screen.frame();
+            let (style, frame) = if matches!(kind, Kind::Borderless(_)) {
+                (NSWindowStyleMask::Borderless, area)
+            } else {
+                (
+                    NSWindowStyleMask::Titled
+                        | NSWindowStyleMask::Closable
+                        | NSWindowStyleMask::Resizable
+                        | NSWindowStyleMask::Miniaturizable,
+                    NSRect::new(
+                        NSPoint::new(area.origin.x + 100.0, area.origin.y + 100.0),
+                        NSSize::new(600.0, 400.0),
+                    ),
+                )
+            };
+            // SAFETY: on the main thread; a window made in code must not also be released by `close`, turned off below.
+            let window = unsafe {
+                NSWindow::initWithContentRect_styleMask_backing_defer(
+                    NSWindow::alloc(mtm),
+                    frame,
+                    style,
+                    NSBackingStoreType::Buffered,
+                    false,
+                )
+            };
+            // SAFETY: the `Retained` owns the window.
+            unsafe { window.setReleasedWhenClosed(false) };
+            window.setBackgroundColor(Some(&NSColor::greenColor()));
+            if kind == Kind::Native {
+                window.setCollectionBehavior(NSWindowCollectionBehavior::FullScreenPrimary);
+            }
+            if matches!(kind, Kind::Borderless(_)) {
+                window.setFrame_display(area, true);
+                window.orderFrontRegardless();
+            } else {
+                window.makeKeyAndOrderFront(None);
+            }
+            // The call that activates on every macOS of the runners, whatever application is in front.
+            #[allow(
+                deprecated,
+                reason = "NSApplication.activate does not take the front from another application"
+            )]
+            self.app.activateIgnoringOtherApps(true);
+            self.window = Some(window.clone());
+            pump(&self.app, Duration::from_secs(1));
+            match kind {
+                Kind::Borderless(_) => {}
+                Kind::Zoomed => {
+                    window.zoom(None);
+                    pump(&self.app, Duration::from_secs(1));
+                    let visible = screen.visibleFrame();
+                    if window.frame() != visible {
+                        window.setFrame_display(visible, true);
+                    }
+                }
+                Kind::Native => {
+                    let entered = enter_fullscreen(&self.app, &window);
+                    eprintln!("macos_fixture: entered fullscreen: {entered}");
+                }
+            }
+            pump(&self.app, Duration::from_millis(500));
+            eprintln!(
+                "macos_fixture: window frame {:?}, active {}",
+                window.frame(),
+                self.app.isActive()
+            );
+            Ok(format!("window shown pid={}", process::id()))
+        }
+
+        fn close_window(&mut self) {
+            if let Some(window) = self.window.take() {
+                window.orderOut(None);
+                window.close();
+                pump(&self.app, Duration::from_secs(1));
+            }
+        }
+    }
+
+    /// Asks for native fullscreen and waits for AppKit to say the window is there; `false` when it never does, which
+    /// happens on an image (06-PROBE.md, `b_fullscreen_native`).
+    fn enter_fullscreen(app: &NSApplication, window: &NSWindow) -> bool {
+        let entered = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&entered);
+        let block = RcBlock::new(move |_: NonNull<NSNotification>| seen.set(true));
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: a constant of AppKit that is never written.
+        let name = unsafe { NSWindowDidEnterFullScreenNotification };
+        // SAFETY: no queue, so the block runs on the posting thread, which for a window's notification is this one.
+        let token = unsafe { center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        window.toggleFullScreen(None);
+        let done = pump_until(app, FULLSCREEN_LIMIT, || entered.get());
+        // SAFETY: the token is what this center returned and is removed once.
+        unsafe { center.removeObserver((*token).as_ref()) };
+        done
+    }
+
+    fn screen_of(mtm: MainThreadMarker, id: u32) -> Option<Retained<NSScreen>> {
+        let key = NSString::from_str("NSScreenNumber");
+        NSScreen::screens(mtm).to_vec().into_iter().find(|screen| {
+            screen
+                .deviceDescription()
+                .objectForKey(&key)
+                .and_then(|number| number.downcast_ref::<NSNumber>().map(NSNumber::unsignedIntValue))
+                == Some(id)
+        })
+    }
+
+    /// Makes a display of its own out of a mirror, for the login session.
+    fn unmirror(id: u32) -> Result<(), String> {
+        let mut configuration = std::ptr::null_mut();
+        // SAFETY: a valid out pointer.
+        let error = unsafe { CGBeginDisplayConfiguration(&mut configuration) };
+        if error != CGError::Success {
+            return Err(format!("CGBeginDisplayConfiguration: {}", error.0));
+        }
+        // SAFETY: the configuration just begun; 0 is the null display, which ends the mirroring.
+        let error = unsafe { CGConfigureDisplayMirrorOfDisplay(configuration, id, 0) };
+        if error != CGError::Success {
+            eprintln!("macos_fixture: CGConfigureDisplayMirrorOfDisplay: {}", error.0);
+        }
+        // SAFETY: the configuration begun above, completed once.
+        let error = unsafe { CGCompleteDisplayConfiguration(configuration, CGConfigureOption::ForSession) };
+        if error != CGError::Success {
+            return Err(format!("CGCompleteDisplayConfiguration: {}", error.0));
+        }
+        Ok(())
+    }
+
+    fn class(name: &CStr) -> Result<&'static AnyClass, String> {
+        AnyClass::get(name).ok_or_else(|| format!("there is no class {}", name.to_string_lossy()))
+    }
+
+    fn new_object(class: &AnyClass) -> Result<Retained<AnyObject>, String> {
+        // SAFETY: `+new` returns an object the caller owns, or nil.
+        let object: Option<Retained<AnyObject>> = unsafe { msg_send![class, new] };
+        object.ok_or_else(|| format!("{class:?} gave no object"))
+    }
+
+    fn responds(object: &AnyObject, selector: Sel) -> bool {
+        // SAFETY: every object of the classes used here is an NSObject, which answers this.
+        unsafe { msg_send![object, respondsToSelector: selector] }
+    }
+
+    /// Sets the property `key` by key-value coding, which unpacks a number or a value into the property's own type.
+    fn set(object: &AnyObject, key: &CStr, setter: Sel, value: &AnyObject) -> Result<(), String> {
+        if !responds(object, setter) {
+            return Err(format!("no property {}", key.to_string_lossy()));
+        }
+        let key = NSString::from_str(&key.to_string_lossy());
+        // SAFETY: the object has the setter of this key, and each caller passes the kind of value the property holds.
+        let () = unsafe { msg_send![object, setValue: value, forKey: &*key] };
+        Ok(())
+    }
+
+    fn set_number(object: &AnyObject, key: &CStr, setter: Sel, value: u32) -> Result<(), String> {
+        set(object, key, setter, &NSNumber::new_u32(value))
+    }
+
+    fn make_display(width: u32, height: u32, scale: u32) -> Result<VirtualDisplay, String> {
+        let descriptor_class = class(c"CGVirtualDisplayDescriptor")?;
+        let display_class = class(c"CGVirtualDisplay")?;
+        let settings_class = class(c"CGVirtualDisplaySettings")?;
+        let mode_class = class(c"CGVirtualDisplayMode")?;
+
+        let descriptor = new_object(descriptor_class)?;
+        let queue: *const DispatchQueue = DispatchQueue::main();
+        let queue = queue.cast::<AnyObject>();
+        if responds(&descriptor, sel!(setDispatchQueue:)) {
+            // SAFETY: the setter takes a dispatch queue, which is an object; the main queue lives as long as the
+            // process. What `performSelector:` gives back for it is not used.
+            let _: *const AnyObject =
+                unsafe { msg_send![&*descriptor, performSelector: sel!(setDispatchQueue:), withObject: queue] };
+        } else {
+            // SAFETY: as above, the main queue outlives every use.
+            let queue = unsafe { &*queue };
+            set(&descriptor, c"queue", sel!(setQueue:), queue)?;
+        }
+        set(
+            &descriptor,
+            c"name",
+            sel!(setName:),
+            &NSString::from_str("Sucrose test"),
+        )?;
+        set_number(&descriptor, c"maxPixelsWide", sel!(setMaxPixelsWide:), width * scale)?;
+        set_number(&descriptor, c"maxPixelsHigh", sel!(setMaxPixelsHigh:), height * scale)?;
+        // SAFETY: an NSSize in an NSValue, what the property holds.
+        let millimetres = unsafe { NSValue::valueWithSize(NSSize::new(600.0, 340.0)) };
+        set(
+            &descriptor,
+            c"sizeInMillimeters",
+            sel!(setSizeInMillimeters:),
+            &millimetres,
+        )?;
+        set_number(&descriptor, c"vendorID", sel!(setVendorID:), 0x5355)?;
+        set_number(&descriptor, c"productID", sel!(setProductID:), scale)?;
+        set_number(&descriptor, c"serialNum", sel!(setSerialNum:), 1)?;
+
+        // SAFETY: `+alloc` of a class found above; the initialiser below takes the reference.
+        let allocated: Allocated<AnyObject> = unsafe { msg_send![display_class, alloc] };
+        // SAFETY: `initWithDescriptor:` takes the descriptor and returns an object the caller owns, or nil.
+        let display: Option<Retained<AnyObject>> = unsafe { msg_send![allocated, initWithDescriptor: &*descriptor] };
+        let display = display.ok_or("the window server made no display")?;
+
+        // The mode is given in points; with hiDPI the display shows it at two pixels per point.
+        // SAFETY: `+alloc` of a class found above.
+        let allocated: Allocated<AnyObject> = unsafe { msg_send![mode_class, alloc] };
+        // SAFETY: the encoding the probe read is two unsigned 32-bit integers and a double.
+        let mode: Option<Retained<AnyObject>> =
+            unsafe { msg_send![allocated, initWithWidth: width, height: height, refreshRate: 60.0_f64] };
+        let mode = mode.ok_or("no display mode")?;
+        let settings = new_object(settings_class)?;
+        let modes = NSArray::from_retained_slice(&[mode]);
+        set(&settings, c"modes", sel!(setModes:), &modes)?;
+        set_number(&settings, c"hiDPI", sel!(setHiDPI:), u32::from(scale == 2))?;
+        if !responds(&display, sel!(applySettings:)) {
+            return Err("the display takes no settings".to_owned());
+        }
+        // SAFETY: `applySettings:` takes the settings object and answers whether it took them.
+        let applied: bool = unsafe { msg_send![&*display, applySettings: &*settings] };
+        if !applied {
+            return Err("the display refused the settings".to_owned());
+        }
+        let key = NSString::from_str("displayID");
+        // SAFETY: a readable property of the display, boxed by key-value coding.
+        let id: Option<Retained<AnyObject>> = unsafe { msg_send![&*display, valueForKey: &*key] };
+        let id = id
+            .and_then(|id| id.downcast_ref::<NSNumber>().map(NSNumber::unsignedIntValue))
+            .filter(|id| *id != 0)
+            .ok_or("the display has no id")?;
+        Ok(VirtualDisplay { id, display })
+    }
+}

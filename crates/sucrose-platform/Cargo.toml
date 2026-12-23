@@ -37,6 +37,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSView",
     "NSWindow",
     "NSWorkspace",
+    "objc2-core-foundation",
 ] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
@@ -130,6 +131,12 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 image = { workspace = true }
+
+# What only the macOS test helper (examples/macos_fixture.rs) and the runner test (tests/macos_main_thread.rs) call:
+# taking a display out of a mirror set, the run loop mode of an event read.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-core-graphics = { workspace = true, features = ["CGDisplayConfiguration"] }
+objc2-foundation = { workspace = true, features = ["NSObjCRuntime", "NSRunLoop"] }
 
 # AppKit needs the process main thread, which the default harness never gives a test.
 [[test]]
