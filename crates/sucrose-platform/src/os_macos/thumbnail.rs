@@ -1,11 +1,15 @@
 //! The picture of a GIF or video file as Quick Look draws it (THEM-01): `QLThumbnailGenerator`, asked for a thumbnail only,
 //! so never the file's icon. It runs through the Objective-C runtime, since the workspace has no crate for the framework
-//! and this is its one call. Quick Look makes the picture in a process of its own and answers on a background queue; the
+//! and this is its one call; the framework is loaded at the first call, not linked. Quick Look makes the picture in a process of its own and answers on a background queue; the
 //! caller, a worker thread, waits at most ten seconds.
 
 use std::{
+    ffi::CStr,
     path::Path,
-    sync::mpsc::{self, RecvTimeoutError},
+    sync::{
+        OnceLock,
+        mpsc::{self, RecvTimeoutError},
+    },
     time::Duration,
 };
 
@@ -23,9 +27,8 @@ use objc2_foundation::{NSError, NSURL};
 
 use crate::{PlatformError, Thumbnail, fit_within, un_premultiply};
 
-// Without it the two classes below are not in the process.
-#[link(name = "QuickLookThumbnailing", kind = "framework")]
-unsafe extern "C" {}
+/// The framework that holds the two classes below.
+const FRAMEWORK: &CStr = c"/System/Library/Frameworks/QuickLookThumbnailing.framework/QuickLookThumbnailing";
 
 /// How long Quick Look may take.
 const LIMIT: Duration = Duration::from_secs(10);
@@ -43,12 +46,24 @@ fn failed(message: &str) -> PlatformError {
     }
 }
 
+/// Loads the framework at the first thumbnail and says whether it is there. Linking it would load it into every program
+/// that uses this crate, and only the service's Create path ever asks for a thumbnail.
+fn framework_loaded() -> bool {
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    *LOADED.get_or_init(|| {
+        // SAFETY: a nul terminated path. Loading a framework of the system runs its own initializers only, and it is
+        // never unloaded, so what it registers with the Objective-C runtime stays.
+        !unsafe { libc::dlopen(FRAMEWORK.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }.is_null()
+    })
+}
+
 /// Quick Look's thumbnail of `path`, at most `max` by `max` pixels. An error never names the path.
 pub(super) fn shell_thumbnail(path: &Path, max: u32) -> Result<Thumbnail, PlatformError> {
     let side = max.clamp(1, MAX_SIDE);
     autoreleasepool(|_| {
         let url = NSURL::from_file_path(path).ok_or_else(|| failed("the file has no file URL"))?;
-        let (Some(generators), Some(requests)) = (
+        let (true, Some(generators), Some(requests)) = (
+            framework_loaded(),
             AnyClass::get(c"QLThumbnailGenerator"),
             AnyClass::get(c"QLThumbnailGenerationRequest"),
         ) else {
