@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-14-PLAN.md
-last_updated: "2026-12-23T05:04:53.799Z"
+stopped_at: Completed 06-15-PLAN.md
+last_updated: "2026-12-23T05:40:25.560Z"
 last_activity: 2026-12-23
 last_activity_desc: Phase 06 execution started
-state_head: 565fe0a7b71cd819a60536f016bc322671ab2780
+state_head: 87db17b5a5caf04debbd6fe03ad14a7eea985c71
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 306
+  completed_plans: 307
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 15 of 29
+Plan: 16 of 29
 Status: Ready to execute
 Last activity: 2026-12-23 — Phase 06 execution started
 Next step: `/gsd-execute-phase 6` (Round B, 06-09..06-29, sequential). The orchestrator pushes `develop-rust` at the five CI checkpoints (06-09, 06-13, 06-17, 06-25, 06-29) without asking again (D-49, Round B only); each push may be repeated at most twice for fixes. 06-14 stops with a decision only when the probe of 06-09 shows that a split Span cannot be drawn. MAC-01 and MAC-04 probably stay unmarked after the round, because some of their parts can only be shown in the one real-Mac session after Round F (06-REAL-MAC.md, made by 06-09). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -363,6 +363,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P12 | 11min | 2 tasks | 9 files |
 | Phase 06 P13 | 2h 9m | 3 tasks | 21 files |
 | Phase 06 P14 | 15 min | 2 tasks | 19 files |
+| Phase 06 P15 | 23 min | 2 tasks | 18 files |
 
 ## Accumulated Context
 
@@ -817,6 +818,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-13: the macOS power-off notice is believed for 60 s; a lock is also checked against the session dictionary every 5 s
 - [Phase 06]: 06-13: the screen saver test is the last desktop step on the macOS legs (it leaves the session locked); 06-17, 06-25 and 06-26 add theirs before it
 - [Phase 06]: 06-14: Span on macOS is one part per monitor while displays have separate Spaces (D-075): Assignment.picture carries the union, PROTOCOL_VERSION 18, the engine view is a subview of the content view
+- [Phase 06]: 06-15: the Windows power override of the Stay Awake switch is asked for only where priority_startup is true (the elevated helper exists)
+- [Phase 06]: 06-15: on a two-GPU Mac, Default and PowerSaving answer Failed (macOS decides) and HighPerformance answers Unchanged
+- [Phase 06]: 06-15: a missing GPU preference is logged at info once per process with Platform::gpu_preference_reason
 
 ### Pending Todos
 
@@ -935,6 +939,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T05:03:47.158Z
-Stopped at: Completed 06-14-PLAN.md
+Last session: 2026-12-23T05:39:29.085Z
+Stopped at: Completed 06-15-PLAN.md
 Resume file: None
