@@ -342,15 +342,68 @@ pub fn wait_seen<T>(what: &str, seconds: u64, mut read: impl FnMut() -> Result<T
     }
 }
 
-/// Runs a tool of macOS and answers whether it succeeded and what it wrote, standard error after standard output.
-pub fn run_tool(program: &str, args: &[&str]) -> (bool, String) {
-    match Command::new(program).args(args).stdin(Stdio::null()).output() {
-        Ok(output) => {
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            (output.status.success(), text.trim().to_owned())
+/// How long a tool of macOS may take before it is ended; `find` over a home folder is the slow one.
+const TOOL_LIMIT: Duration = Duration::from_secs(120);
+
+/// How the answer of [`run_tool`] starts when the tool was ended at [`TOOL_LIMIT`].
+pub const TIMED_OUT: &str = "timed out";
+
+/// What `pipe` holds once it closes, read on a thread of its own: a tool that fills a pipe nobody reads never ends.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    let (sender, read) = mpsc::channel();
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe
+            && let Err(error) = pipe.read_to_end(&mut bytes)
+        {
+            println!("macos app: cannot read what a tool wrote: {error}");
         }
-        Err(error) => (false, format!("{program} did not start: {error}")),
+        let _ = sender.send(bytes);
+    });
+    read
+}
+
+/// Runs a tool of macOS and answers whether it succeeded and what it wrote, standard error after standard output. One
+/// that does not end within [`TOOL_LIMIT`], a consent dialog in its way for one, is ended, and the answer says so.
+pub fn run_tool(program: &str, args: &[&str]) -> (bool, String) {
+    let spawned = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(error) => return (false, format!("{program} did not start: {error}")),
+    };
+    let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let deadline = Instant::now() + TOOL_LIMIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    // Bounded too: a program the tool started could hold the pipe open.
+    let text: String = [out, err]
+        .iter()
+        .filter_map(|read| read.recv_timeout(Duration::from_secs(5)).ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect();
+    match status {
+        Some(status) => (status.success(), text.trim().to_owned()),
+        None => (
+            false,
+            format!(
+                "{TIMED_OUT}: {program} did not end within {TOOL_LIMIT:?}\n{}",
+                text.trim()
+            ),
+        ),
     }
 }
 
@@ -555,11 +608,22 @@ impl AppUnderTest {
             .expect("the theme info can be written");
     }
 
-    /// Opens the app as Finder does.
+    /// Opens the app as Finder does. Right after a kill LaunchServices can still hold the process that is gone and
+    /// answer with error -600, so a refused open is tried again for a few seconds.
     pub fn open(&self) {
-        let (opened, said) = run_tool("/usr/bin/open", &[APP]);
-        println!("macos app: open {APP} succeeded={opened} {said}");
-        assert!(opened, "open failed: {said}");
+        let opened = wait_seen("open of the app", 10, || {
+            let (opened, said) = run_tool("/usr/bin/open", &[APP]);
+            println!("macos app: open {APP} succeeded={opened} {said}");
+            if opened {
+                Ok(())
+            } else {
+                thread::sleep(Duration::from_millis(800));
+                Err(said)
+            }
+        });
+        if let Err(problem) = opened {
+            panic!("open failed: {problem}");
+        }
     }
 
     /// The ids of the running processes of `program`.

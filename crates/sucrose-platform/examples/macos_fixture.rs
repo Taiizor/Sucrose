@@ -14,8 +14,9 @@
 //!   every program of the session hears
 //! - `window borderless <display index>`, `window zoomed`, `window native` → `window shown pid=<pid>`
 //! - `window close` → `window closed`
-//! - `picture get` → `picture restorable=<true|false> <path>`: the desktop picture of the first display, through the calls
-//!   of `sucrose-platform`, and whether setting that path again brings it back
+//! - `picture get` → `picture restorable_by_path=<true|false> os_wallpaper_restorable=<true|false> <path>`: the desktop
+//!   picture of the first display, through the calls of `sucrose-platform`, whether a restore sets that path again, and
+//!   whether the Portal would ask before it sets another picture
 //! - `picture set <path>` → `picture set <what the call answered>`: asks for `path` on every display; what is shown then
 //!   is for `picture get` to tell
 //! - `quit` → `quitting`
@@ -391,14 +392,15 @@ mod imp {
         }
     }
 
-    /// The desktop picture of the first display and whether its path brings it back.
+    /// The desktop picture of the first display, and what the two rules of the library say about it.
     fn picture() -> Result<String, String> {
         let platform = sucrose_platform::current();
         let shown = platform.os_wallpapers().map_err(|error| error.to_string())?;
         let first = shown.first().ok_or("there is no display")?;
         Ok(format!(
-            "picture restorable={} {}",
+            "picture restorable_by_path={} os_wallpaper_restorable={} {}",
             platform.os_picture_restorable(&first.file),
+            platform.os_wallpaper_restorable(),
             first.file.display()
         ))
     }
