@@ -436,7 +436,8 @@ jobs:
           mkdir -p target/macos-app
           # macOS writes a crash report a few seconds after the process ended.
           sleep 10
-          find "$HOME/Library/Logs/DiagnosticReports" -type f -name 'sucrose*' \
+          find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_app*' \
+            -o -name 'macos_fixture*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-app/ \; || true
           ls -lR target/macos-app
       - name: Upload the macOS app evidence
