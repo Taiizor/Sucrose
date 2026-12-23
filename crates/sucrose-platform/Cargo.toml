@@ -64,6 +64,8 @@ objc2-core-foundation = { workspace = true, features = [
     "CFDictionary",
     "CFLocale",
     "CFNumber",
+    "CFPreferences",
+    "CFPropertyList",
     "CFRunLoop",
     "CFString",
     "CFUUID",

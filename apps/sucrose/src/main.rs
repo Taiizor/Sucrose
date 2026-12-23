@@ -16,6 +16,8 @@ mod clean;
 mod crash;
 mod cycling;
 mod data_hub;
+mod desktop_icons;
+mod desktop_state;
 mod discord;
 mod engines;
 mod fullscreen;

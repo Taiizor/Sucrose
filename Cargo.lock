@@ -7615,6 +7615,7 @@ dependencies = [
  "image",
  "interprocess",
  "rust-i18n",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "sucrose-config",

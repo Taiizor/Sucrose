@@ -66,6 +66,7 @@ use crate::{
     clean, crash,
     cycling::{self, CYCLING_TIMER, CyclingModule},
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
+    desktop_icons::IconsKeeper,
     discord::{DiscordModule, unix_now},
     engines::{self, EngineReport, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
@@ -200,6 +201,9 @@ enum Event {
     SoundOthers(bool),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
+    /// The desktop icons keeper finished a change the Portal asked for (macOS, D-23): the answer, with the state read back
+    /// after the file manager was restarted.
+    DesktopIcons(PortalEvent),
     /// The OS-wallpaper worker finished a job (DESK-09).
     OsPicture(os_wallpaper::Finished),
     /// The OS-wallpaper worker saves the picture the user had before it changes anything (DESK-09): the setting is
@@ -2805,6 +2809,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let tray_proxy = event_loop.proxy();
     // The data folder the service runs on (`SUCROSE_DATA_DIR` when set): an empty library location means its `Library` folder.
     let data_root = data_dir();
+    // Only where hiding the desktop icons is a preference that has to be given back (macOS, D-23): elsewhere there is no
+    // keeper, nothing is written and the icons are switched on this thread as before. Its thread exists only while a
+    // request runs (D-008).
+    let icons = IconsKeeper::for_platform(sucrose_platform::current(), data_root.as_deref());
     // General.json AppVisible (D-15): with it false no icon, no menu and none of their resources exist (D-008).
     let mut tray_memo = TrayMemo::default();
     let first_menu = tray_state(&host, &fleet, &supervisor, false, &mut tray_memo, data_root.as_deref());
@@ -4115,9 +4123,17 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::GetDesktopIcons => {
                                     portals.send(desktop_icons_answer(platform.as_ref(), None));
                                 }
-                                PortalRequest::SetDesktopIcons(visible) => {
-                                    portals.send(desktop_icons_answer(platform.as_ref(), Some(visible)));
-                                }
+                                PortalRequest::SetDesktopIcons(visible) => match &icons {
+                                    // Restarting the file manager takes seconds: the keeper's thread does it and the
+                                    // answer comes with `Event::DesktopIcons`.
+                                    Some(keeper) => {
+                                        let notifier = notifier.clone();
+                                        keeper.set(visible, move |answer| {
+                                            notifier.send(Event::DesktopIcons(answer));
+                                        });
+                                    }
+                                    None => portals.send(desktop_icons_answer(platform.as_ref(), Some(visible))),
+                                },
                                 PortalRequest::GetArguments { engine } => {
                                     // The rules and the storage format of the switches are this service's (D-17): the
                                     // Portal gets the lists ready to show.
@@ -4680,6 +4696,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     Event::PortalFocus { page } => {
                         portals.send(PortalEvent::Focus { page });
                     }
+                    Event::DesktopIcons(answer) => portals.send(answer),
                     Event::Tray(TrayAction::Open) => {
                         if quitting {
                             tracing::debug!("Open chosen while the service stops, ignored");

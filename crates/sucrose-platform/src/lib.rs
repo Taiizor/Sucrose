@@ -21,6 +21,8 @@ mod gpu_mac;
 #[cfg(any(target_os = "macos", test))]
 mod held_frame;
 #[cfg(any(target_os = "macos", test))]
+mod icons_mac;
+#[cfg(any(target_os = "macos", test))]
 mod known_mac;
 #[cfg(any(windows, target_os = "macos"))]
 mod menu_book;
@@ -451,8 +453,9 @@ pub struct Capabilities {
     /// performance rules. Where this is `false` those rules cannot act and the service says so once (D-002).
     pub performance_signals: bool,
     /// The desktop icons can be hidden and shown ([`Platform::set_desktop_icons_visible`]) and their state read
-    /// ([`Platform::desktop_icons_visible`]): the Hide desktop icons row (DESK-08). Windows only today; where this is `false`
-    /// the row is shown turned off with the reason ("Not available on" and the OS name, D-002).
+    /// ([`Platform::desktop_icons_visible`]): the Hide desktop icons row (DESK-08). Windows only today: macOS has the calls
+    /// (Finder's preference, D-23) but stays `false` until the Portal asks before Finder is restarted (D-42). Where this is
+    /// `false` the row is shown turned off with the reason ("Not available on" and the OS name, D-002).
     pub desktop_icons: bool,
     /// The system can be kept awake while a wallpaper plays ([`Platform::set_thread_awake`]): the Stay Awake row (DESK-11).
     /// Windows (the thread's execution state) and macOS (a power assertion); Linux has no call of its own until Phase 7.
@@ -565,6 +568,18 @@ pub struct GpuAdapter {
     /// The PCI vendor id the driver reports (`0x10DE` NVIDIA, `0x1002` AMD, `0x8086` Intel, `0x1414` Microsoft's
     /// software renderer). On macOS it is read from the name (Apple is `0x106B`), 0 when the name says nothing.
     pub vendor_id: u32,
+}
+
+/// What the file manager's preference says about the desktop icons, where hiding them means changing a preference of the
+/// user's that has to be given back afterwards (macOS: Finder's `CreateDesktop`, D-23).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum IconsSetting {
+    /// The preference is absent: the icons are shown.
+    Default,
+    /// The preference says to show the icons.
+    Shown,
+    /// The preference says to hide the icons.
+    Hidden,
 }
 
 /// What [`Platform::set_gpu_preference`] did.
@@ -1121,8 +1136,9 @@ pub trait Platform: Send + Sync {
         Ok(false)
     }
 
-    /// Whether the desktop icons are shown now (read from the shell, no change), or `None` where the OS has no such state
-    /// ([`Capabilities::desktop_icons`] is false) or the shell cannot be read.
+    /// Whether the desktop icons are shown now (read from the shell, on macOS from Finder's preference; no change), or
+    /// `None` where the OS has no such state or the shell cannot be read. A caller that shows the state asks
+    /// [`Capabilities::desktop_icons`] first.
     fn desktop_icons_visible(&self) -> Option<bool> {
         None
     }
@@ -1136,6 +1152,24 @@ pub trait Platform: Send + Sync {
     /// shell has no icon window now or did not take the command.
     fn set_desktop_icons_visible(&self, visible: bool) -> Result<bool, PlatformError> {
         let _ = visible;
+        Err(PlatformError::Unsupported("hiding the desktop icons"))
+    }
+
+    /// What the file manager's preference for the desktop icons says now, where the OS keeps them in one that has to be
+    /// given back after a change (macOS: Finder's `CreateDesktop`). `None` where there is no such preference: a caller
+    /// then changes the icons with [`Platform::set_desktop_icons_visible`] and stores nothing.
+    fn desktop_icons_setting(&self) -> Option<IconsSetting> {
+        None
+    }
+
+    /// Writes that preference ([`IconsSetting::Default`] removes it) and, with `restart`, restarts the file manager so that
+    /// it takes effect: its open windows close and come back. A restart takes seconds and must run on a worker thread.
+    ///
+    /// # Errors
+    /// [`PlatformError::Unsupported`] where [`Platform::desktop_icons_setting`] is `None`; [`PlatformError::Failed`] or
+    /// [`PlatformError::Os`] when the preference was not written, the file manager is not running or did not come back.
+    fn write_desktop_icons_setting(&self, setting: IconsSetting, restart: bool) -> Result<(), PlatformError> {
+        let _ = (setting, restart);
         Err(PlatformError::Unsupported("hiding the desktop icons"))
     }
 

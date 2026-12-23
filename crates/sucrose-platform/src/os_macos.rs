@@ -1,9 +1,10 @@
 //! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
-//! thumbnail of a file and the menu bar icon; the rest is still unsupported.rs.
+//! thumbnail of a file, Finder's desktop icons and the menu bar icon; the rest is still unsupported.rs.
 
 mod awake;
+mod desktop_icons;
 mod display;
 mod event_loop;
 mod foreground;
@@ -22,8 +23,8 @@ use std::path::Path;
 use sucrose_core::guard::KnownFolders;
 
 use crate::{
-    Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, MonitorInfo, Platform,
-    PlatformError, SessionSnapshot, SettingsPane, Thumbnail, known_mac,
+    Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, IconsSetting, MonitorInfo,
+    Platform, PlatformError, SessionSnapshot, SettingsPane, Thumbnail, icons_mac, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob};
@@ -112,6 +113,28 @@ impl Platform for Current {
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
         awake::set_thread_awake(on)
+    }
+
+    fn desktop_icons_visible(&self) -> Option<bool> {
+        Some(icons_mac::visible(desktop_icons::setting()))
+    }
+
+    fn set_desktop_icons_visible(&self, visible: bool) -> Result<bool, PlatformError> {
+        let setting = if visible {
+            IconsSetting::Shown
+        } else {
+            IconsSetting::Hidden
+        };
+        desktop_icons::write(setting, true)?;
+        Ok(icons_mac::visible(desktop_icons::setting()))
+    }
+
+    fn desktop_icons_setting(&self) -> Option<IconsSetting> {
+        Some(desktop_icons::setting())
+    }
+
+    fn write_desktop_icons_setting(&self, setting: IconsSetting, restart: bool) -> Result<(), PlatformError> {
+        desktop_icons::write(setting, restart)
     }
 
     fn set_gpu_preference(&self, _exe: &Path, preference: GpuPreference) -> Result<GpuPreferenceChange, PlatformError> {
