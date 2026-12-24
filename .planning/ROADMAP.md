@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 32/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
+**Plans**: 33/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1013,7 +1013,7 @@ Plans:
 - [x] 06-32-PLAN.md — WebViewLive means the OS web view on every OS; an engine file without code for this Mac is reported as such; no Windows lines in the macOS log
 
 **Wave 30** *(blocked on Wave 29 completion)*
-- [ ] 06-33-PLAN.md — CEF and libVLC pinned for macOS, checked by hash, laid out beside the programs; the dmg opened on a Mac only
+- [x] 06-33-PLAN.md — CEF and libVLC pinned for macOS, checked by hash, laid out beside the programs; the dmg opened on a Mac only
 
 **Wave 31** *(blocked on Wave 30 completion)*
 - [ ] 06-34-PLAN.md — rust.yml: the two open entries of Round B, the engine caches, CMake and Ninja, the time and disk budget of the legs
@@ -1123,7 +1123,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 32/51 | In Progress | - |
+| 6. M5 — macOS | 33/51 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
