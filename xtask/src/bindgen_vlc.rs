@@ -39,6 +39,7 @@ const FUNCTIONS: &[&str] = &[
     "libvlc_media_player_release",
     "libvlc_media_player_set_media",
     "libvlc_media_player_set_hwnd",
+    "libvlc_media_player_set_nsobject",
     "libvlc_media_player_play",
     "libvlc_media_player_stop",
     "libvlc_media_player_set_pause",

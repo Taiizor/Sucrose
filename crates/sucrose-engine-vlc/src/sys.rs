@@ -459,6 +459,8 @@ pub struct Vlc {
     pub libvlc_media_player_set_pause:
         unsafe extern "C" fn(mp: *mut libvlc_media_player_t, do_pause: ::std::os::raw::c_int),
     pub libvlc_media_player_stop: unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t),
+    pub libvlc_media_player_set_nsobject:
+        unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, drawable: *mut ::std::os::raw::c_void),
     pub libvlc_media_player_set_hwnd:
         unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t, drawable: *mut ::std::os::raw::c_void),
     pub libvlc_media_player_get_length: unsafe extern "C" fn(p_mi: *mut libvlc_media_player_t) -> libvlc_time_t,
@@ -547,6 +549,8 @@ impl Vlc {
         let libvlc_media_player_set_pause =
             unsafe { __library.get(b"libvlc_media_player_set_pause\0") }.map(|sym| *sym)?;
         let libvlc_media_player_stop = unsafe { __library.get(b"libvlc_media_player_stop\0") }.map(|sym| *sym)?;
+        let libvlc_media_player_set_nsobject =
+            unsafe { __library.get(b"libvlc_media_player_set_nsobject\0") }.map(|sym| *sym)?;
         let libvlc_media_player_set_hwnd =
             unsafe { __library.get(b"libvlc_media_player_set_hwnd\0") }.map(|sym| *sym)?;
         let libvlc_media_player_get_length =
@@ -606,6 +610,7 @@ impl Vlc {
             libvlc_media_player_play,
             libvlc_media_player_set_pause,
             libvlc_media_player_stop,
+            libvlc_media_player_set_nsobject,
             libvlc_media_player_set_hwnd,
             libvlc_media_player_get_length,
             libvlc_media_player_get_time,
@@ -730,6 +735,13 @@ impl Vlc {
     }
     pub unsafe fn libvlc_media_player_stop(&self, p_mi: *mut libvlc_media_player_t) {
         unsafe { (self.libvlc_media_player_stop)(p_mi) }
+    }
+    pub unsafe fn libvlc_media_player_set_nsobject(
+        &self,
+        p_mi: *mut libvlc_media_player_t,
+        drawable: *mut ::std::os::raw::c_void,
+    ) {
+        unsafe { (self.libvlc_media_player_set_nsobject)(p_mi, drawable) }
     }
     pub unsafe fn libvlc_media_player_set_hwnd(
         &self,

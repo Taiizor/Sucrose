@@ -5,6 +5,10 @@
 //! executable folder itself, then the absolute entries of `PATH` (each as `<folder>/vlc` and `<folder>`). The current
 //! folder and relative, empty or network `PATH` entries are never searched (T-04-156). Only a libVLC whose major
 //! version is 3 is accepted: the bindings are generated for the 3.x ABI.
+//!
+//! On macOS no folder is searched yet: `fetch-engines` already places libVLC beside the development programs (D-082),
+//! but the player that draws there is plan 06-44's. Until then the service reports libVLC as missing on macOS and no
+//! renderer loads it; 06-44 replaces that answer of `files_for` by the macOS folders.
 
 use std::ffi::{CStr, OsStr};
 use std::fmt;
@@ -67,9 +71,9 @@ impl fmt::Debug for Vlc {
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
     /// No candidate file exists.
-    #[error("libVLC was not found; looked for: {}", list(.searched))]
+    #[error("libVLC was not found{}", looked_for(.searched))]
     NotFound {
-        /// Every file that was checked, in search order.
+        /// Every file that was checked, in search order; none on an OS Sucrose has no libVLC player for.
         searched: Vec<PathBuf>,
     },
     /// A relative path was passed; libraries are only loaded by absolute path.
@@ -127,12 +131,17 @@ impl LoadError {
     }
 }
 
-fn list(paths: &[PathBuf]) -> String {
-    paths
+/// The rest of the "not found" message: the files that were looked for, or why there are none.
+fn looked_for(paths: &[PathBuf]) -> String {
+    if paths.is_empty() {
+        return ": Sucrose has no libVLC player for macOS yet".to_owned();
+    }
+    let list = paths
         .iter()
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    format!("; looked for: {list}")
 }
 
 /// The loader's own message plus the OS error behind it, when there is one.
@@ -213,9 +222,12 @@ fn files_in(folders: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The one answer to which files are searched for libVLC, for macOS or for any other OS.
+/// The one answer to which files are searched for libVLC: none on macOS, which has no libVLC player yet, else the
+/// [`files_in`] the [`folders`].
 fn files_for(macos: bool, exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
-    let _ = macos;
+    if macos {
+        return Vec::new();
+    }
     files_in(&folders(exe_dir, path_var))
 }
 
