@@ -1,8 +1,8 @@
-//! The architectures a Mach-O file holds, read from its header. It is the one thing the service learns about an engine
-//! library without loading or running it (D-028, 06-CONTEXT D-05): magic, slice count and the CPU type and subtype of
-//! each slice, and nothing else.
+//! What Sucrose reads from a Mach-O file without loading or running it: the architectures in its header, which is the one
+//! thing the service learns about an engine library (D-028, 06-CONTEXT D-05), and the names one slice exports, which
+//! `cargo xtask fetch-engines` checks before it accepts a libVLC (D-047).
 
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 
 use sucrose_platform::Arch;
 
@@ -29,6 +29,17 @@ const CPU_ARM64: u32 = 0x0100_000c;
 /// The bits of a CPU subtype that name it; the top byte holds capability flags.
 const SUBTYPE: u32 = 0x00ff_ffff;
 
+/// The load command of the symbol table, and the length of one of its `nlist_64` entries.
+const LC_SYMTAB: u32 = 2;
+const SYMBOL_LEN: usize = 16;
+
+/// The bits of a symbol's `n_type`: a debugger's entry, private to its image, seen by other images, and the kind.
+const N_STAB: u8 = 0xe0;
+const N_PEXT: u8 = 0x10;
+const N_EXT: u8 = 0x01;
+const N_TYPE: u8 = 0x0e;
+const N_UNDF: u8 = 0;
+
 /// The architectures the Mach-O header at the start of a file names, `head` being the file's first bytes; `None` when
 /// they are no header this reads or one that is cut or damaged. A slice for another processor is left out, and so is an
 /// arm64e slice: a library of another maker built only for arm64e cannot be loaded by an arm64 program.
@@ -50,6 +61,131 @@ pub fn lacks_code_for(path: &Path, arch: Arch) -> bool {
     let mut head = Vec::with_capacity(HEAD_LEN);
     let read = File::open(path).and_then(|file| file.take(HEAD_LEN as u64).read_to_end(&mut head));
     read.is_ok() && code_in(&head).is_some_and(|code| !code.contains(&arch))
+}
+
+/// Why the exports of a Mach-O image cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MachOError {
+    /// The file or the slice is no 64-bit Mach-O.
+    #[error("not a 64-bit Mach-O file, or a fat file of such files")]
+    NotMachO,
+    /// No slice is code for the architecture asked for.
+    #[error("the file has no code for this processor")]
+    NoSlice,
+    /// An offset or length names something outside the file.
+    #[error("the file is cut or damaged: {0} lies outside it")]
+    Cut(&'static str),
+    /// The slice names no symbol table.
+    #[error("the file has no symbol table")]
+    NoSymbolTable,
+}
+
+/// The names the slice for `arch` of `image`, a whole thin or fat 64-bit file, offers to other images, without the
+/// underscore the C compiler puts before a name. They are read from the slice's symbol table: external and defined
+/// there, and not private to the image.
+///
+/// # Errors
+/// [`MachOError`]: no such slice, or a header, command, table or name that is cut or damaged.
+pub fn exported_symbols(image: &[u8], arch: Arch) -> Result<BTreeSet<String>, MachOError> {
+    let slice = slice_of(image, arch)?;
+    let order = match word(slice, 0, u32::from_be_bytes) {
+        Some(THIN_64) => u32::from_be_bytes,
+        Some(magic) if magic == THIN_64.swap_bytes() => u32::from_le_bytes,
+        _ => return Err(MachOError::NotMachO),
+    };
+    let header = |at: usize| word(slice, at, order).ok_or(MachOError::Cut("the header"));
+    if arch_of(header(4)?, header(8)?) != Some(arch) {
+        return Err(MachOError::NoSlice);
+    }
+    let count = header(16)?;
+    let commands = part(slice, THIN_HEADER_LEN, header(20)? as usize, "the load commands")?;
+
+    let mut at = 0_usize;
+    let mut table = None;
+    for _ in 0..count {
+        let field = |offset: usize| {
+            at.checked_add(offset)
+                .and_then(|at| word(commands, at, order))
+                .ok_or(MachOError::Cut("a load command"))
+        };
+        let (command, size) = (field(0)?, field(4)? as usize);
+        if size < 8 {
+            return Err(MachOError::Cut("a load command"));
+        }
+        let body = part(commands, at, size, "a load command")?;
+        if command == LC_SYMTAB {
+            let value = |offset: usize| {
+                word(body, offset, order)
+                    .map(|value| value as usize)
+                    .ok_or(MachOError::Cut("the symbol table command"))
+            };
+            table = Some((value(8)?, value(12)?, value(16)?, value(20)?));
+        }
+        at += size;
+    }
+    let (symbols_at, symbols, strings_at, strings_len) = table.ok_or(MachOError::NoSymbolTable)?;
+    let symbols_len = symbols
+        .checked_mul(SYMBOL_LEN)
+        .ok_or(MachOError::Cut("the symbol table"))?;
+    let entries = part(slice, symbols_at, symbols_len, "the symbol table")?;
+    let strings = part(slice, strings_at, strings_len, "the string table")?;
+
+    let mut names = BTreeSet::new();
+    for entry in entries.as_chunks::<SYMBOL_LEN>().0 {
+        let kind = entry[4];
+        if kind & (N_STAB | N_PEXT) != 0 || kind & N_EXT == 0 || kind & N_TYPE == N_UNDF {
+            continue;
+        }
+        let start = word(entry, 0, order).ok_or(MachOError::Cut("a symbol name"))? as usize;
+        let rest = strings.get(start..).ok_or(MachOError::Cut("a symbol name"))?;
+        let end = rest
+            .iter()
+            .position(|&byte| byte == 0)
+            .ok_or(MachOError::Cut("a symbol name"))?;
+        let name = String::from_utf8_lossy(&rest[..end]);
+        names.insert(name.strip_prefix('_').unwrap_or(&name).to_owned());
+    }
+    Ok(names)
+}
+
+/// The slice of `image` for `arch`: the one a fat header names, else the whole file.
+fn slice_of(image: &[u8], arch: Arch) -> Result<&[u8], MachOError> {
+    let wide = match word(image, 0, u32::from_be_bytes) {
+        Some(FAT) => false,
+        Some(FAT_64) => true,
+        _ => return Ok(image),
+    };
+    let entry_len = if wide { FAT_ENTRY_64_LEN } else { FAT_ENTRY_LEN };
+    let count = word(image, 4, u32::from_be_bytes).ok_or(MachOError::Cut("the fat header"))?;
+    if !(1..=MAX_SLICES).contains(&count) {
+        return Err(MachOError::NotMachO);
+    }
+    let table = part(image, FAT_HEADER_LEN, count as usize * entry_len, "the fat header")?;
+    for entry in table.chunks_exact(entry_len) {
+        let value = |at: usize| word(entry, at, u32::from_be_bytes).ok_or(MachOError::Cut("the fat header"));
+        if arch_of(value(0)?, value(4)?) != Some(arch) {
+            continue;
+        }
+        // Offset and size: one word each, or two in the form with 64-bit values.
+        let long = |at: usize| Ok::<u64, MachOError>(u64::from(value(at)?) << 32 | u64::from(value(at + 4)?));
+        let (offset, size) = if wide {
+            (long(8)?, long(16)?)
+        } else {
+            (u64::from(value(8)?), u64::from(value(12)?))
+        };
+        let outside = MachOError::Cut("a slice");
+        let offset = usize::try_from(offset).map_err(|_| outside)?;
+        let size = usize::try_from(size).map_err(|_| outside)?;
+        return part(image, offset, size, "a slice");
+    }
+    Err(MachOError::NoSlice)
+}
+
+/// The `len` bytes of `bytes` at `at`, or `what` lies outside them.
+fn part<'a>(bytes: &'a [u8], at: usize, len: usize, what: &'static str) -> Result<&'a [u8], MachOError> {
+    at.checked_add(len)
+        .and_then(|end| bytes.get(at..end))
+        .ok_or(MachOError::Cut(what))
 }
 
 /// The four bytes of `head` at `at`, read by `order`.
@@ -210,6 +346,131 @@ mod tests {
             "a missing file"
         );
         assert!(!lacks_code_for(&scratch.0, Arch::Arm64), "a folder");
+    }
+
+    /// A little-endian 64-bit library of `cpu`: the header, a command that is not the symbol table, the symbol table
+    /// command, one `nlist_64` per `(name, n_type)` and the string table.
+    fn library(cpu: u32, symbols: &[(&str, u8)]) -> Vec<u8> {
+        let mut strings = vec![0_u8];
+        let mut entries = Vec::new();
+        for (name, kind) in symbols {
+            entries.extend(u32::try_from(strings.len()).expect("small").to_le_bytes());
+            entries.extend([*kind, 1, 0, 0]);
+            entries.extend(0_u64.to_le_bytes());
+            strings.extend(name.as_bytes());
+            strings.push(0);
+        }
+        let symbols_at = 32 + 16 + 24;
+        let strings_at = symbols_at + entries.len();
+        let words = |values: &[usize]| -> Vec<u8> {
+            values
+                .iter()
+                .flat_map(|&value| u32::try_from(value).expect("small").to_le_bytes())
+                .collect()
+        };
+        let mut image = words(&[0xfeed_facf, cpu as usize, 0, 6, 2, 16 + 24, 0, 0]);
+        image.extend(words(&[0x1d, 16, 0, 0]));
+        image.extend(words(&[2, 24, symbols_at, symbols.len(), strings_at, strings.len()]));
+        image.extend(entries);
+        image.extend(strings);
+        image
+    }
+
+    /// A fat file of these slices, in the form with 32-bit or with 64-bit offsets.
+    fn fat_of(slices: &[(u32, Vec<u8>)], wide: bool) -> Vec<u8> {
+        let magic: u32 = if wide { 0xcafe_babf } else { 0xcafe_babe };
+        let mut head = [magic.to_be_bytes(), (slices.len() as u32).to_be_bytes()].concat();
+        let mut at = 4096_usize;
+        for (cpu, slice) in slices {
+            head.extend(cpu.to_be_bytes());
+            head.extend(0_u32.to_be_bytes());
+            if wide {
+                head.extend((at as u64).to_be_bytes());
+                head.extend((slice.len() as u64).to_be_bytes());
+                head.extend([0_u8; 8]);
+            } else {
+                head.extend((at as u32).to_be_bytes());
+                head.extend((slice.len() as u32).to_be_bytes());
+                head.extend([0_u8; 4]);
+            }
+            at += 4096;
+        }
+        for (index, (_, slice)) in slices.iter().enumerate() {
+            head.resize(4096 * (index + 1), 0);
+            head.extend(slice);
+        }
+        head
+    }
+
+    #[test]
+    fn exported_symbols_of_a_slice_are_read_and_a_cut_table_is_an_error() {
+        // N_SECT | N_EXT is an export; a local, a private external, an undefined one and a debugger entry are not.
+        let symbols = [
+            ("_var_Type", 0x0f),
+            ("_libvlc_new", 0x03),
+            ("_local", 0x0e),
+            ("_private", 0x1f),
+            ("_imported", 0x01),
+            ("_stab", 0xe1),
+        ];
+        let expected: BTreeSet<String> = ["libvlc_new", "var_Type"].map(str::to_owned).into();
+        let intel = library(X86_64, &symbols);
+        let arm = library(ARM64, &[("_vlc_list_release", 0x0f), ("plain", 0x0f)]);
+        let arm_names: BTreeSet<String> = ["plain", "vlc_list_release"].map(str::to_owned).into();
+
+        assert_eq!(exported_symbols(&intel, Arch::X64), Ok(expected.clone()));
+        assert_eq!(exported_symbols(&intel, Arch::Arm64), Err(MachOError::NoSlice));
+        for wide in [false, true] {
+            let universal = fat_of(&[(X86_64, intel.clone()), (ARM64, arm.clone())], wide);
+            assert_eq!(
+                exported_symbols(&universal, Arch::X64),
+                Ok(expected.clone()),
+                "wide: {wide}"
+            );
+            assert_eq!(
+                exported_symbols(&universal, Arch::Arm64),
+                Ok(arm_names.clone()),
+                "wide: {wide}"
+            );
+            // The second slice ends outside the file.
+            assert_eq!(
+                exported_symbols(&universal[..universal.len() - 1], Arch::Arm64),
+                Err(MachOError::Cut("a slice")),
+                "wide: {wide}"
+            );
+            assert_eq!(
+                exported_symbols(&universal[..20], Arch::X64),
+                Err(MachOError::Cut("the fat header"))
+            );
+        }
+
+        let at = |offset: usize, value: u32| {
+            let mut image = intel.clone();
+            image[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            exported_symbols(&image, Arch::X64)
+        };
+        // The fields of the symbol table command, which follows the header and a command of 16 bytes.
+        assert_eq!(at(56, u32::MAX), Err(MachOError::Cut("the symbol table")));
+        assert_eq!(at(60, u32::MAX), Err(MachOError::Cut("the symbol table")));
+        assert_eq!(at(60, 1000), Err(MachOError::Cut("the symbol table")));
+        assert_eq!(at(64, u32::MAX), Err(MachOError::Cut("the string table")));
+        assert_eq!(at(68, 1), Err(MachOError::Cut("a symbol name")));
+        assert_eq!(at(20, u32::MAX), Err(MachOError::Cut("the load commands")));
+        assert_eq!(at(36, 4), Err(MachOError::Cut("a load command")));
+        assert_eq!(at(36, u32::MAX), Err(MachOError::Cut("a load command")));
+        assert_eq!(at(16, 3), Err(MachOError::Cut("a load command")));
+        assert_eq!(at(48, 0x1d), Err(MachOError::NoSymbolTable));
+        assert_eq!(
+            exported_symbols(&intel[..intel.len() - 1], Arch::X64),
+            Err(MachOError::Cut("the string table"))
+        );
+        assert_eq!(
+            exported_symbols(&intel[..10], Arch::X64),
+            Err(MachOError::Cut("the header"))
+        );
+        for other in [b"MZ\x90\x00".as_slice(), b"", &thin(ARM64, ARM64_ALL, false)[..3]] {
+            assert_eq!(exported_symbols(other, Arch::Arm64), Err(MachOError::NotMachO));
+        }
     }
 
     #[test]

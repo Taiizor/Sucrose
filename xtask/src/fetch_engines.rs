@@ -12,8 +12,11 @@
 //!
 //! macOS libmpv is a set of dylibs in one 7z (`layout = "dylibs"`, 06-CONTEXT D-39): every dylib is checked against the
 //! SHA256 list inside the archive, extracted to `target/engines/mpv-macos/<arch>/dist/` and copied whole into an `mpv`
-//! folder next to the development executables. A pin names its OS; only the pins of the chosen OS are fetched
-//! (`--os`, default this machine's), and only the pins of this machine's OS are placed.
+//! folder next to the development executables. macOS libVLC is VideoLAN's dmg (06-CONTEXT D-54): after its hash matched
+//! it is opened on a macOS host only, the two libraries and the plugins are extracted to
+//! `target/engines/vlc-macos/<arch>/dist/` and copied into the `vlc` folder, the same shape as on Windows
+//! (`engines_mac`). A pin names its OS; only the pins of the chosen OS are fetched (`--os`, default this machine's), and
+//! only the pins of this machine's OS are placed.
 //!
 //! The pins live in `xtask/engines.toml`. Nothing is written outside `target/`, and nothing from an archive is
 //! trusted before its hash matches: a mismatch deletes the file and fails.
@@ -28,7 +31,9 @@ use std::sync::atomic::AtomicBool;
 use bzip2::read::BzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sucrose_engine::mach_o;
 use sucrose_engine_vlc::vlccore::SYMBOLS as VLC_CORE_SYMBOLS;
+use sucrose_platform::Arch;
 
 use crate::engines_mac;
 
@@ -47,6 +52,8 @@ const DYLIB_TEXTS: [&str; 2] = ["LICENSES.md", "SOURCE.txt"];
 const ENGINES: [&str; 3] = ["libmpv", "cef", "libvlc"];
 /// The files whose absence means an extracted libVLC dist (or a placed `vlc` folder) is not usable.
 const VLC_REQUIRED_FILES: [&str; 2] = ["libvlc.dll", "libvlccore.dll"];
+/// The same of a macOS dist.
+const VLC_REQUIRED_FILES_MACOS: [&str; 2] = ["libvlc.dylib", "libvlccore.dylib"];
 /// Written into the cache folder once the archive is verified and extracted.
 const MARKER: &str = ".verified";
 // CI caches the extracted CEF dist under the cef-dist-vN key in .github/workflows/rust.yml, which hashes only
@@ -155,6 +162,15 @@ impl Pin {
 
     fn is_libvlc(&self) -> bool {
         self.name == "libvlc"
+    }
+
+    /// The two libraries of a libVLC dist of this pin's OS.
+    fn vlc_libraries(&self) -> &'static [&'static str; 2] {
+        if self.os() == "macos" {
+            &VLC_REQUIRED_FILES_MACOS
+        } else {
+            &VLC_REQUIRED_FILES
+        }
     }
 
     /// The single folder every entry of the libVLC archive lives in: `vlc-<version>`.
@@ -351,7 +367,7 @@ fn check_cef_pin(pin: &Pin, row: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The fields a macOS row needs. libmpv and CEF have a macOS layout so far; libVLC gets its own with its files.
+/// The fields a macOS row needs: libmpv a set of dylibs, CEF a tree, libVLC a dmg.
 fn check_macos_pin(pin: &Pin) -> Result<(), String> {
     let (name, arch) = (pin.name.as_str(), pin.arch.as_str());
     if name == "cef" {
@@ -361,8 +377,18 @@ fn check_macos_pin(pin: &Pin) -> Result<(), String> {
         }
         return check_cef_pin(pin, &format!("cef macos {arch}"));
     }
-    if name != "libmpv" {
-        return Err(format!("engines.toml: {name} has no macos layout yet"));
+    if name == "libvlc" {
+        let refuse = |what: &str| Err(format!("engines.toml: libvlc macos {arch}: {what}"));
+        if text(&pin.version).is_empty() {
+            return refuse("version is required");
+        }
+        if pin.layout.as_deref() != Some("dmg") {
+            return refuse("layout must be \"dmg\"");
+        }
+        if !pin.asset().ends_with(".dmg") {
+            return refuse("url must name a .dmg archive");
+        }
+        return Ok(());
     }
     let refuse = |what: &str| Err(format!("engines.toml: libmpv macos {arch}: {what}"));
     if pin.layout.as_deref() != Some("dylibs") {
@@ -975,20 +1001,25 @@ fn place_dylibs(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
     Ok(())
 }
 
-/// Where the files of a libVLC pin live: the archive, the extracted `dist` and the `.verified` marker.
+/// Where the files of a libVLC pin live: the archive, the extracted `dist` and the `.verified` marker. The two systems
+/// have folders of their own, because both name their architectures alike.
 fn vlc_cache_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
-    target_dir.join("engines").join("vlc").join(&pin.arch)
+    let folder = if pin.os() == "macos" { "vlc-macos" } else { "vlc" };
+    target_dir.join("engines").join(folder).join(&pin.arch)
 }
 
-/// Whether `folder` holds a usable libVLC: both DLLs and a `plugins` folder with something in it.
-fn vlc_folder_complete(folder: &Path) -> bool {
-    VLC_REQUIRED_FILES.iter().all(|name| folder.join(name).is_file())
+/// Whether `folder` holds a usable libVLC: both libraries and a `plugins` folder with something in it.
+fn vlc_folder_complete(folder: &Path, libraries: &[&str]) -> bool {
+    libraries.iter().all(|name| folder.join(name).is_file())
         && fs::read_dir(folder.join("plugins")).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Fetches, verifies and extracts the pinned libVLC, then places `vlc/` (the two DLLs and `plugins/`) next to every
 /// development executable folder (D-028). The service finds it by those files and never loads it.
 fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
+    if pin.os() == "macos" {
+        return fetch_libvlc_dmg(pin, from, target_dir, host, &engines_mac::Hdiutil);
+    }
     println!("{}: {}", pin.arch, pin.describe());
     let cache = vlc_cache_dir(pin, target_dir);
     fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
@@ -996,7 +1027,7 @@ fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -
     let marker = cache.join(MARKER);
 
     let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
-    if current && vlc_folder_complete(&dist) {
+    if current && vlc_folder_complete(&dist, pin.vlc_libraries()) {
         println!("{}: up to date ({})", pin.arch, pin.sha256);
     } else {
         // A failed run must not leave a marker that vouches for a half-extracted dist.
@@ -1013,6 +1044,56 @@ fn fetch_libvlc(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -
     for folder in destinations(target_dir, pin.os(), &pin.arch, host) {
         place_vlc(&dist, &folder, pin)?;
         check_vlc_core_exports(&folder.join("vlc").join("libvlccore.dll"), pin)?;
+    }
+    Ok(())
+}
+
+/// The macOS libVLC (06-CONTEXT D-54): the archive is verified on every machine and opened on a macOS host only, where
+/// its dist is placed as `vlc/` next to the development executables. `tool` runs the image commands.
+fn fetch_libvlc_dmg(
+    pin: &Pin,
+    from: Option<&Path>,
+    target_dir: &Path,
+    host: Host,
+    tool: &dyn engines_mac::ImageTool,
+) -> Result<(), String> {
+    println!("{}: {}", pin.arch, pin.describe());
+    let cache = vlc_cache_dir(pin, target_dir);
+    fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let dist = cache.join("dist");
+    let marker = cache.join(MARKER);
+    let archive = archive_path(pin, target_dir);
+
+    if host.os != Some(pin.os()) {
+        obtain_archive(pin, from, &archive)?;
+        println!(
+            "{}: {} is verified; a dmg is opened on macOS only, so nothing is taken out of it here",
+            pin.arch,
+            archive.display()
+        );
+        return Ok(());
+    }
+
+    let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
+    if current && vlc_folder_complete(&dist, pin.vlc_libraries()) {
+        println!("{}: up to date ({})", pin.arch, pin.sha256);
+    } else {
+        // A failed run must not leave a marker that vouches for another dist.
+        let _ = fs::remove_file(&marker);
+        obtain_archive(pin, from, &archive)?;
+        let plugins = engines_mac::open_dmg(&archive, tool, |mount| engines_mac::extract_libvlc(mount, &cache))?;
+        println!(
+            "{}: took libvlc, libvlccore and {plugins} plugins out of the image",
+            pin.arch
+        );
+        fs::write(&marker, &pin.sha256).map_err(|e| format!("cannot write {}: {e}", marker.display()))?;
+    }
+
+    // As on Windows: a core without the functions the player calls is refused before anything is placed.
+    check_macos_core_exports(&dist.join("libvlccore.dylib"), pin)?;
+    for folder in destinations(target_dir, pin.os(), &pin.arch, host) {
+        place_vlc(&dist, &folder, pin)?;
+        check_macos_core_exports(&folder.join("vlc").join("libvlccore.dylib"), pin)?;
     }
     Ok(())
 }
@@ -1034,14 +1115,50 @@ fn check_vlc_core_exports(core: &Path, pin: &Pin) -> Result<(), String> {
         );
         return Ok(());
     }
-    Err(format!(
+    Err(missing_functions(core, pin, &missing))
+}
+
+/// The same check for a macOS libVLC core: every architecture the pin ships must export the functions, read from the
+/// symbol table of its slice.
+fn check_macos_core_exports(core: &Path, pin: &Pin) -> Result<(), String> {
+    let image = fs::read(core).map_err(|e| format!("cannot read {}: {e}", core.display()))?;
+    let slices: &[(Arch, &str)] = match pin.arch.as_str() {
+        "aarch64" => &[(Arch::Arm64, "arm64")],
+        "x86_64" => &[(Arch::X64, "x86_64")],
+        _ => &[(Arch::X64, "x86_64"), (Arch::Arm64, "arm64")],
+    };
+    for &(arch, slice) in slices {
+        let exports: Vec<String> = mach_o::exported_symbols(&image, arch)
+            .map_err(|e| format!("{} ({slice}): {e}", core.display()))?
+            .into_iter()
+            .collect();
+        let missing = missing_exports(&exports, &VLC_CORE_SYMBOLS);
+        if !missing.is_empty() {
+            return Err(format!(
+                "{} (in its {slice} code)",
+                missing_functions(core, pin, &missing)
+            ));
+        }
+        println!(
+            "{}: the {slice} code of {} exports the {} libvlccore functions the player calls",
+            pin.arch,
+            core.display(),
+            VLC_CORE_SYMBOLS.len()
+        );
+    }
+    Ok(())
+}
+
+/// The refusal of a libVLC core that lacks functions, naming them and the pin.
+fn missing_functions(core: &Path, pin: &Pin, missing: &[&str]) -> String {
+    format!(
         "the {} pin of {}: {} does not export {}, which the libVLC player calls to change Loop Mode on the playing \
          input (D-047, crates/sucrose-engine-vlc/src/vlccore.rs); check that version's libvlccore API before pinning it",
         pin.arch,
         pin.describe(),
         core.display(),
         missing.join(", ")
-    ))
+    )
 }
 
 /// The names of `required` that `exports` lacks, in the order of `required`.
@@ -1122,7 +1239,9 @@ fn pe_export_names(image: &[u8]) -> Result<Vec<String>, String> {
 fn place_vlc(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
     let target = folder.join("vlc");
     let stamp = target.join(MARKER);
-    if fs::read_to_string(&stamp).is_ok_and(|text| text.trim() == pin.sha256) && vlc_folder_complete(&target) {
+    if fs::read_to_string(&stamp).is_ok_and(|text| text.trim() == pin.sha256)
+        && vlc_folder_complete(&target, pin.vlc_libraries())
+    {
         println!("{}: {} is up to date", pin.arch, target.display());
         return Ok(());
     }
@@ -1133,7 +1252,7 @@ fn place_vlc(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
     }
     let built = (|| -> io::Result<()> {
         fs::create_dir_all(&staging)?;
-        for name in VLC_REQUIRED_FILES {
+        for name in pin.vlc_libraries() {
             fs::copy(dist.join(name), staging.join(name))?;
         }
         copy_tree(&dist.join("plugins"), &staging.join("plugins"))?;
@@ -1211,7 +1330,7 @@ fn extract_vlc(archive: &Path, pin: &Pin, dist: &Path) -> Result<(), String> {
     fs::create_dir_all(&staging).map_err(|e| format!("cannot create {}: {e}", staging.display()))?;
 
     let checked = extract_vlc_entries(archive, &pin.vlc_top_folder(), &staging).and_then(|count| {
-        if vlc_folder_complete(&staging) {
+        if vlc_folder_complete(&staging, &VLC_REQUIRED_FILES) {
             Ok(count)
         } else {
             Err(format!(
@@ -2719,7 +2838,7 @@ mod tests {
         parse_manifest(MANIFEST)
             .expect("manifest parses")
             .into_iter()
-            .find(|p| p.is_libvlc() && p.arch == arch)
+            .find(|p| p.is_libvlc() && p.os() == "windows" && p.arch == arch)
             .expect("a libvlc pin")
     }
 
@@ -2735,7 +2854,7 @@ mod tests {
     #[test]
     fn the_committed_manifest_pins_libvlc_for_three_architectures() {
         let all = parse_manifest(MANIFEST).expect("manifest parses");
-        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_libvlc()).collect();
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_libvlc() && p.os() == "windows").collect();
         let arches: Vec<&str> = pins.iter().map(|p| p.arch.as_str()).collect();
         assert_eq!(arches, ["x86_64", "i686", "aarch64"]);
         for pin in &pins {
@@ -2908,7 +3027,7 @@ mod tests {
         assert!(!dist.join("vlc.exe").exists() && !dist.join("lua").exists());
         assert!(!dist.join("vlc-3.0.24").exists(), "archive paths are never reproduced");
         assert!(!dist.with_file_name("dist.extracting").exists());
-        assert!(vlc_folder_complete(&dist));
+        assert!(vlc_folder_complete(&dist, &VLC_REQUIRED_FILES));
     }
 
     #[test]
@@ -2998,7 +3117,7 @@ mod tests {
             "only the DLLs and plugins are placed"
         );
         assert!(!folder.join("vlc.new").exists());
-        assert!(vlc_folder_complete(&placed));
+        assert!(vlc_folder_complete(&placed, &VLC_REQUIRED_FILES));
 
         // The same pin again changes nothing, even though the source is gone.
         fs::remove_dir_all(&dist).expect("remove the dist");
@@ -3144,7 +3263,7 @@ mod tests {
     fn every_fetched_libvlccore_exports_the_functions_the_player_calls() {
         let pins = parse_manifest(MANIFEST).expect("manifest parses");
         let mut checked = 0;
-        for pin in pins.iter().filter(|pin| pin.is_libvlc()) {
+        for pin in pins.iter().filter(|pin| pin.is_libvlc() && pin.os() == "windows") {
             let core = vlc_cache_dir(pin, &crate::target_dir())
                 .join("dist")
                 .join("libvlccore.dll");
@@ -3154,6 +3273,255 @@ mod tests {
             }
         }
         assert!(checked > 0, "no libVLC was fetched");
+    }
+
+    fn mac_vlc_pin(arch: &str) -> Pin {
+        parse_manifest(MANIFEST)
+            .expect("manifest parses")
+            .into_iter()
+            .find(|p| p.is_libvlc() && p.os() == "macos" && p.arch == arch)
+            .expect("a macos libvlc pin")
+    }
+
+    #[test]
+    fn the_committed_manifest_pins_libvlc_for_three_macos_flavors() {
+        let all = parse_manifest(MANIFEST).expect("manifest parses");
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_libvlc() && p.os() == "macos").collect();
+        let rows: Vec<(&str, &str, u64)> = pins
+            .iter()
+            .map(|p| (p.arch.as_str(), p.sha256.as_str(), p.size))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "universal",
+                    "2c8e89f7f42e53c2fb0e87b6dfa39b49f1364b25080aaa2e476ac74c0d7beb3c",
+                    99_312_422
+                ),
+                (
+                    "aarch64",
+                    "64a89d93cdd30b0e97131743e246373db82d6826ea882d265d46d74b136da2b7",
+                    56_960_605
+                ),
+                (
+                    "x86_64",
+                    "1ef6c903e2dc026d4e58ddf7b2a9ed0eb6f8caf80a9a9f46f96490340b962707",
+                    63_465_193
+                ),
+            ]
+        );
+        for (pin, flavor) in pins.iter().zip(["universal", "arm64", "intel64"]) {
+            assert_eq!(
+                pin.url,
+                format!("https://download.videolan.org/vlc/3.0.24/macosx/vlc-3.0.24-{flavor}.dmg")
+            );
+            assert_eq!(pin.version.as_deref(), Some("3.0.24"));
+            assert_eq!(pin.layout.as_deref(), Some("dmg"));
+            assert_eq!(pin.license, "GPL-2.0-or-later");
+            assert_eq!(pin.vlc_libraries(), &["libvlc.dylib", "libvlccore.dylib"]);
+            // A folder of its own: both systems name an architecture alike.
+            let target = Path::new("target");
+            assert_eq!(
+                archive_path(pin, target),
+                target
+                    .join("engines")
+                    .join("vlc-macos")
+                    .join(&pin.arch)
+                    .join(format!("vlc-3.0.24-{flavor}.dmg"))
+            );
+        }
+        let first = all.iter().find(|p| p.is_libvlc()).expect("a libvlc row");
+        assert_eq!(first.os(), "windows");
+        // A Mac takes its own architecture by default; the universal one is asked for.
+        assert_eq!(
+            selected(&all, &["--engine", "libvlc"], MAC_ARM),
+            Ok(vec![row("libvlc", "macos", "aarch64")])
+        );
+        assert_eq!(
+            selected(&all, &["--engine", "libvlc", "--arch", "universal"], MAC_ARM),
+            Ok(vec![row("libvlc", "macos", "universal")])
+        );
+    }
+
+    /// An image tool whose "mounted image" is a small `VLC.app` with the core library given; it records the verbs.
+    struct FakeImage {
+        core: Vec<u8>,
+        verbs: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl FakeImage {
+        fn new(core: Vec<u8>) -> Self {
+            Self {
+                core,
+                verbs: std::cell::RefCell::default(),
+            }
+        }
+    }
+
+    impl engines_mac::ImageTool for FakeImage {
+        fn run(&self, args: &[std::ffi::OsString]) -> Result<(), String> {
+            let verb = args[0].to_string_lossy().into_owned();
+            self.verbs.borrow_mut().push(verb.clone());
+            if verb == "attach" {
+                let mount = PathBuf::from(&args[args.len() - 2]);
+                let app = mount.join("VLC.app").join("Contents").join("MacOS");
+                for (file, content) in [
+                    ("lib/libvlc.dylib", b"libvlc".as_slice()),
+                    ("lib/libvlccore.dylib", &self.core),
+                    ("plugins/libmp4_plugin.dylib", b"mp4"),
+                    ("include/vlc/vlc.h", b"header"),
+                ] {
+                    let path = file.split('/').fold(app.clone(), |path, part| path.join(part));
+                    fs::create_dir_all(path.parent().expect("a parent")).expect("create");
+                    fs::write(path, content).expect("write");
+                }
+            } else {
+                let mount = PathBuf::from(args.last().expect("the mount point"));
+                fs::remove_dir_all(mount.join("VLC.app")).expect("unmount");
+            }
+            Ok(())
+        }
+
+        fn pause(&self, _: std::time::Duration) {
+            panic!("nothing is busy here");
+        }
+    }
+
+    /// A little-endian 64-bit library of `arch` that exports these names.
+    fn mach_o_library(arch: Arch, exports: &[&str]) -> Vec<u8> {
+        let cpu: u32 = if arch == Arch::Arm64 { 0x0100_000c } else { 0x0100_0007 };
+        let mut strings = vec![0_u8];
+        let mut entries = Vec::new();
+        for name in exports {
+            entries.extend((strings.len() as u32).to_le_bytes());
+            entries.extend([0x0f, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            strings.extend(format!("_{name}\0").into_bytes());
+        }
+        let symbols_at = 32 + 24;
+        let strings_at = symbols_at + entries.len() as u32;
+        let header = [0xfeed_facf, cpu, 0, 6, 1, 24, 0, 0];
+        let command = [
+            2,
+            24,
+            symbols_at,
+            exports.len() as u32,
+            strings_at,
+            strings.len() as u32,
+        ];
+        let mut image: Vec<u8> = header.into_iter().chain(command).flat_map(u32::to_le_bytes).collect();
+        image.extend(entries);
+        image.extend(strings);
+        image
+    }
+
+    /// A fat file of an x86_64 and an arm64 slice.
+    fn universal_library(intel: &[u8], arm: &[u8]) -> Vec<u8> {
+        let intel_at = 4096_u32;
+        let arm_at = intel_at + 4096;
+        let header = [
+            0xcafe_babe,
+            2,
+            0x0100_0007,
+            3,
+            intel_at,
+            intel.len() as u32,
+            12,
+            0x0100_000c,
+            0,
+            arm_at,
+            arm.len() as u32,
+            14,
+        ];
+        let mut image: Vec<u8> = header.into_iter().flat_map(u32::to_be_bytes).collect();
+        image.resize(intel_at as usize, 0);
+        image.extend(intel);
+        image.resize(arm_at as usize, 0);
+        image.extend(arm);
+        image
+    }
+
+    /// A stand-in for a dmg and the pin that names its bytes.
+    fn fake_dmg(folder: &Path, arch: &str) -> (PathBuf, Pin) {
+        let path = folder.join("download.dmg");
+        fs::write(&path, b"a disk image").expect("write");
+        let mut pin = mac_vlc_pin(arch);
+        pin.sha256 = sha_hex(b"a disk image");
+        pin.size = 12;
+        (path, pin)
+    }
+
+    #[test]
+    fn a_dmg_is_verified_and_not_opened_off_macos() {
+        let scratch = Scratch::new("dmg-elsewhere");
+        let target = scratch.0.join("target");
+        let (from, pin) = fake_dmg(&scratch.0, "aarch64");
+        let tool = FakeImage::new(Vec::new());
+
+        fetch_libvlc_dmg(&pin, Some(&from), &target, WINDOWS_X64, &tool).expect("verified");
+        // A second run takes the cached archive: there is nothing to download from.
+        fetch_libvlc_dmg(&pin, None, &target, WINDOWS_X64, &tool).expect("still verified");
+
+        assert!(tool.verbs.borrow().is_empty(), "no image command off macOS");
+        let cache = target.join("engines").join("vlc-macos").join("aarch64");
+        assert!(cache.join("vlc-3.0.24-arm64.dmg").is_file());
+        assert!(!cache.join("dist").exists() && !cache.join(MARKER).exists());
+        assert!(!target.join("debug").exists(), "nothing is placed");
+
+        let mut other = pin.clone();
+        other.sha256 = "0".repeat(64);
+        let error = fetch_libvlc_dmg(&other, Some(&from), &target, WINDOWS_X64, &tool).expect_err("another hash");
+        assert!(error.contains("sha256 mismatch"), "{error}");
+        assert!(!cache.join("vlc-3.0.24-arm64.dmg").exists(), "the bad file is deleted");
+        assert!(tool.verbs.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_macos_core_without_a_player_function_is_refused_with_its_name() {
+        let scratch = Scratch::new("dmg-core");
+        let target = scratch.0.join("target");
+        let (from, pin) = fake_dmg(&scratch.0, "aarch64");
+        let mut short: Vec<&str> = VLC_CORE_SYMBOLS.to_vec();
+        short.retain(|name| *name != "var_GetChecked");
+        let cache = vlc_cache_dir(&pin, &target);
+        let placed = target.join("debug").join("vlc");
+
+        let tool = FakeImage::new(mach_o_library(Arch::Arm64, &short));
+        let error = fetch_libvlc_dmg(&pin, Some(&from), &target, MAC_ARM, &tool).expect_err("one is missing");
+        assert!(error.contains("var_GetChecked"), "{error}");
+        assert!(
+            error.contains("aarch64") && error.contains("3.0.24") && error.contains("in its arm64 code"),
+            "names the pin and the slice: {error}"
+        );
+        assert!(error.contains("D-047"), "{error}");
+        assert!(!placed.exists(), "nothing is placed");
+        assert_eq!(*tool.verbs.borrow(), ["attach", "detach"]);
+
+        // Each slice of a universal core is asked, not only the first.
+        let (_, universal) = fake_dmg(&scratch.0, "universal");
+        let core = scratch.0.join("universal.dylib");
+        let whole = mach_o_library(Arch::X64, &VLC_CORE_SYMBOLS);
+        fs::write(&core, universal_library(&whole, &mach_o_library(Arch::Arm64, &short))).expect("write");
+        let error = check_macos_core_exports(&core, &universal).expect_err("the arm64 slice lacks one");
+        assert!(error.contains("in its arm64 code"), "{error}");
+        fs::write(
+            &core,
+            universal_library(&whole, &mach_o_library(Arch::Arm64, &VLC_CORE_SYMBOLS)),
+        )
+        .expect("write");
+        check_macos_core_exports(&core, &universal).expect("both slices export all of them");
+
+        // With every function the image is taken, placed as `vlc/` and not opened a second time.
+        let tool = FakeImage::new(mach_o_library(Arch::Arm64, &VLC_CORE_SYMBOLS));
+        fs::remove_file(cache.join(MARKER)).expect("the refused dist left its marker");
+        fetch_libvlc_dmg(&pin, Some(&from), &target, MAC_ARM, &tool).expect("accepted");
+        assert!(vlc_folder_complete(&cache.join("dist"), pin.vlc_libraries()));
+        assert!(vlc_folder_complete(&placed, pin.vlc_libraries()));
+        assert!(placed.join("plugins").join("libmp4_plugin.dylib").is_file());
+        assert!(!placed.join("include").exists(), "headers are not placed");
+        assert!(cache.join("include").join("vlc").join("vlc.h").is_file());
+        fetch_libvlc_dmg(&pin, Some(&from), &target, MAC_ARM, &tool).expect("up to date");
+        assert_eq!(*tool.verbs.borrow(), ["attach", "detach"]);
     }
 
     /// A macOS libmpv row of two dylibs, as one `[[engine]]` table.
@@ -3317,7 +3685,18 @@ license = "GPL-3.0-or-later"
         );
         assert_eq!(
             refusal(&with("name = \"libmpv\"", "name = \"libvlc\"")),
-            Err("engines.toml: libvlc has no macos layout yet".to_owned())
+            Err("engines.toml: libvlc macos universal: version is required".to_owned())
+        );
+        let libvlc =
+            with("name = \"libmpv\"", "name = \"libvlc\"").replacen("size = 1", "size = 1\nversion = \"3.0.24\"", 1);
+        assert_eq!(
+            refusal(&libvlc),
+            Err("engines.toml: libvlc macos universal: layout must be \"dmg\"".to_owned())
+        );
+        let libvlc = libvlc.replacen("layout = \"dylibs\"", "layout = \"dmg\"", 1);
+        assert_eq!(
+            refusal(&libvlc),
+            Err("engines.toml: libvlc macos universal: url must name a .dmg archive".to_owned())
         );
         assert_eq!(
             refusal(&with("os = \"macos\"", "os = \"linux\"")),

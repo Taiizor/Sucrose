@@ -16,6 +16,13 @@
 # libvlc.dll and the plugins folder next to both. The sha256 and size come from the VideoLAN .sha256 files and the
 # download. COPYING.txt in the archive is the GPL v2 text: libvlc and libvlccore are LGPL-2.1-or-later, the plugins of the
 # package are GPL-2.0-or-later, so the pin records the license of the package as shipped. When the pinned headers change, regenerate crates/sucrose-engine-vlc/src/sys.rs with cargo xtask bindgen-vlc.
+# macOS libvlc rows (os = "macos", layout = "dmg", 06-CONTEXT D-54): VideoLAN's own three dmgs, universal, arm64 and
+# intel64, pinned by the SHA256 VideoLAN publishes. They are cached in target/engines/vlc-macos/<arch>/. A dmg is opened
+# with hdiutil on a macOS host only (elsewhere the task checks its hash and stops there). libvlc.dylib, libvlccore.dylib
+# (the files behind the links of those names), every plugins/*.dylib and the headers are taken from VLC.app; the dist is
+# target/engines/vlc-macos/<arch>/dist/, and it is copied into the `vlc` folder next to the dev executables. The dmg holds
+# no license text: the GPL text is the COPYING.txt of the Windows archive of the same version, and where the source is
+# stands in xtask/licenses/libvlc-macos-source-offer.txt.
 # A row without `os` is a Windows row. macOS libmpv rows (os = "macos", layout = "dylibs", arch universal, aarch64 or
 # x86_64, D-39 of 06-CONTEXT): a mirror of IINA's dylib set, one flat 7z per flavor, made by `cargo xtask
 # mirror-libmpv-macos` and published as a release of this repository (IINA serves the files from an unversioned path with no
@@ -199,4 +206,37 @@ sha256 = "4c448ca4995bafc4954a4c929bc7dad756eb0a234afc9d58946ad05b8fe51389"
 size = 35567426
 version = "3.0.24"
 layout = "vlc"
+license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libvlc"
+os = "macos"
+arch = "universal"
+url = "https://download.videolan.org/vlc/3.0.24/macosx/vlc-3.0.24-universal.dmg"
+sha256 = "2c8e89f7f42e53c2fb0e87b6dfa39b49f1364b25080aaa2e476ac74c0d7beb3c"
+size = 99312422
+version = "3.0.24"
+layout = "dmg"
+license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libvlc"
+os = "macos"
+arch = "aarch64"
+url = "https://download.videolan.org/vlc/3.0.24/macosx/vlc-3.0.24-arm64.dmg"
+sha256 = "64a89d93cdd30b0e97131743e246373db82d6826ea882d265d46d74b136da2b7"
+size = 56960605
+version = "3.0.24"
+layout = "dmg"
+license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "libvlc"
+os = "macos"
+arch = "x86_64"
+url = "https://download.videolan.org/vlc/3.0.24/macosx/vlc-3.0.24-intel64.dmg"
+sha256 = "1ef6c903e2dc026d4e58ddf7b2a9ed0eb6f8caf80a9a9f46f96490340b962707"
+size = 63465193
+version = "3.0.24"
+layout = "dmg"
 license = "GPL-2.0-or-later"

@@ -1,0 +1,40 @@
+Source code offer for the libVLC shipped with Sucrose on macOS
+=============================================================
+
+On macOS, Sucrose ships libVLC 3.0.24 as VideoLAN builds it: libvlc.dylib, libvlccore.dylib and the plugins of
+VLC.app, taken from VideoLAN's own disk images:
+
+  Images          : vlc-3.0.24-universal.dmg, vlc-3.0.24-arm64.dmg, vlc-3.0.24-intel64.dmg
+  Served from     : https://download.videolan.org/vlc/3.0.24/macosx/
+  Pinned by       : the SHA256 values VideoLAN publishes, in xtask/engines.toml of the Sucrose repository
+
+The files are unchanged: they hold VideoLAN's bytes, under the names they are loaded by. Signing a package adds or
+replaces the code signature only.
+
+libvlc and libvlccore are licensed under the GNU Lesser General Public License, version 2.1 or later
+(https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt). The plugins of the package include GPL code, so the set as
+shipped is distributed under the GNU General Public License, version 2 or later
+(https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt). The disk images hold no licence file: the text of the GPL
+shipped with them is the COPYING.txt of VideoLAN's Windows archive of the same version. Sucrose itself is licensed
+under the GNU General Public License, version 3 only.
+
+Where the corresponding source code is
+--------------------------------------
+VideoLAN publishes the source of each release and of the libraries its builds link:
+
+  VLC 3.0.24      : https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz
+                    (SHA256 e7cab503d1d7d5849b89d2cf0e1ee60d0ef6d012407791b644b9cfc0cc225fdf)
+  VLC repository  : https://code.videolan.org/videolan/vlc (tag 3.0.24)
+  Contribs        : https://download.videolan.org/pub/contrib/
+
+contrib/src in the VLC source names every library of the build with its version, the address of its source and its
+checksum, and holds the patches applied to it. extras/package/macosx in the same source builds the macOS application
+and its disk images.
+
+Written offer
+-------------
+If you received this program from Sucrose, you may also ask for a complete machine-readable copy of the
+corresponding source code of these libraries. Send the request to the Sucrose project at
+https://github.com/Taiizor/Sucrose/issues, naming the package file you received. The source is provided for a
+charge no more than the cost of physically performing the distribution. This offer is valid for at least three
+years after the release you received.
