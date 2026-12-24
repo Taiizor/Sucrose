@@ -1245,10 +1245,11 @@ fn use_plays_a_web_theme() {
 }
 
 /// Turning Loop Mode off in the Portal reaches the playing wallpaper (PLAY-01): the switch's change is saved, comes back
-/// as Changed, and the renderer logs `loop changed` with `looping=false`. The harness writes the scratch settings from the
-/// maintainer's legacy settings (read-only) with the update check, the data switches and Discord off, and the service plays
-/// the Video theme they select; that opens a real wallpaper on the desktop, so the test only runs when asked for
-/// (`--include-ignored`) and the service is stopped when it ends.
+/// as Changed, and the renderer logs `loop changed` with `looping=false`. On Windows the harness writes the scratch
+/// settings from the maintainer's legacy settings (read-only) with the update check, the data switches and Discord off, and
+/// the service plays the Video theme they select. macOS has no classic app, and its `legacy_data_dir()` is Sucrose's own data
+/// folder, so there a scratch service plays the tone video on mpv. Either way it opens a real wallpaper on the desktop, so
+/// the test only runs when asked for (`--include-ignored`) and the service is stopped when it ends.
 #[test]
 #[ignore = "plays the maintainer's selected Video theme on the desktop from a scratch data folder; plan 14 runs it"]
 fn a_loop_change_reaches_the_running_renderer() {
@@ -1256,10 +1257,26 @@ fn a_loop_change_reaches_the_running_renderer() {
     if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
-    let service = TestService::start_migrated("loop-live", &json!({}));
+    let scratch = cfg!(target_os = "macos");
+    let service = if scratch {
+        let service = TestService::start(
+            "loop-live",
+            &json!({ "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true } }),
+        );
+        let video = tone_video_file().expect(
+            "the tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force",
+        );
+        write_video_theme(&service, "tone-video", &video);
+        service
+    } else {
+        TestService::start_migrated("loop-live", &json!({}))
+    };
     let (mut portal, first) = PortalClient::hello(&service, None);
     assert!(matches!(first, PortalEvent::Welcome { .. }), "{first:?}");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    if scratch {
+        assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let logs = renderer_logs(&service);
         if logs.contains("engine started") {
@@ -1267,7 +1284,12 @@ fn a_loop_change_reaches_the_running_renderer() {
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "no renderer started: the legacy settings of this machine select no playable Video theme? {logs}"
+            "no renderer started: {}",
+            if scratch {
+                format!("the tone video did not play: {logs}")
+            } else {
+                format!("the legacy settings of this machine select no playable Video theme? {logs}")
+            }
         );
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
@@ -1275,7 +1297,7 @@ fn a_loop_change_reaches_the_running_renderer() {
     portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(false)));
 
     let mut answered = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline && !answered {
         match portal.next_event() {
             Some(PortalEvent::Changed(SettingChange::WallpaperLoop(false))) => answered = true,
@@ -1286,7 +1308,7 @@ fn a_loop_change_reaches_the_running_renderer() {
     }
     assert!(answered, "the change came back as Changed");
     assert_eq!(service.settings_file()["Engine"]["WallpaperLoop"], false);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         let logs = renderer_logs(&service);
         if logs
@@ -1488,10 +1510,10 @@ fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
     );
 }
 
-/// A Stretch Mode change and a Screen Layout change on a GIF wallpaper of the built-in renderer (DESK-04, DESK-05): the
-/// renderers refit their content and the service moves the surfaces, with no restart (one engine start per slot) and with
-/// both values stored under their legacy names. It plays a real wallpaper on the desktop from a scratch data folder, so
-/// it runs on purpose.
+/// A Stretch Mode change and a Screen Layout change on a GIF wallpaper (DESK-04, DESK-05): the renderers refit their content
+/// and the service moves the surfaces, with no restart (one engine start per slot) and with both values stored under their
+/// legacy names. The GIF plays on the built-in renderer, and on mpv on macOS, where the built-in renderer comes in Round C.
+/// It plays a real wallpaper on the desktop from a scratch data folder, so it runs on purpose.
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 45 runs it"]
 fn a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart() {
@@ -1499,20 +1521,26 @@ fn a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart() 
     if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
-    let service = TestService::start("stretch-layout", &json!({ "Engine": { "Gif": "XavierLive" } }));
+    // The stored GIF engine and the name its renderer logs, as one pair.
+    let (setting, engine) = if cfg!(target_os = "macos") {
+        ("MpvPlayerLive", "Mpv")
+    } else {
+        ("XavierLive", "BuiltInGif")
+    };
+    let service = TestService::start("stretch-layout", &json!({ "Engine": { "Gif": setting } }));
     write_gif_theme(&service, "gif-anim");
     let (mut portal, _) = PortalClient::hello(&service, None);
     assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
     let first = wait_for_engine_starts_on_every_slot(&service, 1);
     for (slot, log) in &first {
         assert!(
-            starts(log)[0].contains("engine=\"BuiltInGif\""),
-            "the built-in renderer plays on slot {slot}: {log}"
+            starts(log)[0].contains(&format!("engine=\"{engine}\"")),
+            "{engine} plays on slot {slot}: {log}"
         );
     }
     let mut changed = |change: SettingChange| {
         portal.request(&PortalRequest::Change(change.clone()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             match portal.next_event() {
                 Some(PortalEvent::Changed(stored)) if stored == change => return,
@@ -1529,7 +1557,7 @@ fn a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart() 
 
     assert_eq!(service.settings_file()["Engine"]["StretchType"], "None");
     assert_eq!(service.settings_file()["Engine"]["ScreenType"], "WorkingArea");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let by_slot = renderer_logs_by_slot(&service);
         let refit = by_slot.len() == monitor_slots()

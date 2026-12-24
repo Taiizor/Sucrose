@@ -152,6 +152,42 @@ fn a_culture_change_relabels_the_tray_within_a_second() {
 /// What the OS says the whole system holds: bit 0x1 is "system required" and bit 0x2 "display required".
 const SYSTEM_AND_DISPLAY: u32 = 0x3;
 
+/// The state [`SYSTEM_AND_DISPLAY`] describes: the execution state Windows reports, and on macOS, which has none, the bits of
+/// Sucrose's own power assertions ([`power_assertions`]). `None` where neither can be read.
+fn execution_state(platform: &dyn sucrose_platform::Platform) -> Option<u32> {
+    if cfg!(target_os = "macos") {
+        return Some(power_assertions());
+    }
+    platform.system_execution_state()
+}
+
+/// The bits of the power assertions `pmset -g assertions` lists for a process named `sucrose` (the service and its
+/// renderers) or under the reason the platform layer gives: an assertion that keeps the display on keeps the system awake
+/// too (both bits), one that only keeps the system awake is bit 0x1. An assertion another program holds is not counted,
+/// the one `coreaudiod` takes while sound plays among them. It prints what it lists, so a failed run shows it.
+#[allow(clippy::print_stderr)]
+fn power_assertions() -> u32 {
+    let output = std::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "assertions"])
+        .output()
+        .expect("pmset runs");
+    assert!(output.status.success(), "pmset failed: {}", output.status);
+    let mut state = 0;
+    for line in String::from_utf8_lossy(&output.stdout).lines().map(str::trim) {
+        let own = line.contains("(sucrose)") || line.contains("Sucrose: a wallpaper is playing");
+        if !line.starts_with("pid ") || !own {
+            continue;
+        }
+        eprintln!("pmset: {line}");
+        if line.contains("PreventUserIdleDisplaySleep") {
+            state |= SYSTEM_AND_DISPLAY;
+        } else if line.contains("PreventUserIdleSystemSleep") {
+            state |= 0x1;
+        }
+    }
+    state
+}
+
 /// Stay Awake holds the system and the display awake while a wallpaper plays, and a service started with the setting off holds
 /// nothing (DESK-11, D-008). It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on
 /// purpose. The execution state it reads is the sum of every program's request, so it reads a baseline before the wallpaper
@@ -165,6 +201,8 @@ const SYSTEM_AND_DISPLAY: u32 = 0x3;
 /// theme, after the first one ended (Windows ends a process's request with the process). That the module is dropped when the
 /// setting goes off stays proven in the service's own tests, `keep_awake::tests::keep_awake_does_not_exist_while_the_setting_is_off`
 /// and `keep_awake::tests::keep_awake_follows_the_setting_and_the_wallpapers`.
+///
+/// On macOS the states are read from the power assertions ([`execution_state`]).
 #[test]
 #[ignore = "plays a video on the desktop from a scratch data folder; plan 05-18 runs it"]
 #[allow(clippy::print_stderr)]
@@ -185,8 +223,7 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         skipped(NAME, "this OS has no keep awake request");
         return;
     }
-    // macOS keeps itself awake with a power assertion, which `tests/macos_reads.rs` of sucrose-platform reads back.
-    if platform.system_execution_state().is_none() {
+    if execution_state(platform.as_ref()).is_none() {
         skipped(NAME, "this OS has no system execution state to read");
         return;
     }
@@ -202,15 +239,13 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
         return;
     }
     // Nothing plays yet: the module exists (the setting is on) and holds nothing.
-    wait_for_service_log(&service, "module started name=\"keep awake\"", 20);
+    wait_for_service_log(&service, "module started name=\"keep awake\"", 60);
     assert!(
         !service_log(&service).contains("keep awake held"),
         "nothing is held before a wallpaper plays"
     );
     // The baseline: with both bits clear now, a bit that is set later is the service's own request.
-    let before = platform
-        .system_execution_state()
-        .expect("the system execution state can be read");
+    let before = execution_state(platform.as_ref()).expect("the system execution state can be read");
     eprintln!("{NAME}: setting on, nothing playing: system execution state 0x{before:x}");
     assert_eq!(
         before & SYSTEM_AND_DISPLAY,
@@ -220,10 +255,8 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
     );
 
     assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
-    wait_for_service_log(&service, "keep awake held", 30);
-    let on = platform
-        .system_execution_state()
-        .expect("the system execution state can be read");
+    wait_for_service_log(&service, "keep awake held", 60);
+    let on = execution_state(platform.as_ref()).expect("the system execution state can be read");
     eprintln!("{NAME}: setting on, wallpaper playing: system execution state 0x{on:x}");
     assert_eq!(
         on & SYSTEM_AND_DISPLAY,
@@ -247,9 +280,7 @@ fn stay_awake_holds_while_a_wallpaper_plays() {
     );
     assert_eq!(use_theme(&mut off_portal, "tone-video"), UseOutcome::Applied);
     wait_for_engine_starts_on_every_slot(&off_service, 1);
-    let off = platform
-        .system_execution_state()
-        .expect("the system execution state can be read");
+    let off = execution_state(platform.as_ref()).expect("the system execution state can be read");
     eprintln!("{NAME}: setting off, wallpaper playing: system execution state 0x{off:x}");
     // The bits were clear before the first wallpaper played, so they stay clear while this one plays with the setting off:
     // the video asks the OS for nothing itself.

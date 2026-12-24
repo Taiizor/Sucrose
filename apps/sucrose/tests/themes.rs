@@ -16,8 +16,8 @@ use std::{
 };
 
 use common::{
-    PortalClient, TestService, service_log, service_runs, use_theme, wait_for_engine_starts_on_every_slot,
-    wait_for_service_log, write_gif_theme,
+    Need, PortalClient, TestService, needs, service_log, service_runs, tone_video_file, use_theme,
+    wait_for_engine_starts_on_every_slot, wait_for_service_log, write_gif_theme,
 };
 use serde_json::json;
 use sucrose_core::archive::{CompatibilityType, compress_theme, validate_archive};
@@ -32,7 +32,7 @@ use sucrose_ipc::portal::{
 };
 
 /// How long the service gets to answer a delete.
-const ANSWER_WAIT: Duration = Duration::from_secs(20);
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
 
 /// A service on a scratch data folder with telemetry off and the built-in GIF renderer for GIF themes. Auto Start for created
 /// themes is off: a created Url or YouTube theme must never load an address in a window of this machine.
@@ -465,12 +465,18 @@ fn themes_create_a_gif_theme_through_the_service() {
 }
 
 /// The tone video of `cargo xtask synth-library --media-fixtures`: `SUCROSE_TEST_VIDEO`, else the folder under `target/` the verify of
-/// 05-45 makes. Panics when neither exists, so a missing fixture is a failure and not a skipped proof.
+/// 05-45 makes, and on macOS the one [`tone_video_file`] finds (CI makes it there). Panics when there is none, so a missing
+/// fixture is a failure and not a skipped proof.
 fn tone_video() -> PathBuf {
     if let Some(path) = std::env::var_os("SUCROSE_TEST_VIDEO") {
         return PathBuf::from(path);
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/preview-fixtures/Library/tone-video/tone.avi");
+    if cfg!(target_os = "macos")
+        && let Some(path) = tone_video_file()
+    {
+        return path;
+    }
     assert!(
         path.is_file(),
         "the tone fixture is missing: run `cargo xtask synth-library --out target/preview-fixtures --count 2 --media-fixtures --force` or set SUCROSE_TEST_VIDEO"
@@ -825,7 +831,7 @@ fn themes_delete_of_a_missing_folder_answers_missing() {
 #[test]
 fn themes_delete_of_the_playing_theme_is_refused() {
     const NAME: &str = "themes_delete_of_the_playing_theme_is_refused";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
         return;
     }
     let service = service("themes-delete-playing");

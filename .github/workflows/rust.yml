@@ -296,8 +296,12 @@ jobs:
           cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force
       # --no-fail-fast: one failing test binary no longer hides the later ones. On macOS the variable asks
       # tests/macos_main_thread.rs of sucrose-platform for its checks with a second, virtual display (06-11).
+      # The time limit: from 06-26 on the macOS legs run the service tests of apps/sucrose here as well, each with a real
+      # service, and one that hangs must not hold its leg until GitHub's six hours. The longest leg took 7 minutes before
+      # they were added (run 51462151886).
       - name: Test
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 30
         env:
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
         run: cargo test --workspace --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
@@ -449,6 +453,40 @@ jobs:
         run: |
           mkdir -p target/macos-app/fallback
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --exact a_login_item_that_starts_nothing_gives_way_to_the_file
+      # Six service tests of apps/sucrose that play a wallpaper through libmpv: they are ignored on Windows, where they play
+      # on a person's desktop, and run here by their exact names, one at a time. Every other test of those files that can run
+      # on macOS runs in "Test" above. With --exact a misspelled name runs nothing and stays green, and a test that returns
+      # early says ": skipped" on stderr, so the step counts the passes and looks for that line. It needs no Sucrose.app.
+      - name: macOS service tests that play (Round B)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 25
+        shell: bash
+        env:
+          # Absolute: a test runs in apps/sucrose. mpv plays the tone video where the tests ask for an H.264 one too.
+          SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
+          SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
+        run: |
+          tests=(
+            a_loop_change_reaches_the_running_renderer
+            a_brightness_change_reaches_the_running_mpv_video
+            a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart
+            stay_awake_holds_while_a_wallpaper_plays
+            a_use_between_two_mpv_themes_applies_the_second_themes_set
+            a_restarted_renderer_starts_from_the_working_copy_made_after_its_start
+          )
+          mkdir -p target/macos-app
+          log=target/macos-app/service-tests.log
+          cargo test --workspace --test portal --test foundation --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee target/macos-app/service-tests.log
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "::error::macos service tests: $passed passed, not ${#tests[@]}: one of the names ran nothing"
+            exit 1
+          fi
+          if grep -F ': skipped' "$log"; then
+            echo "::error::macos service tests: a test skipped itself"
+            exit 1
+          fi
+          echo "macos service tests: $passed of ${#tests[@]} passed, none skipped"
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already.
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

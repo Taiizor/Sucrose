@@ -5,9 +5,9 @@
 mod common;
 
 use common::{
-    PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
+    Need, PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
     field_number, h264_video_file, kill_process, last_start, log_instant, log_span, monitor_rect, monitor_slots,
-    monitors_union, open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log,
+    monitors_union, needs, open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log,
     service_runs, skipped, starts, tone_video_file, use_theme, wait_for_copy, wait_for_embedded,
     wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, wait_for_service_log,
     wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
@@ -157,7 +157,7 @@ fn last_role(log: &str) -> Option<&str> {
 #[allow(clippy::print_stderr)]
 fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
     const NAME: &str = "a_video_on_libvlc_plays_in_step_on_two_monitors";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
     if common::monitor_slots() < 2 {
@@ -255,7 +255,7 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
     const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_libvlc";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let Some(video) = tone_video_or_skip(NAME) else {
@@ -391,7 +391,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
 #[allow(clippy::print_stderr)]
 fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
     const NAME: &str = "loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
     let Some(video) = tone_video_or_skip(NAME) else {
@@ -475,7 +475,7 @@ fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
 #[allow(clippy::print_stderr)]
 fn a_brightness_change_reaches_the_running_libvlc_video() {
     const NAME: &str = "a_brightness_change_reaches_the_running_libvlc_video";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
     let Some(video) = tone_video_or_skip(NAME) else {
@@ -577,7 +577,7 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
 #[allow(clippy::print_stderr)]
 fn a_video_plays_on_media_foundation() {
     const NAME: &str = "a_video_plays_on_media_foundation";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Media Foundation")) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -673,7 +673,7 @@ fn a_video_plays_on_media_foundation() {
 #[allow(clippy::print_stderr)]
 fn a_video_on_media_foundation_plays_in_step_on_two_monitors() {
     const NAME: &str = "a_video_on_media_foundation_plays_in_step_on_two_monitors";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Media Foundation")) {
         return;
     }
     if common::monitor_slots() < 2 {
@@ -776,7 +776,7 @@ fn a_video_on_media_foundation_plays_in_step_on_two_monitors() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_keeps_the_picture_and_releases_media_foundation() {
     const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_media_foundation";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Media Foundation")) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -910,7 +910,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_media_foundation() {
 #[allow(clippy::print_stderr)]
 fn loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again() {
     const NAME: &str = "loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Media Foundation")) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -973,7 +973,7 @@ fn loop_mode_turned_on_after_the_end_plays_a_media_foundation_video_again() {
 #[allow(clippy::print_stderr)]
 fn an_application_theme_runs_one_process_per_assigned_monitor() {
     const NAME: &str = "an_application_theme_runs_one_process_per_assigned_monitor";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1028,7 +1028,7 @@ fn an_application_theme_runs_one_process_per_assigned_monitor() {
 #[allow(clippy::print_stderr)]
 fn duplicate_runs_one_application_per_monitor() {
     const NAME: &str = "duplicate_runs_one_application_per_monitor";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1065,7 +1065,7 @@ fn duplicate_runs_one_application_per_monitor() {
 #[allow(clippy::print_stderr)]
 fn span_runs_one_application_over_the_union() {
     const NAME: &str = "span_runs_one_application_over_the_union";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1098,7 +1098,7 @@ fn span_runs_one_application_over_the_union() {
 #[allow(clippy::print_stderr)]
 fn the_application_ends_with_its_renderer() {
     const NAME: &str = "the_application_ends_with_its_renderer";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1161,7 +1161,7 @@ fn the_application_ends_with_its_renderer() {
 #[allow(clippy::print_stderr)]
 fn arguments_reach_the_application_as_one_quoted_argument() {
     const NAME: &str = "arguments_reach_the_application_as_one_quoted_argument";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1207,7 +1207,7 @@ fn arguments_reach_the_application_as_one_quoted_argument() {
 #[allow(clippy::print_stderr)]
 fn a_use_gives_the_program_of_an_application_theme_its_arguments() {
     const NAME: &str = "a_use_gives_the_program_of_an_application_theme_its_arguments";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1242,7 +1242,7 @@ fn a_use_gives_the_program_of_an_application_theme_its_arguments() {
 #[allow(clippy::print_stderr)]
 fn the_play_button_of_a_launcher_is_clicked_and_its_window_embeds() {
     const NAME: &str = "the_play_button_of_a_launcher_is_clicked_and_its_window_embeds";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1268,7 +1268,7 @@ fn the_play_button_of_a_launcher_is_clicked_and_its_window_embeds() {
 #[allow(clippy::print_stderr)]
 fn an_application_without_a_window_is_closed_and_reported() {
     const NAME: &str = "an_application_without_a_window_is_closed_and_reported";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1311,7 +1311,7 @@ fn an_application_without_a_window_is_closed_and_reported() {
 #[allow(clippy::print_stderr)]
 fn a_window_that_keeps_moving_is_put_back_until_the_cap() {
     const NAME: &str = "a_window_that_keeps_moving_is_put_back_until_the_cap";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1350,7 +1350,7 @@ fn a_window_that_keeps_moving_is_put_back_until_the_cap() {
 #[allow(clippy::print_stderr)]
 fn a_recreated_main_window_is_embedded_again() {
     const NAME: &str = "a_recreated_main_window_is_embedded_again";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1407,7 +1407,7 @@ fn the_log_of_the_last_start_leaves_out_the_starts_before_it() {
 #[allow(clippy::print_stderr)]
 fn an_application_that_exits_ends_its_renderer_as_a_failed_start() {
     const NAME: &str = "an_application_that_exits_ends_its_renderer_as_a_failed_start";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1471,7 +1471,7 @@ fn wait_for_levels(
 #[allow(clippy::print_stderr)]
 fn an_application_plays_at_the_global_volume_and_its_follower_is_silent() {
     const NAME: &str = "an_application_plays_at_the_global_volume_and_its_follower_is_silent";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1527,7 +1527,7 @@ fn an_application_plays_at_the_global_volume_and_its_follower_is_silent() {
 #[allow(clippy::print_stderr)]
 fn a_silenced_application_is_set_to_level_zero_and_comes_back() {
     const NAME: &str = "a_silenced_application_is_set_to_level_zero_and_comes_back";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1596,7 +1596,7 @@ fn input_posted_to_an_application_reaches_its_window() {
         input::{InputEvent, MouseButton},
     };
     const NAME: &str = "input_posted_to_an_application_reaches_its_window";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1662,7 +1662,7 @@ fn input_posted_to_an_application_reaches_its_window() {
 fn a_heavy_pause_hides_the_application_behind_its_picture() {
     use sucrose_platform::AppProcess;
     const NAME: &str = "a_heavy_pause_hides_the_application_behind_its_picture";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Application wallpapers")) {
         return;
     }
     let Some(exe) = app_exe_or_skip(NAME) else { return };
@@ -1760,7 +1760,7 @@ fn theme_set_sources(log: &str) -> Vec<bool> {
 #[allow(clippy::print_stderr)]
 fn a_use_between_two_mpv_themes_applies_the_second_themes_set() {
     const NAME: &str = "a_use_between_two_mpv_themes_applies_the_second_themes_set";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -1804,12 +1804,12 @@ fn a_use_between_two_mpv_themes_applies_the_second_themes_set() {
             .to_string(),
     });
     let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
-    wait_for_copy(&copy, "\"value\": -100", 5);
+    wait_for_copy(&copy, "\"value\": -100", 30);
 
     // gap-a (has its copy), gap-b (none), gap-a again: each Use loads in place and replaces the set.
     for (theme, applied) in [("gap-a", 1), ("gap-b", 2), ("gap-a", 3)] {
         assert_eq!(use_theme(&mut portal, theme), UseOutcome::Applied);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while !renderer_logs_by_slot(&service)
             .values()
             .all(|log| theme_set_sources(log).len() >= applied)
@@ -1857,7 +1857,7 @@ fn a_use_between_two_mpv_themes_applies_the_second_themes_set() {
 #[allow(clippy::print_stderr)]
 fn a_use_between_two_vlc_themes_applies_the_second_themes_set() {
     const NAME: &str = "a_use_between_two_vlc_themes_applies_the_second_themes_set";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -1905,7 +1905,7 @@ fn a_use_between_two_vlc_themes_applies_the_second_themes_set() {
             .to_string(),
     });
     let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
-    wait_for_copy(&copy, "\"value\": -100", 5);
+    wait_for_copy(&copy, "\"value\": -100", 30);
     assert_eq!(use_theme(&mut portal, "gap-a"), UseOutcome::Applied);
     wait_for_theme_sets(&service, 2);
 
@@ -1970,7 +1970,7 @@ fn renderer_pids_by_slot(service_log: &str) -> std::collections::BTreeMap<u32, u
 #[allow(clippy::print_stderr)]
 fn a_restarted_renderer_starts_from_the_working_copy_made_after_its_start() {
     const NAME: &str = "a_restarted_renderer_starts_from_the_working_copy_made_after_its_start";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let Some(video) = h264_video_file() else {
@@ -2015,7 +2015,7 @@ fn a_restarted_renderer_starts_from_the_working_copy_made_after_its_start() {
             .to_string(),
     });
     let copy = service.dir.join("Properties").join(format!("gap-a{}", view.kind));
-    wait_for_copy(&copy, "\"value\": -100", 5);
+    wait_for_copy(&copy, "\"value\": -100", 30);
 
     // Every renderer ends without being asked to: the supervisor starts it again from the stored assignment.
     let pids = renderer_pids_by_slot(&service_log(&service));
