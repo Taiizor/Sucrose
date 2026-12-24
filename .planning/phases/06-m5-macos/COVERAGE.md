@@ -25,7 +25,8 @@
 | SMAppService.openSystemSettingsLoginItems (Round B) | OPT-OUT | the login items pane is opened by the fixed address of SettingsPane (06-16), which has a fallback when it does not open |
 | SMAppService.mainApp, loginItem, daemon (Round B) | OPT-OUT | not needed: Sucrose starts through its own LaunchAgent label (D-07, D-34), needs no helper app and no root daemon |
 | WKURLSchemeHandler start and stop with Range replies (Round C, 06-38) | INTEGRATE | |
-| WKUserContentController scripts and message handlers (Round C) | INTEGRATE | |
+| WKUserContentController and WKUserScript, scripts at document start (Round C, 06-38, 06-39) | INTEGRATE | |
+| WKScriptMessageHandler (Round C) | OPT-OUT | not needed: every call goes from the engine to the page, and no page reports back; the YouTube test reads what the page draws (06-41) |
 | WKWebsiteDataStore forIdentifier and nonPersistent (Round C, 06-39) | INTEGRATE | |
 | WKNavigationDelegate policy, load end and failure (Round C, 06-38) | INTEGRATE | |
 | WKNavigationDelegate server trust and content process end (Round C, 06-39) | INTEGRATE | |
@@ -43,8 +44,8 @@
 | AVAssetTrack nominalFrameRate, naturalSize, preferredTransform (Round C, 06-42) | INTEGRATE | |
 | AVVideoComposition and Core Image filters (Round C) | OPT-OUT | the Windows built-in player has no picture controls either; the file keeps the look the system gives it |
 | AVPictureInPictureController, external playback, AVPlayerView controls (Round C) | OPT-OUT | not needed: a wallpaper has no controls and is never sent to another screen |
-| libvlc_media_player_set_nsobject (Round C, 06-44) | INTEGRATE | |
-| libvlc_audio_set_volume on macOS (Round C, 06-44) | INTEGRATE | |
+| libvlc_media_player_set_nsobject (Round C, bound in 06-33, called in 06-44) | INTEGRATE | |
+| libvlc_audio_set_volume on macOS, with the cube root of the level because libVLC cubes it (Round C, 06-44) | INTEGRATE | |
 | libvlc_video_set_callbacks and output callbacks (Round C) | OPT-OUT | not needed: libVLC draws into the NSView itself (c_vlc_draws); its own drawing keeps hardware decoding possible |
 | CEF on macOS: child view, external message pump, scheme (Round C, 06-36) | INTEGRATE | |
 | CEF on macOS: permission handler, lifecycle freeze (Round C, 06-36) | INTEGRATE | |

@@ -117,3 +117,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The crash report collection has no name pattern for the service test binaries
   status: open
   **What:** read by the same re-review. The `find` commands that collect macOS crash reports name no `portal-*`, `foundation-*`, `themes-*` or `engines-*`, and these binaries call macOS platform code in their own process since 06-26, so a crash of one of them uploads no report. For the first Round C plan that touches `rust.yml`.
+
+- The fallback toast's "Don't remind me for a day" lasts a day only for CEF and WebView2
+  status: open (maintainer, 2026-12-24: Round C keeps today's behavior, a later /gsd-quick makes the day real for every engine)
+  **What:** found while revising 06-43, read from the code, not run. `snooze_field` in `apps/sucrose/src/engines.rs` gives a stored time only to CEF and WebView2; for mpv, libVLC and the built-in players the toast stays quiet only until the Portal restarts, so the button (`Portal.FallbackToast.Snooze`) promises more than it does, on Windows too. The codec toast of 06-43 uses the same button. The fix needs a stored time per engine in the settings.

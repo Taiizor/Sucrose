@@ -3,15 +3,15 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-29-PLAN.md
-last_updated: "2026-12-24T15:43:11.088Z"
+stopped_at: Phase 6 Round C planned (06-30..06-51)
+last_updated: "2026-12-24T18:07:24.787Z"
 last_activity: 2026-12-24
-last_activity_desc: Executed Phase 6 Round B (06-09..06-29)
-state_head: 57d524bf568971a5487699a796ef7ba56ba5c130
+last_activity_desc: Planned Phase 6 Round C (06-30..06-51)
+state_head: 0e19a40112da92095225fb1bfdedb63bd7a6b92e
 progress:
   total_phases: 8
   completed_phases: 5
-  total_plans: 321
+  total_plans: 343
   completed_plans: 321
   percent: 63
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 06 (M5 — macOS) — Rounds A and B executed; Rounds C–F not planned yet
-Plan: 29 of 29 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29); Rounds C–F are planned one at a time (06-CONTEXT D-38)
-Status: Round B executed; ready to plan Round C
-Last activity: 2026-12-24 - Executed Phase 6 Round B (06-09..06-29): every monitor and Space, Span, fullscreen, power and session events, desktop icons, OS wallpaper, menu bar, start at login and Sucrose.app; closed on CI run 51606664000, all ten jobs green
-Next step: `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). The end-of-round questions of Round B are answered (2026-12-24: the pictures of the final run and the 32 Turkish texts are approved, 06-29-SUMMARY.md); the commits after b003b900 (docs and locale texts only) are not pushed yet. The first Round C plan that touches `rust.yml` takes the two open entries at the end of 06 deferred-items.md. D-49 covers the pushes of Round B only. MAC-01 and MAC-04 are built and stay Pending (06-REAL-MAC.md holds the parts only a real Mac can show). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 06 (M5 — macOS) — Rounds A and B executed, Round C planned and ready to execute; Rounds D–F not planned yet
+Plan: 29 of 51 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29); Round C 06-30..06-51 (waves 27..48, one plan per wave) not executed; Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Status: Ready to execute Round C
+Last activity: 2026-12-24 - Planned Phase 6 Round C, the engines on macOS (06-30..06-51): CEF, WKWebView, libVLC, the AVFoundation player and the built-in GIF renderer, their Portal texts in 24 languages, the service tests on the hosted Macs and the proof table for MAC-02
+Next step: `/gsd-execute-phase 6` for Round C, starting with 06-30 (the origin spike on six store themes and the engine probe; push 1 in 06-31). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). The probe can stop for the maintainer: stop A (WKWebView page origin), stop B (CEF or libVLC does not start, or CEF asks for the keychain), stop C (a page rests although nothing covers it); each answer is written into 06-CONTEXT.md as D-58 or later with the words "plan 06-31". Everything up to 00c38f1d is on origin already; the first push starts macos-probe.yml and the Rust workflow. MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -865,6 +865,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-28: the Turkish review list holds only the 32 new keys of Round B; the awaited-translation filter of 06-20 is gone, so a new English key needs its translations before the locale test passes
 - [Phase 06]: 06-29: MAC-01 and MAC-04 stay Pending after Round B; every MAC-01 part and 3 of 4 MAC-04 parts have a real-Mac row (06-CONTEXT D-01, D-38)
 - [Phase 06]: 06-29: Round B closes on CI run 51606664000 (b003b900, all ten jobs green); push 5 needed no repeat
+- [Phase 06]: Round C planned (2026-12-24): 06-30..06-51 (waves 27..48), threat IDs T-06-63..T-06-104, six pushes; maintainer decisions D-53..D-57. Plan check: a structural pass (0 blockers), a content pass by eleven checkers and a cross-plan reader (blockers and about 40 warnings), a revision by eight parallel revisers, then a narrow fix check of every plan: all resolved, one word fixed by hand. The first planner ran out of context after 06-44; a second one wrote 06-45..06-51
+- [Phase 06]: Round C coverage gate override (approved deferral, 06-CONTEXT D-38): MAC-03, MAC-05, MAC-06 and the 12 decisions D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46 belong to Rounds D–F, not dropped; MAC-02 and D-53..D-57 are covered
 - [Phase 06]: 06-29: the dead login item on the hosted Intel images stays open: 9 of 24 first registrations dead over six runs, none in the last one
 
 ### Pending Todos
