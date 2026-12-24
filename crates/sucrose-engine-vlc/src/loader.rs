@@ -213,10 +213,16 @@ fn files_in(folders: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The one answer to which files are searched for libVLC, for macOS or for any other OS.
+fn files_for(macos: bool, exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
+    let _ = macos;
+    files_in(&folders(exe_dir, path_var))
+}
+
 /// Every file that may hold libVLC: the `vlc` folder next to the executable, the executable folder, then the same
 /// two places in each absolute `PATH` folder.
 pub fn candidates(exe_dir: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf> {
-    files_in(&folders(Some(exe_dir), path_var))
+    files_for(cfg!(target_os = "macos"), Some(exe_dir), path_var)
 }
 
 /// Whether the files libVLC needs sit beside the library `file`: the core library and a `plugins` folder with
@@ -238,7 +244,11 @@ pub fn locate(exe_dir: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
 
 /// Like [`locate`], but a missing library is a [`LoadError::NotFound`] that lists everything searched.
 fn resolve(exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Result<PathBuf, LoadError> {
-    let searched = files_in(&folders(exe_dir, path_var));
+    first_complete(files_for(cfg!(target_os = "macos"), exe_dir, path_var))
+}
+
+/// The first of the files searched that has its core library and plugins beside it.
+fn first_complete(searched: Vec<PathBuf>) -> Result<PathBuf, LoadError> {
     match searched.iter().find(|file| complete(file)) {
         Some(found) => Ok(found.clone()),
         None => Err(LoadError::NotFound { searched }),
@@ -408,6 +418,42 @@ mod tests {
 
     fn path_of(folders: &[&Path]) -> OsString {
         std::env::join_paths(folders).expect("join the PATH")
+    }
+
+    // The searching functions as an OS with a libVLC player answers them: the tests of the search run on macOS too.
+
+    fn candidates(exe_dir: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf> {
+        files_for(false, Some(exe_dir), path_var)
+    }
+
+    fn locate(exe_dir: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
+        candidates(exe_dir, path_var).into_iter().find(|file| complete(file))
+    }
+
+    fn resolve(exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Result<PathBuf, LoadError> {
+        first_complete(files_for(false, exe_dir, path_var))
+    }
+
+    #[test]
+    fn on_macos_no_folder_is_searched_while_there_is_no_player() {
+        let scratch = Scratch::new("mac");
+        let exe = scratch.0.join("exe");
+        let elsewhere = scratch.package("elsewhere");
+        scratch.package("exe/vlc");
+        let path_var = path_of(&[&elsewhere]);
+
+        // A complete libVLC beside the program and another on PATH: neither is looked at.
+        let searched = files_for(true, Some(&exe), Some(&path_var));
+        assert_eq!(searched, Vec::<PathBuf>::new());
+        let error = first_complete(searched).expect_err("nothing is searched");
+        assert_eq!(
+            error.to_string(),
+            "libVLC was not found: Sucrose has no libVLC player for macOS yet"
+        );
+
+        // Any other OS searches both.
+        let found = first_complete(files_for(false, Some(&exe), Some(&path_var)));
+        assert_eq!(found.ok(), Some(exe.join("vlc").join(LIBRARY_NAMES[0])));
     }
 
     #[test]
