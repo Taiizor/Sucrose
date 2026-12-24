@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-30-PLAN.md
-last_updated: "2026-12-24T18:41:49.314Z"
+stopped_at: Completed 06-31-PLAN.md
+last_updated: "2026-12-24T21:27:42.071Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 06 execution started
-state_head: 641c03e8a764b31372d2fa76dfe6ad9e15a7b83e
+state_head: 271809e1ca7692e529d109cd6b8b5f45e70a3ece
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 322
+  completed_plans: 323
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 31 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Plan: 32 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute
-Last activity: 2026-12-24 - Round C execution started with 06-30
-Next step: `/gsd-execute-phase 6` for Round C, next 06-31 (the CEF and libVLC half of the probe, and push 1; 06-30 wrote the WKWebView and AVFoundation half and nothing of it has run yet). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). The probe can stop for the maintainer: stop A (WKWebView page origin), stop B (CEF or libVLC does not start, or CEF asks for the keychain), stop C (a page rests although nothing covers it); each answer is written into 06-CONTEXT.md as D-58 or later with the words "plan 06-31". Everything up to 00c38f1d is on origin already; the first push starts macos-probe.yml and the Rust workflow. MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-25 - 06-31 executed: CEF and libVLC probe, push 1 and the Round C verdict
+Next step: `/gsd-execute-phase 6` for Round C, next 06-32 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to f2e2572e are on origin (push 1). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -379,6 +379,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P28 | 10 min | 2 tasks | 14 files |
 | Phase 06 P29 | 68 min | 2 tasks | 7 files |
 | Phase 06 P30 | 22 min | 2 tasks | 8 files |
+| Phase 06 P31 | 157 min | 3 tasks | 8 files |
 
 ## Accumulated Context
 
@@ -871,6 +872,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-29: the dead login item on the hosted Intel images stays open: 9 of 24 first registrations dead over six runs, none in the last one
 - [Phase 06]: 06-30: every probe check writes its facts to ROUND_C_PARTIAL as it gets them, so a killed or crashed check still leaves its line in round-c.jsonl
 - [Phase 06]: 06-30: round-c-video covered and capture take the path of tone.mp4; the covering program stays cover half|full <seconds>
+- [Phase 06]: 06-31: CEF 156 starts on the four hosted images from a side bundle whose helper app holds a copy of the program; libVLC 3.0.24 draws there only with a software renderer interposed (06-PROBE.md, Round C verdict)
+- [Phase 06]: 06-31: stop A answered by D-58 (go on with sucrose-wallpaper://); macOS asked about the local network at CEF's first start on the arm64 images, most probably through AsyncDns, not proven (06-36, 06-37)
 
 ### Pending Todos
 
@@ -994,6 +997,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T18:40:55.132Z
-Stopped at: Completed 06-30-PLAN.md
+Last session: 2026-12-24T21:26:45.502Z
+Stopped at: Completed 06-31-PLAN.md
 Resume file: None
