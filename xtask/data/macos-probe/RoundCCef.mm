@@ -326,7 +326,14 @@ static std::vector<pid_t> helperPids(void) {
       continue;
     }
     const char* marker = "Sucrose Helper.app/";
-    if (path.find(marker) != std::string::npos ||
+    // CEF resolves a linked helper to the program itself, which then runs as a child with a --type.
+    bool resolved = false;
+    if (!arguments.empty() && arguments[0] == ownExecutable().UTF8String) {
+      for (const std::string& argument : arguments) {
+        resolved = resolved || argument.rfind("--type=", 0) == 0;
+      }
+    }
+    if (resolved || path.find(marker) != std::string::npos ||
         (!arguments.empty() && arguments[0].find(marker) != std::string::npos)) {
       found.push_back(pid);
     }
@@ -974,7 +981,8 @@ static bool startCef(NSString* side, NSString* page, NSString* cache, char* argv
     setFact(@"exit_code", @(CefGetExitCode()));
     return false;
   }
-  setFact(@"context_ready", @(pumpUntil(20, ^BOOL {
+  // CreateBrowserSync gives nothing before the context is ready.
+  setFact(@"context_ready", @(pumpUntil(45, ^BOOL {
             return gContextReady;
           })));
   setFact(@"page_served", @(CefRegisterSchemeHandlerFactory("https", "sucrose.probe",
@@ -985,16 +993,23 @@ static bool startCef(NSString* side, NSString* page, NSString* cache, char* argv
 static bool openPage(NSWindow* window) {
   NSView* view = window.contentView;
   gClient = new ProbeClient();
-  gBrowser = makeBrowser((__bridge void*)view, static_cast<int>(view.bounds.size.width),
-                         static_cast<int>(view.bounds.size.height), gClient, "https://sucrose.probe/index.html");
+  // CEF closes the browser when its view is deallocated, so nothing autoreleased may keep the view until the program
+  // ends.
+  @autoreleasepool {
+    gBrowser = makeBrowser((__bridge void*)view, static_cast<int>(view.bounds.size.width),
+                           static_cast<int>(view.bounds.size.height), gClient, "https://sucrose.probe/index.html");
+  }
   setFact(@"browser_made", @(gBrowser.get() != nullptr));
   if (!gBrowser) {
     return false;
   }
-  setFact(@"load_ended", @(pumpUntil(60, ^BOOL {
+  // The load end has 60 s from the start of CEF.
+  setFact(@"load_ended", @(pumpUntil(fmax(5, 60 - (now() - gStart)), ^BOOL {
             return gLoadEnd;
           })));
-  setFact(@"subviews", @(view.subviews.count));
+  @autoreleasepool {
+    setFact(@"subviews", @(view.subviews.count));
+  }
   return gLoadEnd;
 }
 
@@ -1173,7 +1188,11 @@ static void checkCovered(NSString* side, NSString* page, NSString* cache, char* 
   [window orderFrontRegardless];
   if (openPage(window)) {
     pump(3);
-    setFact(@"cookie_before", pageReport()[@"cookieBefore"]);
+    NSString* cookie = pageReport()[@"cookieBefore"];
+    setFact(@"cookie_before", cookie);
+    if (cookie) {
+      setWord(@"cookie", [cookie containsString:@"probe=1"] ? @"kept" : @"not-there");
+    }
     NSDictionary* uncovered = measurePhase(10, window);
     setFact(@"uncovered", uncovered);
     if (uncovered[@"frames_per_s"] && uncovered[@"visibility"] != NSNull.null) {

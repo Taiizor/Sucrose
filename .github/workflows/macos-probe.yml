@@ -831,7 +831,7 @@ jobs:
         shell: bash
         run: |
           library=$(find "$RUNNER_TEMP/cef-build" -name 'libcef_dll_wrapper.a' | head -n 1)
-          clang++ -std=c++20 -fobjc-arc -fno-rtti -fno-exceptions -O1 -Wall -mmacosx-version-min=12.0 \
+          clang++ -std=c++20 -fobjc-arc -fno-rtti -fno-exceptions -O1 -Wall -mmacosx-version-min=13.0 \
             -DCEF_API_VERSION="$CEF_API" -I "$CEF_ROOT_DIR" xtask/data/macos-probe/RoundCCef.mm "$library" \
             -framework AppKit -framework CoreGraphics -framework Foundation -lobjc -o "$RUNNER_TEMP/round-c-cef" \
             2>&1 | tee "$OUT/compile-round-c-cef.log"
@@ -902,8 +902,14 @@ jobs:
           mkdir -p "$SIDE/Contents/Frameworks"
           write_plist "$SIDE/Contents/Info.plist" dev.sucrose.cef "Sucrose CEF"
           framework="$SIDE/Contents/Frameworks/Chromium Embedded Framework.framework"
-          cp -R "$CEF_ROOT_DIR/Release/Chromium Embedded Framework.framework" "$SIDE/Contents/Frameworks/"
-          for file in "$framework/Libraries/"*.dylib; do
+          # The maker's framework is flat; Xcode 26 wants the versioned layout (README of the distribution).
+          mkdir -p "$framework/Versions"
+          cp -R "$CEF_ROOT_DIR/Release/Chromium Embedded Framework.framework" "$framework/Versions/A"
+          ln -s A "$framework/Versions/Current"
+          for part in "Chromium Embedded Framework" Libraries Resources; do
+            ln -s "Versions/A/$part" "$framework/$part"
+          done
+          for file in "$framework/Versions/A/Libraries/"*.dylib; do
             codesign --force -s - "$file"
           done
           codesign --force -s - "$framework" || echo "the framework as a whole was not signed"
@@ -925,13 +931,19 @@ jobs:
             mount="$RUNNER_TEMP/vlc-mount"
             mkdir -p "$mount" "$RUNNER_TEMP/vlc"
             trap 'hdiutil detach "$mount" > /dev/null 2>&1 || true' EXIT
-            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" < /dev/null
+            # Attaching can fail with "Resource busy" on these images.
+            for try in 1 2 3; do
+              if hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" < /dev/null; then
+                break
+              fi
+              [ "$try" -lt 3 ] && sleep 5
+            done
             app="$mount/VLC.app/Contents/MacOS"
             cp -L -p "$app/lib/libvlc.dylib" "$RUNNER_TEMP/vlc/libvlc.dylib"
             cp -L -p "$app/lib/libvlccore.dylib" "$RUNNER_TEMP/vlc/libvlccore.dylib"
             # The times are kept, so that the plugin cache of the dmg still matches its plugins.
             cp -R -p "$app/plugins" "$RUNNER_TEMP/vlc/plugins"
-            hdiutil detach "$mount"
+            hdiutil detach "$mount" || hdiutil detach -force "$mount"
             trap - EXIT
             # A copy whose signature does not verify is signed ad hoc: without one the process is killed.
             signed=0
@@ -951,6 +963,8 @@ jobs:
         run: |
           swiftc -swift-version 5 -O xtask/data/macos-probe/RoundCVlc.swift -o "$RUNNER_TEMP/round-c-vlc" \
             -Xlinker -rpath -Xlinker @executable_path/vlc 2>&1 | tee "$OUT/compile-round-c-vlc.log"
+          clang -dynamiclib -Wno-deprecated-declarations -framework OpenGL -o "$RUNNER_TEMP/soft-gl.dylib" \
+            xtask/data/macos-probe/RoundCSoftGl.c 2>&1 | tee "$OUT/compile-soft-gl.log"
       # The videos and the tone AVI are made before every check and are never uploaded.
       - name: Make the H.264 videos
         if: ${{ !cancelled() }}
@@ -1035,6 +1049,50 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-video capture 60 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+      # CEF's start before the store themes, so that a slow image does not lose these answers to the job's time limit.
+      # The copied helper first, on a clean profile. CEF resolves a linked helper to the program itself, which looks for
+      # the framework outside the helper app: "the framework did not load" in the linked run's log is expected.
+      - name: "Check: CEF hosted with a copied helper"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper copy
+          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
+      - name: "Check: CEF hosted with a linked helper"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper symlink
+          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
+      # Only when neither form started: the same with the application class made after the framework is loaded.
+      - name: "Check: CEF with the application class made late"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          form=copy
+          if ! host_started copy && host_started symlink; then
+            form=symlink
+          elif ! host_started copy; then
+            lay_out_helper copy
+            ROUND_C_APP=after check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+            end_helpers
+            if host_started copy; then
+              echo "ROUND_C_APP=after" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "the helper form of the checks that follow: $form"
+          echo "CEF_FORM=$form" >> "$GITHUB_ENV"
       - name: "Check: the store themes"
         if: ${{ !cancelled() }}
         timeout-minutes: 7
@@ -1057,7 +1115,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-web asks 45 "$RUNNER_TEMP/origin"
-      # Last: other processes' windows go over the whole screen.
+      # Late: other processes' windows go over the whole screen.
       - name: "Check: covered by another application's window"
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -1065,10 +1123,12 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-video covered 200 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
-      # The stop on the main thread is last and in a process of its own: it is expected to be able to hang.
+      # First as the image is. Without accelerated OpenGL neither video output of libVLC can draw, so the drawing and
+      # the stops run a second time with Apple's software renderer inserted into the probe program alone. A stop on the
+      # main thread is in a process of its own: it is expected to be able to hang.
       - name: "Check: libVLC draws, is captured and stops"
         if: ${{ !cancelled() }}
-        timeout-minutes: 6
+        timeout-minutes: 8
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-c.sh"
@@ -1076,48 +1136,15 @@ jobs:
           check round-c-vlc play 90 "$RUNNER_TEMP/vlc" \
             "$GITHUB_WORKSPACE/target/tone-video/Library/tone-video/tone.avi"
           check round-c-vlc stop-main 60 "$RUNNER_TEMP/vlc" "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
-      # CEF after every other check: a helper it leaves must not disturb one. Both helper forms, then the form that worked.
-      - name: "Check: CEF hosted with a linked helper"
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          . "$RUNNER_TEMP/round-c.sh"
-          . "$RUNNER_TEMP/round-c-cef.sh"
-          lay_out_helper symlink
-          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
-          end_helpers
-      - name: "Check: CEF hosted with a copied helper"
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          . "$RUNNER_TEMP/round-c.sh"
-          . "$RUNNER_TEMP/round-c-cef.sh"
-          lay_out_helper copy
-          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
-          end_helpers
-      # Only when neither form started: the same with the application class made after the framework is loaded.
-      - name: "Check: CEF with the application class made late"
-        if: ${{ !cancelled() }}
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          . "$RUNNER_TEMP/round-c.sh"
-          . "$RUNNER_TEMP/round-c-cef.sh"
-          form=copy
-          if host_started symlink; then
-            form=symlink
-          elif ! host_started copy; then
-            lay_out_helper copy
-            ROUND_C_APP=after check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
-            end_helpers
-            if host_started copy; then
-              echo "ROUND_C_APP=after" >> "$GITHUB_ENV"
-            fi
+          if [ -f "$RUNNER_TEMP/soft-gl.dylib" ]; then
+            ROUND_C_GL="$RUNNER_TEMP/soft-gl.dylib" check round-c-vlc play 90 "$RUNNER_TEMP/vlc" \
+              "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+            ROUND_C_GL="$RUNNER_TEMP/soft-gl.dylib" check round-c-vlc stop-main 60 "$RUNNER_TEMP/vlc" \
+              "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+          else
+            echo "no soft-gl.dylib: no run with the software renderer"
           fi
-          echo "the helper form of the checks that follow: $form"
-          echo "CEF_FORM=$form" >> "$GITHUB_ENV"
+      # The rest of CEF after every other check: a helper it leaves must not disturb one.
       - name: "Check: CEF covered by another application's window"
         if: ${{ !cancelled() }}
         timeout-minutes: 5

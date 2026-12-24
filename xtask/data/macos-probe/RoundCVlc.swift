@@ -9,7 +9,9 @@
 //     round-c-vlc play <folder> <file>        play, the picture, the volume, the libvlccore symbols, stop on a thread
 //     round-c-vlc stop-main <folder> <file>   play, then stop on the main thread
 //
-// <folder> holds libvlc.dylib, libvlccore.dylib and plugins/.
+// <folder> holds libvlc.dylib, libvlccore.dylib and plugins/. With ROUND_C_GL=<RoundCSoftGl library> the program starts
+// itself again with that library inserted, so that libVLC gets Apple's software renderer; the word "gl" says which run
+// a result came from.
 //
 // Output: exactly one JSON object on stdout (keys "check", "ok", "words" and the facts), notes on stderr. Every fact is
 // also written at once to the file named by ROUND_C_PARTIAL, so that a check that is killed or crashes leaves what it
@@ -514,6 +516,14 @@ func savePicture(_ image: CGImage?, _ name: String) {
 
 // MARK: - The checks
 
+// Which OpenGL this process has: the image's own, or the software fallback of the inserted library.
+func glWord() -> String {
+    guard let library = ProcessInfo.processInfo.environment["ROUND_C_GL"] else {
+        return "as-is"
+    }
+    return dlopen(library, RTLD_NOLOAD) != nil ? "software-interposed" : "interpose-missing"
+}
+
 struct Playing {
     let vlc: Vlc
     let instance: Instance
@@ -612,10 +622,10 @@ func checkPlay(_ report: Report, folder: String, file: String) {
 
     let own = ownWindowImage(playing.window.windowNumber)
     let capture = pictureWord(own, report, key: "own")
-    savePicture(own, "vlc-own-\(name).png")
+    savePicture(own, "vlc-own-\(name)-\(glWord()).png")
     report.word("capture", capture)
     var cut: CGImage?
-    if let display = screencapture("vlc-screen-\(name).png"), let screen = NSScreen.screens.first?.frame {
+    if let display = screencapture("vlc-screen-\(name)-\(glWord()).png"), let screen = NSScreen.screens.first?.frame {
         let scale = Double(display.width) / Double(screen.width)
         let frame = playing.window.frame
         cut = display.cropping(
@@ -639,7 +649,9 @@ func checkPlay(_ report: Report, folder: String, file: String) {
     report.set("core_symbols", found)
     reportLog(report)
 
-    // Stop on a second thread while the main loop runs.
+    // Stop on a second thread while the main loop runs. A stop without a picture on screen proves nothing.
+    let drawn = Shared.collected.playingAt != nil && vlc.hasVout(playing.player) > 0
+    report.set("drawn_before_stop", drawn)
     let stopped = Box()
     report.word("thread", "hang")
     let start = ProcessInfo.processInfo.systemUptime
@@ -651,7 +663,7 @@ func checkPlay(_ report: Report, folder: String, file: String) {
         return
     }
     report.set("thread_stop_seconds", rounded(ProcessInfo.processInfo.systemUptime - start))
-    report.word("thread", "ok")
+    report.word("thread", drawn ? "ok" : "unknown")
     vlc.playerRelease(playing.player)
     vlc.logUnset(playing.instance)
     vlc.release(playing.instance)
@@ -674,6 +686,8 @@ func checkStopMain(_ report: Report, folder: String, file: String) {
     }
     pump(2)
     reportLog(report)
+    let drawn = Shared.collected.playingAt != nil && playing.vlc.hasVout(playing.player) > 0
+    report.set("drawn_before_stop", drawn)
     let stopped = Box()
     report.word("main", "hang")
     // The main thread cannot watch itself: after the limit this thread ends the process with what is known.
@@ -690,7 +704,7 @@ func checkStopMain(_ report: Report, folder: String, file: String) {
     playing.vlc.stop(playing.player)
     stopped.done = true
     report.set("main_stop_seconds", rounded(ProcessInfo.processInfo.systemUptime - start))
-    report.word("main", "ok")
+    report.word("main", drawn ? "ok" : "unknown")
     playing.window.orderOut(nil)
     playing.window.close()
 }
@@ -708,6 +722,7 @@ func runCheck(_ arguments: [String]) -> Int32 {
     let folder = arguments[2]
     let file = arguments[3]
     let report = Report(check: name)
+    report.word("gl", glWord())
     switch name {
     case "play":
         startWatchdog(report, seconds: 75)
@@ -721,6 +736,18 @@ func runCheck(_ arguments: [String]) -> Int32 {
     }
     report.emit(ok: true)
     return 0
+}
+
+// Only this program gets the library: a DYLD_ variable set in the shell would reach every program of the step.
+if let library = ProcessInfo.processInfo.environment["ROUND_C_GL"] {
+    if getenv("DYLD_INSERT_LIBRARIES") == nil {
+        setenv("DYLD_INSERT_LIBRARIES", library, 1)
+        var words: [UnsafeMutablePointer<CChar>?] = CommandLine.arguments.map { strdup($0) }
+        words.append(nil)
+        execv(CommandLine.arguments[0], &words)
+        note("the program could not start itself again, errno \(errno)")
+    }
+    unsetenv("DYLD_INSERT_LIBRARIES")
 }
 
 let status = MainActor.assumeIsolated { runCheck(CommandLine.arguments) }
