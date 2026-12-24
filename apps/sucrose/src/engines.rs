@@ -370,23 +370,14 @@ fn state_view(availability: &Availability) -> EngineState {
 /// the installed runtime, and every other engine as not in this build.
 pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     let found = platform.vc_redist(Arch::current());
-    tracing::info!(
-        installed = found.as_ref().map(|found| found.installed),
-        version = found.as_ref().map(|found| found.version.as_str()),
-        arch = ?Arch::current(),
-        "Visual C++ Redistributable"
-    );
     // The loader reads the installed runtime's version; no WebView is created in the service (D-008, D-028).
     let webview2 = sucrose_engine_webview2::runtime_version();
-    tracing::info!(
-        version = webview2.as_deref(),
-        floor = WEBVIEW2_FLOOR,
-        "WebView2 Runtime"
-    );
+    log_windows_prerequisites(found.as_ref(), sucrose_engine_webview2::BUILT, webview2.as_deref());
     let report = detect_with(
         exe_dir,
         std::env::var_os("PATH").as_deref(),
         &|path| path.exists(),
+        &|path| sucrose_engine::mach_o::lacks_code_for(path, Arch::current()),
         vc_missing(found.as_ref()),
         webview2.as_deref(),
     );
@@ -398,6 +389,17 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
         "engines detected"
     );
     report
+}
+
+/// The two log lines on the prerequisites only Windows has.
+fn log_windows_prerequisites(found: Option<&VcRedist>, _webview2_built: bool, runtime: Option<&str>) {
+    tracing::info!(
+        installed = found.map(|found| found.installed),
+        version = found.map(|found| found.version.as_str()),
+        arch = ?Arch::current(),
+        "Visual C++ Redistributable"
+    );
+    tracing::info!(version = runtime, floor = WEBVIEW2_FLOOR, "WebView2 Runtime");
 }
 
 /// The repair hint when the Visual C++ Redistributable is missing or older than CEF accepts (D-15); `None` when it is
@@ -424,37 +426,44 @@ pub fn webview2_is_fine(version: Option<&str>) -> bool {
     matches!(webview2_state(true, version), Availability::Installed { .. })
 }
 
-/// [`detect`] with the machine's answers given: `exists` says whether a file or folder is there, and
-/// `vc_missing` is the repair hint when the Visual C++ Redistributable CEF needs is missing or too old, and
-/// `webview2_version` is the version of the installed WebView2 Runtime, `None` when there is none.
+/// [`detect`] with the machine's answers given: `exists` says whether a file or folder is there, `lacks_code` whether a
+/// library has no code for the processor this process runs as, `vc_missing` is the repair hint when the Visual C++
+/// Redistributable CEF needs is missing or too old, and `webview2_version` is the version of the installed WebView2 Runtime, `None` when there is none.
 fn detect_with(
     exe_dir: &Path,
     path_var: Option<&OsStr>,
     exists: &dyn Fn(&Path) -> bool,
+    lacks_code: &dyn Fn(&Path) -> bool,
     vc_missing: Option<Hint>,
     webview2_version: Option<&str>,
 ) -> EngineReport {
     EngineReport::from_fn(|engine| match engine {
-        EngineId::Mpv => match sucrose_engine_mpv::loader::locate(exe_dir, path_var) {
-            Some(_) => Availability::Installed { version: None },
-            None => Availability::Missing {
-                hint: Hint::FilesMissing,
-            },
-        },
+        EngineId::Mpv => library_state(
+            sucrose_engine_mpv::loader::locate(exe_dir, path_var).as_deref(),
+            lacks_code,
+        ),
         // libVLC: its library, core library and plugins in the `vlc` folder next to the executable, found by files only
         // and never loaded here (D-028, D-008).
-        EngineId::Vlc => match sucrose_engine_vlc::loader::locate(exe_dir, path_var) {
-            Some(_) => Availability::Installed { version: None },
-            None => Availability::Missing {
-                hint: Hint::FilesMissing,
-            },
-        },
+        EngineId::Vlc => library_state(
+            sucrose_engine_vlc::loader::locate(exe_dir, path_var).as_deref(),
+            lacks_code,
+        ),
         EngineId::Cef => cef_state(exe_dir, exists, vc_missing.clone()),
         EngineId::OsWebView => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
         EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
         EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
     })
+}
+
+/// An engine that is a library loaded at runtime: missing without the file, else installed.
+fn library_state(found: Option<&Path>, _lacks_code: &dyn Fn(&Path) -> bool) -> Availability {
+    match found {
+        Some(_) => Availability::Installed { version: None },
+        None => Availability::Missing {
+            hint: Hint::FilesMissing,
+        },
+    }
 }
 
 /// The application embedder (TYPE-06): part of the executable like the GIF renderer, so it is installed wherever it is built
@@ -698,6 +707,11 @@ mod tests {
         true
     }
 
+    /// No library lacks code for this processor.
+    fn nothing_lacks(_: &Path) -> bool {
+        false
+    }
+
     /// A folder with the named files, removed when dropped.
     struct Folder(PathBuf);
 
@@ -735,7 +749,7 @@ mod tests {
     fn engines_next_to_the_executable_are_found_without_loading_anything() {
         let folder = Folder::with(&[&mpv_file()]);
 
-        let report = detect_with(&folder.0, None, &everything_there, None, None);
+        let report = detect_with(&folder.0, None, &everything_there, &nothing_lacks, None, None);
 
         assert_eq!(
             report.availability(EngineId::Mpv),
@@ -778,14 +792,41 @@ mod tests {
         let no_core = VlcFolder::new("no-core", false, true);
         let no_plugins = VlcFolder::new("no-plugins", true, false);
 
-        let found = detect_with(&whole.0, Some(OsStr::new("")), &nothing_there, None, None);
-        let torn_core = detect_with(&no_core.0, Some(OsStr::new("")), &nothing_there, None, None);
-        let torn_plugins = detect_with(&no_plugins.0, Some(OsStr::new("")), &nothing_there, None, None);
-
-        assert_eq!(
-            found.availability(EngineId::Vlc),
-            Availability::Installed { version: None }
+        let found = detect_with(
+            &whole.0,
+            Some(OsStr::new("")),
+            &nothing_there,
+            &nothing_lacks,
+            None,
+            None,
         );
+        let torn_core = detect_with(
+            &no_core.0,
+            Some(OsStr::new("")),
+            &nothing_there,
+            &nothing_lacks,
+            None,
+            None,
+        );
+        let torn_plugins = detect_with(
+            &no_plugins.0,
+            Some(OsStr::new("")),
+            &nothing_there,
+            &nothing_lacks,
+            None,
+            None,
+        );
+
+        // From 06-33 to 06-44 the loader searches no folder on macOS, and the macOS legs run this test.
+        let looked_for = !sucrose_engine_vlc::loader::candidates(&whole.0, Some(OsStr::new(""))).is_empty();
+        let whole_package = if looked_for {
+            Availability::Installed { version: None }
+        } else {
+            Availability::Missing {
+                hint: Hint::FilesMissing,
+            }
+        };
+        assert_eq!(found.availability(EngineId::Vlc), whole_package);
         for report in [torn_core, torn_plugins] {
             assert_eq!(
                 report.availability(EngineId::Vlc),
@@ -873,10 +914,109 @@ mod tests {
     }
 
     #[test]
+    fn a_library_without_code_for_this_processor_has_no_build_for_it() {
+        let library = Path::new("libmpv.2.dylib");
+
+        assert_eq!(
+            library_state(None, &|_| true),
+            Availability::Missing {
+                hint: Hint::FilesMissing
+            }
+        );
+        assert_eq!(
+            library_state(Some(library), &|_| true),
+            Availability::Unsupported {
+                why: Unsupported::Architecture
+            }
+        );
+        assert_eq!(
+            library_state(Some(library), &nothing_lacks),
+            Availability::Installed { version: None }
+        );
+        // The report asks it about the file it found.
+        let folder = Folder::with(&[&mpv_file()]);
+        let asked_about_mpv = |path: &Path| path.starts_with(&folder.0);
+        let report = detect_with(&folder.0, None, &everything_there, &asked_about_mpv, None, None);
+        assert_eq!(
+            report.availability(EngineId::Mpv),
+            Availability::Unsupported {
+                why: Unsupported::Architecture
+            }
+        );
+    }
+
+    /// A cloneable in-memory sink for the log formatter.
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The lines `run` logged on this thread, without level, target, time or colors.
+    fn lines_during(run: impl FnOnce()) -> Vec<String> {
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .with_level(false)
+            .finish();
+        crate::test_log::with_subscriber(subscriber, run);
+        let bytes = sink.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| line.trim().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_windows_lines_are_written_where_windows_answers() {
+        let redist = VcRedist {
+            installed: true,
+            version: "v14.44.35211.00".to_owned(),
+        };
+        let arch = Arch::current();
+
+        let windows = lines_during(|| log_windows_prerequisites(Some(&redist), true, Some("158.0.4370.33")));
+        assert_eq!(
+            windows,
+            [
+                format!("Visual C++ Redistributable installed=true version=\"v14.44.35211.00\" arch={arch:?}"),
+                format!("WebView2 Runtime version=\"158.0.4370.33\" floor=\"{WEBVIEW2_FLOOR}\""),
+            ]
+        );
+        let no_runtime = lines_during(|| log_windows_prerequisites(None, true, None));
+        assert_eq!(no_runtime, [format!("WebView2 Runtime floor=\"{WEBVIEW2_FLOOR}\"")]);
+        // macOS and Linux: neither prerequisite exists, so neither is written about.
+        let elsewhere = lines_during(|| log_windows_prerequisites(None, false, None));
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
+    }
+
+    #[test]
     fn a_missing_mpv_library_is_reported_with_the_repair_hint() {
         let folder = Folder::with(&[]);
 
-        let report = detect_with(&folder.0, Some(OsStr::new("")), &nothing_there, None, None);
+        let report = detect_with(
+            &folder.0,
+            Some(OsStr::new("")),
+            &nothing_there,
+            &nothing_lacks,
+            None,
+            None,
+        );
 
         assert_eq!(
             report.availability(EngineId::Mpv),
@@ -890,9 +1030,17 @@ mod tests {
     fn cef_needs_every_file_next_to_the_executable() {
         let folder = Folder::with(&[]);
 
-        let whole = detect_with(&folder.0, None, &everything_there, None, None).availability(EngineId::Cef);
-        let torn =
-            detect_with(&folder.0, None, &|path| !path.ends_with("icudtl.dat"), None, None).availability(EngineId::Cef);
+        let whole =
+            detect_with(&folder.0, None, &everything_there, &nothing_lacks, None, None).availability(EngineId::Cef);
+        let torn = detect_with(
+            &folder.0,
+            None,
+            &|path| !path.ends_with("icudtl.dat"),
+            &nothing_lacks,
+            None,
+            None,
+        )
+        .availability(EngineId::Cef);
 
         if sucrose_engine_cef::BUILT {
             assert!(
@@ -1190,7 +1338,7 @@ mod tests {
                 why: Unsupported::NotInThisBuild
             }
         );
-        let report = detect_with(Path::new("."), None, &everything_there, None, None);
+        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, None);
         assert_eq!(
             report.availability(EngineId::AppEmbedder),
             app_embedder_state(sucrose_platform::app::EMBED_BUILT)
@@ -1213,7 +1361,7 @@ mod tests {
                 why: Unsupported::NotInThisBuild
             }
         );
-        let report = detect_with(Path::new("."), None, &everything_there, None, None);
+        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, None);
         assert_eq!(
             report.availability(EngineId::BuiltInVideo),
             built_in_video_state(sucrose_engine_mf::BUILT)
@@ -1229,7 +1377,7 @@ mod tests {
                 why: Unsupported::NotInThisBuild
             }
         );
-        let report = detect_with(Path::new("."), None, &everything_there, None, None);
+        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, None);
         assert_eq!(
             report.availability(EngineId::BuiltInGif),
             built_in_gif_state(sucrose_engine_gif::BUILT)
@@ -1313,7 +1461,14 @@ mod tests {
 
     #[test]
     fn detect_asks_the_runtime_version_through_the_webview2_state() {
-        let report = detect_with(Path::new("."), None, &everything_there, None, Some("158.0.4370.33"));
+        let report = detect_with(
+            Path::new("."),
+            None,
+            &everything_there,
+            &nothing_lacks,
+            None,
+            Some("158.0.4370.33"),
+        );
 
         let state = report.availability(EngineId::OsWebView);
 

@@ -5,6 +5,7 @@
 pub mod choice;
 pub mod engine;
 pub mod fit;
+pub mod mach_o;
 pub mod prereq;
 pub mod sync;
 
