@@ -413,7 +413,9 @@ func checkAvf(_ report: Report, folder: String, avi: String) {
         let facts = tryFile(file.path)
         report.set(file.name, facts)
         let time = (facts["current_time"] as? Double) ?? 0
-        played[file.name] = (facts["status"] as? String) == "ready" && time > 0.3 ? "yes" : "no"
+        // A file whose sound plays without its picture does not count.
+        let shown = (facts["ready_for_display"] as? Bool) == true
+        played[file.name] = (facts["status"] as? String) == "ready" && time > 0.3 && shown ? "yes" : "no"
     }
     let webm = [played["header.webm"], played["webm-named.mp4"]].contains("yes") ? "yes" : "no"
     let words: JSON = [
@@ -764,6 +766,15 @@ func coveredPhase(_ kind: String, _ duration: Double, _ subjects: Subjects) -> J
     return facts
 }
 
+// "none", or the longest time the 50 ms timer did not fire when it is over 100 ms.
+func appNapWord(_ phase: JSON) -> Any {
+    let gap = (phase["timer_longest_ms"] as? Double) ?? -1
+    if gap > 100 {
+        return gap
+    }
+    return gap < 0 ? "unknown" : "none"
+}
+
 @MainActor
 func checkCovered(_ report: Report, duration: Double, movie: String) {
     startApplication(.accessory)
@@ -812,30 +823,37 @@ func checkCovered(_ report: Report, duration: Double, movie: String) {
     let full = coveredPhase("full", duration, subjects)
     report.set("full", full)
     report.set("uncovered_again", measurePhase(5, subjects))
+    // Again without any sound: App Nap spares a process that is heard and WebKit a page that is, and a wallpaper is
+    // usually silent.
+    _ = evaluate(web, "oscillator.stop(); context.suspend(); 0")
+    player.replaceCurrentItem(with: nil)
+    let silent = coveredPhase("full", duration, subjects)
+    report.set("full_silent", silent)
     let activity = ProcessInfo.processInfo.beginActivity(
         options: .userInitiatedAllowingIdleSystemSleep, reason: "probe: a wallpaper plays")
     let held = coveredPhase("full", duration, subjects)
-    report.set("full_with_activity", held)
+    report.set("full_silent_with_activity", held)
     ProcessInfo.processInfo.endActivity(activity)
 
-    let gap = (full["timer_longest_ms"] as? Double) ?? -1
+    // A phase whose covering window never appeared says nothing about a covered one.
+    let fullCovered = (full["cover_appeared"] as? Bool) == true
+    let silentCovered = (silent["cover_appeared"] as? Bool) == true
     let uncoveredFrames = (uncovered["frames_per_s"] as? Double) ?? 0
     let advanced = (full["player_advanced"] as? Double) ?? 0
     let hidden: Bool = (uncovered["visibility"] as? String) == "hidden" || uncoveredFrames < 5
     var avf = "unknown"
-    if hasMovie {
+    if hasMovie && fullCovered {
         avf = advanced > duration / 2 ? "plays" : "stops"
     }
     var words: JSON = [:]
-    words["full_frames_per_s"] = orNull(full["frames_per_s"])
-    words["full_ticks_per_s"] = orNull(full["ticks_per_s"])
+    words["full_frames_per_s"] = fullCovered ? orNull(full["frames_per_s"]) : "unknown"
+    words["full_ticks_per_s"] = fullCovered ? orNull(full["ticks_per_s"]) : "unknown"
+    words["full_silent_frames_per_s"] = silentCovered ? orNull(silent["frames_per_s"]) : "unknown"
+    words["full_silent_ticks_per_s"] = silentCovered ? orNull(silent["ticks_per_s"]) : "unknown"
     words["uncovered_hidden_or_slow"] = hidden
     words["avf"] = avf
-    if gap > 100 {
-        words["app_nap_gap_ms"] = gap
-    } else {
-        words["app_nap_gap_ms"] = gap < 0 ? "unknown" : "none"
-    }
+    words["app_nap_gap_ms"] = fullCovered ? appNapWord(full) : "unknown"
+    words["app_nap_gap_silent_ms"] = silentCovered ? appNapWord(silent) : "unknown"
     report.set("words", words)
 
     timer.cancel()
@@ -959,7 +977,7 @@ func runCheck(_ arguments: [String]) -> Int32 {
         checkLoop(report, movie: first, way: second)
     case "covered" where Double(first) != nil:
         let duration = Double(first) ?? 30
-        startWatchdog(report, seconds: 60 + 3 * duration)
+        startWatchdog(report, seconds: 60 + 4 * duration)
         checkCovered(report, duration: duration, movie: second.isEmpty ? Defaults.toneMovie : second)
     case "capture":
         startWatchdog(report, seconds: 45)

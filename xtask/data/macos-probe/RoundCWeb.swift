@@ -1216,14 +1216,26 @@ func sendCalls(_ page: Page, folder: String) -> JSON {
         return ["built": 0, "failure": orNull(built.failure)]
     }
     var failures: [String] = []
+    var sent = 0
+    // One limit for all calls: many slow ones of one theme must not take the time of the themes after it.
+    let deadline = Date(timeIntervalSinceNow: 15)
     for call in calls where call.count == 2 {
+        if Date() >= deadline {
+            break
+        }
+        sent += 1
         // "void 0" keeps a returned promise or node from being taken for a failure.
         let ran = page.evaluate(call[1] + "\n;void 0", seconds: 3)
         if let failure = ran.failure, failures.count < 10 {
             failures.append("\(call[0]): \(failure)")
         }
     }
-    return ["built": calls.count, "failures": failures]
+    var result: JSON = ["built": calls.count, "failures": failures]
+    if sent < calls.filter({ $0.count == 2 }).count {
+        result["stopped"] = "stopped after 15 s"
+        result["sent"] = sent
+    }
+    return result
 }
 
 // Pictures 3, 10 and 20 s after "start"; the share and the picture that has the highest one.
@@ -1279,12 +1291,13 @@ func checkThemes(_ report: Report, folder: String) {
     black.open(VirtualOrigin.origin + "/black.html")
     pumpUntil(10, { black.loadedAt != nil })
     let control = measurePicture(black, from: black.loadedAt ?? Date(), ownWindow: false)
-    let covered = (control.shares.max() ?? -1) >= 0.01
+    // Without a picture of the screen nothing can be measured from it, so the own window's copy is taken.
+    let covered = control.best == nil || (control.shares.max() ?? -1) >= 0.01
     writePicture(control.best, to: "theme-control.png")
     report.set(
         "control",
         [
-            "shares": control.shares, "something_covers_the_middle": covered,
+            "shares": control.shares, "something_covers_the_middle": orNull(control.best == nil ? nil : covered),
             "themes_measured_from": covered ? "the window server's copy of the own window" : "screencapture",
         ] as JSON)
     black.close()
@@ -1320,7 +1333,10 @@ func checkThemes(_ report: Report, folder: String) {
         let picture = measurePicture(page, from: start, ownWindow: covered)
         writePicture(picture.best, to: "theme-\(number).png")
         entry["shares"] = picture.shares
-        entry["shown"] = (picture.shares.max() ?? -1) >= 0.01
+        // No picture at all says nothing about the theme.
+        if picture.best != nil {
+            entry["shown"] = (picture.shares.max() ?? -1) >= 0.01
+        }
         let state = page.evaluate("document.readyState")
         entry["ready_state"] = orNull(state.value as? String ?? state.failure)
         for (key, value) in page.facts() {

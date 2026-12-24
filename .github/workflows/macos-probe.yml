@@ -1064,7 +1064,7 @@ jobs:
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-c.sh"
-          check round-c-video covered 170 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+          check round-c-video covered 200 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
       # The stop on the main thread is last and in a process of its own: it is expected to be able to hang.
       - name: "Check: libVLC draws, is captured and stops"
         if: ${{ !cancelled() }}
