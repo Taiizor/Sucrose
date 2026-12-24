@@ -901,9 +901,10 @@ mod tests {
 
             for _ in 0..2 {
                 let mut stranger = UnixStream::connect(&path).expect("connect");
-                stranger
-                    .set_read_timeout(Some(Duration::from_secs(10)))
-                    .expect("a read timeout");
+                // macOS refuses every socket option with EINVAL once the listener has hung up; the read below then ends at once.
+                if let Err(error) = stranger.set_read_timeout(Some(Duration::from_secs(10))) {
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "a read timeout: {error}");
+                }
                 assert_eq!(stranger.read(&mut [0; 1]).expect("the server hangs up"), 0);
             }
 
