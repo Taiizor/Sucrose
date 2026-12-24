@@ -4,7 +4,8 @@ name: macOS probe
 # window be created, seen and captured on the GitHub-hosted macOS images, and does OpenGL work there?
 # Job `round_b` (plan 06-09): the facts the design of Round B depends on (a second display, Span,
 # fullscreen, the screen saver, the desktop picture, Finder, the login item, the temp folder cleaning).
-# Job `round_c` (plan 06-30): whether WKWebView plays real web themes through the custom scheme of D-41.
+# Job `round_c` (plan 06-30): whether WKWebView plays real web themes through the custom scheme of D-41, and what
+# WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json and round-c.jsonl.
 # `probe` and `round_b` no longer run: their verdicts are written down in 06-PROBE.md.
 # `round_c` contacts the project's store (six public themes, never committed or uploaded), youtube.com with the public
@@ -768,6 +769,49 @@ jobs:
         run: |
           swiftc -swift-version 5 -O xtask/data/macos-probe/RoundCWeb.swift -o "$RUNNER_TEMP/round-c-web" \
             2>&1 | tee "$OUT/compile-round-c-web.log"
+      - name: Compile the AVFoundation program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundCVideo.swift -o "$RUNNER_TEMP/round-c-video" \
+            2>&1 | tee "$OUT/compile-round-c-video.log"
+      - name: Compile the video maker
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o "$RUNNER_TEMP/make-video" \
+            2>&1 | tee "$OUT/compile-make-video.log"
+      # The videos and the tone AVI are made before every check and are never uploaded.
+      - name: Make the H.264 videos
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/make-video" "$GITHUB_WORKSPACE/target/macos-video" 2>&1 | tee "$OUT/make-video.log"
+      - name: Install rustup if missing
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if command -v rustup >/dev/null 2>&1; then
+            echo "rustup preinstalled: yes"
+          else
+            echo "rustup preinstalled: no"
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      # The MJPEG and PCM AVI every other test plays, made with the command of rust.yml. It may fail: the checks then
+      # say "no file".
+      - name: Make the tone AVI
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          rm -rf target/tone-video
+          cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force \
+            2>&1 | tee "$OUT/tone-video.log"
       # The order goes from harmless to disruptive; the permission requests are late, because macOS may end a program
       # that asks.
       - name: "Check: fetch the six themes"
@@ -783,6 +827,14 @@ jobs:
         run: |
           rm -rf "$RUNNER_TEMP/origin"
           cp -R xtask/data/macos-probe/origin "$RUNNER_TEMP/origin"
+          cp target/macos-video/tone.mp4 "$RUNNER_TEMP/origin/tone.mp4" || echo "no tone.mp4"
+      - name: "Check: website data stores"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web stores 110
       # Twice: the second run has to find what the first one stored.
       - name: "Check: the origin spike, twice"
         if: ${{ !cancelled() }}
@@ -792,6 +844,29 @@ jobs:
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-web origin 110 "$RUNNER_TEMP/origin"
           check round-c-web origin 110 "$RUNNER_TEMP/origin"
+      - name: "Check: what AVFoundation plays"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-video avf 110 "$GITHUB_WORKSPACE/target/macos-video" \
+            "$GITHUB_WORKSPACE/target/tone-video/Library/tone-video/tone.avi"
+      - name: "Check: the gap of a loop"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-video loop 80 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4" looper
+          check round-c-video loop 80 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4" seek
+      - name: "Check: capture of the own windows"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-video capture 60 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
       - name: "Check: the store themes"
         if: ${{ !cancelled() }}
         timeout-minutes: 7
@@ -814,6 +889,14 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-web asks 45 "$RUNNER_TEMP/origin"
+      # Last: other processes' windows go over the whole screen.
+      - name: "Check: covered by another application's window"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-video covered 170 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
       - name: Round C results
         if: ${{ !cancelled() }}
         shell: bash

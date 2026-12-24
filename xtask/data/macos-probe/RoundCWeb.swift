@@ -11,6 +11,7 @@
 //     round-c-web asks <folder>               camera, microphone, location and notification requests of that page
 //     round-c-web themes <folder>             each theme that fetch wrote into <folder>
 //     round-c-web youtube scheme|simulated    the public fixture video from the custom scheme or from the https address
+//     round-c-web stores                      website data stores with an identifier and without persistence
 //
 // Output: exactly one JSON object on stdout for a check (keys "check", "ok" and the facts it could read), and notes on
 // stderr. Every fact is also written at once to the file named by ROUND_C_PARTIAL, so that a check that is killed or
@@ -1438,15 +1439,217 @@ func checkYouTube(_ report: Report, way: String) {
     page.close()
 }
 
+// MARK: - stores
+
+// One process that reads or writes a value in one website data store: what "stores" starts. "work" holds the served
+// page and the two flag files by which the two simultaneous processes wait for each other.
+@MainActor
+func storeChild(_ report: Report, mode: String, name: String, work: String) {
+    startApplication()
+    var store = WKWebsiteDataStore.nonPersistent()
+    if name != "none" {
+        guard #available(macOS 14.0, *), let identifier = UUID(uuidString: name) else {
+            report.set("error", "no store with an identifier")
+            return
+        }
+        store = WKWebsiteDataStore(forIdentifier: identifier)
+    }
+    report.set("persistent", store.isPersistent)
+    let handler = SchemeHandler(root: URL(fileURLWithPath: work + "/site", isDirectory: true))
+    let page = Page(handler: handler, store: store)
+    page.open(VirtualOrigin.origin + "/store.html")
+    report.set("loaded", pumpUntil(15, { page.loadedAt != nil }))
+
+    @MainActor
+    func readValue(_ key: String) {
+        let result = page.evaluate("localStorage.getItem('probe-store')")
+        report.set(key, orNull(result.value as? String))
+        if let failure = result.failure {
+            report.set(key + "_failure", failure)
+        }
+    }
+    @MainActor
+    func writeValue(_ value: String) {
+        let result = page.evaluate(
+            "localStorage.setItem('probe-store', '" + value + "'); localStorage.getItem('probe-store')")
+        report.set("wrote", (result.value as? String) == value)
+        if let failure = result.failure {
+            report.set("write_failure", failure)
+        }
+    }
+    @MainActor
+    func waitFor(_ flag: String) -> Bool {
+        return pumpUntil(20, { FileManager.default.fileExists(atPath: work + "/" + flag) })
+    }
+    func raiseFlag(_ flag: String) {
+        FileManager.default.createFile(atPath: work + "/" + flag, contents: nil)
+    }
+
+    switch mode {
+    case "write":
+        readValue("before")
+        writeValue("first")
+        // The value reaches the disk some time after it was set.
+        pump(5)
+    case "read":
+        readValue("value")
+    case "first":
+        writeValue("first-process")
+        pump(2)
+        raiseFlag("first.flag")
+        report.set("other_came", waitFor("second.flag"))
+        pump(2)
+        readValue("after")
+    case "second":
+        report.set("other_came", waitFor("first.flag"))
+        readValue("sees")
+        writeValue("second-process")
+        pump(3)
+        raiseFlag("second.flag")
+        pump(6)
+    default:
+        break
+    }
+    page.close()
+}
+
+// The folders below ~/Library whose name holds the identifier of a store.
+func foldersNamed(_ identifier: String) -> [String] {
+    var found: [String] = []
+    for top in ["Library/WebKit", "Library/Caches", "Library/HTTPStorages"] {
+        guard let walk = FileManager.default.enumerator(atPath: NSHomeDirectory() + "/" + top) else {
+            continue
+        }
+        while let name = walk.nextObject() as? String {
+            if (name as NSString).lastPathComponent.lowercased().contains(identifier.lowercased()) {
+                found.append("~/\(top)/\(name)")
+                walk.skipDescendants()
+            } else if walk.level > 4 {
+                walk.skipDescendants()
+            }
+        }
+    }
+    return found
+}
+
+struct Child {
+    let process: Process
+    let output: Pipe
+}
+
+@MainActor
+func startChild(_ mode: String, _ name: String, work: String) -> Child? {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    process.arguments = ["store-child", mode, name, work]
+    let output = Pipe()
+    process.standardOutput = output
+    do {
+        try process.run()
+    } catch {
+        note("the child did not start: \(error)")
+        return nil
+    }
+    return Child(process: process, output: output)
+}
+
+@MainActor
+func finishChild(_ child: Child?) -> JSON {
+    guard let child = child else {
+        return ["error": "did not start"]
+    }
+    if !pumpUntil(50, { !child.process.isRunning }) {
+        kill(child.process.processIdentifier, SIGKILL)
+    }
+    child.process.waitUntilExit()
+    let data = child.output.fileHandleForReading.readDataToEndOfFile()
+    guard let facts = (try? JSONSerialization.jsonObject(with: data)) as? JSON else {
+        return ["error": "no result, exit \(child.process.terminationStatus)"]
+    }
+    return facts
+}
+
+@MainActor
+func checkStores(_ report: Report) {
+    startApplication()
+    guard #available(macOS 14.0, *) else {
+        report.set("error", "no store with an identifier before macOS 14")
+        return
+    }
+    let identifier = UUID()
+    let name = identifier.uuidString
+    let work = NSTemporaryDirectory() + "round-c-stores-\(getpid())"
+    try? FileManager.default.createDirectory(atPath: work + "/site", withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: work) }
+    try? "<!doctype html><title>store</title><body>store</body>".write(
+        toFile: work + "/site/store.html", atomically: true, encoding: .utf8)
+
+    // One after the other.
+    let written = finishChild(startChild("write", name, work: work))
+    report.set("write", written)
+    let again = finishChild(startChild("read", name, work: work))
+    report.set("read", again)
+    let kept = (again["value"] as? String) == "first"
+
+    // At the same time.
+    let first = startChild("first", name, work: work)
+    let second = startChild("second", name, work: work)
+    let firstFacts = finishChild(first)
+    report.set("first", firstFacts)
+    let secondFacts = finishChild(second)
+    report.set("second", secondFacts)
+    report.set("second_saw_first", (secondFacts["sees"] as? String) == "first-process")
+    report.set("first_saw_second", (firstFacts["after"] as? String) == "second-process")
+    let both = (secondFacts["loaded"] as? Bool) == true && (secondFacts["wrote"] as? Bool) == true
+    let words: JSON = ["kept": kept ? "kept" : "lost", "two_at_once": both ? "shared" : "refused"]
+    report.set("words", words)
+
+    // A store that is not persistent: nothing survives.
+    report.set("nonpersistent_write", finishChild(startChild("write", "none", work: work)))
+    let empty = finishChild(startChild("read", "none", work: work))
+    report.set("nonpersistent_read", empty)
+    report.set("nonpersistent_survives", (empty["value"] as? String) == "first")
+
+    report.set("folders", foldersNamed(name))
+    let listed = Box()
+    WKWebsiteDataStore.fetchAllDataStoreIdentifiers { identifiers in
+        listed.value = identifiers.contains(identifier)
+        listed.done = true
+    }
+    pumpUntil(10, { listed.done })
+    report.set("listed_before_remove", orNull(listed.value as? Bool))
+    let removal = Box()
+    WKWebsiteDataStore.remove(forIdentifier: identifier) { error in
+        if let error = error {
+            removal.failure = describe(error)
+        }
+        removal.done = true
+    }
+    let answered = pumpUntil(20, { removal.done })
+    report.set("remove_answered", answered)
+    report.set("remove_error", orNull(removal.failure))
+    report.set("folders_after_remove", foldersNamed(name))
+}
+
 // MARK: - Main
 
 @MainActor
 func runCheck(_ arguments: [String]) -> Int32 {
     let name = arguments.count > 1 ? arguments[1] : ""
     let argument = arguments.count > 2 ? arguments[2] : ""
-    let limits: [String: Double] = ["fetch": 240, "origin": 90, "asks": 30, "themes": 300, "youtube": 55]
-    guard let limit = limits[name], !argument.isEmpty else {
-        note("usage: round-c-web fetch|origin|asks|themes <folder> | youtube scheme|simulated")
+    // What "stores" starts.
+    if name == "store-child" && arguments.count > 4 {
+        let report = Report(check: name, keepPartial: false)
+        startWatchdog(report, seconds: 45)
+        storeChild(report, mode: argument, name: arguments[3], work: arguments[4])
+        report.emit(ok: true)
+        return 0
+    }
+    let limits: [String: Double] = [
+        "fetch": 240, "origin": 90, "asks": 30, "themes": 300, "youtube": 55, "stores": 90,
+    ]
+    guard let limit = limits[name], name == "stores" || !argument.isEmpty else {
+        note("usage: round-c-web fetch|origin|asks|themes <folder> | youtube scheme|simulated | stores")
         return 2
     }
     let report = Report(check: name)
@@ -1457,6 +1660,7 @@ func runCheck(_ arguments: [String]) -> Int32 {
     case "asks": checkAsks(report, folder: argument)
     case "themes": checkThemes(report, folder: argument)
     case "youtube": checkYouTube(report, way: argument)
+    case "stores": checkStores(report)
     default: break
     }
     report.emit(ok: true)
