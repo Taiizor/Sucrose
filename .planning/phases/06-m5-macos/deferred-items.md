@@ -111,11 +111,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** `FakeServer::drop` connects to itself to wake its accept thread, ignores a failure of that connection and then waits for the thread for ever. Seen once, when 12 parallel runs of the posts test binary had used up the local ports of Windows (os error 10048), and forced in a container by refusing that one connection. Older than `8f13541e` and not its cause. Tests only; no CI run is known to have hung on it.
 
 - The step "macOS service tests that play (Round B)" stops at the first failing test binary
-  status: open
+  status: resolved in code (06-34); run evidence pending: push 2 (06-37 adds the run id)
   **What:** read by the re-review of the 06-26 fixes (2026-12-24), left out of the final tree of Round B on purpose. The step runs `cargo test` without `--no-fail-fast`, so one failing test of `engines.rs` hides Stay Awake and the three tests of `portal.rs` of that leg. For the first Round C plan that touches `rust.yml`.
 
 - The crash report collection has no name pattern for the service test binaries
-  status: open
+  status: resolved in code (06-34); run evidence pending: push 2 (06-37 adds the run id)
   **What:** read by the same re-review. The `find` commands that collect macOS crash reports name no `portal-*`, `foundation-*`, `themes-*` or `engines-*`, and these binaries call macOS platform code in their own process since 06-26, so a crash of one of them uploads no report. For the first Round C plan that touches `rust.yml`.
 
 - The fallback toast's "Don't remind me for a day" lasts a day only for CEF and WebView2

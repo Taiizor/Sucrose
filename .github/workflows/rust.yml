@@ -68,8 +68,13 @@ jobs:
           # virtual_display, virtual_display_2x, screen_saver: what the image can do, the b_virtual_display,
           # b_virtual_display_2x and b_screen_saver lines of 06-PROBE.md (probe run 51208480858). The macOS desktop tests
           # (06-13) run what needs one only where it is true.
+          # limit: the job's time limit in minutes. engine_tests: the engine tests of 06-37 on run with every variant on a
+          # `full` leg; a `short` leg runs them once per engine and type, without the two-display variants (06-CONTEXT D-57
+          # (10)). macos-26-intel was the slowest leg (49 minutes in run 51606664000).
           - os: macos-latest
             arch: aarch64
+            limit: 120
+            engine_tests: full
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -78,6 +83,8 @@ jobs:
           - os: macos-15-intel
             arch: x86_64
             cache_key: macos-15-intel
+            limit: 120
+            engine_tests: full
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -85,11 +92,16 @@ jobs:
           - os: macos-26-intel
             arch: x86_64
             cache_key: macos-26-intel
+            limit: 120
+            engine_tests: short
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
             screen_saver: true
     runs-on: ${{ matrix.os }}
+    # The longest leg took 49 minutes in run 51606664000. The target of Round C is 90 minutes for a macOS leg, and a leg
+    # that passes it takes the short engine set (`engine_tests` above). The legs without a limit of their own get 180.
+    timeout-minutes: ${{ matrix.limit || 180 }}
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
@@ -260,6 +272,12 @@ jobs:
         with:
           path: target/engines/mpv-macos
           key: ${{ steps.libmpv-cache.outputs.cache-primary-key }}
+      # What the engines and the restored cache leave of the runner's disk, before the build.
+      - name: Free disk (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          df -h /
+          du -sh target || true
       # --keep-going lints every crate a compile error does not block, so one red run lists all errors.
       - name: Clippy
         id: clippy
@@ -457,6 +475,8 @@ jobs:
       # on a person's desktop, and run here by their exact names, one at a time. Every other test of those files that can run
       # on macOS runs in "Test" above. With --exact a misspelled name runs nothing and stays green, and a test that returns
       # early says ": skipped" on stderr, so the step counts the passes and looks for that line. It needs no Sucrose.app.
+      # --no-fail-fast, so that a failing test file does not hide the others; bash runs the step with pipefail, so a
+      # failure of cargo ends it with cargo's exit code, after the log was written.
       - name: macOS service tests that play (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 25
@@ -476,7 +496,7 @@ jobs:
           )
           mkdir -p target/macos-app
           log=target/macos-app/service-tests.log
-          cargo test --workspace --test portal --test foundation --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee target/macos-app/service-tests.log
+          cargo test --workspace --no-fail-fast --test portal --test foundation --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee target/macos-app/service-tests.log
           passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
           if [ "$passed" -ne "${#tests[@]}" ]; then
             echo "::error::macos service tests: $passed passed, not ${#tests[@]}: one of the names ran nothing"
@@ -499,7 +519,10 @@ jobs:
           # macOS writes a crash report a few seconds after the process ended.
           sleep 10
           find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_app*' \
-            -o -name 'macos_fixture*' \) \
+            -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
+            -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
+            -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
+            -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-app/ \; || true
           for log in target/tmp/portal/*/Log; do
             [ -d "$log" ] || continue
@@ -541,7 +564,10 @@ jobs:
           # purpose, so its reports are left out: every report collected here is unexpected.
           find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_tracer*' \
             -o -name 'macos_render*' -o -name 'macos_main_thread*' -o -name 'macos_reads*' -o -name 'macos_desktop*' \
-            -o -name 'macos_fixture*' \) \
+            -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
+            -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
+            -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
+            -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-tracer/ \; || true
           if [ -f target/debug/sucrose ]; then
             otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true
@@ -600,6 +626,11 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
+      - name: Free disk at the end (macOS)
+        if: ${{ always() && runner.os == 'macOS' }}
+        run: |
+          df -h /
+          du -sh target || true
 
   deny:
     runs-on: ubuntu-latest
