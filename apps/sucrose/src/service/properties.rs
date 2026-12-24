@@ -87,20 +87,20 @@ impl PropertiesKind {
 #[must_use]
 pub fn kind_for(wallpaper: WallpaperType, engine: EngineId, theme_dir: &Path) -> Option<PropertiesKind> {
     match (wallpaper, engine) {
-        (WallpaperType::Web, EngineId::Cef | EngineId::WebView2) => {
+        (WallpaperType::Web, EngineId::Cef | EngineId::OsWebView) => {
             Some(if theme_dir.join(PROPERTIES_FILE).is_file() {
                 PropertiesKind::Base
             } else {
                 PropertiesKind::Sucrose
             })
         }
-        (WallpaperType::Url, EngineId::Cef | EngineId::WebView2) => Some(PropertiesKind::Sucrose),
+        (WallpaperType::Url, EngineId::Cef | EngineId::OsWebView) => Some(PropertiesKind::Sucrose),
         (WallpaperType::Gif | WallpaperType::Video, EngineId::Mpv) => Some(PropertiesKind::MpvPlayer),
         (WallpaperType::Gif | WallpaperType::Video, EngineId::Vlc) => Some(PropertiesKind::VlcPlayer),
         (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::Cef) => {
             Some(PropertiesKind::CefSharp)
         }
-        (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::WebView2) => {
+        (WallpaperType::Gif | WallpaperType::Video | WallpaperType::YouTube, EngineId::OsWebView) => {
             Some(PropertiesKind::WebView)
         }
         _ => None,
@@ -1505,10 +1505,10 @@ mod tests {
             Some(PropertiesKind::Base)
         );
         assert_eq!(
-            kind(WallpaperType::Web, EngineId::WebView2, &theme),
+            kind(WallpaperType::Web, EngineId::OsWebView, &theme),
             Some(PropertiesKind::Base)
         );
-        for engine in [EngineId::Cef, EngineId::WebView2] {
+        for engine in [EngineId::Cef, EngineId::OsWebView] {
             assert_eq!(
                 kind(WallpaperType::Web, engine, &bare),
                 Some(PropertiesKind::Sucrose),
@@ -1522,12 +1522,12 @@ mod tests {
         }
         for wallpaper in [WallpaperType::Gif, WallpaperType::Video, WallpaperType::YouTube] {
             assert_eq!(
-                kind(wallpaper, EngineId::WebView2, &theme),
+                kind(wallpaper, EngineId::OsWebView, &theme),
                 Some(PropertiesKind::WebView)
             );
             assert_eq!(kind(wallpaper, EngineId::Cef, &theme), Some(PropertiesKind::CefSharp));
             assert_eq!(
-                kind(wallpaper, EngineId::WebView2, &bare),
+                kind(wallpaper, EngineId::OsWebView, &bare),
                 Some(PropertiesKind::WebView),
                 "a theme's own file is ignored for the generated pages"
             );

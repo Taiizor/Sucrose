@@ -10283,8 +10283,8 @@ fn web_options(engine: &Engine, chosen: EngineId) -> WebOptions {
     let arguments = match chosen {
         EngineId::Cef if engine.cef_arguments.is_empty() => args::from_cef_map(&args::legacy_defaults_cef()),
         EngineId::Cef => args::from_cef_map(&engine.cef_arguments),
-        EngineId::WebView2 if engine.web_arguments.is_empty() => args::from_web_list(&args::legacy_defaults_web()),
-        EngineId::WebView2 => args::from_web_list(&engine.web_arguments),
+        EngineId::OsWebView if engine.web_arguments.is_empty() => args::from_web_list(&args::legacy_defaults_web()),
+        EngineId::OsWebView => args::from_web_list(&engine.web_arguments),
         _ => Vec::new(),
     };
     WebOptions {
@@ -10306,7 +10306,7 @@ fn web_options(engine: &Engine, chosen: EngineId) -> WebOptions {
 /// or blank value, or one with a control character (CR, LF, NUL, tab), gives an empty string, which both engines read
 /// as their own user agent; the control-character case warns with the length only, never the text (T-uov-01, T-uov-02).
 fn web_user_agent(chosen: EngineId, configured: &str) -> String {
-    if !matches!(chosen, EngineId::Cef | EngineId::WebView2) || configured.trim().is_empty() {
+    if !matches!(chosen, EngineId::Cef | EngineId::OsWebView) || configured.trim().is_empty() {
         return String::new();
     }
     if configured.chars().any(char::is_control) {
@@ -10409,7 +10409,7 @@ mod tests {
     fn fallback_note() -> FallbackNote {
         FallbackNote {
             kind: WallpaperType::Web,
-            configured: EngineId::WebView2,
+            configured: EngineId::OsWebView,
             playing: EngineId::Cef,
             reason: "this build of Sucrose does not play this wallpaper with WebView2".to_owned(),
         }
@@ -10489,7 +10489,14 @@ mod tests {
             fallback: Some(fallback_note()),
         };
 
-        assert_eq!(playing.tooltip(), "Playing with CEF (WebView2 isn't available)");
+        // The macOS legs run this test too, where the OS web view has another name.
+        assert_eq!(
+            playing.tooltip(),
+            format!(
+                "Playing with CEF ({} isn't available)",
+                sucrose_engine::os_web_view_name()
+            )
+        );
         assert!(playing.tooltip().chars().count() <= 127);
         assert_eq!(playing.text(), "Sucrose — playing Cyber Samurai");
     }
@@ -10667,13 +10674,13 @@ mod tests {
     fn web_jobs_carry_the_webview2_smartscreen_setting() {
         let mut engine = Engine::default();
         assert!(
-            !web_options(&engine, EngineId::WebView2).webview_smartscreen,
+            !web_options(&engine, EngineId::OsWebView).webview_smartscreen,
             "D-041: SmartScreen is off by default"
         );
 
         engine.webview_smartscreen = true;
 
-        assert!(web_options(&engine, EngineId::WebView2).webview_smartscreen);
+        assert!(web_options(&engine, EngineId::OsWebView).webview_smartscreen);
     }
 
     #[test]
@@ -10701,12 +10708,12 @@ mod tests {
         };
 
         assert_eq!(
-            web_options(&engine, EngineId::WebView2).arguments,
+            web_options(&engine, EngineId::OsWebView).arguments,
             [args::Switch::flag("no-sandbox")]
         );
         assert!(web_options(&engine, EngineId::Mpv).arguments.is_empty());
         assert_eq!(
-            args::to_web_list(&web_options(&Engine::default(), EngineId::WebView2).arguments),
+            args::to_web_list(&web_options(&Engine::default(), EngineId::OsWebView).arguments),
             args::legacy_defaults_web()
         );
     }
@@ -10737,11 +10744,11 @@ mod tests {
 
         assert_eq!(web_user_agent(EngineId::Cef, DEFAULT_USER_AGENT), DEFAULT_USER_AGENT);
         assert_eq!(
-            web_user_agent(EngineId::WebView2, "My Agent 1.0"),
+            web_user_agent(EngineId::OsWebView, "My Agent 1.0"),
             "My Agent 1.0",
             "exactly as stored, not trimmed"
         );
-        assert_eq!(web_user_agent(EngineId::WebView2, " padded "), " padded ");
+        assert_eq!(web_user_agent(EngineId::OsWebView, " padded "), " padded ");
         for player in [
             EngineId::Mpv,
             EngineId::Vlc,
@@ -10766,11 +10773,11 @@ mod tests {
     fn a_blank_user_agent_or_one_with_a_control_character_leaves_the_engines_own() {
         for blank in ["", "   ", " \t "] {
             assert_eq!(web_user_agent(EngineId::Cef, blank), "", "{blank:?}");
-            assert_eq!(web_user_agent(EngineId::WebView2, blank), "", "{blank:?}");
+            assert_eq!(web_user_agent(EngineId::OsWebView, blank), "", "{blank:?}");
         }
         for bad in ["Bad\r\nX-Injected: 1", "A\u{0}B", "tab\tin"] {
             assert_eq!(web_user_agent(EngineId::Cef, bad), "", "{bad:?}");
-            assert_eq!(web_user_agent(EngineId::WebView2, bad), "", "{bad:?}");
+            assert_eq!(web_user_agent(EngineId::OsWebView, bad), "", "{bad:?}");
         }
     }
 

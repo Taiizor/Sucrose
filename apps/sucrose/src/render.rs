@@ -77,7 +77,7 @@ const SUCROSE_KIND: &str = "Sucrose";
 fn volume_at(id: EngineId, generated: bool) -> VolumeAt {
     match (id, generated) {
         (_, true) => VolumeAt::GeneratedPage,
-        (EngineId::WebView2, false) => VolumeAt::PageScript,
+        (EngineId::OsWebView, false) => VolumeAt::PageScript,
         _ => VolumeAt::Sessions,
     }
 }
@@ -200,7 +200,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let id = EngineId::from_legacy(assignment.engine);
     // Sucrose's own mute and volume (D-06) are applied to this renderer's audio sessions, never told to the page: the web
     // engine gets no working copy for it, and the controller reads the copy itself.
-    let is_web = matches!(id, EngineId::Cef | EngineId::WebView2);
+    let is_web = matches!(id, EngineId::Cef | EngineId::OsWebView);
     let sucrose_set = is_web && assignment.properties_kind.as_deref() == Some(SUCROSE_KIND);
     let start_levels = sucrose_set.then(|| sucrose_start_levels(assignment.properties.take().as_deref()));
     let proxy = event_loop.proxy();
@@ -739,7 +739,7 @@ fn start_engine(
         EngineId::Mpv => sucrose_engine_mpv::engine::start(wid, assignment),
         EngineId::Vlc => sucrose_engine_vlc::engine::start(wid, assignment),
         EngineId::Cef => sucrose_engine_cef::engine::start(wid, assignment, hooks()),
-        EngineId::WebView2 => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
+        EngineId::OsWebView => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInVideo => sucrose_engine_mf::engine::start(wid, assignment),
         EngineId::AppEmbedder => app::start(wid, assignment, hooks()),
@@ -1403,9 +1403,9 @@ mod tests {
 
     #[test]
     fn a_webview2_theme_page_applies_its_level_in_the_page_and_cef_and_generated_pages_keep_theirs() {
-        assert_eq!(volume_at(EngineId::WebView2, false), VolumeAt::PageScript);
+        assert_eq!(volume_at(EngineId::OsWebView, false), VolumeAt::PageScript);
         assert_eq!(volume_at(EngineId::Cef, false), VolumeAt::Sessions);
-        assert_eq!(volume_at(EngineId::WebView2, true), VolumeAt::GeneratedPage);
+        assert_eq!(volume_at(EngineId::OsWebView, true), VolumeAt::GeneratedPage);
         assert_eq!(volume_at(EngineId::Cef, true), VolumeAt::GeneratedPage);
     }
 

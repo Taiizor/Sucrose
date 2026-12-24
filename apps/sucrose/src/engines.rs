@@ -13,7 +13,7 @@ use sucrose_config::model::Warehouse;
 use sucrose_core::{settings::EngineType, theme::WallpaperType};
 use sucrose_engine::{
     Availability, EngineId, Hint, Unsupported, VC_REDIST_MIN, WEBVIEW2_FLOOR, choose_engine, fallback_order,
-    version_at_least, version_newer_than,
+    os_web_view_name, version_at_least, version_newer_than,
 };
 use sucrose_ipc::portal::{EngineReportView, EngineState, EngineStateView, FallbackView, HintView, OfferedView};
 use sucrose_platform::{Arch, Platform, VcRedist};
@@ -25,7 +25,7 @@ pub const ALL: [EngineId; 7] = [
     EngineId::Mpv,
     EngineId::Vlc,
     EngineId::Cef,
-    EngineId::WebView2,
+    EngineId::OsWebView,
     EngineId::BuiltInGif,
     EngineId::BuiltInVideo,
     EngineId::AppEmbedder,
@@ -53,7 +53,7 @@ pub fn label(engine: EngineId) -> &'static str {
         EngineId::Mpv => "mpv",
         EngineId::Vlc => "libVLC",
         EngineId::Cef => "CEF",
-        EngineId::WebView2 => "WebView2",
+        EngineId::OsWebView => os_web_view_name(),
         EngineId::BuiltInGif => "the built-in GIF renderer",
         EngineId::BuiltInVideo => "the built-in video player",
         EngineId::AppEmbedder => "the application embedder",
@@ -67,7 +67,7 @@ pub fn tray_label(engine: EngineId) -> String {
         EngineId::BuiltInGif => crate::i18n::tr("Service.Engine.BuiltInGif"),
         EngineId::BuiltInVideo => crate::i18n::tr("Service.Engine.BuiltInVideo"),
         EngineId::AppEmbedder => crate::i18n::tr("Service.Engine.AppEmbedder"),
-        EngineId::Mpv | EngineId::Vlc | EngineId::Cef | EngineId::WebView2 => label(engine).to_owned(),
+        EngineId::Mpv | EngineId::Vlc | EngineId::Cef | EngineId::OsWebView => label(engine).to_owned(),
     }
 }
 
@@ -96,12 +96,12 @@ impl EngineReport {
     }
 
     /// What `engine` can play a wallpaper of `kind` with in this build: the engine's own state, except that the web
-    /// engines (CEF and WebView2) play only the types whose page they have: Web themes, and the types that have a
-    /// generated page (GIF, Video and YouTube) or an address (URL). A type they cannot play yet counts as not in
-    /// this build.
+    /// engines (CEF and the OS web view) play only the types whose page they have: Web themes, and the types that
+    /// have a generated page (GIF, Video and YouTube) or an address (URL). A type they cannot play yet counts as not
+    /// in this build.
     pub fn availability_for(&self, kind: WallpaperType, engine: EngineId) -> Availability {
         let plays = match engine {
-            EngineId::Cef | EngineId::WebView2 => {
+            EngineId::Cef | EngineId::OsWebView => {
                 matches!(
                     kind,
                     WallpaperType::Web
@@ -191,7 +191,7 @@ pub const SNOOZE_SECS: i64 = 86_400;
 fn snooze_field(warehouse: &mut Warehouse, engine: EngineId) -> Option<&mut String> {
     match engine {
         EngineId::Cef => Some(&mut warehouse.cef_sharp_time),
-        EngineId::WebView2 => Some(&mut warehouse.web_view_time),
+        EngineId::OsWebView => Some(&mut warehouse.web_view_time),
         _ => None,
     }
 }
@@ -209,15 +209,15 @@ pub fn unix_now() -> i64 {
 fn snoozed(warehouse: &Warehouse, engine: EngineId, now: i64) -> bool {
     let text = match engine {
         EngineId::Cef => &warehouse.cef_sharp_time,
-        EngineId::WebView2 => &warehouse.web_view_time,
+        EngineId::OsWebView => &warehouse.web_view_time,
         _ => return false,
     };
     parse_time(text).is_some_and(|until| until > now && until <= now + SNOOZE_SECS + 60)
 }
 
-/// Whether `engine` has a Warehouse field to keep a snooze in (T-04-34): only CEF and WebView2 do.
+/// Whether `engine` has a Warehouse field to keep a snooze in (T-04-34): only CEF and the OS web view do.
 pub fn can_snooze(engine: EngineId) -> bool {
-    matches!(engine, EngineId::Cef | EngineId::WebView2)
+    matches!(engine, EngineId::Cef | EngineId::OsWebView)
 }
 
 /// Starts the snooze of `engine` at `now`: the quiet time is written into its Warehouse field in the legacy text format.
@@ -394,7 +394,7 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
         mpv = ?report.availability(EngineId::Mpv),
         vlc = ?report.availability(EngineId::Vlc),
         cef = ?report.availability(EngineId::Cef),
-        webview2 = ?report.availability(EngineId::WebView2),
+        webview2 = ?report.availability(EngineId::OsWebView),
         "engines detected"
     );
     report
@@ -450,7 +450,7 @@ fn detect_with(
             },
         },
         EngineId::Cef => cef_state(exe_dir, exists, vc_missing.clone()),
-        EngineId::WebView2 => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
+        EngineId::OsWebView => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
         EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
         EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
@@ -683,6 +683,8 @@ fn log_fallback(note: &FallbackNote) {
 
 #[cfg(test)]
 mod tests {
+    use sucrose_config::model::Settings;
+
     use super::*;
 
     /// 2026-11-26T12:00:00Z.
@@ -967,7 +969,7 @@ mod tests {
             WallpaperType::Web,
             Some(FallbackNote {
                 kind: WallpaperType::Web,
-                configured: EngineId::WebView2,
+                configured: EngineId::OsWebView,
                 playing: EngineId::Cef,
                 reason: "x".to_owned(),
             }),
@@ -1075,29 +1077,29 @@ mod tests {
     fn a_fallback_is_announced_unless_its_engine_is_snoozed_for_now() {
         let mut warehouse = Warehouse::default();
         assert!(
-            !snoozed(&warehouse, EngineId::WebView2, NOW),
+            !snoozed(&warehouse, EngineId::OsWebView, NOW),
             "the default is the minimum date"
         );
 
         warehouse.web_view_time = format_time(NOW + 3_600);
-        assert!(snoozed(&warehouse, EngineId::WebView2, NOW), "the quiet time is ahead");
+        assert!(snoozed(&warehouse, EngineId::OsWebView, NOW), "the quiet time is ahead");
         assert!(
             !snoozed(&warehouse, EngineId::Cef, NOW),
             "the other engine has its own field"
         );
         assert!(
-            !snoozed(&warehouse, EngineId::WebView2, NOW + 3_601),
+            !snoozed(&warehouse, EngineId::OsWebView, NOW + 3_601),
             "the quiet time passed"
         );
 
         warehouse.web_view_time = format_time(NOW + 10 * SNOOZE_SECS);
         assert!(
-            !snoozed(&warehouse, EngineId::WebView2, NOW),
+            !snoozed(&warehouse, EngineId::OsWebView, NOW),
             "a time far ahead is no snooze"
         );
         warehouse.web_view_time = "not a time".to_owned();
         assert!(
-            !snoozed(&warehouse, EngineId::WebView2, NOW),
+            !snoozed(&warehouse, EngineId::OsWebView, NOW),
             "an unparsable text is no snooze"
         );
     }
@@ -1110,9 +1112,9 @@ mod tests {
         };
         assert!(snoozed(&warehouse, EngineId::Cef, NOW), "C# stored now plus a day");
 
-        assert!(snooze(&mut warehouse, EngineId::WebView2, NOW));
+        assert!(snooze(&mut warehouse, EngineId::OsWebView, NOW));
         assert_eq!(warehouse.web_view_time, "2026-11-27T12:00:00.0000000+00:00");
-        assert!(snoozed(&warehouse, EngineId::WebView2, NOW));
+        assert!(snoozed(&warehouse, EngineId::OsWebView, NOW));
         let before = warehouse.clone();
         assert!(!snooze(&mut warehouse, EngineId::Mpv, NOW), "mpv has no field");
         assert!(!can_snooze(EngineId::Mpv) && can_snooze(EngineId::Cef));
@@ -1129,13 +1131,13 @@ mod tests {
             WallpaperType::Web,
             Some(FallbackNote {
                 kind: WallpaperType::Web,
-                configured: EngineId::WebView2,
+                configured: EngineId::OsWebView,
                 playing: EngineId::Cef,
                 reason: "x".to_owned(),
             }),
         );
         let mut warehouse = Warehouse::default();
-        snooze(&mut warehouse, EngineId::WebView2, NOW);
+        snooze(&mut warehouse, EngineId::OsWebView, NOW);
 
         let view = report.view(&[WallpaperType::Web], &fallbacks, &warehouse, NOW);
 
@@ -1238,7 +1240,7 @@ mod tests {
     fn the_web_engines_play_the_types_whose_pages_they_have_and_nothing_else() {
         let report = EngineReport::from_fn(|_| Availability::Installed { version: None });
 
-        for engine in [EngineId::Cef, EngineId::WebView2] {
+        for engine in [EngineId::Cef, EngineId::OsWebView] {
             for kind in [
                 WallpaperType::Web,
                 WallpaperType::Gif,
@@ -1313,7 +1315,7 @@ mod tests {
     fn detect_asks_the_runtime_version_through_the_webview2_state() {
         let report = detect_with(Path::new("."), None, &everything_there, None, Some("158.0.4370.33"));
 
-        let state = report.availability(EngineId::WebView2);
+        let state = report.availability(EngineId::OsWebView);
 
         if sucrose_engine_webview2::BUILT {
             assert_eq!(
@@ -1360,8 +1362,53 @@ mod tests {
 
         assert_eq!(picked.engine, EngineId::Cef);
         let note = picked.fallback.expect("a fallback");
-        assert_eq!((note.configured, note.playing), (EngineId::WebView2, EngineId::Cef));
+        assert_eq!((note.configured, note.playing), (EngineId::OsWebView, EngineId::Cef));
         assert!(note.reason.contains("does not play"), "{}", note.reason);
+    }
+
+    #[test]
+    fn a_windows_settings_file_keeps_its_engine_names_and_plays_on_a_mac_or_is_refused() {
+        let text =
+            br#"{"Engine":{"Gif":"XavierLive","Web":"WebViewLive","Video":"NebulaLive","Application":"AuroraLive"}}"#;
+        let settings = Settings::from_slice(text).expect("a settings file");
+        // A report like a Mac's in this round: libmpv and CEF, every other engine not in this build.
+        let mac = EngineReport::from_fn(|engine| match engine {
+            EngineId::Mpv | EngineId::Cef => Availability::Installed { version: None },
+            _ => Availability::Unsupported {
+                why: Unsupported::NotInThisBuild,
+            },
+        });
+
+        for (kind, stored, playing) in [
+            (WallpaperType::Gif, settings.engine.gif, EngineId::Mpv),
+            (WallpaperType::Web, settings.engine.web, EngineId::Cef),
+            (WallpaperType::Video, settings.engine.video, EngineId::Mpv),
+        ] {
+            let picked = pick(&mac, kind, stored).expect("an engine");
+            assert_eq!(picked.engine, playing, "{kind:?}");
+            let note = picked.fallback.expect("a fallback");
+            assert_eq!(
+                (note.configured, note.playing),
+                (EngineId::from_legacy(stored), playing),
+                "{kind:?}"
+            );
+            assert!(note.reason.contains("does not play"), "{kind:?}: {}", note.reason);
+        }
+        assert_eq!(
+            pick(&mac, WallpaperType::Application, settings.engine.application),
+            Err(NO_ENGINE.to_owned())
+        );
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&settings.to_bytes().expect("the settings write")).expect("JSON");
+        for (field, name) in [
+            ("Gif", "XavierLive"),
+            ("Web", "WebViewLive"),
+            ("Video", "NebulaLive"),
+            ("Application", "AuroraLive"),
+        ] {
+            assert_eq!(written["Engine"][field], name, "{field}");
+        }
     }
 
     #[test]
@@ -1385,7 +1432,7 @@ mod tests {
     fn fallbacks_keep_one_note_per_type_and_forget_it_when_the_configured_engine_plays() {
         let note = |playing| FallbackNote {
             kind: WallpaperType::Web,
-            configured: EngineId::WebView2,
+            configured: EngineId::OsWebView,
             playing,
             reason: "x".to_owned(),
         };

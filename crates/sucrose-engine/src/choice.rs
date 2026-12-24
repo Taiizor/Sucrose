@@ -12,8 +12,9 @@ pub enum EngineId {
     Vlc,
     /// The bundled Chromium Embedded Framework (`CefSharpLive`).
     Cef,
-    /// The WebView2 runtime (`WebViewLive`).
-    WebView2,
+    /// The operating system's own web view (`WebViewLive`): WebView2 on Windows, WKWebView on macOS (06-CONTEXT D-21);
+    /// WebKitGTK is Phase 7's.
+    OsWebView,
     /// The built-in GIF renderer (`VexanaLive` and `XavierLive`).
     BuiltInGif,
     /// The built-in video player of the operating system (`NebulaLive`).
@@ -29,7 +30,7 @@ impl EngineId {
             EngineType::VexanaLive | EngineType::XavierLive => Self::BuiltInGif,
             EngineType::NebulaLive => Self::BuiltInVideo,
             EngineType::AuroraLive => Self::AppEmbedder,
-            EngineType::WebViewLive => Self::WebView2,
+            EngineType::WebViewLive => Self::OsWebView,
             EngineType::CefSharpLive => Self::Cef,
             EngineType::MpvPlayerLive => Self::Mpv,
             EngineType::VlcPlayerLive => Self::Vlc,
@@ -43,7 +44,7 @@ impl EngineId {
             Self::Mpv => EngineType::MpvPlayerLive,
             Self::Vlc => EngineType::VlcPlayerLive,
             Self::Cef => EngineType::CefSharpLive,
-            Self::WebView2 => EngineType::WebViewLive,
+            Self::OsWebView => EngineType::WebViewLive,
             Self::BuiltInGif => EngineType::XavierLive,
             Self::BuiltInVideo => EngineType::NebulaLive,
             Self::AppEmbedder => EngineType::AuroraLive,
@@ -55,7 +56,7 @@ impl EngineId {
     pub fn supports(self, kind: WallpaperType) -> bool {
         match self {
             Self::Mpv | Self::Vlc => matches!(kind, WallpaperType::Gif | WallpaperType::Video),
-            Self::Cef | Self::WebView2 => !matches!(kind, WallpaperType::Application),
+            Self::Cef | Self::OsWebView => !matches!(kind, WallpaperType::Application),
             Self::BuiltInGif => kind == WallpaperType::Gif,
             Self::BuiltInVideo => kind == WallpaperType::Video,
             Self::AppEmbedder => kind == WallpaperType::Application,
@@ -69,8 +70,8 @@ pub fn os_web_view_name() -> &'static str {
 }
 
 /// [`os_web_view_name`] for the OS given, so both names can be tested on every OS.
-fn web_view_name(_macos: bool) -> &'static str {
-    "WebView2"
+fn web_view_name(macos: bool) -> &'static str {
+    if macos { "WKWebView" } else { "WebView2" }
 }
 
 /// What the user can do about an engine that is not usable (ENG-06): the repair hint of an availability report.
@@ -173,16 +174,16 @@ fn legacy_default(kind: WallpaperType) -> EngineType {
 /// The engines that can stand in for the configured one, in the order they are tried (D-11, discretion, research
 /// Pattern 1). The configured engine always comes first and is skipped here when it appears again.
 ///
-/// - Web, Url, YouTube: the other web engine (CEF, then WebView2).
+/// - Web, Url, YouTube: the other web engine (CEF, then the OS web view).
 /// - Gif: built-in GIF, mpv, libVLC, then a web engine playing a generated page.
 /// - Video: mpv, built-in video, libVLC, then a web engine.
 /// - Application: the embedder only; an application is never faked by another engine.
 pub fn fallback_order(kind: WallpaperType) -> &'static [EngineId] {
-    use EngineId::{AppEmbedder, BuiltInGif, BuiltInVideo, Cef, Mpv, Vlc, WebView2};
+    use EngineId::{AppEmbedder, BuiltInGif, BuiltInVideo, Cef, Mpv, OsWebView, Vlc};
     match kind {
-        WallpaperType::Url | WallpaperType::Web | WallpaperType::YouTube => &[Cef, WebView2],
-        WallpaperType::Gif => &[BuiltInGif, Mpv, Vlc, Cef, WebView2],
-        WallpaperType::Video => &[Mpv, BuiltInVideo, Vlc, Cef, WebView2],
+        WallpaperType::Url | WallpaperType::Web | WallpaperType::YouTube => &[Cef, OsWebView],
+        WallpaperType::Gif => &[BuiltInGif, Mpv, Vlc, Cef, OsWebView],
+        WallpaperType::Video => &[Mpv, BuiltInVideo, Vlc, Cef, OsWebView],
         WallpaperType::Application => &[AppEmbedder],
     }
 }
@@ -261,7 +262,7 @@ mod tests {
         let choice = choose_engine(
             WallpaperType::Web,
             EngineType::CefSharpLive,
-            &only(&[EngineId::Cef, EngineId::WebView2]),
+            &only(&[EngineId::Cef, EngineId::OsWebView]),
         );
         assert_eq!(
             choice,
@@ -277,16 +278,16 @@ mod tests {
         let choice = choose_engine(
             WallpaperType::Web,
             EngineType::CefSharpLive,
-            &only(&[EngineId::WebView2]),
+            &only(&[EngineId::OsWebView]),
         );
-        assert_eq!(choice.engine, Some(EngineId::WebView2));
+        assert_eq!(choice.engine, Some(EngineId::OsWebView));
         assert_eq!(choice.fell_back_from, Some((EngineId::Cef, missing())));
     }
 
     #[test]
     fn choose_web_falls_back_to_cef_when_webview2_is_not_in_this_build() {
         let report = |engine| match engine {
-            EngineId::WebView2 => Availability::Unsupported {
+            EngineId::OsWebView => Availability::Unsupported {
                 why: Unsupported::NotInThisBuild,
             },
             EngineId::Cef => installed(),
@@ -297,7 +298,7 @@ mod tests {
         assert_eq!(
             choice.fell_back_from,
             Some((
-                EngineId::WebView2,
+                EngineId::OsWebView,
                 Availability::Unsupported {
                     why: Unsupported::NotInThisBuild
                 }
@@ -308,8 +309,8 @@ mod tests {
     #[test]
     fn choose_url_and_youtube_use_the_web_order_too() {
         for kind in [WallpaperType::Url, WallpaperType::YouTube] {
-            let choice = choose_engine(kind, EngineType::CefSharpLive, &only(&[EngineId::WebView2]));
-            assert_eq!(choice.engine, Some(EngineId::WebView2), "{kind:?}");
+            let choice = choose_engine(kind, EngineType::CefSharpLive, &only(&[EngineId::OsWebView]));
+            assert_eq!(choice.engine, Some(EngineId::OsWebView), "{kind:?}");
         }
     }
 
@@ -339,7 +340,7 @@ mod tests {
         assert_eq!(all.engine, Some(EngineId::BuiltInVideo));
         assert_eq!(all.fell_back_from, Some((EngineId::Mpv, not_loadable.clone())));
         assert_eq!(walk(&[EngineId::Vlc, EngineId::Cef]).engine, Some(EngineId::Vlc));
-        assert_eq!(walk(&[EngineId::WebView2]).engine, Some(EngineId::WebView2));
+        assert_eq!(walk(&[EngineId::OsWebView]).engine, Some(EngineId::OsWebView));
         assert_eq!(walk(&[]).engine, None);
     }
 
@@ -391,7 +392,7 @@ mod tests {
         );
         let others = only(&[
             EngineId::Cef,
-            EngineId::WebView2,
+            EngineId::OsWebView,
             EngineId::Mpv,
             EngineId::Vlc,
             EngineId::BuiltInVideo,
@@ -437,7 +438,7 @@ mod tests {
             choice,
             Choice {
                 engine: None,
-                fell_back_from: Some((EngineId::WebView2, missing()))
+                fell_back_from: Some((EngineId::OsWebView, missing()))
             }
         );
     }
@@ -483,7 +484,7 @@ mod tests {
             EngineId::Mpv,
             EngineId::Vlc,
             EngineId::Cef,
-            EngineId::WebView2,
+            EngineId::OsWebView,
             EngineId::BuiltInGif,
             EngineId::BuiltInVideo,
             EngineId::AppEmbedder,
