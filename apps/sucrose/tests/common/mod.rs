@@ -50,8 +50,13 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// Windows i686 leg (run 50091136604) and under a parallel local build (04-05). Measured in quick 261217-quu with a CPU load on every
 /// logical processor, the service ended 0.007 s to 0.121 s (median 0.018 s) after "the portal disconnected" in its log. A passing run
 /// returns as soon as the process has ended (`exits_within` polls every 50 ms), so the bound costs time only when the service fails
-/// to exit; it is the same budget `START_TIMEOUT` gives a start.
-pub const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// to exit.
+///
+/// 10 s is also shorter than the 20 s after which a closing service gives up on a startup request that hangs
+/// (`STARTUP_EXIT_WAIT_MS` in service.rs) and exits anyway, so such a hang fails the test. Only macOS waits longer, because a
+/// hosted runner runs several services at once; there the service log is what shows that hang ("the startup request did not end
+/// in time").
+pub const EXIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 10 });
 
 /// How long a test waits for the next event of the service.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
