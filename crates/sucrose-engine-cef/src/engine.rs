@@ -297,6 +297,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             windows_build: sucrose_platform::os_build(),
             engine: WebEngine::Cef,
             webview_smartscreen: web.webview_smartscreen,
+            mac: sucrose_platform::current().name() == "macos",
         },
         developer_mode: web.developer_mode,
         user_agent: web.user_agent.clone(),

@@ -4338,7 +4338,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::GetArguments { engine } => {
                                     // The rules and the storage format of the switches are this service's (D-17): the
                                     // Portal gets the lists ready to show.
-                                    portals.send(arguments_answer(engine, host.settings(), sucrose_platform::os_build()));
+                                    let mac = platform.name() == "macos";
+                                    let build = sucrose_platform::os_build();
+                                    portals.send(arguments_answer(engine, host.settings(), build, mac));
                                 }
                                 PortalRequest::OpenDevTools { monitor } => {
                                     // Only this button opens DevTools (D-13): the renderer of that monitor, and only when

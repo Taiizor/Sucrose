@@ -17,7 +17,166 @@ fn inputs(hardware_acceleration: bool, windows_build: u32, engine: WebEngine) ->
         windows_build,
         engine,
         webview_smartscreen: false,
+        mac: false,
     }
+}
+
+/// The inputs of a renderer on macOS, which reports no Windows build.
+fn mac_inputs(hardware_acceleration: bool, engine: WebEngine) -> SucroseInputs {
+    SucroseInputs {
+        mac: true,
+        ..inputs(hardware_acceleration, 0, engine)
+    }
+}
+
+/// The values of the switches named `name`, in order.
+fn values<'a>(switches: &'a [Switch], name: &str) -> Vec<Option<&'a str>> {
+    switches
+        .iter()
+        .filter(|switch| switch.name == name)
+        .map(|switch| switch.value.as_deref())
+        .collect()
+}
+
+/// The names that read as `name` without leading dashes, without an `=value` and in any case.
+fn spellings<'a>(switches: &'a [Switch], name: &str) -> Vec<&'a str> {
+    switches
+        .iter()
+        .map(|switch| switch.name.as_str())
+        .filter(|written| {
+            let bare = written.trim_start_matches('-');
+            bare.split('=')
+                .next()
+                .is_some_and(|bare| bare.eq_ignore_ascii_case(name))
+        })
+        .collect()
+}
+
+#[test]
+fn macos_always_has_the_mock_keychain_whatever_the_user_wrote() {
+    let flag = Switch::flag("use-mock-keychain");
+    assert!(sucrose_switches(&mac_inputs(true, WebEngine::Cef)).contains(&flag));
+    assert!(sucrose_switches(&mac_inputs(false, WebEngine::Cef)).contains(&flag));
+
+    for user in [
+        vec![],
+        vec![Switch::with_value("use-mock-keychain", "0")],
+        vec![Switch::flag("use-mock-keychain"), Switch::flag("keep")],
+        vec![Switch::flag("Use-Mock-Keychain")],
+        vec![Switch::with_value("USE-MOCK-KEYCHAIN", "0")],
+        vec![Switch::flag("-use-mock-keychain")],
+        vec![Switch::flag("--use-mock-keychain")],
+        vec![Switch::flag("use-mock-keychain=0")],
+        vec![Switch::with_value("use-mock-keychain=0", "1")],
+        from_web_list(&["-use-mock-keychain=0".to_owned()]),
+    ] {
+        let plan = plan_cef_command_line(&user, &mac_inputs(true, WebEngine::Cef));
+
+        assert_eq!(values(&plan.applied, "use-mock-keychain"), [None], "{user:?}");
+        assert_eq!(
+            spellings(&plan.applied, "use-mock-keychain"),
+            ["use-mock-keychain"],
+            "no other spelling stays beside it: {user:?}"
+        );
+    }
+
+    let kept = plan_cef_command_line(&[Switch::flag("keep")], &mac_inputs(true, WebEngine::Cef));
+    assert!(names(&kept.applied).contains(&"keep"));
+    for hardware_acceleration in [true, false] {
+        let web = sucrose_switches(&mac_inputs(hardware_acceleration, WebEngine::WebView2));
+        assert!(!names(&web).contains(&"use-mock-keychain"), "{web:?}");
+    }
+    let windows = sucrose_switches(&inputs(true, 26300, WebEngine::Cef));
+    assert!(!names(&windows).contains(&"use-mock-keychain"), "{windows:?}");
+}
+
+#[test]
+fn macos_drops_the_switches_that_grant_camera_and_microphone() {
+    const GRANTING: [&str; 4] = [
+        "enable-media-stream",
+        "use-fake-ui-for-media-stream",
+        "enable-usermedia-screen-capture",
+        "enable-usermedia-screen-capturing",
+    ];
+    let user = from_cef_map(&legacy_defaults_cef());
+    for name in GRANTING {
+        assert!(names(&user).contains(&name), "the legacy defaults grant {name}");
+    }
+
+    let mac = plan_cef_command_line(&user, &mac_inputs(true, WebEngine::Cef));
+    let windows = plan_cef_command_line(&user, &inputs(true, 26300, WebEngine::Cef));
+
+    for name in GRANTING {
+        assert!(spellings(&mac.applied, name).is_empty(), "{name} is dropped on macOS");
+        assert!(names(&windows.applied).contains(&name), "{name} stays on Windows");
+    }
+    assert_eq!(
+        values(&mac.applied, "autoplay-policy"),
+        [Some("no-user-gesture-required")]
+    );
+    let web = plan_webview2_command_line(&user, &inputs(true, 26300, WebEngine::WebView2));
+    assert!(GRANTING.iter().all(|name| names(&web.applied).contains(name)));
+
+    for name in GRANTING {
+        for written in [
+            name.to_ascii_uppercase(),
+            format!("-{name}"),
+            format!("--{name}"),
+            format!("{name}=1"),
+        ] {
+            let user = [Switch::flag(&written), Switch::with_value(&written, "1")];
+            let plan = plan_cef_command_line(&user, &mac_inputs(true, WebEngine::Cef));
+            assert!(spellings(&plan.applied, name).is_empty(), "{written}");
+            assert!(
+                plan.invalid.is_empty(),
+                "{written} is dropped before the names are checked"
+            );
+        }
+    }
+}
+
+#[test]
+fn macos_drops_disable_gpu_compositing() {
+    const NAME: &str = "disable-gpu-compositing";
+    let user = [Switch::with_value(NAME, "1"), Switch::flag("keep")];
+
+    for windows_build in [0, 19045, 26300] {
+        let mac = SucroseInputs {
+            mac: true,
+            ..inputs(true, windows_build, WebEngine::Cef)
+        };
+        let applied = effective_switches(&user, &mac);
+        assert!(!names(&applied).contains(&NAME), "build {windows_build}: {applied:?}");
+        assert!(names(&applied).contains(&"keep"));
+    }
+
+    let old = effective_switches(&user, &inputs(true, 22631, WebEngine::Cef));
+    assert!(names(&old).contains(&NAME), "Windows before 24H2 keeps it: {old:?}");
+    let new = effective_switches(&user, &inputs(true, 26300, WebEngine::Cef));
+    assert!(!names(&new).contains(&NAME), "{new:?}");
+    let web = effective_switches(&user, &inputs(true, 26300, WebEngine::WebView2));
+    assert!(names(&web).contains(&NAME), "{web:?}");
+}
+
+#[test]
+fn macos_switches_off_what_searches_the_local_network_and_keeps_the_other_disabled_features() {
+    let user = [
+        Switch::with_value("disable-features", "A,AsyncDns"),
+        Switch::with_value("disable-features", "B"),
+    ];
+
+    let mac = plan_cef_command_line(&user, &mac_inputs(true, WebEngine::Cef));
+    let windows = plan_cef_command_line(&user, &inputs(true, 26300, WebEngine::Cef));
+
+    assert_eq!(
+        values(&mac.applied, "disable-features"),
+        [Some("A,AsyncDns,B,MediaRouter")]
+    );
+    assert_eq!(values(&windows.applied, "disable-features"), [Some("A,AsyncDns,B")]);
+    assert_eq!(
+        values(&sucrose_switches(&mac_inputs(true, WebEngine::Cef)), "disable-features"),
+        [Some("MediaRouter,AsyncDns")]
+    );
 }
 
 fn names(switches: &[Switch]) -> Vec<&str> {

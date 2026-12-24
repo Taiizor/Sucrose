@@ -162,6 +162,9 @@ pub struct SucroseInputs {
     /// `Engine.WebViewSmartScreen`: WebView2 runs with Edge SmartScreen, so Sucrose's own switches leave
     /// [`WEBVIEW2_SMARTSCREEN_FEATURE`] out. CEF has no SmartScreen and ignores it.
     pub webview_smartscreen: bool,
+    /// The renderer runs on macOS. CEF gets the mock keychain and keeps off the local network there, and the switches
+    /// that would grant a page the camera or the microphone are dropped.
+    pub mac: bool,
 }
 
 /// The result of preparing the command line of a CEF browser process.

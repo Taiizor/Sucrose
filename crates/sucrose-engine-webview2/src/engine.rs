@@ -227,6 +227,7 @@ fn browser_arguments(web: &WebOptions, port: Option<u16>) -> String {
         windows_build: sucrose_platform::os_build(),
         engine: WebEngine::WebView2,
         webview_smartscreen: web.webview_smartscreen,
+        mac: false,
     };
     let mut plan = args::plan_webview2_command_line(&web.arguments, &inputs);
     for (name, error) in &plan.invalid {

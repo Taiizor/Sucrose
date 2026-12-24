@@ -417,7 +417,7 @@ fn clip_to(text: &str, max: usize) -> String {
 /// The answer to a `GetArguments` for `engine`: the user's switches as the engine reads them (an empty stored list
 /// means the legacy defaults, as in the classic app), the ones Sucrose adds from `settings` (read-only in the editor)
 /// and the legacy defaults for Reset. An engine without switches gets three empty lists.
-pub fn arguments_answer(engine: EngineType, settings: &Settings, windows_build: u32) -> PortalEvent {
+pub fn arguments_answer(engine: EngineType, settings: &Settings, windows_build: u32, mac: bool) -> PortalEvent {
     let stored = &settings.engine;
     let (web_engine, user, defaults) = match engine {
         EngineType::CefSharpLive => {
@@ -453,6 +453,7 @@ pub fn arguments_answer(engine: EngineType, settings: &Settings, windows_build: 
         windows_build,
         engine: web_engine,
         webview_smartscreen: stored.webview_smartscreen,
+        mac,
     });
     PortalEvent::Arguments {
         engine,
@@ -2316,7 +2317,8 @@ mod tests {
     #[test]
     fn the_webview2_arguments_answer_is_the_stored_list_or_the_legacy_defaults_when_it_is_empty() {
         let mut settings = Settings::default();
-        let PortalEvent::Arguments { user, defaults, .. } = arguments_answer(EngineType::WebViewLive, &settings, 22631)
+        let PortalEvent::Arguments { user, defaults, .. } =
+            arguments_answer(EngineType::WebViewLive, &settings, 22631, false)
         else {
             panic!("not an Arguments answer");
         };
@@ -2329,7 +2331,8 @@ mod tests {
         );
 
         settings.engine.web_arguments = vec!["--my-own-switch".to_owned(), "--x=1".to_owned()];
-        let PortalEvent::Arguments { user, .. } = arguments_answer(EngineType::WebViewLive, &settings, 22631) else {
+        let PortalEvent::Arguments { user, .. } = arguments_answer(EngineType::WebViewLive, &settings, 22631, false)
+        else {
             panic!("not an Arguments answer");
         };
         assert_eq!(user, vec![switch("my-own-switch", None), switch("x", Some("1"))]);
@@ -2339,7 +2342,8 @@ mod tests {
     fn the_webview2_arguments_answer_lists_the_smartscreen_switch_only_while_smartscreen_is_off() {
         let mut settings = Settings::default();
         let sucrose_of = |settings: &Settings| {
-            let PortalEvent::Arguments { sucrose, .. } = arguments_answer(EngineType::WebViewLive, settings, 22631)
+            let PortalEvent::Arguments { sucrose, .. } =
+                arguments_answer(EngineType::WebViewLive, settings, 22631, false)
             else {
                 panic!("not an Arguments answer");
             };
@@ -2370,7 +2374,7 @@ mod tests {
             user,
             sucrose,
             defaults,
-        } = arguments_answer(EngineType::CefSharpLive, &settings, 22631)
+        } = arguments_answer(EngineType::CefSharpLive, &settings, 22631, false)
         else {
             panic!("an Arguments event");
         };
@@ -2386,13 +2390,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cef_arguments_answer_names_the_mock_keychain_on_macos_only() {
+        let settings = Settings::default();
+        let sucrose_of = |engine, mac| {
+            let PortalEvent::Arguments { sucrose, .. } = arguments_answer(engine, &settings, 0, mac) else {
+                panic!("an Arguments event");
+            };
+            sucrose.into_iter().map(|switch| switch.name).collect::<Vec<_>>()
+        };
+
+        let mac = sucrose_of(EngineType::CefSharpLive, true);
+        let windows = sucrose_of(EngineType::CefSharpLive, false);
+
+        assert!(mac.iter().any(|name| name == "use-mock-keychain"), "{mac:?}");
+        assert!(!windows.iter().any(|name| name == "use-mock-keychain"), "{windows:?}");
+    }
+
+    #[test]
     fn an_empty_stored_list_reads_as_the_legacy_defaults_and_an_engine_without_switches_as_nothing() {
         let settings = Settings::default();
         let mut with_defaults = settings.clone();
         with_defaults.engine.cef_arguments.clear();
 
         let PortalEvent::Arguments { user, defaults, .. } =
-            arguments_answer(EngineType::CefSharpLive, &with_defaults, 0)
+            arguments_answer(EngineType::CefSharpLive, &with_defaults, 0, false)
         else {
             panic!("an Arguments event");
         };
@@ -2407,7 +2428,7 @@ mod tests {
             sucrose,
             defaults: nothing,
             ..
-        } = arguments_answer(EngineType::MpvPlayerLive, &settings, 0)
+        } = arguments_answer(EngineType::MpvPlayerLive, &settings, 0, false)
         else {
             panic!("an Arguments event");
         };
@@ -2421,7 +2442,8 @@ mod tests {
             .map(|index| (format!("switch-{index}"), "v".repeat(5000)))
             .collect();
 
-        let PortalEvent::Arguments { user, .. } = arguments_answer(EngineType::CefSharpLive, &settings, 0) else {
+        let PortalEvent::Arguments { user, .. } = arguments_answer(EngineType::CefSharpLive, &settings, 0, false)
+        else {
             panic!("an Arguments event");
         };
 
