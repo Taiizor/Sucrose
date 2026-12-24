@@ -9,6 +9,7 @@ mod app_bundle;
 mod audio_probe;
 mod bindgen_mpv;
 mod bindgen_vlc;
+mod engines_mac;
 mod fetch_engines;
 mod localize;
 mod lockscreen;

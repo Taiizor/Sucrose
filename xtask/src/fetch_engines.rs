@@ -3,8 +3,9 @@
 //!
 //! libmpv: extract the DLL and header, and place the DLL next to the development executables. CEF: extract the
 //! whole dist as a tree under `target/engines/cef/<cef_version>/<os_arch>/`, the folder `cef-dll-sys` reads through
-//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF, and copy its runtime files (the files at
-//! the top of the dist and `locales/`) next to the development executables on every run. libVLC: extract only the two
+//! `CEF_PATH` (`.cargo/config.toml`), so no build script ever downloads CEF. On Windows, copy its runtime files (the
+//! files at the top of the dist and `locales/`) next to the development executables on every run; on macOS, lay its
+//! framework out in a small bundle beside them (`engines_mac`). libVLC: extract only the two
 //! DLLs, the plugins, the headers and the license of the one top folder under `target/engines/vlc/<arch>/dist/`, and
 //! copy the DLLs and `plugins/` into a `vlc` folder next to the development executables (D-028, D-047). The Windows
 //! libmpv rows also extract the render API headers next to `client.h`.
@@ -29,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sucrose_engine_vlc::vlccore::SYMBOLS as VLC_CORE_SYMBOLS;
 
+use crate::engines_mac;
+
 /// The pin manifest, compiled in so the task works from any working directory.
 const MANIFEST: &str = include_str!("../engines.toml");
 /// Architectures the manifest may pin on Windows (D-027).
@@ -49,12 +52,22 @@ const MARKER: &str = ".verified";
 // CI caches the extracted CEF dist under the cef-dist-vN key in .github/workflows/rust.yml, which hashes only
 // xtask/engines.toml: bump N in the same commit when the extracted tree (CEF_REQUIRED, CEF_TOP_ENTRIES, install_cef,
 // extract_cef), archive.json, the .verified marker or fetch_cef's up-to-date check changes.
-/// The CEF files whose absence means the extracted tree is not a usable dist.
+/// The CEF files whose absence means the extracted tree of a Windows dist is not usable; the first one is its library.
 const CEF_REQUIRED: [&str; 4] = [
     "libcef.dll",
     "libcef.lib",
     "CMakeLists.txt",
     "include/cef_api_versions.h",
+];
+/// The same for a macOS dist, which also needs a V8 context snapshot (its name carries the processor).
+const CEF_REQUIRED_MACOS: [&str; 7] = [
+    "Chromium Embedded Framework.framework/Chromium Embedded Framework",
+    "Chromium Embedded Framework.framework/Resources/icudtl.dat",
+    "Chromium Embedded Framework.framework/Resources/resources.pak",
+    "CMakeLists.txt",
+    "cmake/cef_variables.cmake",
+    "include/cef_api_versions.h",
+    "libcef_dll/CMakeLists.txt",
 ];
 /// Top-level entries of the CEF archive that are copied as they are (the rest is dropped).
 const CEF_TOP_ENTRIES: [&str; 7] = [
@@ -219,10 +232,21 @@ impl Pin {
 
     /// The os/arch folder `download-cef` names the dist after (`OsAndArch`), e.g. `cef_windows_x86_64`.
     fn cef_os_arch(&self) -> &'static str {
-        match self.arch.as_str() {
-            "i686" => "cef_windows_x86",
-            "aarch64" => "cef_windows_aarch64",
+        match (self.os(), self.arch.as_str()) {
+            ("macos", "aarch64") => "cef_macos_aarch64",
+            ("macos", _) => "cef_macos_x86_64",
+            (_, "i686") => "cef_windows_x86",
+            (_, "aarch64") => "cef_windows_aarch64",
             _ => "cef_windows_x86_64",
+        }
+    }
+
+    /// The files an extracted CEF dist of this pin must hold; the first one is the library that is loaded.
+    fn cef_required(&self) -> &'static [&'static str] {
+        if self.os() == "macos" {
+            &CEF_REQUIRED_MACOS
+        } else {
+            &CEF_REQUIRED
         }
     }
 }
@@ -269,20 +293,7 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
             continue;
         }
         if name == "cef" {
-            if text(&pin.version).is_empty() {
-                return Err(format!("engines.toml: cef {arch}: version is required"));
-            }
-            if !is_lower_hex(text(&pin.upstream_sha1), 40) {
-                return Err(format!(
-                    "engines.toml: cef {arch}: upstream_sha1 must be 40 lowercase hex digits"
-                ));
-            }
-            if pin.layout.as_deref() != Some("tree") {
-                return Err(format!("engines.toml: cef {arch}: layout must be \"tree\""));
-            }
-            if !pin.asset().ends_with(".tar.bz2") {
-                return Err(format!("engines.toml: cef {arch}: url must name a .tar.bz2 archive"));
-            }
+            check_cef_pin(pin, &format!("cef {arch}"))?;
             continue;
         }
         if name == "libvlc" {
@@ -322,9 +333,34 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
     Ok(manifest.engine)
 }
 
-/// The fields a macOS row needs. Only libmpv has a macOS layout so far: cef and libvlc get theirs with their engines.
+/// The fields a CEF row needs, on either OS; `row` names it in the refusal.
+fn check_cef_pin(pin: &Pin, row: &str) -> Result<(), String> {
+    let refuse = |what: &str| Err(format!("engines.toml: {row}: {what}"));
+    if text(&pin.version).is_empty() {
+        return refuse("version is required");
+    }
+    if !is_lower_hex(text(&pin.upstream_sha1), 40) {
+        return refuse("upstream_sha1 must be 40 lowercase hex digits");
+    }
+    if pin.layout.as_deref() != Some("tree") {
+        return refuse("layout must be \"tree\"");
+    }
+    if !pin.asset().ends_with(".tar.bz2") {
+        return refuse("url must name a .tar.bz2 archive");
+    }
+    Ok(())
+}
+
+/// The fields a macOS row needs. libmpv and CEF have a macOS layout so far; libVLC gets its own with its files.
 fn check_macos_pin(pin: &Pin) -> Result<(), String> {
     let (name, arch) = (pin.name.as_str(), pin.arch.as_str());
+    if name == "cef" {
+        // CEF publishes one archive per processor; the universal framework is merged when the package is built.
+        if arch == "universal" {
+            return Err("engines.toml: cef macos universal: arch must be aarch64 or x86_64".to_owned());
+        }
+        return check_cef_pin(pin, &format!("cef macos {arch}"));
+    }
     if name != "libmpv" {
         return Err(format!("engines.toml: {name} has no macos layout yet"));
     }
@@ -1122,7 +1158,7 @@ fn place_vlc(dist: &Path, folder: &Path, pin: &Pin) -> Result<(), String> {
 }
 
 /// Copies a folder tree: files and folders only.
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -1266,10 +1302,23 @@ fn cef_dist_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
 /// Whether the pinned CEF dist of this host is in `target/engines/cef`. A host that does not build CEF counts as
 /// fetched. `cargo xtask ci` asks it first, so the local gate never lets `cef-dll-sys` download CEF.
 pub fn cef_fetched(target_dir: &Path) -> bool {
-    if !cfg!(windows) {
+    cef_fetched_on(target_dir, host_os(), host_arch())
+}
+
+/// [`cef_fetched`] for the machine given: a Windows or a macOS host needs its own dist, any other none.
+fn cef_fetched_on(target_dir: &Path, os: Option<&str>, arch: Option<&str>) -> bool {
+    let Some(arch) = arch else {
         return true;
+    };
+    match os {
+        Some("windows") => dist_fetched(target_dir, arch),
+        Some("macos") => parse_manifest(MANIFEST).is_ok_and(|pins| {
+            pins.iter()
+                .filter(|pin| pin.is_cef() && pin.os() == "macos" && pin.arch == arch)
+                .all(|pin| cef_dist_dir(pin, target_dir).join("archive.json").is_file())
+        }),
+        _ => true,
     }
-    host_arch().is_none_or(|arch| dist_fetched(target_dir, arch))
 }
 
 pub(crate) fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
@@ -1319,8 +1368,9 @@ pub(crate) fn engine_folders(arch: &str, target_dir: &Path) -> Result<EngineFold
     })
 }
 
-/// Fetches, verifies and extracts the pinned CEF dist, then places its runtime files next to the development
-/// executables ([`place_cef`]), also when the dist was already up to date.
+/// Fetches, verifies and extracts the pinned CEF dist, then places it next to the development executables, also when the
+/// dist was already up to date: the runtime files of Windows ([`place_cef`]), the side bundle of macOS
+/// ([`engines_mac::place_side_bundle`]).
 fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> Result<(), String> {
     println!("{}: {}", pin.arch, pin.describe());
     let dist = cef_dist_dir(pin, target_dir);
@@ -1332,7 +1382,7 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> R
     // Changing this check or the marker's content needs a new cef-dist-vN key in .github/workflows/rust.yml: CI never
     // re-saves an exact cache hit, so it would re-extract the dist on every run (see the note above CEF_REQUIRED).
     let current = fs::read_to_string(&marker).is_ok_and(|text| text.trim() == pin.sha256);
-    if current && dist.join("archive.json").is_file() && dist.join("libcef.dll").is_file() {
+    if current && dist.join("archive.json").is_file() && dist.join(pin.cef_required()[0]).is_file() {
         println!("{}: up to date ({})", pin.arch, pin.sha256);
     } else {
         // A failed run must not leave a marker that vouches for a half-extracted dist.
@@ -1353,7 +1403,9 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> R
     }
 
     let folders = destinations(target_dir, pin.os(), &pin.arch, host);
-    if folders.is_empty() {
+    if host.os != Some(pin.os()) {
+        println!("{}: CEF for {} is not placed on this machine", pin.arch, pin.os());
+    } else if folders.is_empty() {
         // No build folder of this architecture yet: its first build runs the cef-dll-sys build script, which places
         // the runtime files itself.
         println!(
@@ -1362,6 +1414,11 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> R
         );
     }
     for folder in folders {
+        if pin.os() == "macos" {
+            let placed = engines_mac::place_side_bundle(&dist, &folder, &pin.sha256)?;
+            println!("{}: {}", pin.arch, placed.describe());
+            continue;
+        }
         let placed = place_cef(&dist, &folder)?;
         println!(
             "{}: CEF runtime in {} ({} copied, {} already there)",
@@ -1422,7 +1479,7 @@ fn place_cef(dist: &Path, folder: &Path) -> Result<Placed, String> {
 
 /// Whether `target` is a file with the length and modified time of `source`: [`copy_with_time`] gives every placed
 /// file the time of its source, so a match means it was placed from that source and not changed since.
-fn same_file(source: &fs::Metadata, target: &Path) -> bool {
+pub(crate) fn same_file(source: &fs::Metadata, target: &Path) -> bool {
     let Ok(placed) = fs::metadata(target) else {
         return false;
     };
@@ -1433,7 +1490,7 @@ fn same_file(source: &fs::Metadata, target: &Path) -> bool {
 
 /// Copies `source` to `target` and gives the copy the modified time of `source` (Windows' copy keeps it already;
 /// other systems do not).
-fn copy_with_time(source: &Path, target: &Path, meta: &fs::Metadata) -> Result<(), String> {
+pub(crate) fn copy_with_time(source: &Path, target: &Path, meta: &fs::Metadata) -> Result<(), String> {
     fs::copy(source, target).map_err(|e| {
         format!(
             "cannot place {} (is a Sucrose process still running?): {e}",
@@ -1598,7 +1655,8 @@ fn safe_parts(raw: &Path) -> Result<Vec<String>, String> {
 }
 
 /// Extracts the CEF tar.bz2 into the layout `cef-dll-sys` reads (what `download-cef` makes): `Release/` and
-/// `Resources/` merged into the root, the CMake files, `include/` and `libcef_dll/` beside them. Entries are
+/// `Resources/` merged into the root, the CMake files, `include/` and `libcef_dll/` beside them. A macOS archive has no
+/// `Resources/` at its top and only the framework folder in `Release/`, which so lands at the top with its tree. Entries are
 /// written to a staging folder and the folder is renamed to `dist` only when the whole archive is acceptable; an
 /// absolute or `..` name, a link, a device or an entry outside the archive's single top folder refuses the archive
 /// and leaves nothing behind (T-04-02).
@@ -1615,10 +1673,13 @@ fn extract_cef(archive: &Path, pin: &Pin, dist: &Path) -> Result<(), String> {
 
     let outcome = extract_cef_entries(&mut tar, &top, &staging, archive);
     let checked = outcome.and_then(|()| {
-        for required in CEF_REQUIRED {
+        for required in pin.cef_required() {
             if !staging.join(required).is_file() {
                 return Err(format!("{} has no {required}", archive.display()));
             }
+        }
+        if pin.os() == "macos" && !has_v8_snapshot(&staging) {
+            return Err(format!("{} has no v8_context_snapshot file", archive.display()));
         }
         Ok(())
     });
@@ -1630,6 +1691,24 @@ fn extract_cef(archive: &Path, pin: &Pin, dist: &Path) -> Result<(), String> {
         fs::remove_dir_all(dist).map_err(|e| format!("cannot replace {}: {e}", dist.display()))?;
     }
     fs::rename(&staging, dist).map_err(|e| format!("cannot move {} into place: {e}", staging.display()))
+}
+
+/// Whether the framework of a macOS dist below `root` holds a V8 context snapshot.
+fn has_v8_snapshot(root: &Path) -> bool {
+    let resources = root.join(engines_mac::FRAMEWORK).join("Resources");
+    fs::read_dir(resources).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("v8_context_snapshot") && name.ends_with(".bin") && entry.path().is_file()
+        })
+    })
+}
+
+/// The permissions an extracted CEF file gets on Unix: the archive says which files run.
+#[cfg(any(unix, test))]
+fn file_mode(archive_mode: u32) -> u32 {
+    if archive_mode & 0o111 == 0 { 0o644 } else { 0o755 }
 }
 
 fn extract_cef_entries<R: Read>(
@@ -1706,6 +1785,16 @@ fn extract_cef_entries<R: Read>(
         io::copy(&mut entry, &mut out)
             .and_then(|_| out.flush())
             .map_err(|e| format!("cannot write {}: {e}", destination.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = entry
+                .header()
+                .mode()
+                .map_err(|e| format!("{} has an unreadable mode: {e}", archive.display()))?;
+            out.set_permissions(fs::Permissions::from_mode(file_mode(mode)))
+                .map_err(|e| format!("cannot set the mode of {}: {e}", destination.display()))?;
+        }
     }
     Ok(())
 }
@@ -1792,7 +1881,7 @@ mod tests {
     #[test]
     fn the_committed_manifest_pins_libmpv_for_three_macos_flavors() {
         let all = parse_manifest(MANIFEST).expect("manifest parses");
-        let pins: Vec<&Pin> = all.iter().filter(|p| p.os() == "macos").collect();
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.name == "libmpv" && p.os() == "macos").collect();
         let rows: Vec<(&str, &str)> = pins.iter().map(|p| (p.name.as_str(), p.arch.as_str())).collect();
         assert_eq!(
             rows,
@@ -1982,7 +2071,7 @@ mod tests {
         parse_manifest(MANIFEST)
             .expect("manifest parses")
             .into_iter()
-            .find(|p| p.name == "cef" && p.arch == arch)
+            .find(|p| p.name == "cef" && p.os() == "windows" && p.arch == arch)
             .expect("a cef pin")
     }
 
@@ -1998,7 +2087,7 @@ mod tests {
     #[test]
     fn the_committed_manifest_pins_cef_for_three_architectures() {
         let all = parse_manifest(MANIFEST).expect("manifest parses");
-        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_cef()).collect();
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_cef() && p.os() == "windows").collect();
         let arches: Vec<&str> = pins.iter().map(|p| p.arch.as_str()).collect();
         assert_eq!(arches, ["x86_64", "i686", "aarch64"]);
         for pin in &pins {
@@ -2081,11 +2170,21 @@ mod tests {
 
     /// One tar entry written from raw header bytes, so unsafe names and types can be built.
     fn raw_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, kind: tar::EntryType, data: &[u8]) {
+        moded_entry(builder, name, kind, 0o644, data);
+    }
+
+    /// An entry under exactly this name. A name that does not fit a header goes through the long-name form, which only
+    /// takes safe names.
+    fn moded_entry(builder: &mut tar::Builder<Vec<u8>>, name: &str, kind: tar::EntryType, mode: u32, data: &[u8]) {
         let mut header = tar::Header::new_gnu();
-        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
         header.set_entry_type(kind);
         header.set_size(data.len() as u64);
-        header.set_mode(0o644);
+        header.set_mode(mode);
+        if name.len() > header.as_old().name.len() {
+            builder.append_data(&mut header, name, data).expect("append long entry");
+            return;
+        }
+        header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
         header.set_cksum();
         builder.append(&header, data).expect("append entry");
     }
@@ -2221,6 +2320,212 @@ mod tests {
         let error = install_cef(&archive, &pin, &dist).expect_err("no libcef.dll inside");
         assert!(error.contains("libcef.dll"), "{error}");
         assert!(!dist.exists());
+    }
+
+    fn mac_cef_pin(arch: &str) -> Pin {
+        parse_manifest(MANIFEST)
+            .expect("manifest parses")
+            .into_iter()
+            .find(|p| p.name == "cef" && p.os() == "macos" && p.arch == arch)
+            .expect("a macos cef pin")
+    }
+
+    #[test]
+    fn the_committed_manifest_pins_cef_for_two_macos_architectures() {
+        let all = parse_manifest(MANIFEST).expect("manifest parses");
+        let pins: Vec<&Pin> = all.iter().filter(|p| p.is_cef() && p.os() == "macos").collect();
+        let arches: Vec<&str> = pins.iter().map(|p| p.arch.as_str()).collect();
+        assert_eq!(arches, ["aarch64", "x86_64"]);
+        let windows = cef_pin("x86_64");
+        for (pin, platform) in pins.iter().zip(["macosarm64", "macosx64"]) {
+            assert_eq!(
+                pin.url,
+                format!(
+                    "https://cef-builds.spotifycdn.com/cef_binary_156.0.31%2Bge603d97%2Bchromium-156.0.8078.100_\
+                     {platform}_minimal.tar.bz2"
+                )
+            );
+            assert_eq!(pin.version, windows.version, "one CEF version on every OS");
+            assert_eq!(pin.layout.as_deref(), Some("tree"));
+            assert_eq!(pin.license, "BSD-3-Clause");
+        }
+        assert_eq!(
+            (pins[0].sha256.as_str(), pins[0].size, text(&pins[0].upstream_sha1)),
+            (
+                "1bd39ff38db20baa5b52768919d6599aafb4aacbc7fd192458496749a0630ee8",
+                134_916_866,
+                "7d1d513c779db3829f69a35567f3fd8e641ed5a9"
+            )
+        );
+        assert_eq!(
+            (pins[1].sha256.as_str(), pins[1].size, text(&pins[1].upstream_sha1)),
+            (
+                "58ffeec9beff9f0f57cca19fa950674f9756c1b28ba595129ba613806633b6fa",
+                141_698_452,
+                "e52c87e35b44b526268f79f5fe63e2519c0ec6a8"
+            )
+        );
+        // The Windows rows come first, so the first row of the engine stays a Windows one.
+        let first = all.iter().find(|p| p.is_cef()).expect("a cef row");
+        assert_eq!(first.os(), "windows");
+    }
+
+    #[test]
+    fn the_macos_cef_layout_is_the_folder_cef_dll_sys_reads() {
+        let target = Path::new("target");
+        for (arch, folder) in [("aarch64", "cef_macos_aarch64"), ("x86_64", "cef_macos_x86_64")] {
+            let pin = mac_cef_pin(arch);
+            assert_eq!(
+                cef_dist_dir(&pin, target),
+                target.join("engines").join("cef").join("156.0.31").join(folder)
+            );
+            assert_eq!(
+                pin.cef_required()[0],
+                format!("{}/Chromium Embedded Framework", engines_mac::FRAMEWORK)
+            );
+            assert!(
+                pin.cef_required()
+                    .iter()
+                    .all(|name| !name.ends_with(".dll") && !name.ends_with(".lib"))
+            );
+            assert_eq!(
+                archive_path(&pin, target).parent(),
+                Some(target.join("engines").join("cef").join("downloads").as_path())
+            );
+        }
+        assert_eq!(cef_pin("x86_64").cef_required()[0], "libcef.dll");
+    }
+
+    /// The entries of a small macOS CEF archive below `top`: (name, mode, bytes); a name ending in `/` is a folder.
+    fn good_mac_entries(top: &str) -> Vec<(String, u32, &'static [u8])> {
+        let framework = format!("{top}/Release/{}", engines_mac::FRAMEWORK);
+        let entries: [(String, u32, &[u8]); 14] = [
+            (format!("{top}/"), 0o755, b""),
+            (format!("{framework}/"), 0o755, b""),
+            (format!("{framework}/Chromium Embedded Framework"), 0o755, b"cef"),
+            (format!("{framework}/Libraries/libEGL.dylib"), 0o755, b"egl"),
+            (format!("{framework}/Resources/icudtl.dat"), 0o644, b"icu"),
+            (format!("{framework}/Resources/resources.pak"), 0o644, b"pak"),
+            (
+                format!("{framework}/Resources/v8_context_snapshot.arm64.bin"),
+                0o644,
+                b"v8",
+            ),
+            (format!("{framework}/Resources/en.lproj/locale.pak"), 0o644, b"en"),
+            (format!("{top}/CMakeLists.txt"), 0o644, b"cmake"),
+            (format!("{top}/cmake/cef_variables.cmake"), 0o644, b"variables"),
+            (format!("{top}/include/cef_api_versions.h"), 0o644, b"header"),
+            (format!("{top}/libcef_dll/CMakeLists.txt"), 0o644, b"wrapper"),
+            (format!("{top}/README.txt"), 0o644, b"readme"),
+            (format!("{top}/bazel/mac/variables.bzl"), 0o644, b"dropped"),
+        ];
+        entries.to_vec()
+    }
+
+    fn mac_cef_archive(folder: &Path, pin: &Pin, entries: &[(String, u32, &[u8])], link: Option<&str>) -> PathBuf {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, mode, data) in entries {
+            let kind = if name.ends_with('/') {
+                tar::EntryType::Directory
+            } else {
+                tar::EntryType::Regular
+            };
+            moded_entry(&mut builder, name, kind, *mode, data);
+        }
+        if let Some(name) = link {
+            moded_entry(&mut builder, name, tar::EntryType::Symlink, 0o755, b"");
+        }
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+        encoder
+            .write_all(&builder.into_inner().expect("finish tar"))
+            .expect("compress");
+        let path = folder.join(pin.cef_archive_name());
+        fs::write(&path, encoder.finish().expect("finish bz2")).expect("write archive");
+        path
+    }
+
+    #[test]
+    fn a_macos_cef_dist_keeps_its_framework_tree_and_its_executable_files() {
+        let scratch = Scratch::new("cef-mac");
+        let pin = mac_cef_pin("aarch64");
+        let entries = good_mac_entries(&pin.cef_top_folder());
+        let archive = mac_cef_archive(&scratch.0, &pin, &entries, None);
+        let dist = scratch.0.join("cef").join("156.0.31").join("cef_macos_aarch64");
+
+        install_cef(&archive, &pin, &dist).expect("extracts");
+
+        let framework = dist.join(engines_mac::FRAMEWORK);
+        for (file, content) in [
+            ("Chromium Embedded Framework", "cef"),
+            ("Libraries/libEGL.dylib", "egl"),
+            ("Resources/icudtl.dat", "icu"),
+            ("Resources/resources.pak", "pak"),
+            ("Resources/v8_context_snapshot.arm64.bin", "v8"),
+            ("Resources/en.lproj/locale.pak", "en"),
+        ] {
+            let path = file.split('/').fold(framework.clone(), |path, part| path.join(part));
+            assert_eq!(fs::read_to_string(&path).expect(file), content);
+        }
+        assert!(dist.join("libcef_dll").join("CMakeLists.txt").is_file());
+        assert!(dist.join("cmake").join("cef_variables.cmake").is_file());
+        assert!(!dist.join("Release").exists() && !dist.join("Resources").exists());
+        assert!(
+            !dist.join("bazel").exists(),
+            "entries the build never reads are dropped"
+        );
+        assert!(dist.join("archive.json").is_file());
+
+        assert_eq!(file_mode(0o100_755), 0o755);
+        assert_eq!(file_mode(0o744), 0o755);
+        assert_eq!(file_mode(0o100_644), 0o644);
+        assert_eq!(file_mode(0o4777), 0o755, "no special bit comes from an archive");
+        assert_eq!(file_mode(0o600), 0o644);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o7777;
+            assert_eq!(mode(&framework.join("Chromium Embedded Framework")), 0o755);
+            assert_eq!(mode(&framework.join("Resources").join("icudtl.dat")), 0o644);
+        }
+
+        // Without a snapshot the dist is not usable, and a link refuses the archive as before.
+        let without: Vec<(String, u32, &[u8])> = entries
+            .iter()
+            .filter(|(name, ..)| !name.contains("v8_context_snapshot"))
+            .cloned()
+            .collect();
+        let archive = mac_cef_archive(&scratch.0, &pin, &without, None);
+        let other = scratch.0.join("cef").join("other");
+        let error = install_cef(&archive, &pin, &other).expect_err("no snapshot");
+        assert!(error.contains("v8_context_snapshot"), "{error}");
+        assert!(!other.exists());
+        let link = format!("{}/Release/link", pin.cef_top_folder());
+        let archive = mac_cef_archive(&scratch.0, &pin, &entries, Some(&link));
+        let error = install_cef(&archive, &pin, &other).expect_err("a link");
+        assert!(error.contains("links and devices are refused"), "{error}");
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn ci_knows_whether_the_cef_dist_of_a_mac_is_fetched() {
+        let scratch = Scratch::new("cef-fetched-mac");
+        let fetched = |os, arch| cef_fetched_on(&scratch.0, Some(os), Some(arch));
+        assert!(!fetched("macos", "aarch64"));
+        assert!(!fetched("macos", "x86_64"));
+        let dist = cef_dist_dir(&mac_cef_pin("aarch64"), &scratch.0);
+        fs::create_dir_all(&dist).expect("create");
+        assert!(
+            !fetched("macos", "aarch64"),
+            "a folder without archive.json is not a dist"
+        );
+        fs::write(dist.join("archive.json"), b"{}").expect("write");
+        assert!(fetched("macos", "aarch64"));
+        assert!(!fetched("macos", "x86_64"));
+        // The dist of a Mac says nothing about Windows, and a host that builds no CEF needs none.
+        assert!(!fetched("windows", "aarch64"));
+        assert!(!dist_fetched(&scratch.0, "aarch64"));
+        assert!(cef_fetched_on(&scratch.0, None, Some("x86_64")));
+        assert!(cef_fetched_on(&scratch.0, Some("macos"), None));
     }
 
     #[test]
@@ -2454,7 +2759,7 @@ mod tests {
             all.iter().filter(|p| p.name == "libmpv" && p.os() == "windows").count(),
             3
         );
-        assert_eq!(all.iter().filter(|p| p.is_cef()).count(), 3);
+        assert_eq!(all.iter().filter(|p| p.is_cef() && p.os() == "windows").count(), 3);
     }
 
     #[test]
@@ -3001,12 +3306,19 @@ license = "GPL-3.0-or-later"
             refusal(&with("source = \"https://", "source = \"http://")),
             libmpv("source must be an https URL")
         );
-        for name in ["cef", "libvlc"] {
-            assert_eq!(
-                refusal(&with("name = \"libmpv\"", &format!("name = \"{name}\""))),
-                Err(format!("engines.toml: {name} has no macos layout yet"))
-            );
-        }
+        assert_eq!(
+            refusal(&with("name = \"libmpv\"", "name = \"cef\"")),
+            Err("engines.toml: cef macos universal: arch must be aarch64 or x86_64".to_owned())
+        );
+        let cef = with("name = \"libmpv\"", "name = \"cef\"").replacen("arch = \"universal\"", "arch = \"aarch64\"", 1);
+        assert_eq!(
+            refusal(&cef),
+            Err("engines.toml: cef macos aarch64: version is required".to_owned())
+        );
+        assert_eq!(
+            refusal(&with("name = \"libmpv\"", "name = \"libvlc\"")),
+            Err("engines.toml: libvlc has no macos layout yet".to_owned())
+        );
         assert_eq!(
             refusal(&with("os = \"macos\"", "os = \"linux\"")),
             Err("engines.toml: unknown os 'linux'".to_owned())

@@ -22,7 +22,7 @@ const BUNDLE_NAME: &str = "Sucrose.app";
 /// The bundle identifier (D-35): macOS keys privacy grants and the login item by it, so it never changes.
 const IDENTIFIER: &str = "dev.sucrose.Sucrose";
 /// The oldest macOS Sucrose runs on (D-09).
-const MINIMUM_SYSTEM: &str = "14.2";
+pub(crate) const MINIMUM_SYSTEM: &str = "14.2";
 /// The service, which is the program the bundle starts, and the Portal.
 const SERVICE: &str = "sucrose";
 const PORTAL: &str = "sucrose-portal";
