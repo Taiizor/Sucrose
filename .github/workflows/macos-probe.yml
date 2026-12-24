@@ -4,12 +4,14 @@ name: macOS probe
 # window be created, seen and captured on the GitHub-hosted macOS images, and does OpenGL work there?
 # Job `round_b` (plan 06-09): the facts the design of Round B depends on (a second display, Span,
 # fullscreen, the screen saver, the desktop picture, Finder, the login item, the temp folder cleaning).
-# Job `round_c` (plan 06-30): whether WKWebView plays real web themes through the custom scheme of D-41, and what
-# WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play.
+# Job `round_c` (plans 06-30 and 06-31): whether WKWebView plays real web themes through the custom scheme of D-41,
+# what WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play, and
+# whether CEF starts in the layout Sucrose plans to ship.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json and round-c.jsonl.
 # `probe` and `round_b` no longer run: their verdicts are written down in 06-PROBE.md.
 # `round_c` contacts the project's store (six public themes, never committed or uploaded), youtube.com with the public
-# fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)).
+# fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloads CEF from its maker's build
+# server (cef-builds.spotifycdn.com), checked against a pinned SHA256 before it is opened.
 #
 # Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
 # GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
@@ -783,6 +785,129 @@ jobs:
         run: |
           swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o "$RUNNER_TEMP/make-video" \
             2>&1 | tee "$OUT/compile-make-video.log"
+      # CEF as Sucrose will ship it (06-CONTEXT D-55, D-57 (7)): the maker's minimal archive of the runner's processor, of
+      # the version xtask/engines.toml pins for Windows, opened only after its SHA256 matched. Nothing of it is uploaded.
+      - name: Download CEF and build its wrapper
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          {
+            version=$(sed -n 's/^version = "\(156\.[^"]*\)"$/\1/p' xtask/engines.toml | head -n 1)
+            case "$(uname -m)" in
+              arm64)
+                arch=arm64 flavor=macosarm64_minimal
+                sha=1bd39ff38db20baa5b52768919d6599aafb4aacbc7fd192458496749a0630ee8 ;;
+              x86_64)
+                arch=x86_64 flavor=macosx64_minimal
+                sha=58ffeec9beff9f0f57cca19fa950674f9756c1b28ba595129ba613806633b6fa ;;
+              *)
+                echo "no CEF build for $(uname -m)"
+                exit 1 ;;
+            esac
+            name="cef_binary_${version}_${flavor}"
+            archive="$RUNNER_TEMP/$name.tar.bz2"
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$archive" \
+              "https://cef-builds.spotifycdn.com/${name//+/%2B}.tar.bz2"
+            echo "$sha  $archive" | shasum -a 256 -c -
+            mkdir -p "$RUNNER_TEMP/cef"
+            tar -xjf "$archive" -C "$RUNNER_TEMP/cef"
+            root="$RUNNER_TEMP/cef/$name"
+            command -v ninja > /dev/null 2>&1 || brew install ninja
+            api=$(sed -n 's/^#define CEF_API_VERSION_LAST CEF_API_VERSION_\([0-9][0-9]*\).*/\1/p' \
+              "$root/include/cef_api_versions.h")
+            echo "CEF_ROOT_DIR=$root" >> "$GITHUB_ENV"
+            echo "CEF_API=$api" >> "$GITHUB_ENV"
+            start=$SECONDS
+            cmake -G Ninja -S "$root" -B "$RUNNER_TEMP/cef-build" -DPROJECT_ARCH="$arch" -DCMAKE_BUILD_TYPE=Release \
+              -DUSE_SANDBOX=OFF "-DCEF_COMPILER_DEFINES=CEF_API_VERSION=$api"
+            cmake --build "$RUNNER_TEMP/cef-build" --target libcef_dll_wrapper
+            echo "CEF wrapper build seconds: $((SECONDS - start)), API $api"
+          } 2>&1 | tee "$OUT/cef-build.log"
+      - name: Compile the CEF program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          library=$(find "$RUNNER_TEMP/cef-build" -name 'libcef_dll_wrapper.a' | head -n 1)
+          clang++ -std=c++20 -fobjc-arc -fno-rtti -fno-exceptions -O1 -Wall -mmacosx-version-min=12.0 \
+            -DCEF_API_VERSION="$CEF_API" -I "$CEF_ROOT_DIR" xtask/data/macos-probe/RoundCCef.mm "$library" \
+            -framework AppKit -framework CoreGraphics -framework Foundation -lobjc -o "$RUNNER_TEMP/round-c-cef" \
+            2>&1 | tee "$OUT/compile-round-c-cef.log"
+          codesign --force -s - "$RUNNER_TEMP/round-c-cef"
+      # The layout of the probe: the program stays a plain program, and a small side bundle holds the framework and one
+      # helper app. Only browser_subprocess_path names the helper: Chromium uses that path for every child process.
+      - name: Lay out the CEF side bundle
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/round-c-cef.sh" <<'LAYOUT'
+          SIDE="$RUNNER_TEMP/Sucrose CEF.app"
+          HELPER_APP="$SIDE/Contents/Frameworks/Sucrose Helper.app"
+          # write_plist <file> <identifier> <name> [executable]
+          write_plist() {
+            {
+              echo '<?xml version="1.0" encoding="UTF-8"?>'
+              echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+              echo '<plist version="1.0"><dict>'
+              echo "<key>CFBundleIdentifier</key><string>$2</string>"
+              echo "<key>CFBundleName</key><string>$3</string>"
+              echo '<key>CFBundlePackageType</key><string>APPL</string>'
+              echo '<key>LSUIElement</key><true/>'
+              if [ -n "${4:-}" ]; then
+                echo "<key>CFBundleExecutable</key><string>$4</string>"
+                echo '<key>LSMinimumSystemVersion</key><string>14.2</string>'
+              fi
+              echo '</dict></plist>'
+            } > "$1"
+            plutil -lint "$1"
+          }
+          # lay_out_helper symlink|copy: the helper app's executable is a link to the program, or a signed copy of it.
+          lay_out_helper() {
+            rm -rf "$HELPER_APP"
+            mkdir -p "$HELPER_APP/Contents/MacOS"
+            write_plist "$HELPER_APP/Contents/Info.plist" dev.sucrose.cef.helper "Sucrose Helper" "Sucrose Helper"
+            if [ "$1" = symlink ]; then
+              ln -s "$RUNNER_TEMP/round-c-cef" "$HELPER_APP/Contents/MacOS/Sucrose Helper"
+            else
+              cp "$RUNNER_TEMP/round-c-cef" "$HELPER_APP/Contents/MacOS/Sucrose Helper" || echo "no program to copy"
+              codesign --force -s - "$HELPER_APP" || echo "the helper app was not signed"
+            fi
+          }
+          # Ends the helper processes a check recorded and left behind, and waits for them.
+          end_helpers() {
+            local list="$RUNNER_TEMP/cef-helpers.pids" pid tick
+            [ -f "$list" ] || return 0
+            for pid in $(sort -u "$list"); do
+              if ps -p "$pid" -o command= 2> /dev/null | grep -q "Sucrose Helper.app"; then
+                echo "ending the helper $pid"
+                kill -9 "$pid" 2> /dev/null || true
+                for tick in $(seq 50); do
+                  ps -p "$pid" > /dev/null 2>&1 || break
+                  sleep 0.1
+                done
+              fi
+            done
+            rm -f "$list"
+          }
+          # host_started <form>: whether a host check with that helper form said that CEF starts.
+          host_started() {
+            grep '"program":"round-c-cef"' "$OUT/round-c.jsonl" | grep '"check":"host"' | grep "\"form\":\"$1\"" \
+              | grep -q '"starts":"yes"'
+          }
+          LAYOUT
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          mkdir -p "$SIDE/Contents/Frameworks"
+          write_plist "$SIDE/Contents/Info.plist" dev.sucrose.cef "Sucrose CEF"
+          framework="$SIDE/Contents/Frameworks/Chromium Embedded Framework.framework"
+          cp -R "$CEF_ROOT_DIR/Release/Chromium Embedded Framework.framework" "$SIDE/Contents/Frameworks/"
+          for file in "$framework/Libraries/"*.dylib; do
+            codesign --force -s - "$file"
+          done
+          codesign --force -s - "$framework" || echo "the framework as a whole was not signed"
+          codesign -dv "$framework" || true
+          du -sh "$framework"
       # The videos and the tone AVI are made before every check and are never uploaded.
       - name: Make the H.264 videos
         if: ${{ !cancelled() }}
@@ -897,6 +1022,68 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-video covered 170 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+      # CEF after every other check: a helper it leaves must not disturb one. Both helper forms, then the form that worked.
+      - name: "Check: CEF hosted with a linked helper"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper symlink
+          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
+      - name: "Check: CEF hosted with a copied helper"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper copy
+          check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
+      # Only when neither form started: the same with the application class made after the framework is loaded.
+      - name: "Check: CEF with the application class made late"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          form=copy
+          if host_started symlink; then
+            form=symlink
+          elif ! host_started copy; then
+            lay_out_helper copy
+            ROUND_C_APP=after check round-c-cef host 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+            end_helpers
+            if host_started copy; then
+              echo "ROUND_C_APP=after" >> "$GITHUB_ENV"
+            fi
+          fi
+          echo "the helper form of the checks that follow: $form"
+          echo "CEF_FORM=$form" >> "$GITHUB_ENV"
+      - name: "Check: CEF covered by another application's window"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper "${CEF_FORM:-copy}"
+          check round-c-cef covered 180 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
+      - name: "Check: the helpers of a killed CEF host"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          . "$RUNNER_TEMP/round-c-cef.sh"
+          lay_out_helper "${CEF_FORM:-copy}"
+          check round-c-cef end 120 "$SIDE" "$RUNNER_TEMP/cef-page.html"
+          end_helpers
       - name: Round C results
         if: ${{ !cancelled() }}
         shell: bash
