@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-34-PLAN.md
-last_updated: "2026-12-24T23:01:34.759Z"
+stopped_at: Completed 06-35-PLAN.md
+last_updated: "2026-12-24T23:38:23.573Z"
 last_activity: 2026-12-25
 last_activity_desc: Phase 06 execution started
-state_head: 6e25e421fc7493452d7a05c72572ba1ec1bbcf96
+state_head: 76cd3634c9271097484545b080fef94d7b9575d8
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 326
+  completed_plans: 327
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 35 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Plan: 36 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute
-Last activity: 2026-12-25 - 06-34 executed: rust.yml brings CEF and libVLC to the macOS legs and closes the two CI gaps of Round B (not run before push 2)
-Next step: `/gsd-execute-phase 6` for Round C, next 06-35 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to f2e2572e are on origin (push 1). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-25 - 06-35 executed: sucrose-engine-cef builds on macOS and loads its framework in CEF helper processes, and the macOS service and renderers use SucroseApplication (linted only; not run before push 2)
+Next step: `/gsd-execute-phase 6` for Round C, next 06-36 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to f2e2572e are on origin (push 1). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -383,6 +383,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P32 | 14 min | 2 tasks | 11 files |
 | Phase 06 P33 | 40 min | 3 tasks | 15 files |
 | Phase 06 P34 | 8 min | 2 tasks | 3 files |
+| Phase 06 P35 | 28 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -882,6 +883,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-33: CEF and libVLC on macOS are the makers' own builds pinned by SHA256; a dmg is opened on a Mac only; one helper app, Sucrose Helper, whose program is a copy of sucrose (D-082)
 - [Phase 06]: 06-33: the libVLC loader searches no folder on macOS until 06-44, although fetch-engines places the files beside the programs
 - [Phase 06]: 06-34: macOS engine caches are keyed by runner image and engines.toml; a failed CEF or libVLC fetch skips nothing and fails the leg in a last step; engine_tests is short on macos-26-intel only
+- [Phase 06]: 06-35: the macOS service and renderers make their application object as SucroseApplication, with CEF's three protocols declared by name; an object of another class is kept and reported at error level
+- [Phase 06]: 06-35: the CEF framework is looked for in two fixed places beside the program and loaded once per process by absolute path; a helper looks three folders up
+- [Phase 06]: 06-35: CEF_DOWNLOAD_URL is no web address, so a build without the fetched dist downloads nothing and names the fetch command
 
 ### Pending Todos
 
@@ -1005,6 +1009,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T23:00:40.011Z
-Stopped at: Completed 06-34-PLAN.md
+Last session: 2026-12-24T23:37:28.009Z
+Stopped at: Completed 06-35-PLAN.md
 Resume file: None
