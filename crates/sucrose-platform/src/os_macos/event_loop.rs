@@ -41,6 +41,7 @@ use objc2_core_graphics::CGSessionCopyCurrentDictionary;
 use objc2_foundation::NSPoint;
 
 use super::{
+    application,
     observers::{Center, Observer},
     session::{self, LoopSignals},
 };
@@ -70,9 +71,13 @@ fn power_off_notice() -> MutexGuard<'static, Option<Instant>> {
 
 /// Hands `event` to the handler; only on the main thread.
 pub(super) fn deliver(event: LoopEvent) {
-    if DELIVERY.with(|delivery| delivery.deliver(event)) == Flow::Exit {
-        stop_application();
-    }
+    // A pool for each event: a timer's or a dispatched block's callout is no AppKit event, so nothing else is sure to
+    // drain what it autoreleases before the next input arrives.
+    autoreleasepool(|_| {
+        if DELIVERY.with(|delivery| delivery.deliver(event)) == Flow::Exit {
+            stop_application();
+        }
+    });
 }
 
 /// Makes `-[NSApplication run]` return.
@@ -82,7 +87,7 @@ fn stop_application() {
     };
     // An open menu of the menu bar icon would hold the loop until the person closed it.
     let menu = super::tray::close_menu();
-    NSApplication::sharedApplication(mtm).stop(None);
+    application::shared(mtm).stop(None);
     post_empty_event(mtm);
     if menu {
         // The menu that was closing may have taken that event, and a press that is no event (the keyboard's, VoiceOver's)
@@ -106,7 +111,7 @@ fn post_empty_event(mtm: MainThreadMarker) {
         0,
     );
     match event {
-        Some(event) => NSApplication::sharedApplication(mtm).postEvent_atStart(&event, true),
+        Some(event) => application::shared(mtm).postEvent_atStart(&event, true),
         None => tracing::error!("cannot make the event that ends the message loop"),
     }
 }
@@ -270,7 +275,7 @@ impl EventLoop {
             ));
         }
         let app = autoreleasepool(|_| {
-            let app = NSApplication::sharedApplication(mtm);
+            let app = application::shared(mtm);
             // Inside a bundle whose Info.plist has LSUIElement the process is an accessory already, and setting the
             // policy it has answers false: the policy that holds afterwards says whether there is a Dock icon.
             if app.activationPolicy() != NSApplicationActivationPolicy::Accessory {

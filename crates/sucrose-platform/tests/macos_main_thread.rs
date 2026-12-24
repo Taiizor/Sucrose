@@ -42,22 +42,23 @@ mod macos {
     use objc2::{
         ClassType, MainThreadMarker, Message, msg_send,
         rc::{Retained, autoreleasepool},
-        runtime::{AnyObject, NSObject},
+        runtime::{AnyObject, AnyProtocol, Imp, NSObject, Sel},
         sel,
     };
     use objc2_app_kit::{
         NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-        NSApplicationDidChangeScreenParametersNotification, NSMenu, NSMenuDidAddItemNotification,
-        NSMenuDidBeginTrackingNotification, NSSavePanel, NSStatusBarButton, NSStatusWindowLevel, NSView, NSWindow,
-        NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
-        NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
-        NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
+        NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+        NSMenu, NSMenuDidAddItemNotification, NSMenuDidBeginTrackingNotification, NSSavePanel, NSStatusBarButton,
+        NSStatusWindowLevel, NSView, NSWindow, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
+        NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
+        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
+        NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
     use objc2_core_graphics::{CGColor, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
     use objc2_foundation::{
-        NSArray, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName, NSPoint,
-        NSRect, NSRunLoopCommonModes, NSSize, NSString,
+        NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
+        NSNotificationName, NSPoint, NSRect, NSRunLoopCommonModes, NSSize, NSString,
     };
     use sucrose_platform::{
         DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
@@ -67,6 +68,9 @@ mod macos {
         pick_save_path,
     };
 
+    /// `data1` of the event the application check posts, and of the one it sends while that one is handled.
+    const OUTER_EVENT: isize = 0x0535;
+    const INNER_EVENT: isize = 0x0536;
     /// A loop that never ends fails the run instead of hanging it.
     const WATCHDOG: Duration = Duration::from_secs(300);
     /// The repeating timer the loop is checked with.
@@ -1695,8 +1699,132 @@ mod macos {
         eprintln!("macos_main_thread: power-off check passed");
     }
 
+    /// The signature of `-[NSApplication sendEvent:]`.
+    type SendEvent = unsafe extern "C-unwind" fn(NonNull<AnyObject>, Sel, NonNull<NSEvent>);
+
+    thread_local! {
+        /// The `sendEvent:` of NSApplication while the application check stands in for it.
+        static SEND_EVENT: Cell<Option<SendEvent>> = const { Cell::new(None) };
+        /// What the application check read of the flag while its events were handled.
+        static HANDLING: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn is_handling(application: &AnyObject) -> bool {
+        // SAFETY: the application object answers isHandlingSendEvent with a BOOL; the caller made sure of its class.
+        unsafe { msg_send![application, isHandlingSendEvent] }
+    }
+
+    fn marked_event(data1: isize) -> Retained<NSEvent> {
+        NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags(0),
+            0.0,
+            0,
+            None,
+            0,
+            data1,
+            0,
+        )
+        .expect("an application-defined event")
+    }
+
+    /// In place of `-[NSApplication sendEvent:]`, which SucroseApplication calls for each event: notes the flag for the
+    /// two events of [`application_checks`], sends the second while the first is handled, then does what AppKit does.
+    unsafe extern "C-unwind" fn watched_send_event(app: NonNull<AnyObject>, cmd: Sel, event: NonNull<NSEvent>) {
+        // SAFETY: AppKit hands this method the application object and the event, both alive for the call.
+        let (application, sent) = unsafe { (app.as_ref(), event.as_ref()) };
+        if sent.r#type() == NSEventType::ApplicationDefined && [OUTER_EVENT, INNER_EVENT].contains(&sent.data1()) {
+            HANDLING.with_borrow_mut(|seen| seen.push(is_handling(application)));
+            if sent.data1() == OUTER_EVENT {
+                let inner = marked_event(INNER_EVENT);
+                // SAFETY: -[NSApplication sendEvent:] with an event that lives for the call, on the main thread.
+                let () = unsafe { msg_send![application, sendEvent: &*inner] };
+                HANDLING.with_borrow_mut(|seen| seen.push(is_handling(application)));
+            }
+        }
+        if let Some(original) = SEND_EVENT.get() {
+            // SAFETY: the method this one stands in for, with the arguments it was called with.
+            unsafe { original(app, cmd, event) };
+        }
+    }
+
+    /// What CEF asks of the application object: the class the loop made it with, the three protocols by name, and the
+    /// flag that is set while an event is handled. The flag is read from inside AppKit's own `sendEvent:`, which this
+    /// check stands in for while it sends one posted event.
+    fn application_checks() {
+        let mtm = MainThreadMarker::new().expect("the main thread");
+        let app = NSApplication::sharedApplication(mtm);
+        let class = app.class().name().to_string_lossy().into_owned();
+        let conforms = [c"CrAppProtocol", c"CrAppControlProtocol", c"CefAppProtocol"].map(|name| {
+            let conforms = AnyProtocol::get(name).is_some_and(|protocol| {
+                // SAFETY: -[NSObject conformsToProtocol:] takes a protocol and answers a BOOL.
+                unsafe { msg_send![&app, conformsToProtocol: protocol] }
+            });
+            (name, conforms)
+        });
+        eprintln!("macos_main_thread: the application is a {class}, conforms {conforms:?}");
+        assert_eq!(class, "SucroseApplication");
+        assert!(conforms.iter().all(|(_, conforms)| *conforms), "{conforms:?}");
+
+        let outside = is_handling(&app);
+        // SAFETY: the class was checked above, so the object has setHandlingSendEvent:, which takes a BOOL.
+        let () = unsafe { msg_send![&app, setHandlingSendEvent: true] };
+        let set = is_handling(&app);
+        // SAFETY: as above.
+        let () = unsafe { msg_send![&app, setHandlingSendEvent: false] };
+        let cleared = is_handling(&app);
+
+        app.postEvent_atStart(&marked_event(OUTER_EVENT), true);
+        // SAFETY: a constant of Foundation that is never written.
+        let mode = unsafe { NSDefaultRunLoopMode };
+        let limit = NSDate::dateWithTimeIntervalSinceNow(5.0);
+        let posted = app
+            .nextEventMatchingMask_untilDate_inMode_dequeue(NSEventMask::ApplicationDefined, Some(&limit), mode, true)
+            .expect("the posted event");
+        assert_eq!(
+            posted.data1(),
+            OUTER_EVENT,
+            "another application-defined event came first"
+        );
+
+        let method = <NSApplication as ClassType>::class()
+            .instance_method(sel!(sendEvent:))
+            .expect("NSApplication has sendEvent:");
+        // SAFETY: an Imp is a function pointer whose real signature the method gives, and this one has it.
+        let stand_in = unsafe { std::mem::transmute::<SendEvent, Imp>(watched_send_event) };
+        // SAFETY: the stand-in takes what sendEvent: takes and calls the method it replaced, which is put back below.
+        let original = unsafe { method.set_implementation(stand_in) };
+        // SAFETY: the implementation of sendEvent:, so it has that signature.
+        SEND_EVENT.set(Some(unsafe { std::mem::transmute::<Imp, SendEvent>(original) }));
+        app.sendEvent(&posted);
+        // SAFETY: AppKit's own implementation, as it was.
+        unsafe { method.set_implementation(original) };
+        SEND_EVENT.set(None);
+
+        let inside = HANDLING.take();
+        let after = is_handling(&app);
+        eprintln!(
+            "macos_main_thread: handling an event: outside {outside}, set {set}, cleared {cleared}, inside the posted \
+             event, one sent inside it and the posted one again {inside:?}, after {after}"
+        );
+        assert!(!outside, "set before any event");
+        assert!(
+            set && !cleared,
+            "setHandlingSendEvent: is not what isHandlingSendEvent reads"
+        );
+        assert_eq!(
+            inside,
+            [true, true, true],
+            "set while an event is handled, also after one that was sent inside it"
+        );
+        assert!(!after, "still set after the event");
+        eprintln!("macos_main_thread: application checks passed");
+    }
+
     fn event_loop_checks() {
         let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        application_checks();
         assert!(matches!(
             event_loop.register_raw_input(true, true),
             Err(PlatformError::Unsupported("raw input"))

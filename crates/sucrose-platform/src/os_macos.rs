@@ -1,9 +1,10 @@
-//! macOS implementation: the event loop, the session, power and screen saver signals, the identity of the user, the
+//! macOS implementation: the event loop and its application object, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
 //! thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon and start at login; the rest is
 //! still unsupported.rs.
 
+mod application;
 mod awake;
 mod desktop_icons;
 mod display;

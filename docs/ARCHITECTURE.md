@@ -212,7 +212,7 @@ Sucrose.app/Contents/
 
 ## Threading, errors, logging (D-012)
 
-- Service: OS event loop on the main thread; IPC, network and decoding on worker threads; communication with `crossbeam-channel`. Each renderer connection has a bounded outgoing queue drained by a writer thread of its own, so a renderer that stops reading never blocks the main thread or the other renderers (a clock reading is dropped when the queue is full, any other message is a failure).
+- Service: OS event loop on the main thread; IPC, network and decoding on worker threads; communication with `crossbeam-channel`. Each renderer connection has a bounded outgoing queue drained by a writer thread of its own, so a renderer that stops reading never blocks the main thread or the other renderers (a clock reading is dropped when the queue is full, any other message is a failure). On macOS the application object of the service and of every renderer is a `SucroseApplication`, a subclass of NSApplication that the loop makes before any engine is chosen: it answers what CEF asks of the shared application (CrAppProtocol, CrAppControlProtocol, CefAppProtocol), whether or not CEF is ever loaded. The Portal keeps GPUI's own application.
 - UI: GPUI executor (`cx.spawn`, `background_executor`). Never block the UI thread with I/O or decoding.
 - Errors: `thiserror` in crates, `anyhow` in apps. No `unwrap()` on I/O, parsing or FFI results.
 - Logging: `tracing`; daily rolling files under `Log/`; no `println!` outside `xtask`.
