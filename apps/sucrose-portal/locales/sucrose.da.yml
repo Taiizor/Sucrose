@@ -143,7 +143,7 @@
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Synlighed på menulinjen. Sucrose vil fortsætte med at køre skjult."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "Luk alle Sucrose-programmer, når symbolet på menulinjen lukkes"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden": "Åbn Sucrose fra Programmer eller Launchpad for at få dette vindue tilbage."
-"Portal.PerformanceSettingPage.LowPowerHint": "På macOS følger dette Strømbesparende tilstand."
+"Portal.PerformanceSettingPage.LowPowerHint": "På macOS følger dette Energibesparende funktion."
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "Sucrose er endnu ikke indstillet til at starte ved login. Vælg Normal for at slå det til."
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "Sucrose-opstartsopgaven er slået fra, så Sucrose starter ikke ved login. Vælg Planlagt igen for at slå den til."
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "Sucrose-opstartsopgaven mangler, så Sucrose starter ikke ved login. Vælg Planlagt igen for at oprette den."

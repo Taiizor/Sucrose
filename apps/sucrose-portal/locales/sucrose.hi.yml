@@ -143,7 +143,7 @@
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "मेनू बार में दृश्यता। Sucrose गुप्त रूप से जारी रहेगा।"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "मेनू बार आइकन बंद होने पर सभी Sucrose ऐप्लिकेशन बंद करें"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden": "इस विंडो को वापस लाने के लिए Sucrose को ऐप्लिकेशन या Launchpad से खोलें।"
-"Portal.PerformanceSettingPage.LowPowerHint": "macOS पर यह लो पावर मोड के अनुसार चलता है।"
+"Portal.PerformanceSettingPage.LowPowerHint": "macOS पर यह निम्न पावर मोड के अनुसार चलता है।"
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "Sucrose अभी साइन-इन पर शुरू होने के लिए सेट नहीं है। इसे चालू करने के लिए सामान्य चुनें।"
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "Sucrose की स्टार्टअप टास्क बंद है, इसलिए Sucrose साइन-इन पर शुरू नहीं होगा। इसे चालू करने के लिए फिर से समय सूचीकरण चुनें।"
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "Sucrose की स्टार्टअप टास्क गायब है, इसलिए Sucrose साइन-इन पर शुरू नहीं होगा। इसे बनाने के लिए फिर से समय सूचीकरण चुनें।"

@@ -137,7 +137,7 @@
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Slå på prioriterad start"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote": "Prioriterad start kör Sucrose innan skrivbordet visas, för alla användare på den här datorn."
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Aktivitetshanteraren har stängt av Sucroses startpost, så Sucrose startar inte vid inloggning. Slå på den under Startappar i Aktivitetshanteraren eller välj ”Ingen” och sedan ”Normal”."
-"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS har stängt av Sucrose under ”Tillåt i bakgrunden”, så Sucrose startar inte vid inloggning. Slå på det i Systeminställningar, Allmänt, Inloggningsobjekt."
+"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS har stängt av Sucrose under ”Tillåt i bakgrunden”, så Sucrose startar inte vid inloggning. Slå på det i Systeminställningar, Allmänt, Startobjekt."
 "Portal.Permission.OpenSettings": "Öppna Systeminställningar"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Menyradssymbol"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Synlighet i menyraden. Sucrose fortsätter att köras diskret."

@@ -137,7 +137,7 @@
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Zapnout spouštění s prioritou"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote": "Spouštění s prioritou spustí Sucrose dříve, než se objeví plocha, pro všechny uživatele tohoto počítače."
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Správce úloh vypnul položku spouštění aplikace Sucrose, takže se Sucrose při přihlášení nespustí. Zapněte ji v seznamu aplikací při spuštění ve Správci úloh nebo zvolte Žádné a poté Normální."
-"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS má Sucrose vypnutou v sekci „Povolit na pozadí“, takže se Sucrose při přihlášení nespustí. Zapněte ji v Nastavení systému, Obecné, Položky přihlášení."
+"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS má Sucrose vypnutou v sekci „Povolit na pozadí“, takže se Sucrose při přihlášení nespustí. Zapněte ji v Nastavení systému, Obecné, Přihlášení."
 "Portal.Permission.OpenSettings": "Otevřít Nastavení systému"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Ikona v řádku nabídek"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Viditelnost v řádku nabídek. Sucrose bude nadále běžet v pozadí."

@@ -143,7 +143,7 @@
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Visibilidade na barra de menus. O Sucrose continuará funcionando de forma discreta."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "Fechar todos os aplicativos Sucrose quando o ícone da barra de menus for fechado"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden": "Abra o Sucrose a partir de Aplicativos ou do Launchpad para trazer esta janela de volta."
-"Portal.PerformanceSettingPage.LowPowerHint": "No macOS, isto segue o Modo de Pouca Energia."
+"Portal.PerformanceSettingPage.LowPowerHint": "No macOS, isto segue o Modo Pouca Energia."
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "O Sucrose ainda não está configurado para iniciar no logon. Escolha Normal para ativar."
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "A tarefa de inicialização do Sucrose está desativada, então o Sucrose não iniciará no logon. Escolha Agendador novamente para ativá-la."
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "A tarefa de inicialização do Sucrose está ausente, então o Sucrose não iniciará no logon. Escolha Agendador novamente para criá-la."

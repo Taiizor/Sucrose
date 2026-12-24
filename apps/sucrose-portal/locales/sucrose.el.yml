@@ -137,7 +137,7 @@
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Ενεργοποίηση εκκίνησης με προτεραιότητα"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote": "Η εκκίνηση με προτεραιότητα εκτελεί το Sucrose πριν εμφανιστεί η επιφάνεια εργασίας, για όλους τους χρήστες αυτού του υπολογιστή."
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Ο Διαχειριστής εργασιών απενεργοποίησε την καταχώριση εκκίνησης του Sucrose, γι' αυτό το Sucrose δεν θα ξεκινά κατά τη σύνδεση. Ενεργοποιήστε την στις «Εφαρμογές εκκίνησης» του Διαχειριστή εργασιών ή επιλέξτε «Καθόλου» και μετά «Κανονική»."
-"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "Το macOS έχει απενεργοποιήσει το Sucrose στην ενότητα «Να επιτρέπεται στο παρασκήνιο», γι' αυτό το Sucrose δεν θα ξεκινά κατά τη σύνδεση. Ενεργοποιήστε το στις Ρυθμίσεις συστήματος, Γενικά, Στοιχεία σύνδεσης."
+"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "Το macOS έχει απενεργοποιήσει το Sucrose στην ενότητα «Να επιτρέπεται στο παρασκήνιο», γι' αυτό το Sucrose δεν θα ξεκινά κατά τη σύνδεση. Ενεργοποιήστε το στις Ρυθμίσεις συστήματος, Γενικά, Στοιχεία εισόδου."
 "Portal.Permission.OpenSettings": "Άνοιγμα Ρυθμίσεων συστήματος"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Εικονίδιο γραμμής μενού"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Ορατότητα στη γραμμή μενού. Το Sucrose θα συνεχίσει να λειτουργεί στο παρασκήνιο."

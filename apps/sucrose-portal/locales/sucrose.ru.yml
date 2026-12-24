@@ -137,7 +137,7 @@
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityConfirm": "Включить приоритетный запуск"
 "Portal.GeneralSettingPage.ApplicationStartup.PriorityNote": "Приоритетный запуск запускает Sucrose до появления рабочего стола для всех пользователей этого компьютера."
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Диспетчер задач отключил запись автозагрузки Sucrose, поэтому Sucrose не запустится при входе. Включите её в разделе «Автозагрузка приложений» Диспетчера задач или выберите «Никакие», а затем «Обычные»."
-"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "В macOS приложение Sucrose выключено в разделе «Разрешить в фоновом режиме», поэтому Sucrose не запустится при входе. Включите его: Системные настройки, Основные, Объекты входа."
+"Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "В macOS приложение Sucrose выключено в разделе «Разрешить в фоновом режиме», поэтому Sucrose не запустится при входе. Включите его: Системные настройки, Общие, Объекты входа."
 "Portal.Permission.OpenSettings": "Открыть Системные настройки"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Значок в строке меню"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Видимость значка в строке меню. Приложение Sucrose будет работать скрыто."
