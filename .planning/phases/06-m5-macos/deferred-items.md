@@ -1,6 +1,6 @@
 ## Deferred Items
 
-Statuses checked by 06-29 (2026-12-24), against the code and the records up to CI run 51462151886 (commit 270612e1, green on all eleven jobs, the tree before 06-26); an entry without a note of that date stands as written.
+Statuses checked by 06-29 (2026-12-24), against the code and the records up to CI run 51606664000 (push 5 of Round B, commit b003b900, green on all ten jobs of the workflow "Rust"); an entry without a note of that date stands as written.
 
 - The Linux build of `sucrose-platform` warns `unused dependency `tracing`` (cargo `unused_dependencies`)
   status: resolved
@@ -25,11 +25,13 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** CI run 51231648717 (06-13, push 2): `a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once` and `an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen` failed on check (windows-latest, i686), each after waiting 30 s for renderers under load. Pre-existing and outside this plan; not investigated here.
   **Again (06-17):** run 51282086036, attempt 1, the second of the two (`portal.rs:1071`, "1 slot(s) had to log 1 start(s) each, seen [(0, 0)]", a CEF start). It is the only failed job of that run; the orchestrator started a rerun of it.
   **06-29:** 06-26 widened the engine start waits from 30 to 60 s. Run 51462151886 (before that change) was green on i686. Not proven gone.
+  **Push 5:** run 51606664000 was green on i686 with the wider waits. One run; not proven gone.
 
 - A macOS renderer that closes logs a playback error from mpv
   status: open
   **What:** seen in the desktop logs of CI run 51236971579 (06-13): 15 times `playback ended with an error error=video output initialization failed`, each just before `the renderer stopped` (after the service asked it to close or closed the connection). The renderers ended as expected; the cause was not investigated.
   **Again (06-29):** still in the job logs of CI run 51462151886.
+  **Again (push 5):** still in the job logs of CI run 51606664000.
 
 - The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
   status: open
@@ -39,6 +41,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   status: open
   **What:** run 51282086036 (06-17), check (macos-26-intel, x86_64): `+[NSSavePanel savePanel]` took 60 s and answered nil ("the save panel showed after None, answer Some(None) after 60.117014437s"); in run 51272336570 the same leg ended the process there. Since 06-17 Create Log File then gives no file and logs a warning, and Sucrose goes on. The call has to be made on the main thread, so while it blocks the menu bar icon does not answer and the service handles no rule, display or renderer event; the renderers are processes of their own and play on. The person gets no message. Seen on one hosted image only, never on a real Mac (06-REAL-MAC, the Create Log File row).
   **Again (06-29):** CI run 51462151886, check (macos-26-intel, x86_64): no panel after 60.34 s; the other two macOS legs showed it after about 1 s.
+  **Not in push 5:** in run 51606664000 the panel showed on all three images, on macos-26-intel only after 23.0 s. The item stays open.
 
 - On macOS a switch to a Space with the same old picture right after a set reads as "kept" and turns Background Image off
   status: open
@@ -55,6 +58,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - macOS writes Windows-only engine lines into its service log
   status: open
   **What:** seen in the app test logs of CI run 51370611473: `Visual C++ Redistributable arch=...` and `WebView2 Runtime floor=...` at INFO on macOS, from engine detection. Harmless words in a person's log.
+  **Again (06-29):** still in the logs of CI run 51606664000.
 
 - A scratch service that turns Normal startup off removes the person's own start entry on macOS
   status: open
@@ -67,6 +71,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **Not seen in one run (CI run 51416069991, commit 930feb00, 2026-12-23):** launchd started the item on macos-latest, macos-15-intel and macos-26-intel, ad hoc and self-signed (`login item case=started-by-launchd`, `last exit code = 0`). Before it 6 of 8 attempts on the Intel images were dead (macos-26-intel 4 of 4, macos-15-intel 2 of 4), on the same image versions. The item's own label is the one relevant change of the product; one run does not prove that it was the cause. The probe's app started in all four ways on all three images, so nothing was separated, and it is registered only beside a dead item from now on. A pointer that did not hold: the dead items were `notified` with generation 1, but the self-signed registrations of this run were `notified` too and started. The maintainer's decision: the item stays open; every CI run prints the case, and a real Intel Mac is tried (RM-35).
   **Seen again in run 51434798707, the fallback carried start at login (commit 3591f3b6, 2026-12-24):** open and watched, cause not known. On macos-15-intel the ad hoc app's item was dead with its new label `dev.sucrose.Sucrose.login` and the same lines (`128: The specified path is not a bundle`, `fullPath is nil, container=(null)`, `EX_CONFIG`), so the label is not the cure. Turned on again in the same test it fell back again; the file stayed over its own start and an ordinary start, and the test passed. On the same runner launchd started the item of the self-signed app 2 min 43 s later and ran the item of the forced test's copy after that; macos-26-intel and macos-latest started both items. All of these apps were moved with `mv`, so `mv` does not decide it by itself on macos-15-intel either. Count over the four runs that reached the startup test on the Intel images: 7 of 16 dead (51370611473 2 of 4, 51390517975 4 of 4, 51416069991 0 of 4, 51434798707 1 of 4); macos-latest 0 of 8. The probe's app started in all four ways on that runner, but almost five minutes after the dead registration and after the two other items, so it separates nothing; its step is out of rust.yml (`0fbc8fd2`). Next to look at: the real Intel Mac of RM-35. A cause would have to explain why two registrations of one copy of the app are dead and the next copy starts.
   **Count after CI run 51462151886 (commit 270612e1, read by 06-29):** on both Intel images the ad hoc app's item was dead and the file took its place (`login item case=fell-back-to-file`), and the self-signed app's item started (`started-by-launchd`); on macos-latest both started. Over the five runs that reached the startup test, 9 of 20 first registrations on the Intel images were dead and 0 of 10 on macos-latest. The item stays open (the maintainer's decision).
+  **Count after CI run 51606664000 (commit b003b900, push 5):** launchd started the item of both apps on all three images (`login item case=started-by-launchd`), and the forced fallback passed on all three. Over the six runs that reached the startup test, 9 of 24 first registrations on the Intel images were dead and 0 of 12 on macos-latest. One green run is no cure: the item stays open (the maintainer's decision).
 
 - After the fallback to the LaunchAgent file the next service removes the file, and start at login is lost
   status: resolved
@@ -87,10 +92,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The Portal logs two font lines at every start on macOS
   status: open
   **What:** seen in the app test logs of CI run 51370611473: `failed to load font ... "gpui-kit-font-that-is-not-installed"` and `skipping duplicate font .SFNS...`. They come from the gpui libraries; their source was not read.
+  **Again (06-29):** still in the logs of CI run 51606664000.
 
 - `upload_refuses_what_the_server_refuses` of `sucrose-http` failed once on macos-15-intel
   status: resolved
-  **Resolved:** `8f13541e` (debug http-upload-conn-reset-flaky, 2026-12-24). In CI run 51462151886 (commit 270612e1) `upload_refuses_what_the_server_refuses` and `an_upload_that_stalls_for_more_than_five_seconds_still_gets_its_answer` are ok on macos-latest, macos-15-intel and macos-26-intel, with no `fake server: ...` line. Push 5 of 06-29 is a second look.
+  **Resolved:** `8f13541e` (debug http-upload-conn-reset-flaky, 2026-12-24). In CI run 51462151886 (commit 270612e1) `upload_refuses_what_the_server_refuses` and `an_upload_that_stalls_for_more_than_five_seconds_still_gets_its_answer` are ok on macos-latest, macos-15-intel and macos-26-intel, with no `fake server: ...` line. Seen again green on the three images in run 51606664000 (push 5 of 06-29).
   **Found and fixed:** the test server (`crates/sucrose-http/tests/support/fake_server.rs`) had a read limit of 5 s and closed the connection without an answer when no byte arrived for that long. It has no limit of its own any more. With every loopback packet lost for 6 s on Linux the unchanged test failed 8 of 8 times with the old test server, 4 of them with the error of the CI run on the same line, and passed 11 of 11 with the new one. That the runner's connection stalled for 5 s is likely (the test took 6.16 s there, 0.28 to 2.84 s in 24 other logs) and not proven; what stalled it is not known. New test: `an_upload_that_stalls_for_more_than_five_seconds_still_gets_its_answer`.
   **When it fails again on macOS:** the test server now writes `fake server: ...` to the output of the failing test when a body does not arrive whole. A failure without that line has another cause.
   **What:** CI run 51434798707 (commit 3591f3b6, 2026-12-23 UTC), check (macos-15-intel, x86_64), step "Test", the only failed test of the run: `crates/sucrose-http/tests/posts.rs:1662:5`, `assertion 'left == right' failed: more than 100 MiB`, left `Err(Unreachable("io: Connection reset by peer (os error 54)"))`, right `Err(Status(422))`. The test file was last changed on 2026-12-15 (`3f7ae1b7`). The test passed on the other two macOS legs of that run, and in all 22 logs of eight earlier runs in `target/macos-ci` that have it. Not investigated. 06-29 needs a green run of every leg (push 5), so look at it before that push.
@@ -103,3 +109,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The test server of `sucrose-http` hangs when it is dropped and its own wake-up connection fails
   status: open
   **What:** `FakeServer::drop` connects to itself to wake its accept thread, ignores a failure of that connection and then waits for the thread for ever. Seen once, when 12 parallel runs of the posts test binary had used up the local ports of Windows (os error 10048), and forced in a container by refusing that one connection. Older than `8f13541e` and not its cause. Tests only; no CI run is known to have hung on it.
+
+- The step "macOS service tests that play (Round B)" stops at the first failing test binary
+  status: open
+  **What:** read by the re-review of the 06-26 fixes (2026-12-24), left out of the final tree of Round B on purpose. The step runs `cargo test` without `--no-fail-fast`, so one failing test of `engines.rs` hides Stay Awake and the three tests of `portal.rs` of that leg. For the first Round C plan that touches `rust.yml`.
+
+- The crash report collection has no name pattern for the service test binaries
+  status: open
+  **What:** read by the same re-review. The `find` commands that collect macOS crash reports name no `portal-*`, `foundation-*`, `themes-*` or `engines-*`, and these binaries call macOS platform code in their own process since 06-26, so a crash of one of them uploads no report. For the first Round C plan that touches `rust.yml`.
