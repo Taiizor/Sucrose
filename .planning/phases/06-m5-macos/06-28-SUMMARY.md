@@ -228,3 +228,7 @@ Removed, as the plan says: `AWAITING_TRANSLATION`, `is_awaiting_translation` and
 - 12 locale files, `translation-review.yml` and `xtask/src/localize.rs` present, `i/lf w/lf`.
 - Commits `36fd4a88` and `b5b3904d` are ancestors of HEAD.
 - `Cargo.lock` still has 977 packages.
+
+## Post-execution correction
+
+The orchestrator compared the macOS names of all 24 languages with Apple's Mac user guide (macOS 14 pages of Login Items, Battery and Wallpaper) after the round's last CI run. 13 languages of 06-27 and 06-28 (cs, da, el, he, hi, ms, nb, pl, pt, ro, ru, sv, uk) named a pane or a switch differently and were corrected in `929f2045`; the `(?)` marks of the tables above are settled by it for those names. Turkish matches; Apple writes the pane "Duvar Kâğıdı", Sucrose keeps its own spelling "Duvar Kağıdı". The change touches locale files only; it came after CI run 51606664000 and was checked on Windows (`localize --check`, `--review-check`, the i18n tests, the workspace gate).

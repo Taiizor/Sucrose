@@ -228,7 +228,10 @@ None.
 
 ## Maintainer's end-of-round answers
 
-Asked at the end of the round, the answer is added by the orchestrator.
+Asked by the orchestrator on 2026-12-24 after run 51606664000, answered by the maintainer the same day:
+
+- **Pictures of the final run** (two displays, Span, the Portal and the menu bar icon on the three images, icons shown and hidden, the set picture; from the hosted images, not a real Mac): "Görüntüler tamam" (as expected).
+- **The 32 new Turkish texts** (shown in three groups beside the English ones): "Türkçe tamam" three times, no change. Their review marks are cleared in `translation-review.yml`.
 
 ## Names later plans rely on
 
