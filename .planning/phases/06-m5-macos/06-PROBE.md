@@ -159,3 +159,117 @@ The order of the checks matters for reading them: virtual display, Span, fullscr
 - **b_login_arguments:** the bundled plist carries `--login`; 06-23 needs no `getppid()` rule.
 - **b_login_child_survives:** the short `--login` helper (D-52 item 4) can start the service in a session of its own and turning startup off leaves the service running.
 - **b_reopen_target:** the first process got it here; 06-22 keeps the handler in the renderer and the Portal too, as planned, because only one launch order was tried.
+
+## Round C verdict (plan 06-31)
+
+Date: 2026-12-25. "macOS probe" run 51661443686 of commit f2e2572e on develop-rust (push 1 of Round C, its first repeat; all four `round_c` jobs success, no failed step). Run 51651732586 of commit 02cb6e8e was the first try of the same push; where it is cited, it is named. The images are the four of the tables above. A verdict here is a statement about these images on that day: one paravirtual display at 1x, no accelerated OpenGL, System Integrity Protection disabled. macOS 14.x and a real GPU stay in `06-REAL-MAC.md`.
+
+```
+c_run_probe: 51661443686
+c_webkit_origin: macos-latest=ok macos-15=ok macos-15-intel=ok macos-26-intel=ok
+c_webkit_secure: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
+c_webkit_wasm_webgl: macos-latest=wasm+webgl2+webgl1 macos-15=wasm+webgl2+webgl1 macos-15-intel=wasm macos-26-intel=wasm
+c_webkit_storage: macos-latest=kept macos-15=kept macos-15-intel=kept macos-26-intel=kept
+c_webkit_range: macos-latest=ranged macos-15=ranged macos-15-intel=ranged macos-26-intel=ranged
+c_webkit_sound: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
+c_webkit_themes: macos-latest=3of6:2,3,4 macos-15=6of6 macos-15-intel=2of6:1,2,3,4 macos-26-intel=3of6:2,3,4
+c_webkit_youtube: macos-latest=scheme:error153+simulated:error150 macos-15=scheme:error153+simulated:error150 macos-15-intel=scheme:error153+simulated:error150 macos-26-intel=scheme:error153+simulated:error150
+c_webkit_store: macos-latest=kept+shared macos-15=kept+shared macos-15-intel=kept+shared macos-26-intel=kept+shared
+c_webkit_covered: macos-latest=0f+1t macos-15=0f+1t macos-15-intel=0f+1t macos-26-intel=0f+1t
+c_cef_covered: macos-latest=0f+1t macos-15=0f+1t macos-15-intel=0f+0t macos-26-intel=0f+0t
+c_avf_covered: macos-latest=plays macos-15=plays macos-15-intel=plays macos-26-intel=plays
+c_app_nap: macos-latest=210 macos-15=200 macos-15-intel=196 macos-26-intel=183
+c_avf_plays: macos-latest=h264:yes+avi:yes+webm:no macos-15=h264:yes+avi:yes+webm:no macos-15-intel=h264:yes+avi:yes+webm:no macos-26-intel=h264:yes+avi:yes+webm:no
+c_avf_loop: macos-latest=looper:141+seek:170 macos-15=looper:168+seek:177 macos-15-intel=looper:236+seek:235 macos-26-intel=looper:363+seek:688
+c_capture_webkit: macos-latest=held macos-15=held macos-15-intel=held macos-26-intel=held
+c_capture_avf: macos-latest=held macos-15=held macos-15-intel=held macos-26-intel=held
+c_capture_vlc: macos-latest=held macos-15=held macos-15-intel=held macos-26-intel=held
+c_capture_cef: macos-latest=held macos-15=held macos-15-intel=held macos-26-intel=held
+c_vlc_draws: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
+c_vlc_stop: macos-latest=main:ok+thread:ok macos-15=main:ok+thread:ok macos-15-intel=main:ok+thread:ok macos-26-intel=main:ok+thread:ok
+c_cef_starts: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
+c_cef_layout: macos-latest=copy macos-15=copy macos-15-intel=copy macos-26-intel=copy
+c_cef_protocol: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
+c_cef_gl: macos-latest=ANGLE-Metal macos-15=ANGLE-Metal macos-15-intel=none macos-26-intel=none
+c_cef_keychain: macos-latest=silent macos-15=silent macos-15-intel=silent macos-26-intel=silent
+c_cef_end: macos-latest=0.21 macos-15=0.2 macos-15-intel=0.17 macos-26-intel=0.21
+```
+
+**Stops:** A (page origin) is met by `c_webkit_themes` under 4of6 on three images and by nothing else; it is answered by 06-CONTEXT D-58 (go on with `sucrose-wallpaper://`). B is not met: CEF started on all four, `c_vlc_draws` is `yes` on all four (from the run with the interposed renderer, see its line) and no keychain window appeared. C is not met: no covered check says `uncovered-too`.
+
+### Evidence
+
+The values are from `round-c.jsonl`, the check logs and the pictures of the four `round-c-<os>` artifacts of run 51661443686 (`target/macos-ci/51661443686/`, not committed). "arm64" is macos-latest and macos-15, "Intel" the two `-intel` images.
+
+- **c_run_probe:** run 51661443686, `round-c.jsonl` of the four artifacts.
+- **c_webkit_origin:** `origin`, `words.origin`: location, fetch, static and dynamic import and the module worker on all four.
+- **c_webkit_secure:** `origin`, `words.secure`; the page also reports `crypto.subtle`.
+- **c_webkit_wasm_webgl:** `origin`, `words.wasm_webgl`. On arm64 the triangle of both WebGL contexts reads back. On Intel `getContext` of WKWebView returns a context that cannot compile a shader (`page_webgl1`/`page_webgl2` of `check-round-c-web-origin.log`).
+- **c_webkit_storage:** the second `origin` line, `words.storage_before` holds the value of the first.
+- **c_webkit_range:** `origin`, `words.range`.
+- **c_webkit_sound:** `origin`, `words.sound`; every image had an audio output device.
+- **c_webkit_themes:** `themes`, `themes[].shown` with both routes (the own window's copy and `screencapture`; a covered screen does not count), after pointer events made in the page on the themes with a canvas. All six themes were fetched on all four (no retry). The screen was covered on arm64 by the local network question (see `c_cef_keychain`), so those images were measured from the own window. The control canvas cleared to green by WebGL (`webgl_control`) is `held` by both routes on macos-15 and `black` by both on macos-latest, macos-15-intel and macos-26-intel; the same canvas in CEF is `held` on macos-latest (`words.webgl_own`, `webgl_screen`). So on macos-latest the themes stay black because WKWebView shows no WebGL there, not because of the scheme. What counts as shown under WebGL-less WKWebView is not WebGL: `AudiOrbits-1` shows its intro text on macos-latest and its warning text on macos-26-intel. In run 51651732586 the counts were 3of6, 5of6, 2of6 (one theme not fetched) and 3of6, measured by one route without pointer events; `Fluid Simulation-1` draws its first splats and fades, so it showed only with the pointer events. Errors per theme (`themes[].errors`, `calls.failures`):
+  - 1 `AudiOrbits-1`: all images, an image resource without a source; Intel, `getShaderPrecisionFormat` is null (`three.min.js`).
+  - 2 `Living Room-1`: arm64, none (the property call `imgSelect` had no answer in 3 s on macos-15); Intel, `getShaderPrecisionFormat` is null (`three.module.js`).
+  - 3 `Fluid Simulation-1`: arm64, none; Intel, `shaderSource` needs a `WebGLShader` (`script.js`), then variables used before their initialization, and 6 property calls fail for that reason.
+  - 4 `Fluid Simulation-2`: arm64, none; Intel, `shaderSource` needs a `WebGLShader` (`GLFluid.js`).
+  - 5 `Neo Matrix-1`: all four, `SucroseAudioData` is not defined (the compatible `SystemAudio` call names a function the page lacks), one rejection and a missing `project.json`; it shows.
+  - 6 `Flip Clock-1`: none.
+- **c_webkit_youtube:** `youtube`, both ways: `onReady`, then `onError` 153 from the scheme and 150 from the simulated https address. Every `youtube-simulated.png` shows YouTube's "Sign in to confirm you're not a bot", so the 150 says nothing about a person's network. In run 51651732586 macos-15 answered `ready` from the https address, with the same picture.
+- **c_webkit_store:** `stores`, `words`. Two processes open the store at once, but neither saw what the other wrote while both lived (`second_saw_first`, `first_saw_second` false). In run 51651732586 `stores` crashed (signal 11) on all four after its words, at the first class method of `WKWebsiteDataStore` in a process that had made no store; with a store made first (this run) it ends normally.
+- **c_webkit_covered:** `covered` of `round-c-video`: 0 frames and about one timer tick a second while fully covered, the same with sound (`full_*`) and without (`full_silent_*`, the values written); uncovered and half covered at the full rate, `visibilityState` hidden only when fully covered. The audio context stays `running`.
+- **c_cef_covered:** `covered` of `round-c-cef`: the same pattern; on Intel the hidden page's timer ran 0.03 and 0.1 times a second (written `0t`).
+- **c_avf_covered:** `covered`, `words.avf`: the player's time goes on while fully covered.
+- **c_app_nap:** `covered`, `words.app_nap_gap_silent_ms` (written, a wallpaper is usually silent) and `app_nap_gap_ms` with sound (191, 190, 194, 191). Uncovered, the longest gap of the same 50 ms timer was 58, 57, 116 and 105 ms. **`beginActivity(.userInitiatedAllowingIdleSystemSleep)` did not change it:** the silent covered phase with the activity had gaps of 204, 202, 197 and 237 ms and fired 10 to 12 times a second instead of 20, as without it (`full_silent_with_activity`; run 51651732586 the same).
+- **c_avf_plays:** `avf`, `words`, a file counts only with its picture ready. A bare WebM header fails with `AVFoundationErrorDomain` -11828, the same bytes named `.mp4` with -11829.
+- **c_avf_loop:** `loop`, `longest_gap_ms` of `looper` and `seek`. Ending a looper and starting the next on a playing queue kept an item on screen; its longest gap was 168, 164, 260 and 884 ms (`new_looper`).
+- **c_capture_webkit:** `capture`, `web.verdict`; a hidden view reads `black`.
+- **c_capture_avf:** `capture`, `player.verdict`; after the item is removed it reads `black`.
+- **c_capture_vlc:** `play` of `tone.mp4` with `words.gl` = `software-interposed`, `words.capture`. As the images are, the copy is `black`.
+- **c_capture_cef:** `host` with the copied helper, `words.capture`; the green WebGL canvas is also in the copy on arm64.
+- **c_vlc_draws:** **not as the images are.** Both video outputs of libVLC 3.0.24 for macOS demand accelerated OpenGL (`caopengllayer` and `macosx`: "Failure to create CGL context", "Initialization of open gl view failed"), so `words.draws` is `no` on all four for `tone.mp4` and `tone.avi` as the images are. With `RoundCSoftGl.c` inserted into the probe program, which asks for Apple's software renderer when the accelerated format is refused, `caopengllayer` draws both colours by both routes on all four: that run is the `yes`. The player reaches Playing and reads volume 30 back in every run, and the five `libvlccore` functions are found. No library of the dmg needed a new signature. The first `libvlc_new` took 0.07 to 0.16 s.
+- **c_vlc_stop:** `stop-main` and `play` of the runs with a video output (`drawn_before_stop` true). Without a video output the stop on the main thread did not return within 10 s on either Intel image (`main:hang` as the images are) and returned on arm64.
+- **c_cef_starts:** `host` with the copied helper: CEF 156.0.31 accepted its start, the load end came after 2.7 to 6.8 s and both routes saw the two colours, at 60 (arm64) and 30 (Intel) frames a second.
+- **c_cef_layout:** the copied helper. The linked one cannot work: CEF resolves `browser_subprocess_path` with `realpath` (`libcef/browser/context.cc`), so the helper starts as the program itself, outside the helper app, and its log says "the framework did not load" (`check-round-c-cef-host-2.log`).
+- **c_cef_protocol:** `host`, `words.protocol`. Not refuted rather than proven: the program registers the three protocols itself, and with the external message pump CEF does not run the Chromium code that chooses a pump by protocol (`browser_message_loop.cc`).
+- **c_cef_gl:** `host`, `page.renderer`: "ANGLE (Apple, ANGLE Metal Renderer: Apple Paravirtual device, ...)" on arm64; no WebGL context on Intel.
+- **c_cef_keychain:** `words.keychain` of every CEF run: no window of SecurityAgent or CoreAuthUI. **Another question did appear:** on macos-latest and macos-15 macOS asked whether "hosted-compute-" (the runner's agent, which answers for every program started from its shell) may find devices on local networks, during the first CEF start (`words.notice` = `shown`, `cef-screen-copy-*.png`); Intel did not. Run 51651732586 had it on macos-15. Cast discovery (`MediaRouter`) was switched off in this run, so Cast is not the cause. Most probable, not proven (read in the sources, nothing run on a Mac): Chromium's own DNS client (feature `AsyncDns`, on by default on macOS) sends to the system's DNS server itself.
+- **c_cef_end:** `end`: no helper was left that many seconds after the host was killed with SIGKILL.
+
+### What it means for the plans of Round C
+
+- **c_run_probe:** 06-32 and the later plans cite run 51661443686 for these lines.
+- **c_webkit_origin:** 06-38 builds the shared web core on `sucrose-wallpaper://`; no loopback server (D-58).
+- **c_webkit_secure:** 06-38 and 06-39 build nothing around it; the pages have `crypto.subtle`.
+- **c_webkit_wasm_webgl:** 06-38 and 06-39: WebAssembly works; claim nothing about WebGL from the images (RM-63 decides).
+- **c_webkit_storage:** 06-38 and 06-39 can keep page data in a lasting store.
+- **c_webkit_range:** 06-38 expects 206 answers to a media element.
+- **c_webkit_sound:** 06-39 can play a page's sound without a gesture.
+- **c_webkit_themes:** 06-38 goes on by D-58; 06-39 writes into `docs/FEATURES.md` that WebGL themes in WKWebView are not proven (RM-63), and can give a theme the error lines above to compare with.
+- **c_webkit_youtube:** 06-38: its rule for D-57 (4) is met (no `scheme:ready`, and the simulated word is another error number), so Sucrose's own YouTube page is loaded under its https address. Whether YouTube then plays is real Mac only: 06-41 names the error so, RM-66 decides.
+- **c_webkit_store:** 06-39 opens the lasting store in one renderer; nothing relies on two processes seeing each other's writes. It makes a data store before it calls a class method of `WKWebsiteDataStore`.
+- **c_webkit_covered:** 06-47: a fully covered web wallpaper rests by itself (D-57 (9)); FEATURES records the difference from Windows.
+- **c_cef_covered:** 06-47: the same for CEF; a timer in a covered page may all but stop.
+- **c_avf_covered:** 06-47 needs no rule to bring the player back.
+- **c_app_nap:** a gap is measured, so D-57 (10) applies and 06-47 asks macOS not to slow a playing wallpaper; **on the images that asking left the gap at about 200 ms**, so 06-47 measures the effect in its own test, claims none, and FEATURES says that the timers of a covered wallpaper's process can run late.
+- **c_avf_plays:** 06-42 and 06-43: the built-in player plays H.264 and the tone AVI; a file it cannot open plays with mpv for that run (D-57 (2)).
+- **c_avf_loop:** 06-42 takes the looper; its gaps over 100 ms go into FEATURES, and a change of Loop Mode can stall the picture for longer.
+- **c_capture_webkit:** 06-39 can hold the frame of a web view for a Heavy pause.
+- **c_capture_avf:** 06-42 can hold the player's frame.
+- **c_capture_vlc:** 06-44 can hold the frame where libVLC draws.
+- **c_capture_cef:** 06-36 can hold the frame of a CEF browser.
+- **c_vlc_draws:** 06-44 builds libVLC. A test of 06-44 or 06-46 on a hosted image sees a picture only with the same interposer in test code; else the drawing stays a real-Mac row (RM-68).
+- **c_vlc_stop:** 06-44 stops on a helper thread, as planned for either answer.
+- **c_cef_starts:** 06-36 builds CEF on all four images.
+- **c_cef_layout:** 06-33, 06-35 and 06-37: the helper is a copy of the program, never a link.
+- **c_cef_protocol:** 06-35 keeps all three protocols and both methods.
+- **c_cef_gl:** 06-36: claim no WebGL from the Intel images; RM-64 decides.
+- **c_cef_keychain:** 06-36 keeps `use-mock-keychain`. For the network question it appends `MediaRouter,AsyncDns` to the `disable-features` value on macOS and sets the request context preference `alternate_error_pages.enabled` to false (Chromium probes DNS with its own client after a failed main frame even with `AsyncDns` off); 06-37 tests that no question of the kind appears, where a runner can show one. Both are most probable, not proven. A page on a device of the home network, or a `.local` name, still raises the question, because the connection itself needs the permission: that is what Round D words (`NSLocalNetworkUsageDescription`, D-18). RM-67 checks an ordinary web theme.
+- **c_cef_end:** 06-37 keeps the 10 s of its test; helpers end by themselves.
+
+Further facts for these plans:
+
+- 06-36: a CEF browser on macOS closes when its `NSView` is deallocated (`browser_platform_delegate_native_mac.mm`). The probe answered `DoClose` with true and removed the view; an array or anything autoreleased that still holds the view keeps the browser alive. The browser closed on all four.
+- 06-36: `CreateBrowserSync` gives nothing before `OnContextInitialized`.
+- 06-33 and 06-35: all helpers are one app, "Sucrose Helper"; none showed in the Dock. The framework was laid out versioned (`Versions/A`, as Xcode 26 wants) and signed ad hoc; the wrapper is built for macOS 13.0 and took 85 to 254 s on the runners.
+- 06-39: without a refusal, a page's request for the microphone raises macOS's own question (`asks` and `asks.png`; on macos-26-intel the check ran into its limit there), which D-57 (1) refuses.
