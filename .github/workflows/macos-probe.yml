@@ -998,11 +998,11 @@ jobs:
       # that asks.
       - name: "Check: fetch the six themes"
         if: ${{ !cancelled() }}
-        timeout-minutes: 6
+        timeout-minutes: 7
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-c.sh"
-          check round-c-web fetch 260 "$RUNNER_TEMP/themes"
+          check round-c-web fetch 350 "$RUNNER_TEMP/themes"
       - name: Copy the served page
         if: ${{ !cancelled() }}
         shell: bash
@@ -1095,11 +1095,11 @@ jobs:
           echo "CEF_FORM=$form" >> "$GITHUB_ENV"
       - name: "Check: the store themes"
         if: ${{ !cancelled() }}
-        timeout-minutes: 7
+        timeout-minutes: 9
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-c.sh"
-          check round-c-web themes 320 "$RUNNER_TEMP/themes"
+          check round-c-web themes 440 "$RUNNER_TEMP/themes"
       - name: "Check: YouTube from the custom scheme and from the https address"
         if: ${{ !cancelled() }}
         timeout-minutes: 4

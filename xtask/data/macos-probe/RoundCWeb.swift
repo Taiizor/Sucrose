@@ -9,7 +9,8 @@
 //     round-c-web fetch <out>                 downloads six public store themes into <out>/<number>/ (CI only)
 //     round-c-web origin <folder>             the page of ours in <folder>, through the custom scheme
 //     round-c-web asks <folder>               camera, microphone, location and notification requests of that page
-//     round-c-web themes <folder>             each theme that fetch wrote into <folder>
+//     round-c-web themes <folder>             each theme that fetch wrote into <folder>, read by both routes (the own
+//                                             window's copy and screencapture) after a green WebGL canvas as control
 //     round-c-web youtube scheme|simulated    the public fixture video from the custom scheme or from the https address
 //     round-c-web stores                      website data stores with an identifier and without persistence
 //
@@ -736,6 +737,13 @@ struct Listed {
 
 struct Refusal: Error {
     let reason: String
+    // The server did not answer: worth another try.
+    var transport = false
+}
+
+// How often a request was tried again.
+enum Retries {
+    static var count = 0
 }
 
 func hasControlCharacter(_ text: String) -> Bool {
@@ -826,7 +834,21 @@ final class OneHost: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
 }
 
+// A request that did not get through is tried twice more: a theme that did not arrive says nothing about the engine.
 func download(_ address: String, session: URLSession, cap: Int) throws -> Data {
+    var tries = 1
+    while true {
+        do {
+            return try downloadOnce(address, session: session, cap: cap)
+        } catch let failure as Refusal where failure.transport && tries < 3 {
+            tries += 1
+            Retries.count += 1
+            note("a request failed (\(failure.reason)), try \(tries)")
+        }
+    }
+}
+
+func downloadOnce(_ address: String, session: URLSession, cap: Int) throws -> Data {
     guard let url = URL(string: address), url.scheme == "https", url.host == Store.host else {
         throw Refusal(reason: "an address outside the store")
     }
@@ -843,10 +865,10 @@ func download(_ address: String, session: URLSession, cap: Int) throws -> Data {
     task.resume()
     if finished.wait(timeout: .now() + 45) == .timedOut {
         task.cancel()
-        throw Refusal(reason: "a request did not answer in 45 s")
+        throw Refusal(reason: "a request did not answer in 45 s", transport: true)
     }
     if let failure = box.failure {
-        throw Refusal(reason: failure)
+        throw Refusal(reason: failure, transport: true)
     }
     let response = box.response as? HTTPURLResponse
     if response?.statusCode != 200 || response?.url?.host != Store.host {
@@ -985,6 +1007,7 @@ func checkFetch(_ report: Report, out: String) {
             try? data.write(to: URL(fileURLWithPath: "\(out)/themes.json"), options: .atomic)
         }
     }
+    report.set("retries", Retries.count)
     report.set("fetched", entries.filter { ($0["result"] as? String) == "fetched" }.count)
 }
 
@@ -1238,23 +1261,131 @@ func sendCalls(_ page: Page, folder: String) -> JSON {
     return result
 }
 
-// Pictures 3, 10 and 20 s after "start"; the share and the picture that has the highest one.
+// What both routes showed of a page: the window server's copy of the own window and screencapture.
+struct Measured {
+    var ownShares: [Double] = []
+    var screenShares: [Double] = []
+    var ownBest: CGImage?
+    var screenBest: CGImage?
+}
+
+// A stroke of pointer events made by the page's own script: some themes draw only where the pointer moves. No input
+// reaches the machine.
 @MainActor
-func measurePicture(_ page: Page, from start: Date, ownWindow: Bool) -> (shares: [Double], best: CGImage?) {
-    var shares: [Double] = []
-    var best: CGImage?
-    var highest = -2.0
+func strokePointer(_ page: Page) -> Bool {
+    let script = """
+        (function () {
+          var canvas = document.querySelector('canvas');
+          if (!canvas) { return false; }
+          var step = 0;
+          var timer = setInterval(function () {
+            canvas.dispatchEvent(new MouseEvent('mousemove', {bubbles: true, view: window,
+              clientX: window.innerWidth * (0.3 + 0.04 * step), clientY: window.innerHeight * (0.35 + 0.03 * step)}));
+            step += 1;
+            if (step >= 10) { clearInterval(timer); }
+          }, 40);
+          return true;
+        })()
+        """
+    return (page.evaluate(script).value as? Bool) == true
+}
+
+// Pictures 3, 10 and 20 s after "start" by both routes; each route's shares and its picture with the highest one.
+@MainActor
+func measurePicture(_ page: Page, from start: Date, stroke: Bool) -> Measured {
+    var measured = Measured()
+    var ownHighest = -2.0
+    var screenHighest = -2.0
     for after in [3.0, 10.0, 20.0] {
+        if stroke {
+            pump(max(start.addingTimeInterval(after - 1).timeIntervalSinceNow, 0.05))
+            _ = strokePointer(page)
+        }
         pump(max(start.addingTimeInterval(after).timeIntervalSinceNow, 0.05))
-        let image = ownWindow ? ownWindowImage(page.window.windowNumber) : screencapture()
-        let share = image.map { contentShare($0) } ?? -1
-        shares.append((share * 10000).rounded() / 10000)
-        if let image = image, share > highest {
-            highest = share
-            best = image
+        let own = ownWindowImage(page.window.windowNumber)
+        let ownShare = own.map { contentShare($0) } ?? -1
+        measured.ownShares.append((ownShare * 10000).rounded() / 10000)
+        if let image = own, ownShare > ownHighest {
+            ownHighest = ownShare
+            measured.ownBest = image
+        }
+        let screen = screencapture()
+        let screenShare = screen.map { contentShare($0) } ?? -1
+        measured.screenShares.append((screenShare * 10000).rounded() / 10000)
+        if let image = screen, screenShare > screenHighest {
+            screenHighest = screenShare
+            measured.screenBest = image
         }
     }
-    return (shares, best)
+    return measured
+}
+
+// The sRGB value (0...1) of the pixel in the middle of a picture.
+func middlePixel(_ image: CGImage) -> [Double]? {
+    let spot = CGRect(x: image.width / 2, y: image.height / 2, width: 1, height: 1)
+    guard let single = image.cropping(to: spot), let space = CGColorSpace(name: CGColorSpace.sRGB) else {
+        return nil
+    }
+    var bytes: [UInt8] = [0, 0, 0, 0]
+    let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+        guard
+            let context = CGContext(
+                data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else {
+            return false
+        }
+        context.draw(single, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return true
+    }
+    if !drawn {
+        return nil
+    }
+    return [Double(bytes[0]) / 255, Double(bytes[1]) / 255, Double(bytes[2]) / 255]
+}
+
+// "held" when the middle of the picture is green, "black" when a picture came without it, "none" when none came.
+func greenWord(_ image: CGImage?) -> String {
+    guard let image = image, let read = middlePixel(image) else {
+        return "none"
+    }
+    return read[0] < 0.25 && read[1] > 0.75 && read[2] < 0.25 ? "held" : "black"
+}
+
+// A canvas that WebGL clears to green in every frame, read by both routes: whether this image shows WebGL at all.
+@MainActor
+func webglControl(work: String) -> JSON {
+    let html = """
+        <!doctype html><html><body style="margin:0;background:#000">
+        <canvas id="c" style="display:block;width:100vw;height:100vh"></canvas>
+        <script>
+        var canvas = document.getElementById('c');
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        var kind = 'webgl2', gl = canvas.getContext('webgl2');
+        if (!gl) { kind = 'webgl1'; gl = canvas.getContext('webgl'); }
+        if (!gl) { kind = 'none'; }
+        function frame() {
+          if (gl) { gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+          requestAnimationFrame(frame);
+        }
+        requestAnimationFrame(frame);
+        </script></body></html>
+        """
+    try? html.write(toFile: work + "/webgl.html", atomically: true, encoding: .utf8)
+    let page = Page(
+        handler: SchemeHandler(root: URL(fileURLWithPath: work, isDirectory: true)),
+        store: WKWebsiteDataStore.nonPersistent())
+    page.open(VirtualOrigin.origin + "/webgl.html")
+    pumpUntil(10, { page.loadedAt != nil })
+    pump(3)
+    let own = ownWindowImage(page.window.windowNumber)
+    let screen = screencapture()
+    writePicture(own, to: "theme-webgl-own.png")
+    writePicture(screen, to: "theme-webgl-screen.png")
+    let context = page.evaluate("kind").value as? String
+    page.close()
+    return ["context": orNull(context), "own": greenWord(own), "screen": greenWord(screen)]
 }
 
 // The address of a theme's Source file in the virtual origin, or nil when it is a web address.
@@ -1290,17 +1421,19 @@ func checkThemes(_ report: Report, folder: String) {
         store: WKWebsiteDataStore.nonPersistent())
     black.open(VirtualOrigin.origin + "/black.html")
     pumpUntil(10, { black.loadedAt != nil })
-    let control = measurePicture(black, from: black.loadedAt ?? Date(), ownWindow: false)
-    // Without a picture of the screen nothing can be measured from it, so the own window's copy is taken.
-    let covered = control.best == nil || (control.shares.max() ?? -1) >= 0.01
-    writePicture(control.best, to: "theme-control.png")
+    let control = measurePicture(black, from: black.loadedAt ?? Date(), stroke: false)
+    // A screen that is covered, or gives no picture, does not count for the themes.
+    let covered = control.screenBest == nil || (control.screenShares.max() ?? -1) >= 0.01
+    writePicture(control.screenBest, to: "theme-control.png")
     report.set(
         "control",
         [
-            "shares": control.shares, "something_covers_the_middle": orNull(control.best == nil ? nil : covered),
-            "themes_measured_from": covered ? "the window server's copy of the own window" : "screencapture",
+            "screen_shares": control.screenShares, "own_shares": control.ownShares,
+            "something_covers_the_middle": orNull(control.screenBest == nil ? nil : covered),
+            "themes_measured_from": covered ? "the window server's copy of the own window" : "both routes",
         ] as JSON)
     black.close()
+    report.set("webgl_control", webglControl(work: work))
 
     var entries: [JSON] = []
     for theme in fetched {
@@ -1330,12 +1463,21 @@ func checkThemes(_ report: Report, folder: String) {
         pumpUntil(20, { page.loadedAt != nil || page.contentProcessEnded })
         let start = page.loadedAt ?? Date()
         entry["calls"] = sendCalls(page, folder: root)
-        let picture = measurePicture(page, from: start, ownWindow: covered)
-        writePicture(picture.best, to: "theme-\(number).png")
-        entry["shares"] = picture.shares
+        entry["has_canvas"] = strokePointer(page)
+        let picture = measurePicture(page, from: start, stroke: true)
+        writePicture(picture.ownBest, to: "theme-\(number)-own.png")
+        writePicture(picture.screenBest, to: "theme-\(number)-screen.png")
+        entry["shares_own"] = picture.ownShares
+        entry["shares_screen"] = picture.screenShares
+        // The better route decides, and its picture is theme-<number>.png.
+        let ownMost = picture.ownBest == nil ? -1 : (picture.ownShares.max() ?? -1)
+        let screenMost = picture.screenBest == nil || covered ? -1 : (picture.screenShares.max() ?? -1)
+        let fromScreen = screenMost > ownMost
+        writePicture(fromScreen ? picture.screenBest : picture.ownBest, to: "theme-\(number).png")
+        entry["route"] = fromScreen ? "screencapture" : "own window"
         // No picture at all says nothing about the theme.
-        if picture.best != nil {
-            entry["shown"] = (picture.shares.max() ?? -1) >= 0.01
+        if max(ownMost, screenMost) >= 0 {
+            entry["shown"] = max(ownMost, screenMost) >= 0.01
         }
         let state = page.evaluate("document.readyState")
         entry["ready_state"] = orNull(state.value as? String ?? state.failure)
@@ -1627,6 +1769,8 @@ func checkStores(_ report: Report) {
     report.set("nonpersistent_survives", (empty["value"] as? String) == "first")
 
     report.set("folders", foldersNamed(name))
+    // Push 1 crashed in the next call: this process had made no data store yet.
+    _ = WKWebsiteDataStore.default()
     let listed = Box()
     WKWebsiteDataStore.fetchAllDataStoreIdentifiers { identifiers in
         listed.value = identifiers.contains(identifier)
@@ -1662,7 +1806,7 @@ func runCheck(_ arguments: [String]) -> Int32 {
         return 0
     }
     let limits: [String: Double] = [
-        "fetch": 240, "origin": 90, "asks": 30, "themes": 300, "youtube": 55, "stores": 90,
+        "fetch": 330, "origin": 90, "asks": 30, "themes": 420, "youtube": 55, "stores": 90,
     ]
     guard let limit = limits[name], name == "stores" || !argument.isEmpty else {
         note("usage: round-c-web fetch|origin|asks|themes <folder> | youtube scheme|simulated | stores")

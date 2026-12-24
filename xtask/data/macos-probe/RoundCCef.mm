@@ -2,7 +2,8 @@
 //
 // It answers, on the GitHub-hosted macOS images, whether CEF starts in the layout Sucrose plans to ship: a plain
 // program that is no bundle, a small side bundle that holds the framework and one helper app, the external message
-// pump on the main run loop, the mock keychain, and the browser as a child view of a desktop-level window. It is not
+// pump on the main run loop, the mock keychain, Cast discovery off (no local network question), and the browser as a
+// child view of a desktop-level window. A green WebGL canvas in the page is the control for WebGL pictures. It is not
 // product code, it is not built by Cargo and it is not a flag of any Sucrose binary. Only
 // .github/workflows/macos-probe.yml compiles it (clang++ against libcef_dll_wrapper of the pinned CEF) and runs it:
 // one process per check, each under a time limit.
@@ -74,6 +75,10 @@ class ProbeApp : public CefApp, public CefBrowserProcessHandler {
     command_line->AppendSwitch("use-mock-keychain");
     command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
     command_line->AppendSwitch("no-sandbox");
+    // Cast discovery looks for devices on the local network, which macOS asks the user about.
+    std::string disabled = command_line->GetSwitchValue("disable-features").ToString();
+    disabled += disabled.empty() ? "" : ",";
+    command_line->AppendSwitchWithValue("disable-features", disabled + "MediaRouter,DialMediaRouteProvider");
   }
 
   void OnContextInitialized() override { probeContextReady(); }
@@ -425,6 +430,7 @@ static NSArray* onScreenWindows(void) {
 
 static NSMutableSet* gDialogs = nil;
 static NSMutableSet* gOwners = nil;
+static NSMutableSet* gNotices = nil;
 static int gSamples = 0;
 
 // The windows of the processes that draw a keychain question. Owner names only; no window title is read.
@@ -441,12 +447,18 @@ static void sampleDialogs(void) {
         [gDialogs addObject:[NSString stringWithFormat:@"%@ at layer %@", owner,
                                                        window[(__bridge NSString*)kCGWindowLayer]]];
       }
+      // The process that draws the privacy questions, such as the one about the local network.
+      if ([owner isEqualToString:@"UserNotificationCenter"]) {
+        [gNotices addObject:window[(__bridge NSString*)kCGWindowNumber]];
+      }
     }
   }
   @synchronized(gDialogs) {
     gSamples++;
   }
 }
+
+static NSSet* gNoticesBefore = nil;
 
 static void reportDialogs(NSSet* before) {
   NSArray* seen = nil;
@@ -463,6 +475,12 @@ static void reportDialogs(NSSet* before) {
   setFact(@"window_owners_seen", owners);
   setFact(@"window_samples", @(samples));
   setWord(@"keychain", fresh.count == 0 ? @"silent" : @"asked");
+  NSMutableSet* notices = nil;
+  @synchronized(gDialogs) {
+    notices = [gNotices mutableCopy];
+  }
+  [notices minusSet:gNoticesBefore];
+  setWord(@"notice", notices.count == 0 ? @"none" : @"shown");
 }
 
 static NSSet* gDialogsBefore = nil;
@@ -472,6 +490,7 @@ static void startWatcher(void) {
   sampleDialogs();
   @synchronized(gDialogs) {
     gDialogsBefore = [gDialogs copy];
+    gNoticesBefore = [gNotices copy];
   }
   setFact(@"dialog_windows_before", gDialogsBefore.allObjects);
   reportDialogs(gDialogsBefore);
@@ -482,7 +501,7 @@ static void startWatcher(void) {
         sampleDialogs();
         NSUInteger count = 0;
         @synchronized(gDialogs) {
-          count = gDialogs.count;
+          count = gDialogs.count + gNotices.count;
         }
         if (count != reported) {
           reported = count;
@@ -753,6 +772,16 @@ static NSString* pictureWord(CGImageRef image, NSString* key) {
   return near(left, 1, 0, 0) && near(right, 0, 0, 1) ? @"held" : @"black";
 }
 
+// The same for the green WebGL canvas of the page; the two colours above it are read by pictureWord.
+static NSString* webglWord(CGImageRef image, NSString* key) {
+  if (!image) {
+    return @"none";
+  }
+  NSArray* read = pixel(image, 0.5, 0.72);
+  setFact([key stringByAppendingString:@"_webgl"], read);
+  return near(read, 0, 1, 0) ? @"held" : @"black";
+}
+
 static void writePicture(CGImageRef image, NSString* name) {
   if (!image) {
     return;
@@ -876,15 +905,15 @@ static const char* const kPage = R"HTML(<!doctype html>
 <html><body style="margin:0;display:flex;width:100vw;height:100vh;overflow:hidden">
 <div style="flex:1;background:#f00"></div><div style="flex:1;background:#00f"></div>
 <div id="box" style="position:fixed;left:0;bottom:0;color:#fff">counting</div>
-<canvas id="gl" width="4" height="4" style="position:fixed;right:0;bottom:0"></canvas>
+<canvas id="gl" width="64" height="64" style="position:fixed;left:40%;top:60%;width:20%;height:25%"></canvas>
 <script>
 var raf = 0, interval = 0;
 var cookieBefore = document.cookie;
 document.cookie = 'probe=1; max-age=86400; Secure';
-var renderer = 'none', context = 'none';
+var renderer = 'none', context = 'none', gl = null;
 try {
   var canvas = document.getElementById('gl');
-  var gl = canvas.getContext('webgl2');
+  gl = canvas.getContext('webgl2');
   context = 'webgl2';
   if (!gl) { gl = canvas.getContext('webgl'); context = 'webgl1'; }
   if (gl) {
@@ -894,7 +923,13 @@ try {
     context = 'none';
   }
 } catch (error) { renderer = 'none'; context = 'none'; }
-function frame() { raf++; document.getElementById('box').textContent = raf; requestAnimationFrame(frame); }
+function frame() {
+  raf++;
+  document.getElementById('box').textContent = raf;
+  // The WebGL control: a flat green canvas, redrawn in every frame.
+  if (gl) { gl.clearColor(0, 1, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  requestAnimationFrame(frame);
+}
 requestAnimationFrame(frame);
 setInterval(function () { interval++; }, 100);
 function report(tag) {
@@ -1147,12 +1182,16 @@ static void checkHost(NSString* side, NSString* page, NSString* cache, char* arg
 
   CGImageRef own = ownWindowImage(window.windowNumber);
   NSString* capture = pictureWord(own, @"own");
+  NSDictionary* pageCounters = gFacts[@"page"];
+  bool webgl = [pageCounters[@"context"] hasPrefix:@"webgl"];
+  setWord(@"webgl_own", webgl ? webglWord(own, @"own") : @"no-context");
   NSString* form = gWords[@"form"];
   writePicture(own, [NSString stringWithFormat:@"cef-own-%@-%d.png", form, getpid()]);
   CGImageRelease(own);
   setWord(@"capture", capture);
   CGImageRef cut = screenImage([NSString stringWithFormat:@"cef-screen-%@-%d.png", form, getpid()], window);
   NSString* screen = pictureWord(cut, @"screen");
+  setWord(@"webgl_screen", webgl ? webglWord(cut, @"screen") : @"no-context");
   CGImageRelease(cut);
   setWord(@"screen", screen);
 
@@ -1311,6 +1350,8 @@ int main(int argc, char* argv[]) {
     gWords = [NSMutableDictionary dictionary];
     gDialogs = [NSMutableSet set];
     gOwners = [NSMutableSet set];
+    gNotices = [NSMutableSet set];
+    gNoticesBefore = [NSSet set];
     gRecorded = [NSMutableSet set];
     gDialogsBefore = [NSSet set];
     gPidFile = [folder stringByAppendingPathComponent:@"cef-helpers.pids"];
