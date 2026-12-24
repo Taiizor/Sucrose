@@ -207,3 +207,28 @@ None.
 ## Self-Check: PASSED
 
 The commits `f2e44633` and `02fe9d00` are ancestors of HEAD and the files named above exist.
+
+## Post-execution review
+
+A review of `b2fe613b..c9ca1b81` found one blocker, three warnings and a note. Each finding was checked in the code first; all four held.
+
+| Finding | What was wrong | Fix |
+|---|---|---|
+| 1, blocker | Only on macOS the service reads its start entry at every start, and the answer (`PortalEvent::Startup`) goes to the Portal registered by then. 11 strict reads (nine tests in portal.rs, two in foundation.rs) would have got it in place of their own answer. | `e9b56c89`: `PortalClient::next_event` skips a Startup on macOS only. The service keeps sending it; its comment said that no Portal could be there and is corrected. |
+| 2, warning | `next_event` started its 20 s again with each event it skipped, and a Portal gets a Memory report every second, so a missing answer never ended a wait. The loops had the same gap. | `a965f535`: one limit for each whole wait. A failed wait names what it waited for, and the client prints the last ten events with their times. |
+| 3, warning | The 30 s of `EXIT_TIMEOUT` are longer than the 20 s after which a closing service gives up on a hanging startup request (`STARTUP_EXIT_WAIT_MS`), which 10 s had caught on Windows. | `85b80cdc`: 30 s on macOS only, 10 s elsewhere. On macOS such a hang shows only in the service log ("the startup request did not end in time"). |
+| 4, warning | The logs of the service tests' scratch services were not uploaded, and a start that ran out of time printed none. | `7e5cec1e`: the collect step copies them, and a scratch service whose test fails prints the last 40 lines of its log on any OS. |
+
+No other strict read has the trap of finding 1: themes.rs, engines.rs and store.rs wait for their own answer and skip the rest, a second Portal is never registered, and the other events the service sends unasked need a wallpaper, a check for updates or a change.
+
+Beyond the findings: the answer to a launcher was read with no limit at all in two tests that run on macOS, and now has one (`launch_reply`).
+
+**New names** in `apps/sucrose/tests/common/mod.rs`: `PortalClient::wait_for(what, limit, pick)`, `PortalClient::next_event_before(deadline)`, `ANSWER_TIMEOUT` (30 s), `launch_reply`, `print_log_end` (called when a `TestService` is dropped by a failing test). **Gone:** `PortalClient::next_event_any` (`wait_for` sees every event), and portal.rs's own copies of `use_theme`, `open_properties` and `wait_for_engines`, which it now takes from tests/common. New in the artifact `macos-app-<os>`: `service-tests/<scratch folder>/Log`.
+
+**For 06-29, in the macOS logs:**
+
+1. After a failed test, read its lines "the service sent this Portal ..." and "the last N of M lines of the service log in ..." first, then `service-tests/<scratch folder>/Log` in the artifact.
+2. A Startup among those events is expected on macOS and is no failure by itself.
+3. Note 5 of the review, not fixed: on macOS interprocess creates a socket and sets close-on-exec in two calls, so a process that another test starts in that moment can inherit a client connection, and the service then does not see that Portal leave. One exit test that fails once after its 30 s points there.
+
+**Run on Windows:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test -p sucrose --no-fail-fast` with the same counts as before (1313/2 ignored, engines 3/26, foundation 7/1, manifest 2, portal 60/45, store 2/6, themes 15/3), then portal and foundation five times more without a failure. The python checks of both task verify commands pass. Temporary tests, removed again, showed the output of a wait that ends, a strict read that ends after 20 s of Memory reports, a service that died and a start that ran out of time, and that a passing test prints none of it. **In containers:** clippy of the whole workspace on native Linux (rustc 1.100.1), and the script of the collect step under bash 3.2 with and without scratch folders. **Only read:** everything macOS does; the changes are `cfg!()` branches, so they compile on every OS.
