@@ -6,8 +6,8 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    PortalClient, TestService, engine_ready, service_log, service_runs, skipped, tone_video_file, use_theme,
-    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log, write_video_theme,
+    Need, PortalClient, TestService, engine_ready, needs, service_log, service_runs, skipped, tone_video_file,
+    use_theme, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{settings::EngineType, theme::WallpaperType};
@@ -89,7 +89,7 @@ fn micros_of_day(line: &str) -> Option<u64> {
 /// The log line that holds `first` and the first line after it that holds `second`, once both are in the service log (the
 /// log is written by a non-blocking worker, so a line may arrive a moment after the event it reports).
 fn two_lines_in_order(service: &TestService, first: &str, second: &str) -> Option<(String, String)> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let log = service_log(service);
         let mut lines = log.lines();
@@ -170,7 +170,7 @@ const SYSTEM_AND_DISPLAY: u32 = 0x3;
 #[allow(clippy::print_stderr)]
 fn stay_awake_holds_while_a_wallpaper_plays() {
     const NAME: &str = "stay_awake_holds_while_a_wallpaper_plays";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let Some(video) = tone_video_file() else {

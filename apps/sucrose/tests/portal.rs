@@ -6,8 +6,8 @@ mod common;
 use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
-    EXIT_TIMEOUT, PortalClient, TestService, copy_fixture_library, copy_web_fixture, service_runs, skipped,
-    write_gif_theme,
+    EXIT_TIMEOUT, Need, PortalClient, TestService, copy_fixture_library, copy_web_fixture, needs, service_runs,
+    skipped, write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -57,7 +57,7 @@ fn welcome_carries_the_settings_view() {
 
 /// Reads events until the engine report arrives, skipping the others (Memory and the like).
 fn wait_for_engines(portal: &PortalClient) -> EngineReportView {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         match portal.next_event_any() {
             Some(PortalEvent::Engines(report)) => return report,
@@ -149,7 +149,7 @@ fn memory_reports_arrive_while_connected() {
 /// Reads events until a Runtime with this tray state arrives, skipping the others (Memory and the like).
 fn wait_for_tray(portal: &PortalClient, visible: bool) {
     // Memory events arrive every second, so a bare read loop would never time out.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::time::Instant::now() < deadline {
         match portal.next_event() {
             Some(PortalEvent::Runtime(runtime)) if runtime.tray_visible == visible => return,
@@ -194,7 +194,7 @@ fn quick_toggles_leave_the_state_of_the_last_value() {
         portal.request(&PortalRequest::Change(SettingChange::AppVisible(visible)));
     }
     let mut changed = 0;
-    let answered_by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let answered_by = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while changed < 4 {
         assert!(
             std::time::Instant::now() < answered_by,
@@ -374,7 +374,7 @@ fn portal_that_leaves_at_close(service: &TestService, pid: u32) -> std::sync::mp
 #[test]
 fn the_setup_close_waits_for_the_portal_process_not_for_its_connection() {
     let test = "the_setup_close_waits_for_the_portal_process_not_for_its_connection";
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::Windows("the setup")) {
         return;
     }
     let mut service = TestService::start("setup-close-portal-process", &json!({}));
@@ -454,7 +454,7 @@ fn portal_log(service: &TestService) -> String {
 #[allow(clippy::print_stderr, reason = "the timings are the result of the check")]
 fn the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close() {
     let test = "the_update_window_ends_with_sucrose_when_the_setup_asks_it_to_close";
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::Windows("the setup")) {
         return;
     }
     if !cfg!(feature = "update-trial") {
@@ -632,7 +632,7 @@ fn a_portal_that_left_makes_room_for_the_next() {
 
     // The service notices the closed connection on its reader thread; a Portal that comes a moment too early is
     // told AlreadyOpen, so the next one tries again.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let (_next, event) = PortalClient::hello_as(&service, 1002, None);
         if matches!(event, PortalEvent::Welcome { .. }) {
@@ -876,26 +876,31 @@ fn a_refused_image_is_rejected_and_nothing_is_stored() {
     assert_eq!(stored["Portal"]["BackgroundImage"].as_str().unwrap_or(""), "");
 }
 
-/// Makes a file writable again when dropped, so a failed assertion cannot leave a read-only file in the scratch
-/// folder that the next run could not remove.
-struct ReadOnly(std::path::PathBuf);
+/// Makes a file unwritable until it is dropped, and then gives back what it had, so a failed assertion cannot leave a
+/// read-only file in the scratch folder that the next run could not remove. Windows refuses to replace a read-only file.
+/// Elsewhere a save renames a new file over the old one, which only a folder that cannot be written refuses, so there the
+/// file's folder is made read-only too.
+struct ReadOnly(Vec<(PathBuf, std::fs::Permissions)>);
 
 impl ReadOnly {
-    fn new(path: std::path::PathBuf) -> Self {
-        let mut permissions = std::fs::metadata(&path).expect("the file exists").permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&path, permissions).expect("the file can be made read-only");
-        Self(path)
+    fn new(path: PathBuf) -> Self {
+        let folder = path.parent().filter(|_| cfg!(unix)).map(PathBuf::from);
+        let mut locked = Self(Vec::new());
+        for path in std::iter::once(path).chain(folder) {
+            let before = std::fs::metadata(&path).expect("it exists").permissions();
+            let mut read_only = before.clone();
+            read_only.set_readonly(true);
+            std::fs::set_permissions(&path, read_only).expect("it can be made read-only");
+            locked.0.push((path, before));
+        }
+        locked
     }
 }
 
 impl Drop for ReadOnly {
-    #[allow(clippy::permissions_set_readonly_false)] // Windows: this only clears the read-only attribute.
     fn drop(&mut self) {
-        if let Ok(metadata) = std::fs::metadata(&self.0) {
-            let mut permissions = metadata.permissions();
-            permissions.set_readonly(false);
-            let _ = std::fs::set_permissions(&self.0, permissions);
+        for (path, before) in self.0.drain(..).rev() {
+            let _ = std::fs::set_permissions(path, before);
         }
     }
 }
@@ -926,7 +931,7 @@ fn a_failed_write_is_rejected_with_the_not_saved_text_and_nothing_is_broadcast()
     drop(portal);
 
     // The next Portal still sees the old value; it may have to wait until the service noticed the first one left.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let (_next, event) = PortalClient::hello(&service, None);
         if let PortalEvent::Welcome { settings, .. } = event {
@@ -1062,7 +1067,7 @@ fn wait_for_engine_starts_polling(
     poll: std::time::Duration,
 ) -> BTreeMap<u32, String> {
     let slots = monitor_slots();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let by_slot = renderer_logs_by_slot(service);
         if every_slot_started(&by_slot, slots, count) {
@@ -1203,7 +1208,7 @@ fn the_cef_tests_fail_with_the_reason_where_the_cef_files_are_missing() {
 #[test]
 fn use_plays_a_web_theme() {
     const NAME: &str = "use_plays_a_web_theme";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
         return;
     }
     let service = TestService::start("use-web", &json!({}));
@@ -1247,7 +1252,8 @@ fn use_plays_a_web_theme() {
 #[test]
 #[ignore = "plays the maintainer's selected Video theme on the desktop from a scratch data folder; plan 14 runs it"]
 fn a_loop_change_reaches_the_running_renderer() {
-    if !service_runs("a_loop_change_reaches_the_running_renderer") {
+    const NAME: &str = "a_loop_change_reaches_the_running_renderer";
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let service = TestService::start_migrated("loop-live", &json!({}));
@@ -1317,7 +1323,7 @@ fn an_engine_choice_is_saved_and_broadcast_and_one_outside_the_list_of_the_type_
 
     let mut changed = false;
     let mut rejected = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while !(changed && rejected) {
         assert!(
             std::time::Instant::now() < deadline,
@@ -1333,6 +1339,15 @@ fn an_engine_choice_is_saved_and_broadcast_and_one_outside_the_list_of_the_type_
     let file = service.settings_file();
     assert_eq!(file["Engine"]["Web"], "WebViewLive");
     assert_ne!(file["Engine"]["Video"], "AuroraLive");
+}
+
+/// What a test of the web engine `engine_name` (as the renderer logs name it) needs.
+fn web_engine_need(engine_name: &str) -> Need {
+    if engine_name == "WebView2" {
+        Need::WebView2
+    } else {
+        Need::Cef
+    }
 }
 
 /// Whether the engine report lists WebView2 as ready (its runtime is installed and new enough).
@@ -1352,7 +1367,7 @@ fn webview2_is_ready(report: &EngineReportView) -> bool {
 #[test]
 fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
     const NAME: &str = "an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
         return;
     }
     let service = TestService::start("engine-restart", &json!({}));
@@ -1398,7 +1413,7 @@ fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 36 runs it"]
 fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
     const NAME: &str = "a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
         return;
     }
     let service = TestService::start("gif-engine", &json!({ "Engine": { "Gif": "MpvPlayerLive" } }));
@@ -1481,7 +1496,7 @@ fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 45 runs it"]
 fn a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart() {
     const NAME: &str = "a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let service = TestService::start("stretch-layout", &json!({ "Engine": { "Gif": "XavierLive" } }));
@@ -1576,7 +1591,7 @@ fn wait_for_runtime(
 #[allow(clippy::print_stderr)]
 fn the_target_monitor_gets_the_use_and_remove_frees_it() {
     const NAME: &str = "the_target_monitor_gets_the_use_and_remove_frees_it";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
         return;
     }
     let mut monitors = sucrose_platform::current().monitors();
@@ -1752,9 +1767,9 @@ fn service_log(service: &TestService) -> String {
     files.into_iter().map(|(_, text)| text).collect()
 }
 
-/// Waits until `done` holds for the service log and returns it; fails after 30 s.
+/// Waits until `done` holds for the service log and returns it; fails after 60 s.
 fn wait_for_service_log(service: &TestService, what: &str, done: impl Fn(&str) -> bool) -> String {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         let log = service_log(service);
         if done(&log) {
@@ -1803,7 +1818,7 @@ fn wait_for_total_engine_starts(service: &TestService, count: usize) -> BTreeMap
 #[allow(clippy::print_stderr)]
 fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
     const NAME: &str = "a_display_mode_change_moves_the_wallpaper_to_the_union_and_back";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
         return;
     }
     let mut monitors = sucrose_platform::current().monitors();
@@ -1966,7 +1981,8 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
 /// monitor's renderer is checked.
 #[test]
 fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
-    if !service_runs("switching_web_themes_on_webview2_closes_each_renderer_cleanly") {
+    const NAME: &str = "switching_web_themes_on_webview2_closes_each_renderer_cleanly";
+    if !service_runs(NAME) || !needs(NAME, Need::WebView2) {
         return;
     }
     let service = TestService::start("webview2-switch", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2158,7 +2174,7 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
     // The renderer's `BROWSER_EXIT_WAIT` (crates/sucrose-engine-webview2/src/host.rs), in milliseconds.
     const BROWSER_EXIT_WAIT_MS: u64 = 1500;
     const TEST: &str = "a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
         return;
     }
     let service = TestService::start("webview2-early-close", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2229,7 +2245,7 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
 #[test]
 fn the_webview2_smartscreen_setting_leaves_the_smartscreen_switch_out_of_the_renderer() {
     const TEST: &str = "the_webview2_smartscreen_setting_leaves_the_smartscreen_switch_out_of_the_renderer";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
         return;
     }
     let service = TestService::start(
@@ -2280,7 +2296,8 @@ fn the_webview2_smartscreen_setting_leaves_the_smartscreen_switch_out_of_the_ren
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 16 runs it"]
 fn restart_now_restarts_only_the_affected_wallpapers() {
-    if !service_runs("restart_now_restarts_only_the_affected_wallpapers") {
+    const NAME: &str = "restart_now_restarts_only_the_affected_wallpapers";
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
         return;
     }
     let service = TestService::start("restart-now", &json!({}));
@@ -2373,7 +2390,7 @@ fn restart_now_restarts_only_the_affected_wallpapers() {
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 26 runs it"]
 fn saved_webview2_arguments_reach_the_restarted_renderer() {
     const TEST: &str = "saved_webview2_arguments_reach_the_restarted_renderer";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
         return;
     }
     let service = TestService::start("webview2-arguments", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2484,7 +2501,7 @@ fn saved_webview2_arguments_reach_the_restarted_renderer() {
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; quick 261128-0du runs it"]
 fn webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpapers() {
     const TEST: &str = "webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpapers";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
         return;
     }
     let service = TestService::start("webview2-smartscreen", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2599,7 +2616,7 @@ fn open_devtools_reaches_the_webview2_renderer() {
 /// the developer tools and checks the answers and the renderer log. `engine` names the engine the renderer has to start;
 /// the run is skipped when another one starts.
 fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine: Option<&str>) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, web_engine_need(engine.unwrap_or("Cef"))) {
         return;
     }
     let service = TestService::start(scratch, overrides);
@@ -2693,7 +2710,8 @@ fn wait_for_fallback(portal: &PortalClient, wanted: impl Fn(&FallbackView) -> bo
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 15 runs it"]
 fn a_snoozed_fallback_is_not_announced_again() {
-    if !service_runs("a_snoozed_fallback_is_not_announced_again") {
+    const NAME: &str = "a_snoozed_fallback_is_not_announced_again";
+    if !service_runs(NAME) || !needs(NAME, Need::WebView2) {
         return;
     }
     let service = TestService::start("snooze", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -3053,7 +3071,8 @@ fn own_startup_entries() -> Option<String> {
 
 #[test]
 fn refresh_startup_reports_a_missing_scheduler_task() {
-    if !service_runs("refresh_startup_reports_a_missing_scheduler_task") {
+    const NAME: &str = "refresh_startup_reports_a_missing_scheduler_task";
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("the Task Scheduler")) {
         return;
     }
     if let Some(found) = own_startup_entries() {
@@ -3110,7 +3129,7 @@ impl Drop for TaskGuard {
 #[allow(clippy::print_stderr)]
 fn scheduler_startup_writes_and_removes_its_task() {
     const TEST: &str = "scheduler_startup_writes_and_removes_its_task";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::Windows("the Task Scheduler")) {
         return;
     }
     #[cfg(not(windows))]
@@ -3173,7 +3192,7 @@ fn move_library(portal: &mut PortalClient, destination: &std::path::Path) -> Mov
         destination: destination.to_string_lossy().into_owned(),
     });
     // Memory events arrive every second, so a bare read loop would never time out.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         match portal.next_event() {
             Some(PortalEvent::MoveResult(outcome)) => return outcome,
@@ -3341,7 +3360,7 @@ fn open_properties(portal: &PortalClient, folder: &str) -> (PropertiesView, Stri
 #[ignore = "plays a Web wallpaper on CEF from a scratch data folder; plan 48 runs it"]
 fn a_property_change_reaches_the_running_web_wallpaper() {
     let test = "a_property_change_reaches_the_running_web_wallpaper";
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::Cef) {
         return;
     }
     let service = TestService::start("property-change", &json!({ "Engine": { "Web": "CefSharpLive" } }));
@@ -3468,7 +3487,7 @@ fn wait_for_renderer_log(service: &TestService, needle: &str, seconds: u64) {
 #[ignore = "plays a Web wallpaper on WebView2 from a scratch data folder; plan 49 runs it"]
 fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
     const TEST: &str = "a_web_theme_on_webview2_applies_a_change_and_restarts_with_it";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
         return;
     }
     let service = TestService::start("webview2-property", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -3539,7 +3558,7 @@ fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
 #[ignore = "plays a GIF as a generated page on CEF from a scratch data folder; plan 49 runs it"]
 fn a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy() {
     const TEST: &str = "a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::Cef) {
         return;
     }
     let service = TestService::start("gif-cefsharp-property", &json!({ "Engine": { "Gif": "CefSharpLive" } }));
@@ -3628,7 +3647,7 @@ fn write_video_theme(service: &TestService, name: &str, from: &std::path::Path) 
 #[ignore = "plays a video on mpv from a scratch data folder; plan 50 runs it"]
 fn a_brightness_change_reaches_the_running_mpv_video() {
     const TEST: &str = "a_brightness_change_reaches_the_running_mpv_video";
-    if !service_runs(TEST) {
+    if !service_runs(TEST) || !needs(TEST, Need::Libmpv) {
         return;
     }
     let Some(video) = std::env::var_os("SUCROSE_TEST_VIDEO").map(PathBuf::from) else {
@@ -3655,7 +3674,7 @@ fn a_brightness_change_reaches_the_running_mpv_video() {
             "the configured engine is mpv on slot {slot}: {log}"
         );
     }
-    wait_for_renderer_log(&service, "mpv properties applied", 5);
+    wait_for_renderer_log(&service, "mpv properties applied", 30);
 
     portal.request(&PortalRequest::OpenProperties {
         folder: "video-clip".to_owned(),
@@ -3676,8 +3695,8 @@ fn a_brightness_change_reaches_the_running_mpv_video() {
             .to_string(),
     });
 
-    wait_for_renderer_log(&service, "property applied", 5);
-    let saved = wait_for_copy(&copy, "\"value\": 20", 3);
+    wait_for_renderer_log(&service, "property applied", 30);
+    let saved = wait_for_copy(&copy, "\"value\": 20", 30);
     assert!(saved.contains("\"volume\""), "the whole built-in set is kept");
     let logs = renderer_logs(&service);
     assert!(
@@ -3828,7 +3847,7 @@ fn webview2_played(test: &str, service: &TestService) -> bool {
 /// about a third of its peak at 100 while every session of the tree stays at level 1.00 and none is muted; the renderer logs
 /// `page volume applied level=30`. It plays a real, quiet sound on the desktop, so it runs on purpose.
 fn a_webview2_page_plays_at_the_set_volume(test: &str, scratch: &str, fixture: &str) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::AudioSessions) {
         return;
     }
     let service = TestService::start(scratch, &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -3924,7 +3943,7 @@ fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool 
 /// `Properties/toneSucrose` (the theme folder gets no file) and every renderer logs `audio level applied` with at least one
 /// session at level 0.50 (the wallpaper volume is 100). It plays a real, quiet sound on the desktop, so it runs on purpose.
 fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engine_setting: &str, engine_name: &str) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::AudioSessions) {
         return;
     }
     // WebView2 theme pages take the level from Sucrose's page script and keep their sessions at full level (FLAG-04-51).
@@ -4097,7 +4116,7 @@ fn the_global_volume_reaches_a_theme_with_properties(
     engine_setting: &str,
     engine_name: &str,
 ) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::AudioSessions) {
         return;
     }
     let slots = monitor_slots();
@@ -4264,7 +4283,7 @@ fn property_file_result(portal: &PortalClient, key: &str) -> PropertyFileOutcome
 #[ignore = "plays a Web wallpaper on CEF from a scratch data folder; plan 53 runs it"]
 fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
     let test = "delete_copy_restarts_the_wallpaper_with_the_source_values";
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::Cef) {
         return;
     }
     let service = TestService::start("delete-copy", &json!({ "Engine": { "Web": "CefSharpLive" } }));
@@ -4378,7 +4397,7 @@ fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
 #[allow(clippy::print_stderr)]
 fn a_memory_rule_pauses_the_wallpaper() {
     const NAME: &str = "a_memory_rule_pauses_the_wallpaper";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let service = TestService::start(
@@ -4490,7 +4509,7 @@ fn rules_resume_except(except: &[(&str, serde_json::Value)]) -> serde_json::Valu
 #[allow(clippy::print_stderr)]
 fn a_processor_rule_pauses_the_wallpaper() {
     const NAME: &str = "a_processor_rule_pauses_the_wallpaper";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let service = TestService::start(
@@ -4544,7 +4563,7 @@ fn a_processor_rule_pauses_the_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn a_graphics_rule_samples_the_selected_adapter() {
     const NAME: &str = "a_graphics_rule_samples_the_selected_adapter";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let service = TestService::start_logging(
@@ -4687,7 +4706,7 @@ fn a_network_threshold_pauses(
     thresholds: &[(&str, serde_json::Value)],
     traffic: (bool, bool),
 ) {
-    if !service_runs(name) {
+    if !service_runs(name) || !needs(name, Need::SystemData) {
         return;
     }
     let mut rules: Vec<(&str, serde_json::Value)> = vec![
@@ -4793,7 +4812,7 @@ fn a_download_threshold_pauses_the_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn a_rule_change_from_the_portal_takes_effect_at_once() {
     const NAME: &str = "a_rule_change_from_the_portal_takes_effect_at_once";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let service = TestService::start(
@@ -4950,7 +4969,7 @@ fn a_field_number_is_read_from_a_log_line() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
     const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_mpv";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let Some(video) = tone_video_file() else {
@@ -5081,7 +5100,7 @@ fn a_log_instant_is_read_from_a_line_and_a_span_crosses_midnight() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
     const NAME: &str = "a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
         return;
     }
     let Some(video) = std::env::var_os("SUCROSE_TEST_VIDEO")
@@ -5250,7 +5269,7 @@ fn read_system_data(service: &TestService, port: u16) -> Option<Value> {
 /// the PATH, so it runs on purpose and skips where the engine or Bun is missing.
 #[allow(clippy::print_stderr)]
 fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::SystemData) {
         return;
     }
     if std::process::Command::new("bun").arg("--version").output().is_err() {
@@ -5393,7 +5412,7 @@ fn a_heavy_pause_suspends_a_web_theme(
     engine_name: &str,
     held_by: &str,
 ) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, Need::SystemData) {
         return;
     }
     let service = TestService::start_logging(
@@ -5646,7 +5665,7 @@ fn wait_for_more(text_of: impl Fn() -> String, needle: &str, before: usize, seco
 #[allow(clippy::print_stderr)]
 fn a_volume_change_reaches_the_running_wallpaper() {
     const NAME: &str = "a_volume_change_reaches_the_running_wallpaper";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
         return;
     }
     {
@@ -5743,7 +5762,7 @@ fn a_volume_change_reaches_the_running_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn the_silent_rule_mutes_while_another_application_plays() {
     const NAME: &str = "the_silent_rule_mutes_while_another_application_plays";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
         return;
     }
     if !sucrose_platform::current().capabilities().other_audio_detection {
@@ -6014,7 +6033,7 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again(
     engine_name: &str,
     port: u16,
 ) {
-    if !service_runs(test) {
+    if !service_runs(test) || !needs(test, web_engine_need(engine_name)) {
         return;
     }
     if std::process::Command::new("bun").arg("--version").output().is_err() {
@@ -6175,7 +6194,7 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2() {
 #[ignore = "plays quiet tones on CEF and mpv from scratch data folders; debug first-start-volume-quieter runs it"]
 fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
     const NAME: &str = "a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
         return;
     }
     // Plays `tone` on CEF at `volume` until a renderer logs `needle`, then kills the service; `false` when CEF cannot play.
@@ -6246,7 +6265,7 @@ fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
 /// Sends `request` and returns the System answer the service sends, skipping the other events.
 fn system_answer(portal: &mut PortalClient, request: &PortalRequest) -> SystemResultView {
     portal.request(request);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if let Some(PortalEvent::System(result)) = portal.next_event_any() {
             return result;
@@ -6366,7 +6385,7 @@ fn system_clear_logs_keeps_the_log_of_the_running_service() {
 /// Sends GetSystemSizes and returns the sizes the service answers with, skipping the other events.
 fn sizes_answer(portal: &mut PortalClient) -> SystemSizesView {
     portal.request(&PortalRequest::GetSystemSizes);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         if let Some(PortalEvent::SystemSizes(view)) = portal.next_event_any() {
             return view;
@@ -6525,7 +6544,7 @@ fn system_clear_library_unselects_and_leaves_what_is_not_a_theme() {
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 68 runs it"]
 fn a_clear_cache_stops_the_wallpaper_and_starts_it_again() {
     const NAME: &str = "a_clear_cache_stops_the_wallpaper_and_starts_it_again";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
         return;
     }
     let service = TestService::start(NAME, &json!({ "Engine": { "Gif": "XavierLive" } }));
@@ -6720,7 +6739,7 @@ fn whole_settings_answer(
     quiet: bool,
 ) -> (sucrose_ipc::portal::PortalSettings, SystemResultView) {
     portal.request(request);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let (mut view, mut result) = (None, None);
     while std::time::Instant::now() < deadline && (view.is_none() || result.is_none()) {
         match portal.next_event_any() {
@@ -6895,7 +6914,7 @@ fn exclude_from_cycling(portal: &mut PortalClient, folder: &str) -> Result<(), S
         folder: folder.to_owned(),
         excluded: true,
     }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         match portal.next_event() {
             Some(PortalEvent::Changed(SettingChange::CyclingExclude { folder: taken, .. })) if taken == folder => {

@@ -2,6 +2,9 @@
 //!
 //! The scratch folder lives under the target directory, never in the user's data: its settings select nothing and hide
 //! the tray, so the service plays no wallpaper and shows no icon.
+//!
+//! The tests run on Windows and macOS ([`service_runs`]). One that needs something macOS does not have yet says so with
+//! [`needs`] and returns there, saying why.
 
 // Every test file of this package includes this module and uses a part of it.
 #![allow(dead_code)]
@@ -9,6 +12,7 @@
 use std::{
     collections::BTreeMap,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -34,8 +38,9 @@ use sucrose_ipc::{
 #[cfg(target_os = "macos")]
 pub mod macos;
 
-/// How long the service gets to open its endpoint.
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the service gets to open its endpoint. Wide: a hosted macOS runner, an Intel one above all, starts several
+/// services at once and loads AppKit for each.
+const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a test waits for the service to end once nothing needs it.
 ///
@@ -45,33 +50,91 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// logical processor, the service ended 0.007 s to 0.121 s (median 0.018 s) after "the portal disconnected" in its log. A passing run
 /// returns as soon as the process has ended (`exits_within` polls every 50 ms), so the bound costs time only when the service fails
 /// to exit; it is the same budget `START_TIMEOUT` gives a start.
-pub const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a test waits for the next event of the service.
-pub const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
+pub const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Whether these tests can run the whole service on this OS, which only Windows can today. The Linux loop is a stub, and
-/// the macOS service runs the wallpaper path of Round A only (loop, monitors, desktop surface), without the seams these
-/// tests use (06-CONTEXT D-48 item 2). A test that cannot run says so and returns instead of failing there.
+/// Whether these tests can run the whole service on this OS: Windows and macOS. The Linux loop is a stub. A test that
+/// cannot run says so and returns instead of failing there.
 #[allow(clippy::print_stderr)]
 pub fn service_runs(test: &str) -> bool {
     if !sucrose_platform::current().capabilities().desktop_wallpaper {
         eprintln!("{test}: skipped, this OS has no desktop wallpaper support yet");
         return false;
     }
-    if !cfg!(windows) {
-        eprintln!(
-            "{test}: skipped, the macOS service of Round A is covered by apps/sucrose/tests/macos_tracer.rs; this test \
-             needs seams of later rounds"
-        );
+    cfg!(any(windows, target_os = "macos"))
+}
+
+/// What a service test needs that not every OS of [`service_runs`] has yet. Windows has all of it.
+#[derive(Debug, Clone, Copy)]
+pub enum Need {
+    /// Something no other OS gets, with what it is.
+    Windows(&'static str),
+    /// The CEF web engine.
+    Cef,
+    /// The WebView2 web engine.
+    WebView2,
+    /// The libVLC video engine.
+    Vlc,
+    /// The built-in GIF renderer.
+    BuiltInGif,
+    /// The audio sessions of other programs and of the wallpaper.
+    AudioSessions,
+    /// Process, memory, processor, graphics, network and ping readings: their performance rules and the system data.
+    SystemData,
+    /// libmpv beside the program, which macOS has once `cargo xtask fetch-engines` placed it.
+    Libmpv,
+}
+
+/// Whether this OS has `need`. On macOS a test that cannot run yet says why, and in which planning round it will
+/// (06-CONTEXT D-38), and returns. A missing libmpv there fails the test instead, so that no video test is skipped
+/// unnoticed.
+pub fn needs(test: &str, need: Need) -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
     }
-    cfg!(windows)
+    let (reason, round) = match need {
+        Need::Libmpv => {
+            let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+            let folder = program.parent().expect("the program is in a folder");
+            assert!(
+                sucrose_engine_mpv::loader::locate(folder, None).is_some(),
+                "{test}: libmpv is not beside the program in {}: run `cargo xtask fetch-engines --engine libmpv`",
+                folder.display()
+            );
+            return true;
+        }
+        Need::Windows(reason) => {
+            say(format_args!("{test}: skipped on macOS, Windows only: {reason}"));
+            return false;
+        }
+        Need::Cef => ("CEF is not in the macOS build yet", "C"),
+        Need::WebView2 => ("the WebView2 tests wait for the macOS web view", "C"),
+        Need::Vlc => ("libVLC is not in the macOS build yet", "C"),
+        Need::BuiltInGif => ("the built-in GIF renderer is not built for macOS yet", "C"),
+        Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
+        Need::SystemData => ("process, load and network readings are not read on macOS yet", "D"),
+    };
+    say(format_args!("{test}: skipped on macOS, {reason}, Round {round}"));
+    false
 }
 
 /// Says on stderr that a test returned early and why, so a skipped run is visible in the output.
-#[allow(clippy::print_stderr)]
 pub fn skipped(test: &str, why: &str) {
-    eprintln!("{test}: skipped, {why}");
+    say(format_args!("{test}: skipped, {why}"));
+}
+
+/// One line on stderr. On macOS it goes to the handle itself: the test harness keeps what a passing test prints with
+/// `eprintln!` to itself, the Test step of CI runs without `--nocapture`, and a skip has to show in its log.
+#[allow(clippy::print_stderr)]
+fn say(line: std::fmt::Arguments<'_>) {
+    if cfg!(target_os = "macos") {
+        // A closed stderr loses the line and nothing else.
+        let _ = writeln!(std::io::stderr(), "{line}");
+    } else {
+        eprintln!("{line}");
+    }
 }
 
 /// A running service on its own data folder; killed when dropped.
@@ -464,7 +527,7 @@ impl PortalClient {
 
 /// Reads events until the engine report arrives, skipping the others (Memory and the like).
 pub fn wait_for_engines(portal: &PortalClient) -> EngineReportView {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         match portal.next_event_any() {
             Some(PortalEvent::Engines(report)) => return report,
@@ -599,7 +662,8 @@ pub fn monitor_slots() -> usize {
 /// Waits until the renderer of every monitor slot logged at least `count` engine starts and returns the logs by slot.
 pub fn wait_for_engine_starts_on_every_slot(service: &TestService, count: usize) -> BTreeMap<u32, String> {
     let slots = monitor_slots();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // Wide: a hosted runner draws in software and loads an engine for the first time.
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         let by_slot = renderer_logs_by_slot(service);
         if by_slot.values().filter(|log| starts(log).len() >= count).count() >= slots {

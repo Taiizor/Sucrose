@@ -13,7 +13,8 @@ use std::{
 };
 
 use common::{
-    PortalClient, TestService, process_alive, service_log, service_runs, wait_for_service_log, wait_until_gone,
+    Need, PortalClient, TestService, needs, process_alive, service_log, service_runs, wait_for_service_log,
+    wait_until_gone,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -558,7 +559,7 @@ fn live_store_install_of_the_smallest_theme() {
 )]
 fn live_store_install_auto_starts_where_use_would() {
     const NAME: &str = "live_store_install_auto_starts_where_use_would";
-    if !service_runs(NAME) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     // Machine safety: no OS picture, slideshow, power or tray state is written; one monitor plays one renderer (Per display).
