@@ -56,7 +56,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** the check of D-079 (06-25) runs only when an item is newly registered. An update that replaces `Sucrose.app` registers nothing, so an item that launchd then refuses (as `EX_CONFIG` on the hosted macOS 26 Intel image) stays "on" and starts nothing. Round E's installer or updater should unregister and register the item after it replaced the app. Read, not run.
 
 - macOS writes Windows-only engine lines into its service log
-  status: open
+  status: resolved in code (06-32); run evidence pending: push 2 (06-37 adds the run id)
   **What:** seen in the app test logs of CI run 51370611473: `Visual C++ Redistributable arch=...` and `WebView2 Runtime floor=...` at INFO on macOS, from engine detection. Harmless words in a person's log.
   **Again (06-29):** still in the logs of CI run 51606664000.
 

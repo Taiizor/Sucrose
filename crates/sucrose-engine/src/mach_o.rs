@@ -1,21 +1,91 @@
 //! The architectures a Mach-O file holds, read from its header. It is the one thing the service learns about an engine
-//! library without loading or running it (D-028, 06-CONTEXT D-05).
+//! library without loading or running it (D-028, 06-CONTEXT D-05): magic, slice count and the CPU type and subtype of
+//! each slice, and nothing else.
 
-use std::path::Path;
+use std::{fs::File, io::Read, path::Path};
 
 use sucrose_platform::Arch;
 
 /// How much of a file is read.
 const HEAD_LEN: usize = 4096;
 
-/// The architectures the Mach-O header at the start of a file names.
-pub fn code_in(_head: &[u8]) -> Option<Vec<Arch>> {
-    None
+/// The most slices a fat header may name here; a header that names more is not understood.
+const MAX_SLICES: u32 = 32;
+
+/// The magic of a 64-bit thin file, and of a fat one with 32-bit and with 64-bit offsets.
+const THIN_64: u32 = 0xfeed_facf;
+const FAT: u32 = 0xcafe_babe;
+const FAT_64: u32 = 0xcafe_babf;
+
+/// The length of `mach_header_64`, of the start of a fat header, and of its `fat_arch` and `fat_arch_64` entries.
+const THIN_HEADER_LEN: usize = 32;
+const FAT_HEADER_LEN: usize = 8;
+const FAT_ENTRY_LEN: usize = 20;
+const FAT_ENTRY_64_LEN: usize = 32;
+
+const CPU_X86_64: u32 = 0x0100_0007;
+const CPU_ARM64: u32 = 0x0100_000c;
+
+/// The bits of a CPU subtype that name it; the top byte holds capability flags.
+const SUBTYPE: u32 = 0x00ff_ffff;
+
+/// The architectures the Mach-O header at the start of a file names, `head` being the file's first bytes; `None` when
+/// they are no header this reads or one that is cut or damaged. A slice for another processor is left out, and so is an
+/// arm64e slice: a library of another maker built only for arm64e cannot be loaded by an arm64 program.
+pub fn code_in(head: &[u8]) -> Option<Vec<Arch>> {
+    // The fat header is big-endian; a thin file has the byte order of its processor.
+    match word(head, 0, u32::from_be_bytes)? {
+        FAT => fat_code(head, FAT_ENTRY_LEN),
+        FAT_64 => fat_code(head, FAT_ENTRY_64_LEN),
+        THIN_64 => thin_code(head, u32::from_be_bytes),
+        magic if magic == THIN_64.swap_bytes() => thin_code(head, u32::from_le_bytes),
+        _ => None,
+    }
 }
 
-/// Whether the file at `path` is a Mach-O file without code for `arch`.
-pub fn lacks_code_for(_path: &Path, _arch: Arch) -> bool {
-    false
+/// Whether the file at `path` is a Mach-O file without code for `arch`. It is `false` for every file that is not
+/// understood, including one that cannot be read, so such a file is judged when it is loaded. Ask with
+/// [`Arch::current`]: the architecture of the running process is what counts, x86_64 under Rosetta.
+pub fn lacks_code_for(path: &Path, arch: Arch) -> bool {
+    let mut head = Vec::with_capacity(HEAD_LEN);
+    let read = File::open(path).and_then(|file| file.take(HEAD_LEN as u64).read_to_end(&mut head));
+    read.is_ok() && code_in(&head).is_some_and(|code| !code.contains(&arch))
+}
+
+/// The four bytes of `head` at `at`, read by `order`.
+fn word(head: &[u8], at: usize, order: fn([u8; 4]) -> u32) -> Option<u32> {
+    let bytes = head.get(at..)?.first_chunk::<4>()?;
+    Some(order(*bytes))
+}
+
+/// The architecture of one slice, when it is one Sucrose runs as on a Mac.
+fn arch_of(cpu: u32, subtype: u32) -> Option<Arch> {
+    match cpu {
+        CPU_X86_64 => Some(Arch::X64),
+        CPU_ARM64 if subtype & SUBTYPE == 0 => Some(Arch::Arm64),
+        _ => None,
+    }
+}
+
+fn thin_code(head: &[u8], order: fn([u8; 4]) -> u32) -> Option<Vec<Arch>> {
+    let header = head.get(..THIN_HEADER_LEN)?;
+    let arch = arch_of(word(header, 4, order)?, word(header, 8, order)?);
+    Some(arch.into_iter().collect())
+}
+
+fn fat_code(head: &[u8], entry_len: usize) -> Option<Vec<Arch>> {
+    let count = word(head, 4, u32::from_be_bytes)?;
+    if !(1..=MAX_SLICES).contains(&count) {
+        return None;
+    }
+    let table_len = usize::try_from(count).ok()?.checked_mul(entry_len)?;
+    let table = head.get(FAT_HEADER_LEN..FAT_HEADER_LEN.checked_add(table_len)?)?;
+    Some(
+        table
+            .chunks_exact(entry_len)
+            .filter_map(|entry| arch_of(word(entry, 0, u32::from_be_bytes)?, word(entry, 4, u32::from_be_bytes)?))
+            .collect(),
+    )
 }
 
 #[cfg(test)]

@@ -365,9 +365,10 @@ fn state_view(availability: &Availability) -> EngineState {
     }
 }
 
-/// Builds the report for this machine from files and the registry, without loading anything (D-028): libmpv next to
-/// the executable or on an absolute `PATH` entry, CEF with its files next to the executable, WebView2 from the version of
-/// the installed runtime, and every other engine as not in this build.
+/// Builds the report for this machine from files and the registry, without loading anything (D-028): libmpv and libVLC
+/// where their loaders look (on macOS a library without code for this processor, read from its header, counts as no
+/// build for it), CEF with its files next to the executable, WebView2 from the version of the installed runtime, and
+/// the built-in engines by what this build holds.
 pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     let found = platform.vc_redist(Arch::current());
     // The loader reads the installed runtime's version; no WebView is created in the service (D-008, D-028).
@@ -385,21 +386,26 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
         mpv = ?report.availability(EngineId::Mpv),
         vlc = ?report.availability(EngineId::Vlc),
         cef = ?report.availability(EngineId::Cef),
-        webview2 = ?report.availability(EngineId::OsWebView),
+        os_web_view = ?report.availability(EngineId::OsWebView),
         "engines detected"
     );
     report
 }
 
-/// The two log lines on the prerequisites only Windows has.
-fn log_windows_prerequisites(found: Option<&VcRedist>, _webview2_built: bool, runtime: Option<&str>) {
-    tracing::info!(
-        installed = found.map(|found| found.installed),
-        version = found.map(|found| found.version.as_str()),
-        arch = ?Arch::current(),
-        "Visual C++ Redistributable"
-    );
-    tracing::info!(version = runtime, floor = WEBVIEW2_FLOOR, "WebView2 Runtime");
+/// The two log lines on the prerequisites only Windows has, each only where there is something to say: the
+/// redistributable's when `vc_redist` answered, the runtime's where this build has the WebView2 engine.
+fn log_windows_prerequisites(found: Option<&VcRedist>, webview2_built: bool, runtime: Option<&str>) {
+    if let Some(found) = found {
+        tracing::info!(
+            installed = found.installed,
+            version = found.version.as_str(),
+            arch = ?Arch::current(),
+            "Visual C++ Redistributable"
+        );
+    }
+    if webview2_built {
+        tracing::info!(version = runtime, floor = WEBVIEW2_FLOOR, "WebView2 Runtime");
+    }
 }
 
 /// The repair hint when the Visual C++ Redistributable is missing or older than CEF accepts (D-15); `None` when it is
@@ -456,9 +462,13 @@ fn detect_with(
     })
 }
 
-/// An engine that is a library loaded at runtime: missing without the file, else installed.
-fn library_state(found: Option<&Path>, _lacks_code: &dyn Fn(&Path) -> bool) -> Availability {
+/// An engine that is a library loaded at runtime (libmpv, libVLC): missing without the file, without a build for this
+/// processor when the file has no code for it (06-CONTEXT D-05), else installed.
+fn library_state(found: Option<&Path>, lacks_code: &dyn Fn(&Path) -> bool) -> Availability {
     match found {
+        Some(library) if lacks_code(library) => Availability::Unsupported {
+            why: Unsupported::Architecture,
+        },
         Some(_) => Availability::Installed { version: None },
         None => Availability::Missing {
             hint: Hint::FilesMissing,
@@ -717,7 +727,10 @@ mod tests {
 
     impl Folder {
         fn with(files: &[&str]) -> Self {
-            let path = std::env::temp_dir().join(format!("sucrose-engines-{}-{}", std::process::id(), files.len()));
+            // Its own folder for every call: two tests with the same files run at once, and each removes its own.
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("sucrose-engines-{}-{next}", std::process::id()));
             std::fs::create_dir_all(&path).expect("create the scratch folder");
             for name in files {
                 let file = path.join(name);
