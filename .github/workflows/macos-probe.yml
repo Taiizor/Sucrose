@@ -761,7 +761,7 @@ jobs:
           sw_vers
           uname -m
           swiftc --version
-          system_profiler SPDisplaysDataType SPAudioDataType | head -40
+          system_profiler SPDisplaysDataType SPAudioDataType | head -40 || true
       - name: Compile the WebKit program
         if: ${{ !cancelled() }}
         timeout-minutes: 8
