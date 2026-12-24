@@ -5,13 +5,14 @@ name: macOS probe
 # Job `round_b` (plan 06-09): the facts the design of Round B depends on (a second display, Span,
 # fullscreen, the screen saver, the desktop picture, Finder, the login item, the temp folder cleaning).
 # Job `round_c` (plans 06-30 and 06-31): whether WKWebView plays real web themes through the custom scheme of D-41,
-# what WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play, and
-# whether CEF starts in the layout Sucrose plans to ship.
+# what WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play,
+# whether CEF starts in the layout Sucrose plans to ship, and whether libVLC draws into a plain view and stops.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json and round-c.jsonl.
 # `probe` and `round_b` no longer run: their verdicts are written down in 06-PROBE.md.
 # `round_c` contacts the project's store (six public themes, never committed or uploaded), youtube.com with the public
 # fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloads CEF from its maker's build
-# server (cef-builds.spotifycdn.com), checked against a pinned SHA256 before it is opened.
+# server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned SHA256 before it
+# is opened.
 #
 # Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
 # GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
@@ -908,6 +909,48 @@ jobs:
           codesign --force -s - "$framework" || echo "the framework as a whole was not signed"
           codesign -dv "$framework" || true
           du -sh "$framework"
+      # libVLC as 06-CONTEXT D-54 takes it: VideoLAN's own dmg, opened only after its SHA256 matched. Its two libraries
+      # (the files behind the links, under the names they are loaded by) and its plugins go into one folder "vlc" beside
+      # the program. Nothing of it is uploaded.
+      - name: Download VLC and take libVLC out of it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          {
+            dmg="$RUNNER_TEMP/vlc-3.0.24-universal.dmg"
+            curl --proto '=https' --tlsv1.2 -sSfL --retry 3 -o "$dmg" \
+              https://download.videolan.org/pub/videolan/vlc/3.0.24/macosx/vlc-3.0.24-universal.dmg
+            echo "2c8e89f7f42e53c2fb0e87b6dfa39b49f1364b25080aaa2e476ac74c0d7beb3c  $dmg" | shasum -a 256 -c -
+            mount="$RUNNER_TEMP/vlc-mount"
+            mkdir -p "$mount" "$RUNNER_TEMP/vlc"
+            trap 'hdiutil detach "$mount" > /dev/null 2>&1 || true' EXIT
+            hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" < /dev/null
+            app="$mount/VLC.app/Contents/MacOS"
+            cp -L -p "$app/lib/libvlc.dylib" "$RUNNER_TEMP/vlc/libvlc.dylib"
+            cp -L -p "$app/lib/libvlccore.dylib" "$RUNNER_TEMP/vlc/libvlccore.dylib"
+            # The times are kept, so that the plugin cache of the dmg still matches its plugins.
+            cp -R -p "$app/plugins" "$RUNNER_TEMP/vlc/plugins"
+            hdiutil detach "$mount"
+            trap - EXIT
+            # A copy whose signature does not verify is signed ad hoc: without one the process is killed.
+            signed=0
+            while IFS= read -r file; do
+              if ! codesign --verify "$file" 2> /dev/null; then
+                codesign --force -s - "$file"
+                signed=$((signed + 1))
+              fi
+            done < <(find "$RUNNER_TEMP/vlc" -type f -name '*.dylib')
+            echo "libraries signed again: $signed of $(find "$RUNNER_TEMP/vlc" -type f -name '*.dylib' | wc -l)"
+            du -sh "$RUNNER_TEMP/vlc"
+          } 2>&1 | tee "$OUT/vlc-files.log"
+      - name: Compile the libVLC program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundCVlc.swift -o "$RUNNER_TEMP/round-c-vlc" \
+            -Xlinker -rpath -Xlinker @executable_path/vlc 2>&1 | tee "$OUT/compile-round-c-vlc.log"
       # The videos and the tone AVI are made before every check and are never uploaded.
       - name: Make the H.264 videos
         if: ${{ !cancelled() }}
@@ -1022,6 +1065,17 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-c.sh"
           check round-c-video covered 170 30 "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+      # The stop on the main thread is last and in a process of its own: it is expected to be able to hang.
+      - name: "Check: libVLC draws, is captured and stops"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-vlc play 90 "$RUNNER_TEMP/vlc" "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
+          check round-c-vlc play 90 "$RUNNER_TEMP/vlc" \
+            "$GITHUB_WORKSPACE/target/tone-video/Library/tone-video/tone.avi"
+          check round-c-vlc stop-main 60 "$RUNNER_TEMP/vlc" "$GITHUB_WORKSPACE/target/macos-video/tone.mp4"
       # CEF after every other check: a helper it leaves must not disturb one. Both helper forms, then the form that worked.
       - name: "Check: CEF hosted with a linked helper"
         if: ${{ !cancelled() }}
