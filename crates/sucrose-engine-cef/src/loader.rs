@@ -41,7 +41,7 @@ pub struct CefFiles {
 /// The folders that may hold the framework for a program in `program_dir`, the one that counts first.
 #[must_use]
 pub fn framework_folders(program_dir: &Path, place: Place) -> Vec<PathBuf> {
-    // By parents, not by `..`: CEF refuses to open a file whose path holds one.
+    // By parents, not by `..`: these paths are handed on to CEF as they are.
     match place {
         Place::Program => {
             let side = program_dir
