@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-25-PLAN.md
-last_updated: "2026-12-24T13:01:58.826Z"
+stopped_at: Completed 06-26-PLAN.md
+last_updated: "2026-12-24T13:25:28.657Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 06 execution started
-state_head: 270612e13d02e0227d456f6d963cd2ee1ba88009
+state_head: 02fe9d00bc6dc743af281136107f9c0798a83e12
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 317
+  completed_plans: 318
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 26 of 29
-Status: Executing Phase 06
+Plan: 27 of 29
+Status: Ready to execute
 Last activity: 2026-12-24 — Phase 06 execution started
-Next step: `/gsd-execute-phase 6` for 06-26..06-29 (Round B, sequential; 06-09..06-25 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Next step: `/gsd-execute-phase 6` for 06-27..06-29 (Round B, sequential; 06-09..06-26 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -374,6 +374,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P23 | 22 min | 2 tasks | 16 files |
 | Phase 06 P24 | 36 min | 2 tasks | 14 files |
 | Phase 06 P25 | 3h 57m | 3 tasks | 27 files |
+| Phase 06 P26 | 16 min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -856,6 +857,7 @@ Recent decisions affecting current work:
 - [Phase 06]: [06-24] Review fixes of the macOS picture path: Spaces stay watched after a finished copy, the earlier picture outlives the 32-record limit, an unrestorable picture is not set, an owed record ends after 30 days (D-077 addendum e to i)
 - [Phase 06]: 06-25: a newly registered macOS login item that does not start within 30 s is replaced by the LaunchAgent file (D-079); the file stays since the debug session of 2026-12-24 (labels of their own, D-079), and Startup stays partial on macOS because no real login was tried
 - [Phase 06]: 06-25: DESK-09 defect fixed on Windows and macOS (0a96c055: a Use after a start with no theme skipped the OS picture); Windows real-desktop recheck is for /gsd-verify-work
+- [Phase 06]: 06-26: service tests run on Windows and macOS; a test that waits for a later round returns through needs(test, Need), and one that needs two rounds names the later
 
 ### Pending Todos
 
@@ -979,6 +981,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-23T18:19:05.525Z
-Stopped at: Completed 06-25-PLAN.md
+Last session: 2026-12-24T13:24:33.751Z
+Stopped at: Completed 06-26-PLAN.md
 Resume file: None
