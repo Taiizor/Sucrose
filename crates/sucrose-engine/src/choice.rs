@@ -63,6 +63,16 @@ impl EngineId {
     }
 }
 
+/// The name of the operating system's own web view, as logs, reasons and the tray show it (06-CONTEXT D-21).
+pub fn os_web_view_name() -> &'static str {
+    web_view_name(cfg!(target_os = "macos"))
+}
+
+/// [`os_web_view_name`] for the OS given, so both names can be tested on every OS.
+fn web_view_name(_macos: bool) -> &'static str {
+    "WebView2"
+}
+
 /// What the user can do about an engine that is not usable (ENG-06): the repair hint of an availability report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Hint {
@@ -453,6 +463,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_os_web_view_has_its_name_per_os() {
+        assert_eq!(web_view_name(true), "WKWebView");
+        assert_eq!(web_view_name(false), "WebView2");
+        let here = if cfg!(target_os = "macos") {
+            "WKWebView"
+        } else {
+            "WebView2"
+        };
+        assert_eq!(os_web_view_name(), here);
     }
 
     #[test]
