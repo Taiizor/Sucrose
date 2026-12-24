@@ -4,10 +4,10 @@ current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
 stopped_at: Phase 6 Round C planned (06-30..06-51)
-last_updated: "2026-12-24T18:07:24.787Z"
+last_updated: "2026-12-24T18:14:21.236Z"
 last_activity: 2026-12-24
-last_activity_desc: Planned Phase 6 Round C (06-30..06-51)
-state_head: 0e19a40112da92095225fb1bfdedb63bd7a6b92e
+last_activity_desc: Phase 06 execution started
+state_head: 3d9174b5fad89f8b0307ef6890689e5a697162ab
 progress:
   total_phases: 8
   completed_phases: 5
@@ -27,10 +27,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 06 (M5 — macOS) — Rounds A and B executed, Round C planned and ready to execute; Rounds D–F not planned yet
-Plan: 29 of 51 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29); Round C 06-30..06-51 (waves 27..48, one plan per wave) not executed; Rounds D–F are planned one at a time (06-CONTEXT D-38)
-Status: Ready to execute Round C
-Last activity: 2026-12-24 - Planned Phase 6 Round C, the engines on macOS (06-30..06-51): CEF, WKWebView, libVLC, the AVFoundation player and the built-in GIF renderer, their Portal texts in 24 languages, the service tests on the hosted Macs and the proof table for MAC-02
+Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
+Plan: 30 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Status: Executing Phase 06, Round C
+Last activity: 2026-12-24 - Round C execution started with 06-30
 Next step: `/gsd-execute-phase 6` for Round C, starting with 06-30 (the origin spike on six store themes and the engine probe; push 1 in 06-31). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). The probe can stop for the maintainer: stop A (WKWebView page origin), stop B (CEF or libVLC does not start, or CEF asks for the keychain), stop C (a page rests although nothing covers it); each answer is written into 06-CONTEXT.md as D-58 or later with the words "plan 06-31". Everything up to 00c38f1d is on origin already; the first push starts macos-probe.yml and the Rust workflow. MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
