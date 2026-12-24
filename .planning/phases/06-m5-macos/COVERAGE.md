@@ -24,3 +24,31 @@
 | SMAppService.statusForLegacyURL (Round B, 06-23) | INTEGRATE | |
 | SMAppService.openSystemSettingsLoginItems (Round B) | OPT-OUT | the login items pane is opened by the fixed address of SettingsPane (06-16), which has a fallback when it does not open |
 | SMAppService.mainApp, loginItem, daemon (Round B) | OPT-OUT | not needed: Sucrose starts through its own LaunchAgent label (D-07, D-34), needs no helper app and no root daemon |
+| WKURLSchemeHandler start and stop with Range replies (Round C, 06-38) | INTEGRATE | |
+| WKUserContentController scripts and message handlers (Round C) | INTEGRATE | |
+| WKWebsiteDataStore forIdentifier and nonPersistent (Round C, 06-39) | INTEGRATE | |
+| WKNavigationDelegate policy, load end and failure (Round C, 06-38) | INTEGRATE | |
+| WKNavigationDelegate server trust and content process end (Round C, 06-39) | INTEGRATE | |
+| WKUIDelegate windows, dialogs, capture, motion, all refused (Round C, 06-39) | INTEGRATE | |
+| WKWebView evaluateJavaScript, callAsyncJavaScript (Round C) | INTEGRATE | |
+| WKWebView customUserAgent, isInspectable (Round C) | INTEGRATE | |
+| WKWebView setAllMediaPlaybackSuspended (Round C, 06-39) | INTEGRATE | |
+| WKWebView loadSimulatedRequest (Round C, 06-38) | OPT-OUT | conditional: used for the YouTube page only when c_webkit_youtube of 06-PROBE.md shows that the scheme page is refused |
+| WKDownload (Round C) | OPT-OUT | a wallpaper page may not download: the navigation policy cancels it, as in the other web engines |
+| WKWebView takeSnapshot, createPDF, find, printing, interactionState (Round C) | OPT-OUT | not needed: the held picture comes from the window server (06-11) and a wallpaper has no print or find command |
+| WKContentRuleList, WKWebExtension (Round C) | OPT-OUT | not needed: no engine of Sucrose blocks content or loads extensions |
+| AVQueuePlayer, AVPlayerItem, AVPlayerLayer, AVPlayerLooper (Round C, 06-42) | INTEGRATE | |
+| CMTimebase of the player item (Round C, 06-42) | INTEGRATE | |
+| AVPlayer volume, isMuted, rate, seek with tolerance (Round C, 06-42) | INTEGRATE | |
+| AVAssetTrack nominalFrameRate, naturalSize, preferredTransform (Round C, 06-42) | INTEGRATE | |
+| AVVideoComposition and Core Image filters (Round C) | OPT-OUT | the Windows built-in player has no picture controls either; the file keeps the look the system gives it |
+| AVPictureInPictureController, external playback, AVPlayerView controls (Round C) | OPT-OUT | not needed: a wallpaper has no controls and is never sent to another screen |
+| libvlc_media_player_set_nsobject (Round C, 06-44) | INTEGRATE | |
+| libvlc_audio_set_volume on macOS (Round C, 06-44) | INTEGRATE | |
+| libvlc_video_set_callbacks and output callbacks (Round C) | OPT-OUT | not needed: libVLC draws into the NSView itself (c_vlc_draws); its own drawing keeps hardware decoding possible |
+| CEF on macOS: child view, external message pump, scheme (Round C, 06-36) | INTEGRATE | |
+| CEF on macOS: permission handler, lifecycle freeze (Round C, 06-36) | INTEGRATE | |
+| CEF off-screen rendering and the views framework on macOS (Round C) | OPT-OUT | not needed: the browser is a child view of the surface, as it is a child window on Windows |
+| CEF sandbox on macOS (Round C) | OPT-OUT | the Windows build runs without it too; the helper signing it needs is looked at with the real signature in Round E |
+| CGDataProvider, CGImage, CALayer contents, CATransaction (Round C, 06-45) | INTEGRATE | |
+| NSProcessInfo activity (Round C, 06-47) | OPT-OUT | conditional: built only when c_app_nap of 06-PROBE.md shows a gap above 100 ms |
