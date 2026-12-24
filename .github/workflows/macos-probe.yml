@@ -4,14 +4,18 @@ name: macOS probe
 # window be created, seen and captured on the GitHub-hosted macOS images, and does OpenGL work there?
 # Job `round_b` (plan 06-09): the facts the design of Round B depends on (a second display, Span,
 # fullscreen, the screen saver, the desktop picture, Finder, the login item, the temp folder cleaning).
-# Neither is a gate: both continue on error and their verdicts are read from probe.json and round-b.json.
+# Job `round_c` (plan 06-30): whether WKWebView plays real web themes through the custom scheme of D-41.
+# No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json and round-c.jsonl.
+# `probe` and `round_b` no longer run: their verdicts are written down in 06-PROBE.md.
+# `round_c` contacts the project's store (six public themes, never committed or uploaded), youtube.com with the public
+# fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)).
 #
 # Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
 # GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
 on:
   push:
     branches: [develop-rust]
-    paths: [".github/workflows/macos-probe.yml", "xtask/data/macos-probe/**"]
+    paths: [".github/workflows/macos-probe.yml", "xtask/data/macos-probe/**", "xtask/data/macos-fixtures/**"]
 
 permissions:
   contents: read
@@ -19,6 +23,8 @@ permissions:
 jobs:
   probe:
     name: probe (${{ matrix.os }})
+    # Off since plan 06-30: the answers are in 06-PROBE.md, sections "Verdict" and "Evidence".
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -161,6 +167,8 @@ jobs:
 
   round_b:
     name: round B (${{ matrix.os }})
+    # Off since plan 06-30: the answers are in 06-PROBE.md, section "Round B verdict (plan 06-09)".
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -665,3 +673,158 @@ jobs:
         with:
           name: round-b-${{ matrix.os }}
           path: round-b-out
+
+  round_c:
+    name: round C (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      # Everything that is uploaded is written here: results, logs and pictures, never a theme.
+      OUT: ${{ github.workspace }}/round-c-out
+    steps:
+      - uses: actions/checkout@v7
+      # The functions every later step reads. Each check is a process of its own under a time limit.
+      - name: Round C helpers and facts
+        shell: bash
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/round-c.sh" <<'HELPERS'
+          # Ends a process and everything it started.
+          kill_tree() {
+            local pid=$1 child
+            for child in $(pgrep -P "$pid" || true); do
+              kill_tree "$child"
+            done
+            kill -9 "$pid" 2>/dev/null || true
+          }
+          # limited <seconds> <command...>: runs the command, ends its process tree after the limit and prints
+          # "timeout: <command>". LIMITED_STATUS holds the exit status; the function itself never fails a step.
+          limited() {
+            local seconds=$1 ticks=0
+            shift
+            "$@" &
+            local pid=$!
+            while ps -p "$pid" > /dev/null 2>&1; do
+              if [ "$ticks" -ge $((seconds * 10)) ]; then
+                echo "timeout: $*" >&2
+                kill_tree "$pid"
+                break
+              fi
+              sleep 0.1
+              ticks=$((ticks + 1))
+            done
+            LIMITED_STATUS=0
+            wait "$pid" || LIMITED_STATUS=$?
+            echo "exit $LIMITED_STATUS: $*" >&2
+          }
+          # check <program> <name> <seconds> [arguments]: one check of a probe program under the limit. Its notes and its
+          # JSON object are printed, and the object is appended to round-c.jsonl. A check that was killed or crashed
+          # leaves the facts it had written by then.
+          check() {
+            local program=$1 name=$2 seconds=$3
+            shift 3
+            cd "$OUT"
+            local label="$program-$name" next=2
+            while [ -e "check-$label.log" ]; do
+              label="$program-$name-$next"
+              next=$((next + 1))
+            done
+            if [ ! -x "$RUNNER_TEMP/$program" ]; then
+              echo "$program did not compile" > "check-$label.log"
+              printf '{"check":"%s","program":"%s","ok":false,"error":"did not compile"}\n' "$name" "$program" \
+                | tee -a round-c.jsonl
+              return 0
+            fi
+            export ROUND_C_PARTIAL="$OUT/check-$label.partial"
+            limited "$seconds" "$RUNNER_TEMP/$program" "$name" "$@" > "check-$label.json" 2> "check-$label.log"
+            # A second process of the program, should one be left.
+            pkill -9 -f "$RUNNER_TEMP/$program" || true
+            echo "--- notes of $label"
+            cat "check-$label.log"
+            echo "--- result of $label"
+            if [ -s "check-$label.json" ]; then
+              cat "check-$label.json" | tee -a round-c.jsonl
+            elif [ -s "$ROUND_C_PARTIAL" ]; then
+              cat "$ROUND_C_PARTIAL" | tee -a round-c.jsonl
+            else
+              printf '{"check":"%s","program":"%s","ok":false,"no_result":true,"exit":%s}\n' "$name" "$program" "$LIMITED_STATUS" \
+                | tee -a round-c.jsonl
+            fi
+          }
+          HELPERS
+          sw_vers
+          uname -m
+          swiftc --version
+          system_profiler SPDisplaysDataType SPAudioDataType | head -40
+      - name: Compile the WebKit program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundCWeb.swift -o "$RUNNER_TEMP/round-c-web" \
+            2>&1 | tee "$OUT/compile-round-c-web.log"
+      # The order goes from harmless to disruptive; the permission requests are late, because macOS may end a program
+      # that asks.
+      - name: "Check: fetch the six themes"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web fetch 260 "$RUNNER_TEMP/themes"
+      - name: Copy the served page
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/origin"
+          cp -R xtask/data/macos-probe/origin "$RUNNER_TEMP/origin"
+      # Twice: the second run has to find what the first one stored.
+      - name: "Check: the origin spike, twice"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web origin 110 "$RUNNER_TEMP/origin"
+          check round-c-web origin 110 "$RUNNER_TEMP/origin"
+      - name: "Check: the store themes"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 7
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web themes 320 "$RUNNER_TEMP/themes"
+      - name: "Check: YouTube from the custom scheme and from the https address"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web youtube 70 scheme
+          check round-c-web youtube 70 simulated
+      - name: "Check: permission requests of a page"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-c.sh"
+          check round-c-web asks 45 "$RUNNER_TEMP/origin"
+      - name: Round C results
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cat "$OUT/round-c.jsonl" || echo "no round-c.jsonl"
+      # Exactly these three kinds of files: no theme and no served page can be among them (06-CONTEXT D-57 (7)).
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: round-c-${{ matrix.os }}
+          path: |
+            round-c-out/*.jsonl
+            round-c-out/*.log
+            round-c-out/*.png

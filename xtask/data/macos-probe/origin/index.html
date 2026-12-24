@@ -1,0 +1,273 @@
+<!doctype html>
+<!-- The page of ours that round-c-web opens through sucrose-wallpaper://sucrose.wallpaper.engine/ (plan 06-30). It
+     tries the basic functions a web wallpaper needs and reports each one to the program. With "?asks" it asks for the
+     camera, the microphone, the location and notifications instead. -->
+<html>
+<head>
+<meta charset="utf-8">
+<title>origin probe</title>
+<style>
+html, body { margin: 0; background: #1d4e89; color: #fff; font: 20px sans-serif; }
+#box { position: absolute; left: 30%; top: 30%; width: 40%; height: 40%; background: #f4a259; }
+canvas { position: absolute; top: 20px; width: 64px; height: 64px; }
+#webgl1 { left: 20px; }
+#webgl2 { left: 100px; }
+video { position: absolute; left: 180px; top: 20px; width: 320px; height: 180px; }
+#log { position: absolute; left: 20px; bottom: 20px; font-size: 12px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="box">origin probe</div>
+<canvas id="webgl1" width="64" height="64"></canvas>
+<canvas id="webgl2" width="64" height="64"></canvas>
+<video id="video" muted playsinline></video>
+<div id="log"></div>
+<script type="module">
+import { value } from './module.mjs';
+window.staticImport = value;
+</script>
+<script>
+'use strict';
+
+function report(key, value) {
+  var shown = value === undefined ? 'undefined' : value;
+  document.getElementById('log').textContent += key + ': ' + JSON.stringify(shown) + '\n';
+  window.webkit.messageHandlers.probe.postMessage({key: key, value: shown});
+}
+
+function sleep(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms); });
+}
+
+// The value of "promise", or a text that says why there is none after "ms".
+function within(ms, promise) {
+  return new Promise(function (resolve) {
+    var timer = setTimeout(function () { resolve('no answer in ' + ms + ' ms'); }, ms);
+    promise.then(
+      function (value) { clearTimeout(timer); resolve(value); },
+      function (error) { clearTimeout(timer); resolve('error: ' + (error && error.name) + ': ' + (error && error.message)); });
+  });
+}
+
+function finite(value) {
+  return Number.isFinite(value) ? value : String(value);
+}
+
+async function probe(key, ms, run) {
+  report('step', key);
+  report(key, await within(ms, (async function () { return run(); })()));
+}
+
+function webgl(kind, canvas) {
+  var gl = canvas.getContext(kind);
+  if (!gl) { return {result: 'no context'}; }
+  function shader(type, source) {
+    var made = gl.createShader(type);
+    gl.shaderSource(made, source);
+    gl.compileShader(made);
+    return made;
+  }
+  var program = gl.createProgram();
+  gl.attachShader(program, shader(gl.VERTEX_SHADER, 'attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }'));
+  gl.attachShader(program, shader(gl.FRAGMENT_SHADER, 'precision mediump float; void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }'));
+  gl.linkProgram(program);
+  gl.useProgram(program);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-0.8, -0.8, 0.8, -0.8, 0.0, 0.8]), gl.STATIC_DRAW);
+  var p = gl.getAttribLocation(program, 'p');
+  gl.enableVertexAttribArray(p);
+  gl.vertexAttribPointer(p, 2, gl.FLOAT, false, 0, 0);
+  gl.clearColor(1.0, 0.0, 0.0, 1.0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  var pixel = new Uint8Array(4);
+  gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+  var info = gl.getExtension('WEBGL_debug_renderer_info');
+  return {
+    result: pixel[0] < 40 && pixel[1] > 200 ? 'ok' : 'wrong pixel',
+    pixel: Array.from(pixel),
+    renderer: String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER)),
+    version: String(gl.getParameter(gl.VERSION))
+  };
+}
+
+// A module of one function, add(i32, i32), built from bytes.
+async function wasm() {
+  var bytes = new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 7, 1, 96, 2, 127, 127, 1, 127,
+    3, 2, 1, 0,
+    7, 7, 1, 3, 97, 100, 100, 0, 0,
+    10, 9, 1, 7, 0, 32, 0, 32, 1, 106, 11]);
+  var made = await WebAssembly.instantiate(bytes);
+  return made.instance.exports.add(40, 2) === 42 ? 'ok' : 'wrong sum';
+}
+
+function worker() {
+  return new Promise(function (resolve, reject) {
+    var made = new Worker('worker.js');
+    made.onmessage = function (e) { resolve(e.data); made.terminate(); };
+    made.onerror = function (e) { reject(new Error(e.message || 'the worker did not start')); };
+    made.postMessage(41);
+  });
+}
+
+function database() {
+  return new Promise(function (resolve, reject) {
+    var request = indexedDB.open('sucrose-probe', 1);
+    request.onsuccess = function () { request.result.close(); resolve('open'); };
+    request.onerror = function () { reject(request.error); };
+  });
+}
+
+async function video() {
+  var head = await fetch('tone.mp4', {method: 'HEAD'});
+  if (!head.ok) { return 'no file'; }
+  var element = document.getElementById('video');
+  element.src = 'tone.mp4';
+  var facts = {play: await within(4000, element.play().then(function () { return 'resolved'; }))};
+  await sleep(2000);
+  facts.readyState = element.readyState;
+  facts.currentTime = finite(element.currentTime);
+  facts.duration = finite(element.duration);
+  facts.paused = element.paused;
+  facts.error = element.error ? element.error.code : null;
+  if (Number.isFinite(element.duration)) {
+    var seeked = new Promise(function (resolve) {
+      element.addEventListener('seeked', function () { resolve('seeked'); }, {once: true});
+    });
+    facts.seekTarget = element.duration / 2;
+    element.currentTime = facts.seekTarget;
+    facts.seek = await within(5000, seeked);
+    facts.afterSeek = finite(element.currentTime);
+  }
+  return facts;
+}
+
+// Sound without a gesture: an audio element with the same file.
+async function audio() {
+  var head = await fetch('tone.mp4', {method: 'HEAD'});
+  if (!head.ok) { return 'no file'; }
+  var element = new Audio('tone.mp4');
+  var facts = {play: await within(4000, element.play().then(function () { return 'resolved'; }))};
+  await sleep(2000);
+  facts.currentTime = finite(element.currentTime);
+  facts.paused = element.paused;
+  facts.error = element.error ? element.error.code : null;
+  element.pause();
+  return facts;
+}
+
+// Sound without a gesture: an oscillator, never resumed by hand.
+async function audioContext() {
+  var Context = window.AudioContext || window.webkitAudioContext;
+  var context = new Context();
+  var oscillator = context.createOscillator();
+  var gain = context.createGain();
+  gain.gain.value = 0.01;
+  oscillator.connect(gain);
+  gain.connect(context.destination);
+  oscillator.start();
+  await sleep(1000);
+  var before = context.currentTime;
+  await sleep(1000);
+  var facts = {state: context.state, currentTime: finite(context.currentTime), moved: context.currentTime > before};
+  await context.close();
+  return facts;
+}
+
+// What a call returned and how long it held the page.
+function timed(run) {
+  var start = performance.now();
+  var returned;
+  try {
+    var value = run();
+    returned = value === undefined ? 'undefined' : String(value);
+  } catch (error) {
+    returned = 'threw ' + error.name;
+  }
+  return {returned: returned, ms: Math.round(performance.now() - start)};
+}
+
+async function fullscreen() {
+  var element = document.documentElement;
+  var request = element.requestFullscreen || element.webkitRequestFullscreen;
+  if (!request) { return 'absent'; }
+  var start = performance.now();
+  var made = request.call(element);
+  var returned = made && made.then ? await within(1900, made.then(function () { return 'resolved'; })) : String(made);
+  return {returned: returned, ms: Math.round(performance.now() - start), element: !!(document.fullscreenElement || document.webkitFullscreenElement)};
+}
+
+async function basics() {
+  report('origin', location.origin);
+  report('href', location.href);
+  report('secure', window.isSecureContext);
+  report('subtle', !!(window.crypto && window.crypto.subtle));
+  await probe('fetch', 4000, async function () {
+    var response = await fetch('facts.json');
+    var facts = await response.json();
+    return {status: response.status, name: facts.name, type: response.headers.get('Content-Type')};
+  });
+  await probe('fetch_missing', 4000, async function () {
+    var response = await fetch('missing.json');
+    return {status: response.status};
+  });
+  report('import_static', window.staticImport || 'not loaded');
+  await probe('import_dynamic', 4000, async function () {
+    var module = await import('./module.mjs');
+    return module.value;
+  });
+  await probe('worker', 5000, worker);
+  await probe('wasm', 4000, wasm);
+  await probe('webgl1', 4000, function () { return webgl('webgl', document.getElementById('webgl1')); });
+  await probe('webgl2', 4000, function () { return webgl('webgl2', document.getElementById('webgl2')); });
+  await probe('storage', 2000, function () {
+    var before = localStorage.getItem('sucrose-probe');
+    localStorage.setItem('sucrose-probe', 'run ' + Date.now());
+    return {before: before, after: localStorage.getItem('sucrose-probe')};
+  });
+  await probe('indexeddb', 4000, database);
+  await probe('video', 13000, video);
+  await probe('audio', 8000, audio);
+  await probe('audiocontext', 5000, audioContext);
+  // No delegate method of the web view answers these.
+  await probe('alert', 2000, function () { return timed(function () { return window.alert('probe'); }); });
+  await probe('confirm', 2000, function () { return timed(function () { return window.confirm('probe'); }); });
+  await probe('open', 2000, function () { return timed(function () { return window.open('facts.json'); }); });
+  await probe('close', 2000, function () { return timed(function () { return window.close(); }); });
+  await probe('fullscreen', 2000, fullscreen);
+}
+
+async function asks() {
+  report('origin', location.origin);
+  report('media_devices', !!navigator.mediaDevices);
+  async function media(constraints) {
+    if (!navigator.mediaDevices) { return 'no mediaDevices'; }
+    var stream = await navigator.mediaDevices.getUserMedia(constraints);
+    stream.getTracks().forEach(function (track) { track.stop(); });
+    return 'stream';
+  }
+  await probe('microphone', 2000, function () { return media({audio: true}); });
+  await probe('camera', 2000, function () { return media({video: true}); });
+  await probe('geolocation', 2000, function () {
+    return new Promise(function (resolve) {
+      navigator.geolocation.getCurrentPosition(
+        function () { resolve('a position'); },
+        function (error) { resolve('error ' + error.code + ': ' + error.message); },
+        {timeout: 1500});
+    });
+  });
+  await probe('notification', 2000, function () {
+    if (typeof Notification === 'undefined') { return 'absent'; }
+    return Notification.requestPermission();
+  });
+}
+
+window.addEventListener('load', async function () {
+  await (location.search === '?asks' ? asks() : basics());
+  report('done', true);
+});
+</script>
+</body>
+</html>
