@@ -18,13 +18,26 @@ sucrose-platform = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 
-[target.'cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+[features]
+# For lints only, without an Apple SDK: cef-dll-sys builds no C++. Never a build that runs: build.rs refuses to link it.
+dox = ["cef/dox"]
+
+# CEF, on the Windows and macOS processors with a pinned dist; build.rs names the same targets `has_cef`.
+[target.'cfg(any(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")), all(target_os = "macos", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
 cef = { workspace = true }
+
+[target.'cfg(all(windows, any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# The view CEF's browser goes into.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["std", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true

@@ -5,6 +5,9 @@ xtask = "run --package xtask --"
 # D-32: every build reads the pinned, hash-checked CEF dist from here, so no build script ever downloads CEF.
 # Fill it with: cargo xtask fetch-engines --engine cef
 CEF_PATH = { value = "target/engines/cef", relative = true }
+# A build never downloads: cef-dll-sys asks this "address" for a dist that CEF_PATH does not hold. It is no web address, so
+# it is refused before anything is contacted, and the error repeats it, which names the command.
+CEF_DOWNLOAD_URL = "/run-cargo-xtask-fetch-engines--engine-cef"
 
 # rust-lld ships with Rust and links much faster than MSVC's link.exe, which pays off with large deps like CEF.
 [target.x86_64-pc-windows-msvc]
