@@ -10,8 +10,9 @@
 #![allow(dead_code)]
 
 use std::{
-    collections::BTreeMap,
-    fs,
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    fmt, fs,
     io::Write as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -27,8 +28,8 @@ use sucrose_ipc::{
     blob::{Outcome, Reassembler},
     connect,
     portal::{
-        EngineReportView, EngineState, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
-        UseOutcome,
+        EngineReportView, EngineState, LaunchReply, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest,
+        PropertiesView, UseOutcome,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -54,6 +55,10 @@ pub const EXIT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a test waits for the next event of the service.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a test waits for the answer to a request while it skips the other events. A test whose answer takes real work
+/// (a create, an import, an engine start) has a longer limit of its own.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether these tests can run the whole service on this OS: Windows and macOS. The Linux loop is a stub. A test that
 /// cannot run says so and returns instead of failing there.
@@ -424,10 +429,51 @@ fn merged(mut base: Value, overrides: &Value) -> Value {
     base
 }
 
-/// A Portal as the service sees it: one connection, its events read on a thread of its own.
+/// How many of the events a Portal client got last are kept for a test that fails, and how much of the text of each.
+const EVENTS_KEPT: usize = 10;
+const EVENT_TEXT: usize = 200;
+
+/// What a Portal client was sent, for a test that fails.
+#[derive(Default)]
+struct Seen {
+    /// The last [`EVENTS_KEPT`] events with the seconds since the connection, without the Memory reports: one comes every
+    /// second and would push out the others.
+    last: VecDeque<(f64, String)>,
+    memory_reports: usize,
+}
+
+impl Seen {
+    fn note(&mut self, after: Duration, event: &PortalEvent) {
+        if matches!(event, PortalEvent::Memory(_)) {
+            self.memory_reports += 1;
+            return;
+        }
+        if self.last.len() == EVENTS_KEPT {
+            self.last.pop_front();
+        }
+        let text = format!("{event:?}").chars().take(EVENT_TEXT).collect();
+        self.last.push_back((after.as_secs_f64(), text));
+    }
+}
+
+impl fmt::Display for Seen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} Memory report(s), and last of the others:", self.memory_reports)?;
+        for (after, text) in &self.last {
+            write!(f, "\n  {after:.1} s: {text}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A Portal as the service sees it: one connection, its events read on a thread of its own. When its test fails it prints
+/// the events it got last.
 pub struct PortalClient {
     connection: Connection,
-    events: Receiver<PortalEvent>,
+    /// Each event with the moment it arrived.
+    events: Receiver<(Instant, PortalEvent)>,
+    connected: Instant,
+    seen: RefCell<Seen>,
 }
 
 impl PortalClient {
@@ -480,29 +526,36 @@ impl PortalClient {
     }
 
     fn listen(connection: Connection) -> Self {
+        let connected = Instant::now();
         let mut reader = connection.try_clone().expect("the connection can be cloned");
         let (sender, events) = mpsc::channel();
         thread::spawn(move || {
             while let Ok(event) = reader.recv::<PortalEvent>() {
-                if sender.send(event).is_err() {
+                if sender.send((Instant::now(), event)).is_err() {
                     break;
                 }
             }
         });
-        Self { connection, events }
+        Self {
+            connection,
+            events,
+            connected,
+            seen: RefCell::default(),
+        }
     }
 
-    /// The next event, or `None` when none arrives within [`EVENT_TIMEOUT`] or the connection ended. The engine report
-    /// and the cycling view the service sends after the Welcome and the Memory report it sends about once a second while a
-    /// Portal is connected are skipped, so a test sees the events its own requests lead to; read them with
-    /// [`PortalClient::next_event_any`].
+    /// The next event, or `None` when none arrives within [`EVENT_TIMEOUT`], however many are skipped meanwhile, or the
+    /// connection ended. The engine report and the cycling view the service sends after the Welcome and the Memory report it
+    /// sends about once a second while a Portal is connected are skipped, so a test sees the events its own requests lead to;
+    /// [`PortalClient::wait_for`] sees every event.
     ///
     /// On macOS the startup state is skipped too. There the service puts its start entry right and reads it at every start,
     /// and tells the Portal that is registered when the answer comes, which is the client of a test that says hello right
     /// after the start. No other OS reads the entry unasked, so there a Startup nobody asked for still reaches the test.
     pub fn next_event(&self) -> Option<PortalEvent> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
-            match self.next_event_any()? {
+            match self.next_event_before(deadline)? {
                 PortalEvent::Engines(_) | PortalEvent::Memory(_) | PortalEvent::Cycling(_) => {}
                 PortalEvent::Startup(_) if cfg!(target_os = "macos") => {}
                 event => return Some(event),
@@ -510,9 +563,33 @@ impl PortalClient {
         }
     }
 
-    /// The next event of any kind, or `None` when none arrives within [`EVENT_TIMEOUT`] or the connection ended.
-    pub fn next_event_any(&self) -> Option<PortalEvent> {
-        self.events.recv_timeout(EVENT_TIMEOUT).ok()
+    /// The next event of any kind, or `None` when none arrives until `deadline` or the connection ended. A loop over it has
+    /// one limit for the whole wait: a Portal gets a Memory report every second, so a loop that only bounds each read never
+    /// ends while the service lives.
+    pub fn next_event_before(&self, deadline: Instant) -> Option<PortalEvent> {
+        let (at, event) = self
+            .events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .ok()?;
+        self.seen.borrow_mut().note(at - self.connected, &event);
+        Some(event)
+    }
+
+    /// Hands every event of the service, of any kind, to `pick` until it returns something, and returns that. Fails with
+    /// `what` it waited for when that takes longer than `limit` in all or the connection ends; the events it got last follow
+    /// when the client is dropped.
+    #[track_caller]
+    pub fn wait_for<T>(&self, what: &str, limit: Duration, mut pick: impl FnMut(PortalEvent) -> Option<T>) -> T {
+        let deadline = Instant::now() + limit;
+        while let Some(event) = self.next_event_before(deadline) {
+            if let Some(found) = pick(event) {
+                return found;
+            }
+        }
+        if Instant::now() < deadline {
+            panic!("no {what}: the service ended the connection");
+        }
+        panic!("no {what} within {limit:?}");
     }
 
     /// Sends one request to the service.
@@ -526,21 +603,49 @@ impl PortalClient {
     }
 }
 
+impl Drop for PortalClient {
+    /// A test that fails says what the service sent this Portal, also what the test had not read yet; one that passes prints
+    /// nothing.
+    #[allow(clippy::print_stderr)]
+    fn drop(&mut self) {
+        if !thread::panicking() {
+            return;
+        }
+        let seen = self.seen.get_mut();
+        for (at, event) in self.events.try_iter() {
+            seen.note(at - self.connected, &event);
+        }
+        eprintln!("the service sent this Portal {seen}");
+    }
+}
+
+/// The service's answer to the launcher on `connection`. Fails when none comes within [`ANSWER_TIMEOUT`]: a read of the
+/// connection itself has no limit.
+#[track_caller]
+pub fn launch_reply(connection: &Connection) -> LaunchReply {
+    let mut reader = connection.try_clone().expect("the connection can be cloned");
+    let (sender, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(reader.recv::<LaunchReply>());
+    });
+    match answer.recv_timeout(ANSWER_TIMEOUT) {
+        Ok(reply) => reply.expect("the service answers a launcher"),
+        Err(_) => panic!("no answer to the launcher within {ANSWER_TIMEOUT:?}"),
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
-// Helpers of the desktop tests that play a wallpaper (Round E: apps/sucrose/tests/engines.rs). portal.rs keeps its own.
+// Helpers of the desktop tests that play a wallpaper (Round E: apps/sucrose/tests/engines.rs). portal.rs takes the ones
+// that read events from here and keeps its own readers of the logs.
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// Reads events until the engine report arrives, skipping the others (Memory and the like).
+#[track_caller]
 pub fn wait_for_engines(portal: &PortalClient) -> EngineReportView {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        match portal.next_event_any() {
-            Some(PortalEvent::Engines(report)) => return report,
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no engine report arrived");
+    portal.wait_for("engine report", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::Engines(report) => Some(report),
+        _ => None,
+    })
 }
 
 /// Whether the engine report lists `engine` as ready to play.
@@ -552,29 +657,31 @@ pub fn engine_ready(report: &EngineReportView, engine: EngineType) -> bool {
 }
 
 /// Reads events until the properties document of `folder` has arrived (its view, then its chunks), skipping the others.
+#[track_caller]
 pub fn open_properties(portal: &PortalClient, folder: &str) -> (PropertiesView, String) {
-    let mut view = None;
+    let mut view: Option<PropertiesView> = None;
     let mut reader = Reassembler::new();
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Properties(found)) if found.folder == folder => view = Some(found),
-            Some(PortalEvent::PropertiesFailed { folder, reason }) => panic!("{folder} did not open: {reason:?}"),
-            Some(PortalEvent::PropertiesBlob { id, seq, total, bytes }) => {
-                let view = view.as_ref().expect("the view comes before its chunks");
-                assert_eq!(id, view.blob_id);
-                match reader.push(id, seq, total, &bytes) {
-                    Outcome::Done(_, document) => {
-                        let text = String::from_utf8(document).expect("the document is UTF-8");
-                        return (view.clone(), text);
-                    }
-                    Outcome::Pending => {}
-                    other => panic!("the document chunks were refused: {other:?}"),
-                }
-            }
-            Some(_) => {}
-            None => panic!("no properties document arrived"),
+    let what = format!("properties document of {folder:?}");
+    portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::Properties(found) if found.folder == folder => {
+            view = Some(found);
+            None
         }
-    }
+        PortalEvent::PropertiesFailed { folder, reason } => panic!("{folder} did not open: {reason:?}"),
+        PortalEvent::PropertiesBlob { id, seq, total, bytes } => {
+            let view = view.as_ref().expect("the view comes before its chunks");
+            assert_eq!(id, view.blob_id);
+            match reader.push(id, seq, total, &bytes) {
+                Outcome::Done(_, document) => {
+                    let text = String::from_utf8(document).expect("the document is UTF-8");
+                    Some((view.clone(), text))
+                }
+                Outcome::Pending => None,
+                other => panic!("the document chunks were refused: {other:?}"),
+            }
+        }
+        _ => None,
+    })
 }
 
 /// Waits until the file `copy` holds `needle`, up to `seconds`, and returns its text.
@@ -597,23 +704,22 @@ pub fn wait_for_copy(copy: &Path, needle: &str, seconds: u64) -> String {
 }
 
 /// Sends a Use and returns the service's answer to it, skipping the other events (Runtime and the like).
+#[track_caller]
 pub fn use_theme(portal: &mut PortalClient, folder: &str) -> UseOutcome {
     portal.request(&PortalRequest::Use {
         folder: folder.to_owned(),
     });
-    loop {
-        match portal.next_event() {
-            Some(PortalEvent::UseResult {
-                folder: answered,
-                outcome,
-            }) => {
-                assert_eq!(answered, folder, "the answer names the folder it is for");
-                return outcome;
-            }
-            Some(_) => {}
-            None => panic!("no UseResult for {folder:?}"),
+    let what = format!("UseResult for {folder:?}");
+    portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::UseResult {
+            folder: answered,
+            outcome,
+        } => {
+            assert_eq!(answered, folder, "the answer names the folder it is for");
+            Some(outcome)
         }
-    }
+        _ => None,
+    })
 }
 
 /// The slot of a renderer log file (`Renderer-<slot>.<date>.log`); `CefRenderer-` and `Service.` files are not renderer logs.

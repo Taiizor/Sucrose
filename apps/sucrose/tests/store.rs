@@ -9,7 +9,7 @@ mod common;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 use common::{
@@ -55,15 +55,7 @@ fn wait_for_within<T>(
     limit: Duration,
     mut pick: impl FnMut(&PortalEvent) -> Option<T>,
 ) -> T {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if let Some(event) = portal.next_event_any()
-            && let Some(found) = pick(&event)
-        {
-            return found;
-        }
-    }
-    panic!("no {what} within {limit:?}");
+    portal.wait_for(what, limit, |event| pick(&event))
 }
 
 fn wait_for_index(portal: &PortalClient) -> StoreIndexView {

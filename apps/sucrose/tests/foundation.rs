@@ -6,8 +6,9 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{
-    Need, PortalClient, TestService, engine_ready, needs, service_log, service_runs, skipped, tone_video_file,
-    use_theme, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log, write_video_theme,
+    ANSWER_TIMEOUT, Need, PortalClient, TestService, engine_ready, needs, service_log, service_runs, skipped,
+    tone_video_file, use_theme, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_service_log,
+    write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{settings::EngineType, theme::WallpaperType};
@@ -321,13 +322,14 @@ fn desktop_icons_state_is_reported_without_a_change() {
 
     for _ in 0..2 {
         portal.request(&PortalRequest::GetDesktopIcons);
-        let answer = loop {
-            match portal.next_event() {
-                Some(PortalEvent::DesktopIcons { visible, failed }) => break (visible, failed),
-                Some(_) => {}
-                None => panic!("no DesktopIcons answer to GetDesktopIcons"),
-            }
-        };
+        let answer = portal.wait_for(
+            "DesktopIcons answer to GetDesktopIcons",
+            ANSWER_TIMEOUT,
+            |event| match event {
+                PortalEvent::DesktopIcons { visible, failed } => Some((visible, failed)),
+                _ => None,
+            },
+        );
         assert_eq!(
             answer,
             (before, false),

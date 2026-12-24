@@ -6,8 +6,9 @@ mod common;
 use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
-    EXIT_TIMEOUT, Need, PortalClient, TestService, copy_fixture_library, copy_web_fixture, needs, service_runs,
-    skipped, write_gif_theme,
+    ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, PortalClient, TestService, copy_fixture_library,
+    copy_web_fixture, launch_reply, needs, open_properties, service_runs, skipped, use_theme, wait_for_engines,
+    write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -19,14 +20,12 @@ use sucrose_core::{
     version::app_version,
 };
 use sucrose_ipc::{
-    blob::{Outcome, Reassembler},
     connect,
     portal::{
         EngineReportView, EngineState, EngineStateView, FallbackView, HintView, Launch, LaunchReply, MaintainReport,
-        MoveOutcome, MoveRefusal, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertiesView,
-        PropertyFileOutcome, RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode,
-        SystemActionView, SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView, UseOutcome,
-        UseRefusal,
+        MoveOutcome, MoveRefusal, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalPage, PortalRequest, PropertyFileOutcome,
+        RestoreSourceView, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, SystemActionView,
+        SystemFailureView, SystemOutcomeView, SystemResultView, SystemSizesView, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -53,19 +52,6 @@ fn welcome_carries_the_settings_view() {
     assert_eq!(runtime.selected, None);
     assert!(!runtime.running);
     assert!(!runtime.tray_visible);
-}
-
-/// Reads events until the engine report arrives, skipping the others (Memory and the like).
-fn wait_for_engines(portal: &PortalClient) -> EngineReportView {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event_any() {
-            Some(PortalEvent::Engines(report)) => return report,
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no engine report arrived");
 }
 
 #[test]
@@ -120,13 +106,12 @@ fn memory_reports_arrive_while_connected() {
     let started = std::time::Instant::now();
 
     let mut reports = Vec::new();
-    while reports.len() < 2 {
-        match portal.next_event_any() {
-            Some(PortalEvent::Memory(report)) => reports.push(report),
-            Some(_) => {}
-            None => panic!("only {} Memory events arrived", reports.len()),
+    portal.wait_for("second Memory report", EVENT_TIMEOUT, |event| {
+        if let PortalEvent::Memory(report) = event {
+            reports.push(report);
         }
-    }
+        (reports.len() == 2).then_some(())
+    });
 
     assert!(
         started.elapsed() < std::time::Duration::from_secs(3),
@@ -147,17 +132,13 @@ fn memory_reports_arrive_while_connected() {
 }
 
 /// Reads events until a Runtime with this tray state arrives, skipping the others (Memory and the like).
+#[track_caller]
 fn wait_for_tray(portal: &PortalClient, visible: bool) {
-    // Memory events arrive every second, so a bare read loop would never time out.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event() {
-            Some(PortalEvent::Runtime(runtime)) if runtime.tray_visible == visible => return,
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no Runtime with tray_visible {visible}");
+    let what = format!("Runtime with tray_visible {visible}");
+    portal.wait_for(&what, std::time::Duration::from_secs(20), |event| match event {
+        PortalEvent::Runtime(runtime) if runtime.tray_visible == visible => Some(()),
+        _ => None,
+    });
 }
 
 #[test]
@@ -194,18 +175,16 @@ fn quick_toggles_leave_the_state_of_the_last_value() {
         portal.request(&PortalRequest::Change(SettingChange::AppVisible(visible)));
     }
     let mut changed = 0;
-    let answered_by = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while changed < 4 {
-        assert!(
-            std::time::Instant::now() < answered_by,
-            "only {changed} of 4 changes were answered"
-        );
-        match portal.next_event() {
-            Some(PortalEvent::Changed(SettingChange::AppVisible(_))) => changed += 1,
-            Some(_) => {}
-            None => panic!("only {changed} of 4 changes were answered"),
-        }
-    }
+    portal.wait_for(
+        "answer to the last of 4 changes",
+        std::time::Duration::from_secs(20),
+        |event| {
+            if matches!(event, PortalEvent::Changed(SettingChange::AppVisible(_))) {
+                changed += 1;
+            }
+            (changed == 4).then_some(())
+        },
+    );
     assert_eq!(service.settings_file()["General"]["AppVisible"], false);
     drop(portal);
 
@@ -258,9 +237,8 @@ fn a_launch_with_a_portal_registered_gets_portal_running() {
     launcher
         .send(&ToService::Launch(Launch::OpenPortal { page: None }))
         .expect("the request is sent");
-    let reply: LaunchReply = launcher.recv().expect("the service answers a launcher");
 
-    assert_eq!(reply, LaunchReply::PortalRunning { pid: 1001 });
+    assert_eq!(launch_reply(&launcher), LaunchReply::PortalRunning { pid: 1001 });
 }
 
 #[test]
@@ -580,8 +558,7 @@ fn a_launcher_that_passes_on_the_foreground_gets_the_open_portal_focused() {
     launcher
         .send(&ToService::Launch(Launch::OpenPortal { page: None }))
         .expect("the request is sent");
-    let reply: LaunchReply = launcher.recv().expect("the service answers a launcher");
-    assert_eq!(reply, LaunchReply::PortalRunning { pid: 1001 });
+    assert_eq!(launch_reply(&launcher), LaunchReply::PortalRunning { pid: 1001 });
     launcher
         .send(&ToService::Launch(Launch::ForegroundGranted { page: None }))
         .expect("the grant is sent");
@@ -943,26 +920,6 @@ fn a_failed_write_is_rejected_with_the_not_saved_text_and_nothing_is_broadcast()
     }
 }
 
-/// Sends a Use and returns the service's answer to it, skipping the other events (Runtime and the like).
-fn use_theme(portal: &mut PortalClient, folder: &str) -> UseOutcome {
-    portal.request(&PortalRequest::Use {
-        folder: folder.to_owned(),
-    });
-    loop {
-        match portal.next_event() {
-            Some(PortalEvent::UseResult {
-                folder: answered,
-                outcome,
-            }) => {
-                assert_eq!(answered, folder, "the answer names the folder it is for");
-                return outcome;
-            }
-            Some(_) => {}
-            None => panic!("no UseResult for {folder:?}"),
-        }
-    }
-}
-
 #[test]
 fn use_of_an_application_theme_whose_source_is_not_an_exe_is_refused_and_the_selection_is_unchanged() {
     if !service_runs("use_of_an_application_theme_whose_source_is_not_an_exe_is_refused_and_the_selection_is_unchanged")
@@ -1296,17 +1253,11 @@ fn a_loop_change_reaches_the_running_renderer() {
 
     portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(false)));
 
-    let mut answered = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline && !answered {
-        match portal.next_event() {
-            Some(PortalEvent::Changed(SettingChange::WallpaperLoop(false))) => answered = true,
-            Some(PortalEvent::Rejected { change, reason }) => panic!("{change:?} was rejected: {reason}"),
-            Some(_) => {}
-            None => break,
-        }
-    }
-    assert!(answered, "the change came back as Changed");
+    portal.wait_for("Changed for the loop change", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::Changed(SettingChange::WallpaperLoop(false)) => Some(()),
+        PortalEvent::Rejected { change, reason } => panic!("{change:?} was rejected: {reason}"),
+        _ => None,
+    });
     assert_eq!(service.settings_file()["Engine"]["WallpaperLoop"], false);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
@@ -1345,19 +1296,18 @@ fn an_engine_choice_is_saved_and_broadcast_and_one_outside_the_list_of_the_type_
 
     let mut changed = false;
     let mut rejected = false;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while !(changed && rejected) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "changed {changed}, rejected {rejected}"
-        );
-        match portal.next_event() {
-            Some(PortalEvent::Changed(SettingChange::WebEngine(EngineType::WebViewLive))) => changed = true,
-            Some(PortalEvent::Rejected { change: refused, .. }) if refused == change => rejected = true,
-            Some(_) => {}
-            None => panic!("changed {changed}, rejected {rejected}"),
-        }
-    }
+    portal.wait_for(
+        "Changed for the Web engine and Rejected for the Video engine",
+        std::time::Duration::from_secs(20),
+        |event| {
+            match event {
+                PortalEvent::Changed(SettingChange::WebEngine(EngineType::WebViewLive)) => changed = true,
+                PortalEvent::Rejected { change: refused, .. } if refused == change => rejected = true,
+                _ => {}
+            }
+            (changed && rejected).then_some(())
+        },
+    );
     let file = service.settings_file();
     assert_eq!(file["Engine"]["Web"], "WebViewLive");
     assert_ne!(file["Engine"]["Video"], "AuroraLive");
@@ -1479,7 +1429,7 @@ fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
     let mut last = None;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     while std::time::Instant::now() < deadline {
-        if let Some(PortalEvent::Engines(report)) = portal.next_event_any() {
+        if let Some(PortalEvent::Engines(report)) = portal.next_event_before(deadline) {
             last = Some(report);
         }
     }
@@ -1540,16 +1490,12 @@ fn a_stretch_and_a_layout_change_reach_the_running_renderer_without_a_restart() 
     }
     let mut changed = |change: SettingChange| {
         portal.request(&PortalRequest::Change(change.clone()));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while std::time::Instant::now() < deadline {
-            match portal.next_event() {
-                Some(PortalEvent::Changed(stored)) if stored == change => return,
-                Some(PortalEvent::Rejected { change, reason }) => panic!("{change:?} was rejected: {reason}"),
-                Some(_) => {}
-                None => break,
-            }
-        }
-        panic!("{change:?} never came back as Changed");
+        let what = format!("Changed for {change:?}");
+        portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+            PortalEvent::Changed(stored) if stored == change => Some(()),
+            PortalEvent::Rejected { change, reason } => panic!("{change:?} was rejected: {reason}"),
+            _ => None,
+        });
     };
 
     changed(SettingChange::StretchType(Stretch::None));
@@ -1604,7 +1550,7 @@ fn wait_for_runtime(
             std::time::Instant::now() < deadline,
             "the runtime state never matched, the last one was {seen:?}"
         );
-        if let Some(PortalEvent::Runtime(runtime)) = portal.next_event_any() {
+        if let Some(PortalEvent::Runtime(runtime)) = portal.next_event_before(deadline) {
             seen = Some(runtime);
         }
     }
@@ -2348,37 +2294,25 @@ fn restart_now_restarts_only_the_affected_wallpapers() {
         );
     }
     // The runtime state names the engine of the wallpaper that runs, once its renderer is up.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no runtime state with the running engine"
-        );
-        match portal.next_event_any() {
-            Some(PortalEvent::Runtime(runtime)) if !runtime.running_engines.is_empty() => {
-                assert!(
-                    runtime
-                        .running_engines
-                        .iter()
-                        .all(|(_, engine)| *engine == EngineType::CefSharpLive),
-                    "{runtime:?}"
-                );
-                break;
-            }
-            Some(_) => {}
-            None => panic!("no runtime state with the running engine"),
-        }
-    }
+    let runtime = runtime_with_an_engine(&portal);
+    assert!(
+        runtime
+            .running_engines
+            .iter()
+            .all(|(_, engine)| *engine == EngineType::CefSharpLive),
+        "{runtime:?}"
+    );
 
     // Saved first: the change comes back as Changed, whatever happens to the wallpaper.
     portal.request(&PortalRequest::Change(SettingChange::AllowInvalidCertificates(true)));
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Changed(SettingChange::AllowInvalidCertificates(true))) => break,
-            Some(_) => {}
-            None => panic!("the certificate switch was not broadcast"),
-        }
-    }
+    portal.wait_for(
+        "Changed for the certificate switch",
+        ANSWER_TIMEOUT,
+        |event| match event {
+            PortalEvent::Changed(SettingChange::AllowInvalidCertificates(true)) => Some(()),
+            _ => None,
+        },
+    );
     assert_eq!(service.settings_file()["Engine"]["AllowInvalidCertificates"], true);
     let by_slot = renderer_logs_by_slot(&service);
     assert!(
@@ -2453,17 +2387,14 @@ fn saved_webview2_arguments_reach_the_restarted_renderer() {
     portal.request(&PortalRequest::GetArguments {
         engine: EngineType::WebViewLive,
     });
-    let mut list = loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Arguments {
-                engine: EngineType::WebViewLive,
-                user,
-                ..
-            }) => break user,
-            Some(_) => {}
-            None => panic!("no Arguments answer for WebView2"),
-        }
-    };
+    let mut list = portal.wait_for("Arguments answer for WebView2", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::Arguments {
+            engine: EngineType::WebViewLive,
+            user,
+            ..
+        } => Some(user),
+        _ => None,
+    });
     let disabled = list
         .iter_mut()
         .find(|switch| switch.name == "disable-features")
@@ -2472,17 +2403,16 @@ fn saved_webview2_arguments_reach_the_restarted_renderer() {
     disabled.value = Some(merged);
 
     portal.request(&PortalRequest::Change(SettingChange::WebArguments(list.clone())));
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Changed(SettingChange::WebArguments(stored))) => {
-                assert_eq!(stored, list, "the service stores what it was sent");
-                break;
-            }
-            Some(PortalEvent::Rejected { reason, .. }) => panic!("the list was refused: {reason}"),
-            Some(_) => {}
-            None => panic!("the WebView2 switches were not broadcast"),
-        }
-    }
+    let stored = portal.wait_for(
+        "Changed for the WebView2 switches",
+        ANSWER_TIMEOUT,
+        |event| match event {
+            PortalEvent::Changed(SettingChange::WebArguments(stored)) => Some(stored),
+            PortalEvent::Rejected { reason, .. } => panic!("the list was refused: {reason}"),
+            _ => None,
+        },
+    );
+    assert_eq!(stored, list, "the service stores what it was sent");
     let stored = &service.settings_file()["Engine"]["WebArguments"];
     let stored = stored.as_array().expect("WebArguments is the legacy list");
     assert!(
@@ -2561,14 +2491,15 @@ fn webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpap
     }
 
     portal.request(&PortalRequest::Change(SettingChange::WebViewSmartScreen(true)));
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Changed(SettingChange::WebViewSmartScreen(true))) => break,
-            Some(PortalEvent::Rejected { reason, .. }) => panic!("the SmartScreen switch was refused: {reason}"),
-            Some(_) => {}
-            None => panic!("the SmartScreen switch was not broadcast"),
-        }
-    }
+    portal.wait_for(
+        "Changed for the SmartScreen switch",
+        ANSWER_TIMEOUT,
+        |event| match event {
+            PortalEvent::Changed(SettingChange::WebViewSmartScreen(true)) => Some(()),
+            PortalEvent::Rejected { reason, .. } => panic!("the SmartScreen switch was refused: {reason}"),
+            _ => None,
+        },
+    );
     assert_eq!(service.settings_file()["Engine"]["WebViewSmartScreen"], true);
     let by_slot = renderer_logs_by_slot(&service);
     assert!(
@@ -2679,21 +2610,12 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
         "nothing opens the developer tools by itself (D-13)"
     );
     // The monitor the wallpaper plays on, from the runtime state.
-    let monitor = loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Runtime(runtime)) if !runtime.running_engines.is_empty() => {
-                break runtime.running_engines[0].0.clone();
-            }
-            Some(_) => {}
-            None => panic!("no runtime state with the running engine"),
-        }
-    };
-    let answer = |portal: &mut PortalClient| loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::DevToolsResult { opened }) => return opened,
-            Some(_) => {}
-            None => panic!("no DevToolsResult"),
-        }
+    let monitor = runtime_with_an_engine(&portal).running_engines[0].0.clone();
+    let answer = |portal: &mut PortalClient| {
+        portal.wait_for("DevToolsResult", ANSWER_TIMEOUT, |event| match event {
+            PortalEvent::DevToolsResult { opened } => Some(opened),
+            _ => None,
+        })
     };
 
     // A monitor without a wallpaper has nothing to open.
@@ -2715,21 +2637,28 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
     );
 }
 
+/// The next runtime state that names the engine of a wallpaper that runs, skipping the other events.
+fn runtime_with_an_engine(portal: &PortalClient) -> RuntimeState {
+    portal.wait_for(
+        "Runtime with a running engine",
+        std::time::Duration::from_secs(60),
+        |event| match event {
+            PortalEvent::Runtime(runtime) if !runtime.running_engines.is_empty() => Some(runtime),
+            _ => None,
+        },
+    )
+}
+
 /// Waits for an engine report whose first fallback satisfies `wanted`, skipping the other events.
 fn wait_for_fallback(portal: &PortalClient, wanted: impl Fn(&FallbackView) -> bool) -> FallbackView {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event_any() {
-            Some(PortalEvent::Engines(report)) => {
-                if let Some(fallback) = report.fallbacks.iter().find(|fallback| wanted(fallback)) {
-                    return *fallback;
-                }
-            }
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no engine report with the expected fallback");
+    portal.wait_for(
+        "engine report with the expected fallback",
+        std::time::Duration::from_secs(15),
+        |event| match event {
+            PortalEvent::Engines(report) => report.fallbacks.into_iter().find(&wanted),
+            _ => None,
+        },
+    )
 }
 
 /// "Don't remind me for a day" (D-16): a Web wallpaper whose configured engine is WebView2 plays with CEF, the Portal is
@@ -2937,13 +2866,10 @@ fn utc_now() -> String {
 /// Sends a MaintainLibrary and returns the report the service answers with, skipping the other events.
 fn maintain(portal: &mut PortalClient) -> MaintainReport {
     portal.request(&PortalRequest::MaintainLibrary);
-    loop {
-        match portal.next_event() {
-            Some(PortalEvent::LibraryMaintained(report)) => return report,
-            Some(_) => {}
-            None => panic!("no LibraryMaintained"),
-        }
-    }
+    portal.wait_for("LibraryMaintained", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::LibraryMaintained(report) => Some(report),
+        _ => None,
+    })
 }
 
 #[test]
@@ -2976,18 +2902,17 @@ fn showcase_themes_are_copied_once_and_recorded_in_the_settings() {
     assert_eq!(maintain(&mut portal).showcase_copied, 0);
 }
 
-/// The next Startup answer. Memory events arrive every second, so a bare read loop would never time out. It reads every
-/// event, because `next_event` skips a Startup on macOS.
+/// The next Startup answer. It is not read with `next_event`, which skips a Startup on macOS.
+#[track_caller]
 fn next_startup(portal: &PortalClient) -> StartupInfo {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event_any() {
-            Some(PortalEvent::Startup(info)) => return info,
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no Startup answer");
+    portal.wait_for(
+        "Startup answer",
+        std::time::Duration::from_secs(10),
+        |event| match event {
+            PortalEvent::Startup(info) => Some(info),
+            _ => None,
+        },
+    )
 }
 
 /// Why a test that talks to a real service about its start entries must not run, from a read of the machine-wide
@@ -3220,16 +3145,10 @@ fn move_library(portal: &mut PortalClient, destination: &std::path::Path) -> Mov
     portal.request(&PortalRequest::MoveLibrary {
         destination: destination.to_string_lossy().into_owned(),
     });
-    // Memory events arrive every second, so a bare read loop would never time out.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event() {
-            Some(PortalEvent::MoveResult(outcome)) => return outcome,
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no MoveResult");
+    portal.wait_for("MoveResult", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::MoveResult(outcome) => Some(outcome),
+        _ => None,
+    })
 }
 
 /// The names inside `folder`, sorted.
@@ -3351,33 +3270,6 @@ fn with_move_off_only_the_location_changes() {
         service.settings_file()["Library"]["Location"],
         json!(other.to_string_lossy())
     );
-}
-
-/// Reads the properties document the service answers an OpenProperties with: the `Properties` event, then its blob
-/// chunks. Other events (runtime states) are skipped. Returns the view and the document text.
-fn open_properties(portal: &PortalClient, folder: &str) -> (PropertiesView, String) {
-    let mut view = None;
-    let mut reader = Reassembler::new();
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::Properties(found)) if found.folder == folder => view = Some(found),
-            Some(PortalEvent::PropertiesFailed { folder, reason }) => panic!("{folder} did not open: {reason:?}"),
-            Some(PortalEvent::PropertiesBlob { id, seq, total, bytes }) => {
-                let view = view.as_ref().expect("the view comes before its chunks");
-                assert_eq!(id, view.blob_id);
-                match reader.push(id, seq, total, &bytes) {
-                    Outcome::Done(_, document) => {
-                        let text = String::from_utf8(document).expect("the document is UTF-8");
-                        return (view.clone(), text);
-                    }
-                    Outcome::Pending => {}
-                    other => panic!("the document chunks were refused: {other:?}"),
-                }
-            }
-            Some(_) => {}
-            None => panic!("no properties document arrived"),
-        }
-    }
 }
 
 /// A slider change in the editor reaches the running Web wallpaper (PROP-02): the service answers OpenProperties with the
@@ -4292,15 +4184,13 @@ fn the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2() {
 
 /// Reads events until the answer to a file request arrives; other events (runtime states, a document) are skipped.
 fn property_file_result(portal: &PortalClient, key: &str) -> PropertyFileOutcome {
-    loop {
-        match portal.next_event_any() {
-            Some(PortalEvent::PropertyFileResult {
-                key: found, outcome, ..
-            }) if found == key => return outcome,
-            Some(_) => {}
-            None => panic!("no file result arrived"),
-        }
-    }
+    let what = format!("file result for {key:?}");
+    portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::PropertyFileResult {
+            key: found, outcome, ..
+        } if found == key => Some(outcome),
+        _ => None,
+    })
 }
 
 /// Delete Copy in the editor (PROP-04): the all-controls fixture plays on CEF, a ChangeProperty of its slider is saved,
@@ -6294,13 +6184,11 @@ fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
 /// Sends `request` and returns the System answer the service sends, skipping the other events.
 fn system_answer(portal: &mut PortalClient, request: &PortalRequest) -> SystemResultView {
     portal.request(request);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        if let Some(PortalEvent::System(result)) = portal.next_event_any() {
-            return result;
-        }
-    }
-    panic!("no System answer to {} within 10 s", request.kind());
+    let what = format!("System answer to {}", request.kind());
+    portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::System(result) => Some(result),
+        _ => None,
+    })
 }
 
 #[test]
@@ -6414,13 +6302,10 @@ fn system_clear_logs_keeps_the_log_of_the_running_service() {
 /// Sends GetSystemSizes and returns the sizes the service answers with, skipping the other events.
 fn sizes_answer(portal: &mut PortalClient) -> SystemSizesView {
     portal.request(&PortalRequest::GetSystemSizes);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        if let Some(PortalEvent::SystemSizes(view)) = portal.next_event_any() {
-            return view;
-        }
-    }
-    panic!("no SystemSizes answer within 10 s");
+    portal.wait_for("SystemSizes answer", ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::SystemSizes(view) => Some(view),
+        _ => None,
+    })
 }
 
 /// Writes `bytes` bytes into `path`, the folders above it made.
@@ -6768,18 +6653,20 @@ fn whole_settings_answer(
     quiet: bool,
 ) -> (sucrose_ipc::portal::PortalSettings, SystemResultView) {
     portal.request(request);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + ANSWER_TIMEOUT;
     let (mut view, mut result) = (None, None);
-    while std::time::Instant::now() < deadline && (view.is_none() || result.is_none()) {
-        match portal.next_event_any() {
-            Some(PortalEvent::Settings(shown)) => {
+    while (view.is_none() || result.is_none())
+        && let Some(event) = portal.next_event_before(deadline)
+    {
+        match event {
+            PortalEvent::Settings(shown) => {
                 if quiet {
                     portal.request(&PortalRequest::Change(SettingChange::DiscordConnect(false)));
                     portal.request(&PortalRequest::Change(SettingChange::AppVisible(false)));
                 }
                 view = Some(shown);
             }
-            Some(PortalEvent::System(answer)) if answer.action == action => result = Some(answer),
+            PortalEvent::System(answer) if answer.action == action => result = Some(answer),
             _ => {}
         }
     }
@@ -6943,21 +6830,15 @@ fn exclude_from_cycling(portal: &mut PortalClient, folder: &str) -> Result<(), S
         folder: folder.to_owned(),
         excluded: true,
     }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        match portal.next_event() {
-            Some(PortalEvent::Changed(SettingChange::CyclingExclude { folder: taken, .. })) if taken == folder => {
-                return Ok(());
-            }
-            Some(PortalEvent::Rejected {
-                change: SettingChange::CyclingExclude { .. },
-                reason,
-            }) => return Err(reason),
-            Some(_) => {}
-            None => break,
-        }
-    }
-    panic!("no answer to the exclusion of {folder}");
+    let what = format!("answer to the exclusion of {folder}");
+    portal.wait_for(&what, ANSWER_TIMEOUT, |event| match event {
+        PortalEvent::Changed(SettingChange::CyclingExclude { folder: taken, .. }) if taken == folder => Some(Ok(())),
+        PortalEvent::Rejected {
+            change: SettingChange::CyclingExclude { .. },
+            reason,
+        } => Some(Err(reason)),
+        _ => None,
+    })
 }
 
 /// Debug classic-restore-library-empty (05-75 R7, 05-67 reset note): a restore or a reset stores an empty library location, which
@@ -7092,19 +6973,17 @@ fn live_a_check_reads_the_release_list_and_answers_up_to_date_without_a_post() {
     portal.request(&PortalRequest::CheckForUpdates);
 
     let mut stages = Vec::new();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let last = loop {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no final state arrived: {stages:?}"
-        );
-        if let Some(PortalEvent::UpdateState(view)) = portal.next_event() {
-            stages.push(view.stage);
-            if view.stage != UpdateStage::Checking {
-                break view;
+    let last = portal.wait_for(
+        "final state of the check",
+        std::time::Duration::from_secs(60),
+        |event| match event {
+            PortalEvent::UpdateState(view) => {
+                stages.push(view.stage);
+                (view.stage != UpdateStage::Checking).then_some(view)
             }
-        }
-    };
+            _ => None,
+        },
+    );
     assert_eq!(
         stages.first(),
         Some(&UpdateStage::Checking),

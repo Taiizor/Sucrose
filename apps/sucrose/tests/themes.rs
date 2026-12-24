@@ -63,20 +63,18 @@ fn create_view(kind: WallpaperType, source: &str) -> CreateThemeView {
 fn create(portal: &mut PortalClient, view: CreateThemeView) -> Vec<CreateStageView> {
     portal.request(&PortalRequest::CreateTheme(view));
     let mut seen = Vec::new();
-    let deadline = Instant::now() + ANSWER_WAIT;
-    while Instant::now() < deadline {
-        if let Some(PortalEvent::CreateProgress(stage)) = portal.next_event_any() {
-            let last = matches!(
-                stage,
-                CreateStageView::Done { .. } | CreateStageView::Started { .. } | CreateStageView::Failed(_)
-            );
-            seen.push(stage);
-            if last {
-                return seen;
-            }
-        }
-    }
-    panic!("no end of the create within {ANSWER_WAIT:?}: {seen:?}");
+    portal.wait_for("end of the create", ANSWER_WAIT, |event| {
+        let PortalEvent::CreateProgress(stage) = event else {
+            return None;
+        };
+        let last = matches!(
+            stage,
+            CreateStageView::Done { .. } | CreateStageView::Started { .. } | CreateStageView::Failed(_)
+        );
+        seen.push(stage);
+        last.then_some(())
+    });
+    seen
 }
 
 /// Sends a delete of `folder` and returns how it ended, skipping the other events.
@@ -84,18 +82,17 @@ fn delete(portal: &mut PortalClient, folder: &str) -> DeleteOutcome {
     portal.request(&PortalRequest::DeleteTheme {
         folder: folder.to_owned(),
     });
-    let deadline = Instant::now() + ANSWER_WAIT;
-    while Instant::now() < deadline {
-        if let Some(PortalEvent::ThemeDeleted {
+    let what = format!("ThemeDeleted for {folder:?}");
+    portal.wait_for(&what, ANSWER_WAIT, |event| match event {
+        PortalEvent::ThemeDeleted {
             folder: answered,
             outcome,
-        }) = portal.next_event_any()
-        {
+        } => {
             assert_eq!(answered, folder, "the answer names the folder it is for");
-            return outcome;
+            Some(outcome)
         }
-    }
-    panic!("no ThemeDeleted for {folder:?} within {ANSWER_WAIT:?}");
+        _ => None,
+    })
 }
 
 /// Sends a save of `folder` and returns how it ended, skipping the other events.
@@ -104,18 +101,17 @@ fn save(portal: &mut PortalClient, folder: &str, edit: ThemeEditView) -> SaveOut
         folder: folder.to_owned(),
         edit,
     });
-    let deadline = Instant::now() + ANSWER_WAIT;
-    while Instant::now() < deadline {
-        if let Some(PortalEvent::ThemeSaved {
+    let what = format!("ThemeSaved for {folder:?}");
+    portal.wait_for(&what, ANSWER_WAIT, |event| match event {
+        PortalEvent::ThemeSaved {
             folder: answered,
             outcome,
-        }) = portal.next_event_any()
-        {
+        } => {
             assert_eq!(answered, folder, "the answer names the folder it is for");
-            return outcome;
+            Some(outcome)
         }
-    }
-    panic!("no ThemeSaved for {folder:?} within {ANSWER_WAIT:?}");
+        _ => None,
+    })
 }
 
 /// Sends an export of `folder` to `destination` and returns how it ended, skipping the other events.
@@ -124,18 +120,17 @@ fn export(portal: &mut PortalClient, folder: &str, destination: &str) -> ExportO
         folder: folder.to_owned(),
         destination: destination.to_owned(),
     });
-    let deadline = Instant::now() + ANSWER_WAIT;
-    while Instant::now() < deadline {
-        if let Some(PortalEvent::ExportResult {
+    let what = format!("ExportResult for {folder:?}");
+    portal.wait_for(&what, ANSWER_WAIT, |event| match event {
+        PortalEvent::ExportResult {
             folder: answered,
             outcome,
-        }) = portal.next_event_any()
-        {
+        } => {
             assert_eq!(answered, folder, "the answer names the folder it is for");
-            return outcome;
+            Some(outcome)
         }
-    }
-    panic!("no ExportResult for {folder:?} within {ANSWER_WAIT:?}");
+        _ => None,
+    })
 }
 
 /// The files of `dir` with their sizes, by name, sorted.
@@ -343,18 +338,14 @@ fn import(portal: &mut PortalClient, paths: &[String]) -> Vec<PortalEvent> {
 fn import_within(portal: &mut PortalClient, paths: &[String], wait: Duration) -> Vec<PortalEvent> {
     portal.request(&PortalRequest::ImportThemes { paths: paths.to_vec() });
     let mut seen = Vec::new();
-    let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
-        match portal.next_event_any() {
-            Some(event @ PortalEvent::ImportDone { .. }) => {
-                seen.push(event);
-                return seen;
-            }
-            Some(event @ PortalEvent::ImportRow { .. }) => seen.push(event),
-            _ => {}
+    portal.wait_for("ImportDone", wait, |event| {
+        let done = matches!(event, PortalEvent::ImportDone { .. });
+        if done || matches!(event, PortalEvent::ImportRow { .. }) {
+            seen.push(event);
         }
-    }
-    panic!("no ImportDone within {wait:?}: {seen:?}");
+        done.then_some(())
+    });
+    seen
 }
 
 #[test]
