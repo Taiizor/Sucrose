@@ -496,10 +496,15 @@ impl PortalClient {
     /// and the cycling view the service sends after the Welcome and the Memory report it sends about once a second while a
     /// Portal is connected are skipped, so a test sees the events its own requests lead to; read them with
     /// [`PortalClient::next_event_any`].
+    ///
+    /// On macOS the startup state is skipped too. There the service puts its start entry right and reads it at every start,
+    /// and tells the Portal that is registered when the answer comes, which is the client of a test that says hello right
+    /// after the start. No other OS reads the entry unasked, so there a Startup nobody asked for still reaches the test.
     pub fn next_event(&self) -> Option<PortalEvent> {
         loop {
             match self.next_event_any()? {
                 PortalEvent::Engines(_) | PortalEvent::Memory(_) | PortalEvent::Cycling(_) => {}
+                PortalEvent::Startup(_) if cfg!(target_os = "macos") => {}
                 event => return Some(event),
             }
         }

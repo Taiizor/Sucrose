@@ -3017,7 +3017,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // macOS only: a newly registered login item has to start Sucrose, else the file takes its place (D-079).
     let mut login_check = startup::LoginCheck::default();
     // macOS only: the start entry is put right once, on the worker that also reads it (06-23). Without that worker the
-    // next start tries again, and no Portal is there yet to be told anything.
+    // next start tries again, and nobody is told: no Portal is registered before the loop runs. The worker's answer
+    // (`Event::StartupLegacy`) comes later and goes to the Portal that is registered by then: the one that started this
+    // service can already be connected here, and it is told what the repair came to without having asked.
     if cfg!(target_os = "macos") {
         // No wait runs yet, so there is no timer to stop.
         login_check.ordered();

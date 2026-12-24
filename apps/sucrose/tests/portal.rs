@@ -2976,12 +2976,12 @@ fn showcase_themes_are_copied_once_and_recorded_in_the_settings() {
     assert_eq!(maintain(&mut portal).showcase_copied, 0);
 }
 
-/// Sends a MoveLibrary and returns the service's answer, skipping the other events (Runtime and the like).
-/// The next Startup answer. Memory events arrive every second, so a bare read loop would never time out.
+/// The next Startup answer. Memory events arrive every second, so a bare read loop would never time out. It reads every
+/// event, because `next_event` skips a Startup on macOS.
 fn next_startup(portal: &PortalClient) -> StartupInfo {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
-        match portal.next_event() {
+        match portal.next_event_any() {
             Some(PortalEvent::Startup(info)) => return info,
             Some(_) => {}
             None => break,
@@ -3215,6 +3215,7 @@ fn scheduler_startup_writes_and_removes_its_task() {
     }
 }
 
+/// Sends a MoveLibrary and returns the service's answer, skipping the other events (Runtime and the like).
 fn move_library(portal: &mut PortalClient, destination: &std::path::Path) -> MoveOutcome {
     portal.request(&PortalRequest::MoveLibrary {
         destination: destination.to_string_lossy().into_owned(),
