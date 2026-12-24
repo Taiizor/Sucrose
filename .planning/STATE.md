@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-27-PLAN.md
-last_updated: "2026-12-24T13:46:30.872Z"
+stopped_at: Completed 06-28-PLAN.md
+last_updated: "2026-12-24T14:23:46.758Z"
 last_activity: 2026-12-24
 last_activity_desc: Phase 06 execution started
-state_head: fc0004c7984870f7a73e09b8346708b4bfd8202f
+state_head: b5b3904d3eeca811a0a7b29cbc0b6f02d93d8f38
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 319
+  completed_plans: 320
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 28 of 29
+Plan: 29 of 29
 Status: Ready to execute
 Last activity: 2026-12-24 — Phase 06 execution started
-Next step: `/gsd-execute-phase 6` for 06-28..06-29 (Round B, sequential; 06-09..06-27 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Next step: `/gsd-execute-phase 6` for 06-29 (Round B, sequential; 06-09..06-28 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts (table EN to TR in 06-28-SUMMARY.md). The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -376,6 +376,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P25 | 3h 57m | 3 tasks | 27 files |
 | Phase 06 P26 | 16 min | 2 tasks | 7 files |
 | Phase 06 P27 | 11 min | 2 tasks | 13 files |
+| Phase 06 P28 | 10 min | 2 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -860,6 +861,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-25: DESK-09 defect fixed on Windows and macOS (0a96c055: a Use after a start with no theme skipped the OS picture); Windows real-desktop recheck is for /gsd-verify-work
 - [Phase 06]: 06-26: service tests run on Windows and macOS; a test that waits for a later round returns through needs(test, Need), and one that needs two rounds names the later
 - [Phase 06]: 06-27: texts that name a macOS thing use Apple's name for it (from memory, unchecked on a Mac); Sucrose's own words follow each language file
+- [Phase 06]: 06-28: the Turkish review list holds only the 32 new keys of Round B; the awaited-translation filter of 06-20 is gone, so a new English key needs its translations before the locale test passes
 
 ### Pending Todos
 
@@ -983,6 +985,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T13:45:40.889Z
-Stopped at: Completed 06-27-PLAN.md
+Last session: 2026-12-24T14:22:56.073Z
+Stopped at: Completed 06-28-PLAN.md
 Resume file: None
