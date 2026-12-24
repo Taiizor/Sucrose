@@ -272,6 +272,79 @@ jobs:
         with:
           path: target/engines/mpv-macos
           key: ${{ steps.libmpv-cache.outputs.cache-primary-key }}
+      # The engines of Round C (06-34): CEF and libVLC, from their makers only, by the pinned addresses and SHA256 of
+      # xtask/engines.toml. No step uploads an engine file (06-CONTEXT D-57 (7)); the caches are this repository's own.
+      # cef-dll-sys builds the CEF wrapper with CMake and Ninja on macOS too, and not every image has Ninja.
+      - name: CMake and Ninja (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install ninja
+          fi
+          for tool in cmake ninja; do
+            if ! command -v "$tool" >/dev/null 2>&1; then
+              echo "::error::$tool is not on PATH: cef-dll-sys needs CMake and Ninja to build the CEF wrapper (D-32)"
+              exit 1
+            fi
+            echo "$tool: $("$tool" --version | head -n 1)"
+          done
+      # The same three steps and the same place as for libmpv. The key names the image, so each of the three legs has an
+      # entry of its own. A restored folder is not trusted by its key: fetch-engines checks the marker that names the
+      # pinned SHA256. Bump vN when what fetch-engines writes under target/engines/cef changes on macOS.
+      - name: Restore the pinned CEF (macOS)
+        id: cef-mac-cache
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@v6
+        with:
+          path: target/engines/cef
+          key: cef-dist-macos-v1-${{ matrix.os }}-${{ hashFiles('xtask/engines.toml') }}
+      # Also places the side bundle and its framework beside the development programs, without the helper's program, which
+      # does not exist yet. The arm64 leg fetches the x86_64 dist as well: `cargo check --target x86_64-apple-darwin`
+      # below builds CEF's wrapper for that target from 06-35 on, and no build script downloads CEF (D-32). A failure here
+      # does not skip the rest of the job; "Engines that could not be fetched (macOS)" then fails it.
+      - name: Fetch the pinned CEF and place it (macOS)
+        id: cef-mac-fetch
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          cargo xtask fetch-engines --engine cef
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            cargo xtask fetch-engines --engine cef --arch x86_64
+          fi
+      - name: Drop the CEF archive before saving (macOS)
+        if: runner.os == 'macOS' && steps.cef-mac-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: rm -rf target/engines/cef/downloads
+      - name: Save the pinned CEF (macOS)
+        if: runner.os == 'macOS' && steps.cef-mac-fetch.outcome == 'success' && steps.cef-mac-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/engines/cef
+          key: ${{ steps.cef-mac-cache.outputs.cache-primary-key }}
+      - name: Restore the pinned libVLC (macOS)
+        id: libvlc-mac-cache
+        if: runner.os == 'macOS'
+        uses: actions/cache/restore@v6
+        with:
+          path: target/engines/vlc-macos
+          # Bump vN when what fetch-engines writes under target/engines/vlc-macos changes.
+          key: libvlc-macos-v1-${{ matrix.os }}-${{ hashFiles('xtask/engines.toml') }}
+      # Opens VideoLAN's dmg when the cache did not bring the files, and places them in target/debug/vlc/ on every run.
+      - name: Fetch the pinned libVLC and place it (macOS)
+        id: libvlc-mac-fetch
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        continue-on-error: true
+        run: cargo xtask fetch-engines --engine libvlc
+      - name: Save the pinned libVLC (macOS)
+        if: runner.os == 'macOS' && steps.libvlc-mac-fetch.outcome == 'success' && steps.libvlc-mac-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/engines/vlc-macos
+          key: ${{ steps.libvlc-mac-cache.outputs.cache-primary-key }}
       # What the engines and the restored cache leave of the runner's disk, before the build.
       - name: Free disk (macOS)
         if: runner.os == 'macOS'
@@ -295,6 +368,19 @@ jobs:
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
         shell: bash
         run: echo "CACHE_ON_FAILURE=true" >> "$GITHUB_ENV"
+      # The CEF helper's program is a copy of the program built last (D-082), and the first fetch ran before there was one.
+      - name: Place CEF with the program just built (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' && steps.cef-mac-fetch.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          cargo xtask fetch-engines --engine cef
+          helper="target/debug/cef/Sucrose CEF.app/Contents/Frameworks/Sucrose Helper.app/Contents/MacOS/Sucrose Helper"
+          if ! test -x "$helper"; then
+            echo "::error::the CEF helper has no program after the build: $helper"
+            exit 1
+          fi
+          ls -l "$helper"
       # The video tests (apps/sucrose/tests/themes.rs, crates/sucrose-engine-mf/tests/frames.rs) read the tone video that
       # synth-library writes and fail when it is missing, so the Windows legs make it before the tests (05-45).
       - name: Make the tone video fixture
@@ -312,6 +398,16 @@ jobs:
         run: |
           rm -rf target/tone-video
           cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force
+      # The H.264 and bare WebM files the later macOS tests of Round C read (06-30), made by the program the probe uses.
+      - name: Make the H.264 fixtures (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          rm -rf target/macos-video "$RUNNER_TEMP/make-video"
+          mkdir -p "$RUNNER_TEMP/make-video"
+          swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o "$RUNNER_TEMP/make-video/make-video"
+          "$RUNNER_TEMP/make-video/make-video" target/macos-video
       # --no-fail-fast: one failing test binary no longer hides the later ones. On macOS the variable asks
       # tests/macos_main_thread.rs of sucrose-platform for its checks with a second, virtual display (06-11).
       # The time limit: from 06-26 on the macOS legs run the service tests of apps/sucrose here as well, each with a real
@@ -626,6 +722,19 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
+      # The CEF and libVLC fetch steps go on after a failure, so that one run still reports clippy, the tests and the
+      # evidence; this step keeps such a leg red.
+      - name: Engines that could not be fetched (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.cef-mac-fetch.outcome == 'failure' || steps.libvlc-mac-fetch.outcome == 'failure') }}
+        shell: bash
+        run: |
+          if [ "${{ steps.cef-mac-fetch.outcome }}" = failure ]; then
+            echo "::error::CEF could not be fetched: see the step 'Fetch the pinned CEF and place it (macOS)'"
+          fi
+          if [ "${{ steps.libvlc-mac-fetch.outcome }}" = failure ]; then
+            echo "::error::libVLC could not be fetched: see the step 'Fetch the pinned libVLC and place it (macOS)'"
+          fi
+          exit 1
       - name: Free disk at the end (macOS)
         if: ${{ always() && runner.os == 'macOS' }}
         run: |
