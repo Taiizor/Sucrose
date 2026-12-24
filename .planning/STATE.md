@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-28-PLAN.md
-last_updated: "2026-12-24T14:23:46.758Z"
+stopped_at: Completed 06-29-PLAN.md
+last_updated: "2026-12-24T15:43:11.088Z"
 last_activity: 2026-12-24
-last_activity_desc: Phase 06 execution started
-state_head: b5b3904d3eeca811a0a7b29cbc0b6f02d93d8f38
+last_activity_desc: Executed Phase 6 Round B (06-09..06-29)
+state_head: 57d524bf568971a5487699a796ef7ba56ba5c130
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 321
-  completed_plans: 320
+  completed_plans: 321
   percent: 63
 ---
 
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 06 (M5 — macOS) — EXECUTING
-Plan: 29 of 29
-Status: Ready to execute
-Last activity: 2026-12-24 — Phase 06 execution started
-Next step: `/gsd-execute-phase 6` for 06-29 (Round B, sequential; 06-09..06-28 are done). The orchestrator pushes `develop-rust` at 06-29 without asking again (D-49, Round B only), with at most two repeats for fixes. That run also has to confirm the fix of `upload_refuses_what_the_server_refuses` on the macOS legs: when it is green there, set the entry in 06 deferred-items.md to `status: resolved`; a new failure without a `fake server: ...` line has another cause. MAC-01 and MAC-04 probably stay unmarked after the round (06-REAL-MAC.md holds the parts only a real Mac can show). At the end of the round show the maintainer the screenshots and the 32 new Turkish texts (table EN to TR in 06-28-SUMMARY.md). The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. Then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 06 (M5 — macOS) — Rounds A and B executed; Rounds C–F not planned yet
+Plan: 29 of 29 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29); Rounds C–F are planned one at a time (06-CONTEXT D-38)
+Status: Round B executed; ready to plan Round C
+Last activity: 2026-12-24 - Executed Phase 6 Round B (06-09..06-29): every monitor and Space, Span, fullscreen, power and session events, desktop icons, OS wallpaper, menu bar, start at login and Sucrose.app; closed on CI run 51606664000, all ten jobs green
+Next step: ask the maintainer the end-of-round questions of Round B (the pictures of the final run and the 32 new Turkish texts, table EN to TR in 06-28-SUMMARY.md; the answer goes under "Maintainer's end-of-round answers" in 06-29-SUMMARY.md), then `/gsd-plan-phase 6` → "Add more plans" for Round C (engines). The first Round C plan that touches `rust.yml` takes the two open entries at the end of 06 deferred-items.md. D-49 covers the pushes of Round B only. MAC-01 and MAC-04 are built and stay Pending (06-REAL-MAC.md holds the parts only a real Mac can show). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 20 decisions without a plan (D-02, D-03, D-06, D-10..D-12, D-15, D-17, D-18, D-20..D-22, D-26, D-28, D-30, D-41, D-43..D-46) and the requirements MAC-02, MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -377,6 +377,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P26 | 16 min | 2 tasks | 7 files |
 | Phase 06 P27 | 11 min | 2 tasks | 13 files |
 | Phase 06 P28 | 10 min | 2 tasks | 14 files |
+| Phase 06 P29 | 68 min | 2 tasks | 7 files |
 
 ## Accumulated Context
 
@@ -862,6 +863,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-26: service tests run on Windows and macOS; a test that waits for a later round returns through needs(test, Need), and one that needs two rounds names the later
 - [Phase 06]: 06-27: texts that name a macOS thing use Apple's name for it (from memory, unchecked on a Mac); Sucrose's own words follow each language file
 - [Phase 06]: 06-28: the Turkish review list holds only the 32 new keys of Round B; the awaited-translation filter of 06-20 is gone, so a new English key needs its translations before the locale test passes
+- [Phase 06]: 06-29: MAC-01 and MAC-04 stay Pending after Round B; every MAC-01 part and 3 of 4 MAC-04 parts have a real-Mac row (06-CONTEXT D-01, D-38)
+- [Phase 06]: 06-29: Round B closes on CI run 51606664000 (b003b900, all ten jobs green); push 5 needed no repeat
+- [Phase 06]: 06-29: the dead login item on the hosted Intel images stays open: 9 of 24 first registrations dead over six runs, none in the last one
 
 ### Pending Todos
 
@@ -887,7 +891,7 @@ Recent decisions affecting current work:
 - [Phase 5]: STOR-01 and FMT-05 depend on D-022 (deferred); use the existing v8 endpoints until the API rewrite
 - [Phase 5]: RESOLVED: the update signing key scheme is Ed25519 (D-063)
 - [Phase 6]: No Apple Developer ID yet (D-025); macOS packages stay unsigned, manual tests need a real Mac
-- [Phase 6]: Round A, for Round B: macOS may clean unused files out of the per-user temp folder (/var/folders/.../T), which would take the socket and the lock file of a long-running service (06-04; unverified: check it, then touch both files regularly or choose another folder within the 103-byte limit); count the process's windows over several attach and drop cycles of the surface (deferred-items.md)
+- [Phase 6]: RESOLVED in Round B (06-13: five attach and drop cycles leave one window; 06-24, D-080: the endpoint files are renewed and a lost socket is bound again; the run of more than three days is RM-34). Was, Round A for Round B: macOS may clean unused files out of the per-user temp folder (/var/folders/.../T), which would take the socket and the lock file of a long-running service (06-04; unverified: check it, then touch both files regularly or choose another folder within the 103-byte limit); count the process's windows over several attach and drop cycles of the surface (deferred-items.md)
 - [Phase 6]: Round A, for the real-Mac session: accelerated OpenGL, VideoToolbox decoding (hwdec=no in CI), a backing scale above 1, several displays, macOS 14.x and the desktop level over a real wallpaper picture were not observed; the renderer log there must show neither "Audio device underrun" nor "Audio/Video desynchronisation", which the software renderer of the CI runners causes
 - [Phase 7]: On Linux the endpoint name still takes the user name from USERNAME/USER (06-04), so a service and a Portal started with different values would not meet
 - [Phase 7]: Linux package formats are decided in Phase 7
@@ -985,6 +989,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-24T14:22:56.073Z
-Stopped at: Completed 06-28-PLAN.md
+Last session: 2026-12-24T15:42:16.126Z
+Stopped at: Completed 06-29-PLAN.md
 Resume file: None
