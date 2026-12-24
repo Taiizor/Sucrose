@@ -1,4 +1,6 @@
-//! Windowed CEF browser hosted as a child of a renderer's desktop surface (D-013, D-32, D-036).
+//! Windowed CEF browser hosted as a child of a renderer's desktop surface (D-013, D-32, D-036), on Windows and macOS.
+//! The host, its handlers, the pump, the settings, the close loop and the freeze are shared; only making, showing,
+//! hiding, resizing and destroying the browser's window (Windows) or view (macOS) is per OS, in the module `window`.
 //!
 //! [Findings 1 of the Phase 4 research] CEF runs on the thread that created the surface, with the external message
 //! pump: CEF asks to be pumped through `OnScheduleMessagePumpWork` (see [`CefStart::wake`]), the renderer's loop calls
@@ -11,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-#[cfg(any(test, all(windows, has_cef)))]
+#[cfg(any(test, has_cef))]
 use std::sync::{Mutex, PoisonError};
 pub use sucrose_engine_web::keys::{KeyAction, key_action};
 use sucrose_engine_web::{
@@ -20,6 +22,14 @@ use sucrose_engine_web::{
     profile::ProfileLease,
 };
 
+#[cfg(all(windows, has_cef))]
+#[path = "browser/window_win.rs"]
+mod window;
+
+#[cfg(all(target_os = "macos", has_cef))]
+#[path = "browser/window_mac.rs"]
+mod window;
+
 /// The longest the pump timer waits between two pump calls (about 30 Hz): CEF's own sample's safety net for work it
 /// forgot to announce.
 pub const MAX_PUMP_DELAY_MS: u32 = 33;
@@ -27,7 +37,7 @@ pub const MAX_PUMP_DELAY_MS: u32 = 33;
 /// Why the CEF engine did not start. Every variant is a value for the renderer to report, never a panic (T-04-07).
 #[derive(Debug, thiserror::Error)]
 pub enum CefError {
-    /// This build or this OS has no CEF host (a processor without a pinned dist, macOS so far, other systems).
+    /// This build or this OS has no CEF host (a processor without a pinned dist, other systems than Windows and macOS).
     #[error("CEF is not available on this system")]
     Unsupported,
     /// `libcef.dll` or the macOS framework (or a file it needs) is missing or cannot be loaded.
@@ -39,7 +49,7 @@ pub enum CefError {
     /// CEF could not create the browser window.
     #[error("CEF could not create the browser window")]
     CreateBrowser,
-    /// A Win32 call on the browser window failed.
+    /// A call on the browser's window or view failed.
     #[error("the browser window could not be moved: {0}")]
     Window(String),
 }
@@ -60,7 +70,7 @@ pub type PageCallsCallback = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Syn
 #[derive(Debug)]
 pub struct Repainted {
     /// The DevTools message id of the evaluation that waits for the frames, 0 while none is pending.
-    #[cfg(any(test, all(windows, has_cef)))]
+    #[cfg(any(test, has_cef))]
     pending: std::sync::atomic::AtomicI32,
     shown: std::sync::atomic::AtomicBool,
 }
@@ -69,7 +79,7 @@ impl Default for Repainted {
     /// A page that was never hidden shows its picture.
     fn default() -> Self {
         Self {
-            #[cfg(any(test, all(windows, has_cef)))]
+            #[cfg(any(test, has_cef))]
             pending: std::sync::atomic::AtomicI32::new(0),
             shown: std::sync::atomic::AtomicBool::new(true),
         }
@@ -84,7 +94,7 @@ impl Repainted {
     }
 
     /// The page was hidden: it shows nothing of its own until it is shown and has painted again.
-    #[cfg(any(test, all(windows, has_cef)))]
+    #[cfg(any(test, has_cef))]
     fn clear(&self) {
         self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
         self.shown.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -92,7 +102,7 @@ impl Repainted {
 
     /// The page was shown again and its frames were asked for under the DevTools message `id`; an id of 0 means CEF
     /// refused the call, and without an answer to wait for the page counts as shown.
-    #[cfg(any(test, all(windows, has_cef)))]
+    #[cfg(any(test, has_cef))]
     fn wait_for(&self, id: i32) {
         if id == 0 {
             self.pending.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -104,7 +114,7 @@ impl Repainted {
 
     /// DevTools answered the message `id`, a success or not: when it is the pending evaluation, the page has had its
     /// frames (or cannot have them, which waits no longer either). `true` when it was.
-    #[cfg(any(test, all(windows, has_cef)))]
+    #[cfg(any(test, has_cef))]
     fn answered(&self, id: i32) -> bool {
         let ordering = std::sync::atomic::Ordering::SeqCst;
         let pending = id != 0 && self.pending.compare_exchange(id, 0, ordering, ordering).is_ok();
@@ -119,7 +129,8 @@ impl Repainted {
 pub struct CefStart {
     /// The CEF log file of this renderer (`CefRenderer-<slot>.log`).
     pub log_file: PathBuf,
-    /// The executable CEF starts for its subprocesses: this one (D-036).
+    /// The executable CEF starts for its subprocesses on Windows: this one (D-036). On macOS CEF starts the helper app
+    /// instead, which the host finds itself.
     pub subprocess_path: PathBuf,
     /// Wakes the surface thread so it calls [`CefHost::do_work`]; called from any thread.
     pub wake: Arc<dyn Fn() + Send + Sync>,
@@ -264,6 +275,40 @@ pub fn settings_values(
     })
 }
 
+/// The paths of CEF's settings that differ by OS, as the window module of this OS gives them; an empty one stays CEF's
+/// own default.
+#[cfg(has_cef)]
+struct SettingsPaths {
+    browser_subprocess_path: String,
+    framework_dir_path: String,
+    main_bundle_path: String,
+}
+
+/// `path` as the text CEF takes; `what` names it in the error.
+#[cfg(has_cef)]
+fn utf8(path: &Path, what: &str) -> Result<String, CefError> {
+    path.to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| CefError::Initialize(format!("the {what} path is not valid UTF-8")))
+}
+
+/// How long [`CefHost::start`] waits on macOS for CEF's context to be ready, before which CEF makes no browser.
+#[cfg(any(test, has_cef))]
+const CONTEXT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Runs `step` until `ready` says yes or `limit` has passed. `true` when it is ready.
+#[cfg(any(test, has_cef))]
+fn wait_until(ready: impl Fn() -> bool, mut step: impl FnMut(), limit: Duration) -> bool {
+    let started = std::time::Instant::now();
+    while !ready() {
+        if started.elapsed() >= limit {
+            return false;
+        }
+        step();
+    }
+    true
+}
+
 /// How long the pump timer waits after a pump call, given the delay CEF last asked for: asap becomes 1 ms, nothing
 /// asked becomes [`MAX_PUMP_DELAY_MS`], and no delay is longer than that.
 #[must_use]
@@ -346,13 +391,13 @@ pub fn set_focus_answer(popup: bool, request: FocusRequest) -> i32 {
 pub const INSPECT_COMMAND_ID: i32 = 26500;
 
 /// The pump requests CEF made, kept until the surface thread serves them.
-#[cfg(any(test, all(windows, has_cef)))]
+#[cfg(any(test, has_cef))]
 struct Pump {
     requested: Mutex<Option<i64>>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-#[cfg(any(test, all(windows, has_cef)))]
+#[cfg(any(test, has_cef))]
 impl Pump {
     /// CEF wants a pump call in `delay_ms` (any thread): remember the soonest and wake the surface thread.
     fn schedule(&self, delay_ms: i64) {
@@ -372,208 +417,66 @@ impl Pump {
     }
 }
 
-#[cfg(all(windows, has_cef))]
+/// Keeps the external message pump from being entered again while it runs: a run loop nested inside CEF's work may ask
+/// for another call, which then runs nothing and is made up for as soon as the running one is over, as CEF's own sample
+/// does it.
+#[cfg(any(test, has_cef))]
+#[derive(Default)]
+struct PumpGuard {
+    /// A pump call runs now.
+    working: std::sync::atomic::AtomicBool,
+    /// Another pump call was asked for while one ran, and was left out.
+    reentered: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(any(test, has_cef))]
+impl PumpGuard {
+    /// Runs one pump call, `work`, and returns how many milliseconds the pump timer should wait before the next one.
+    fn run(&self, pump: &Pump, work: impl FnOnce()) -> u32 {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.working.swap(true, SeqCst) {
+            self.reentered.store(true, SeqCst);
+            return 1;
+        }
+        let taken = pump.take();
+        work();
+        self.working.store(false, SeqCst);
+        if self.reentered.swap(false, SeqCst) {
+            pump.schedule(0);
+        }
+        // Work CEF asked for while it ran counts; a request that was due now was just served.
+        next_pump_delay_ms(pump.peek().or(taken.filter(|delay| *delay > 0)))
+    }
+}
+
+#[cfg(has_cef)]
 mod imp {
     use std::{
         cell::{Cell, RefCell},
-        path::Path,
         sync::{
             Arc, Mutex, PoisonError,
             atomic::{AtomicBool, Ordering},
         },
         thread::{self, ThreadId},
-        time::{Duration, Instant},
+        time::Instant,
     };
 
     use cef::{args::Args, *};
-    use windows::Win32::{
-        Foundation::{HWND, LPARAM, RECT, WPARAM},
-        System::LibraryLoader::LoadLibraryW,
-        UI::WindowsAndMessaging::{
-            DestroyWindow, FindWindowExW, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, PostMessageW,
-            SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_THICKFRAME, WS_VISIBLE,
-        },
-    };
-    use windows::core::{PCWSTR, w};
-
     use sucrose_engine_web::{
         args::{Switch, plan_cef_command_line},
         youtube::{https_host, referer_for},
     };
 
     use super::{
-        CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID,
-        KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, Repainted, THROTTLE_RATE, TWO_FRAMES,
-        USER_DATA_DIR_SWITCH, browser_size, close_step, do_close_answer, key_action, next_pump_delay_ms,
-        set_focus_answer, settings_values,
+        CONTEXT_TIMEOUT, CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH,
+        INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, PumpGuard, Repainted,
+        THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step, do_close_answer, key_action, set_focus_answer,
+        settings_values, utf8, wait_until, window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
     const SHIFT_DOWN: u32 = 1 << 1;
     const CONTROL_DOWN: u32 = 1 << 2;
-
-    /// The window info of the wallpaper browser: a child of the desktop surface at 0,0, `width` x `height`, created
-    /// hidden and shown by [`show_browser_window`] once CEF has made it, and with `WS_EX_NOACTIVATE`.
-    ///
-    /// Without `WS_EX_NOACTIVATE` in the window info CEF shows Chromium's widget with `SW_SHOWNORMAL`, and Chromium then
-    /// activates it (`SetForegroundWindow`) and gives it the focus (`SetFocus`) while the browser is made. The surface
-    /// shares the shell's input state, so that takes the keyboard focus of the desktop and activates Progman, which can
-    /// take the foreground from the user's window (debug session cef-start-steals-focus). CEF copies the style onto the
-    /// widget for that first show only, so a forwarded click still focuses the page; the browser window keeps it, which
-    /// changes nothing else for a child window. The legacy host (CefSharp's `ActivateBrowserOnCreation` off) did the same.
-    ///
-    /// Chromium's widget window inside the browser window (`Chrome_WidgetWin_1`) has `WS_THICKFRAME` and keeps the
-    /// default sizing frame from its first `WM_NCCALCSIZE` until its first frame change. In a visible browser window
-    /// Windows paints that classic 7 px frame into the desktop surface during the creation, and nothing paints over it:
-    /// the widget never paints its client area with GDI, so the frame stays on screen until the GPU process shows the
-    /// first frame of the page, a light border around the screen while a wallpaper loads (debug session
-    /// web-loading-white-border). A hidden window paints nothing while it is made.
-    fn wallpaper_window_info(parent: cef::sys::HWND, width: i32, height: i32) -> WindowInfo {
-        let mut info = WindowInfo {
-            runtime_style: RuntimeStyle::ALLOY,
-            ..WindowInfo::default()
-        }
-        .set_as_child(
-            parent,
-            &Rect {
-                x: 0,
-                y: 0,
-                width,
-                height,
-            },
-        );
-        info.style &= !WS_VISIBLE.0;
-        info.ex_style |= WS_EX_NOACTIVATE.0;
-        info
-    }
-
-    /// Shows the browser window that [`wallpaper_window_info`] created hidden, after taking the sizing frame off
-    /// Chromium's widget ([`drop_sizing_frame`]). A widget that still has a non-client frame is logged, because that
-    /// frame would show until the page's first frame.
-    fn show_browser_window(browser: &Browser) {
-        let Some(host) = browser.host() else {
-            tracing::warn!("the browser has no host, its window cannot be shown");
-            return;
-        };
-        let window = HWND(host.window_handle().0.cast());
-        let widget = chromium_widget(window);
-        if let Some(widget) = widget {
-            drop_sizing_frame(widget);
-        }
-        let frame = widget.and_then(non_client_size);
-        // SAFETY: `window` belongs to this thread's browser; ShowWindow validates the handle. The return value is the
-        // previous visibility, which is not needed.
-        let _ = unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
-        match frame {
-            Some((0, 0)) | None => tracing::debug!(widget = widget.is_some(), "browser window shown"),
-            Some((width, height)) => tracing::warn!(
-                width,
-                height,
-                "the Chromium widget still has a window frame when its browser window is shown; it may show as a border \
-                 until the page's first frame"
-            ),
-        }
-    }
-
-    /// Chromium's widget window inside the browser window `window` (`Chrome_WidgetWin_1`). Only this browser's own window
-    /// is searched.
-    fn chromium_widget(window: HWND) -> Option<HWND> {
-        // SAFETY: `window` is this thread's browser window and the class is a valid NUL-terminated literal;
-        // FindWindowExW only reads the window tree and fails for a window that is gone.
-        unsafe { FindWindowExW(Some(window), None, w!("Chrome_WidgetWin_1"), PCWSTR::null()) }.ok()
-    }
-
-    /// Hides or shows the browser window `window` together with Chromium's widget window `widget` inside it, without
-    /// activating either. The browser window alone is not enough after a lifecycle freeze: `Page.setWebLifecycleState`
-    /// `frozen` hides the page, `active` does not show it again, and Chromium shows it again only when its widget window
-    /// itself is shown; with the browser window alone the page stayed hidden and black after a Heavy resume (debug
-    /// session cef-heavy-resume-stays-black). The order is [`show_order`].
-    fn set_shown(window: HWND, widget: Option<HWND>, shown: bool) {
-        let command = if shown { SW_SHOWNOACTIVATE } else { SW_HIDE };
-        let order = show_order(shown).map(|part| match part {
-            Part::Window => Some(window),
-            Part::Widget => widget,
-        });
-        for hwnd in order.into_iter().flatten() {
-            // SAFETY: a window of this thread's browser; ShowWindow validates the handle. The return value is the
-            // previous visibility, which is not needed.
-            let _ = unsafe { ShowWindow(hwnd, command) };
-        }
-    }
-
-    /// One of the two windows [`set_shown`] hides or shows.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Part {
-        /// The browser window CEF made as a child of the surface.
-        Window,
-        /// Chromium's widget window inside it.
-        Widget,
-    }
-
-    /// The order in which [`set_shown`] changes the two windows. A widget shown inside a browser window that is still
-    /// hidden does not count for Chromium: the thaw that showed the widget first left the page hidden and black in 3 of 3
-    /// runs. So the widget is shown once the browser window is visible again, and hidden while the browser window still
-    /// shows it.
-    fn show_order(shown: bool) -> [Part; 2] {
-        if shown {
-            [Part::Window, Part::Widget]
-        } else {
-            [Part::Widget, Part::Window]
-        }
-    }
-
-    /// Takes `WS_THICKFRAME` off Chromium's widget window. Its `WM_NCCALCSIZE` gives the whole window to the page, but
-    /// `DefWindowProc` still draws the classic sizing frame of a `WS_THICKFRAME` window over the client area on some
-    /// non-client messages (the frame came back about 0.4 s after the show, with the widget's title and size unchanged,
-    /// and stayed until the page's first GPU frame). A child of the desktop surface is never resized with the mouse, so
-    /// the style has no use here.
-    fn drop_sizing_frame(widget: HWND) {
-        // SAFETY: reads a style of a window of this thread's browser; 0 for a window that is gone.
-        let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) } as u32;
-        let Some(without) = without_sizing_frame(style) else {
-            return;
-        };
-        // SetWindowLongPtrW takes isize on 64-bit Windows and is SetWindowLongW with i32 on 32-bit Windows, so the cast
-        // follows the pointer width; GWL_STYLE keeps the same 32 bits either way.
-        // SAFETY: changes a style of a window of this thread's browser; the return value is the old style.
-        let _ = unsafe { SetWindowLongPtrW(widget, GWL_STYLE, without as _) };
-        // SAFETY: plain handle and flags; only the frame is recalculated (no move, size, z-order or activation).
-        let changed = unsafe {
-            SetWindowPos(
-                widget,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-            )
-        };
-        if let Err(error) = changed {
-            tracing::warn!(%error, "the Chromium widget's frame change was not applied");
-        }
-    }
-
-    /// `style` without `WS_THICKFRAME`, or `None` when it has none.
-    fn without_sizing_frame(style: u32) -> Option<u32> {
-        let frame = WS_THICKFRAME.0;
-        (style & frame != 0).then_some(style & !frame)
-    }
-
-    /// How much wider and taller `window` is than its client area: the size of its non-client frame.
-    fn non_client_size(window: HWND) -> Option<(i32, i32)> {
-        let mut outer = RECT::default();
-        let mut client = RECT::default();
-        // SAFETY: both rectangles are valid out pointers; the calls fail for a window that is gone.
-        unsafe { GetWindowRect(window, &mut outer) }.ok()?;
-        // SAFETY: as above.
-        unsafe { GetClientRect(window, &mut client) }.ok()?;
-        Some((
-            (outer.right - outer.left) - (client.right - client.left),
-            (outer.bottom - outer.top) - (client.bottom - client.top),
-        ))
-    }
 
     /// What the handlers share with the host.
     struct Shared {
@@ -595,9 +498,14 @@ mod imp {
     wrap_browser_process_handler! {
         struct PumpHandler {
             pump: Arc<Pump>,
+            context_ready: Arc<AtomicBool>,
         }
 
         impl BrowserProcessHandler {
+            fn on_context_initialized(&self) {
+                self.context_ready.store(true, Ordering::SeqCst);
+            }
+
             fn on_schedule_message_pump_work(&self, delay_ms: i64) {
                 self.pump.schedule(delay_ms);
             }
@@ -813,19 +721,6 @@ mod imp {
         }
     }
 
-    /// Destroys the browser's own window, a child of the desktop surface. With `DoClose` answered 1 this is what
-    /// completes the close: CEF sees the window go, destroys the browser and calls `OnBeforeClose`.
-    fn tear_down(browser: &Browser) {
-        let Some(host) = browser.host() else { return };
-        let window = HWND(host.window_handle().0.cast());
-        // SAFETY: the window is this browser's own window, which CEF created on this thread (the thread that runs CEF
-        // with the external message pump), so DestroyWindow may destroy it here; it validates the handle and fails for
-        // a window that is gone, which only means the close already happened.
-        if let Err(error) = unsafe { DestroyWindow(window) } {
-            tracing::debug!(%error, "the browser window is already gone");
-        }
-    }
-
     /// The address a browser is made on while a document-start script is registered before the wallpaper page loads.
     const BLANK_PAGE: &str = "about:blank";
 
@@ -912,12 +807,7 @@ mod imp {
     /// the page point `inspect_at` when given. Only ever called for a user action (D-13).
     fn show_devtools(browser: &Browser, inspect_at: Option<&Point>) {
         let Some(host) = browser.host() else { return };
-        let window_info = WindowInfo {
-            runtime_style: RuntimeStyle::ALLOY,
-            ..WindowInfo::default()
-        }
-        .set_as_popup(cef::sys::HWND(std::ptr::null_mut()), "Sucrose DevTools");
-        host.show_dev_tools(Some(&window_info), None, None, inspect_at);
+        host.show_dev_tools(Some(&window::devtools_window_info()), None, None, inspect_at);
     }
 
     wrap_context_menu_handler! {
@@ -978,7 +868,7 @@ mod imp {
                 &self,
                 browser: Option<&mut Browser>,
                 event: Option<&KeyEvent>,
-                _os_event: Option<&mut cef::sys::MSG>,
+                _os_event: window::OsEvent<'_>,
                 _is_keyboard_shortcut: Option<&mut ::std::os::raw::c_int>,
             ) -> ::std::os::raw::c_int {
                 let Some(event) = event else { return 0 };
@@ -1069,12 +959,13 @@ mod imp {
     pub struct CefHost {
         browser: Browser,
         pump: Arc<Pump>,
+        guard: PumpGuard,
         shared: Arc<Shared>,
         thread: ThreadId,
         /// Held until CEF has shut down: the profile folder is this instance's for as long as CEF may touch it.
         profile: Option<Arc<ProfileLease>>,
-        /// The Chromium widget window that gets the forwarded input messages (0 until found).
-        target: Cell<isize>,
+        /// Where forwarded input messages go.
+        input: window::Input,
         /// What the Heavy step did, until [`CefHost::thaw`] undoes it.
         frozen: Cell<Option<Freeze>>,
         /// Whether the page shows a picture again after the latest Heavy resume.
@@ -1082,8 +973,6 @@ mod imp {
         /// The DevTools observer that marks [`CefHost::repainted`], registered at the first Heavy step; `Some(None)`
         /// when CEF refused it.
         observer: RefCell<Option<Option<Registration>>>,
-        /// Whether the missing widget was already reported.
-        target_missing_logged: Cell<bool>,
     }
 
     impl std::fmt::Debug for CefHost {
@@ -1092,42 +981,29 @@ mod imp {
         }
     }
 
-    /// Loads `libcef.dll` from beside this executable, so that a missing or broken file is an error value:
-    /// the delay-load helper would raise an exception in the first CEF call instead. The handle stays loaded, and the
-    /// delay-load finds the module by name.
-    fn probe_library() -> Result<(), CefError> {
-        let dir = std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(Path::to_path_buf))
-            .ok_or_else(|| CefError::Load("the folder of this program is unknown".to_owned()))?;
-        let library = dir.join("libcef.dll");
-        if !library.is_file() {
-            return Err(CefError::Load("libcef.dll is not next to this program".to_owned()));
-        }
-        // SAFETY: loading a DLL by full path from the program's own folder; the pinned CEF dist (hash-verified by
-        // xtask) is what is there, and the module is never unloaded.
-        unsafe { LoadLibraryW(&windows::core::HSTRING::from(library.as_os_str())) }
-            .map(|_| ())
-            .map_err(|error| CefError::Load(error.to_string()))
-    }
-
-    fn utf8(path: &Path, what: &str) -> Result<String, CefError> {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| CefError::Initialize(format!("the {what} path is not valid UTF-8")))
-    }
-
     impl CefHost {
-        /// Initialises CEF on this thread and opens a windowed browser as a child of the window `parent_hwnd`,
-        /// covering `rect` (left, top, right, bottom; the child sits at 0,0 of its parent), showing `url`.
-        pub fn start(parent_hwnd: u64, rect: [i32; 4], url: &str, start: &CefStart) -> Result<Self, CefError> {
-            probe_library()?;
+        /// Initialises CEF on this thread and opens a windowed browser inside the desktop surface `parent` (the window
+        /// handle on Windows, the engine view on macOS), showing `url`. On Windows the browser covers `rect` (left, top,
+        /// right, bottom; the child sits at 0,0 of its parent); on macOS it is as large as the view.
+        ///
+        /// # Errors
+        /// [`CefError::Load`] when CEF's files are missing or do not load, before any CEF call; the other variants for
+        /// what CEF or the window system refused.
+        pub fn start(parent: u64, rect: [i32; 4], url: &str, start: &CefStart) -> Result<Self, CefError> {
+            window::pooled(|| Self::start_in_pool(parent, rect, url, start))
+        }
+
+        fn start_in_pool(parent: u64, rect: [i32; 4], url: &str, start: &CefStart) -> Result<Self, CefError> {
+            window::load_library()?;
+            let paths = window::settings_paths(start)?;
             // CEF requires the API version before any other call.
             let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
             let pump = Arc::new(Pump {
                 requested: Mutex::new(None),
                 wake: Arc::clone(&start.wake),
             });
+            let guard = PumpGuard::default();
+            let context_ready = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared {
                 closed: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
@@ -1161,17 +1037,17 @@ mod imp {
                 "chromium switches"
             );
             let mut app = HostApp::new(
-                PumpHandler::new(Arc::clone(&pump)),
+                PumpHandler::new(Arc::clone(&pump), Arc::clone(&context_ready)),
                 values.ignore_certificate_errors,
                 plan.applied,
                 values.user_data_dir.clone(),
             );
-            let settings = Settings {
+            let mut settings = Settings {
                 no_sandbox: 1,
                 external_message_pump: 1,
                 multi_threaded_message_loop: 0,
                 windowless_rendering_enabled: 0,
-                browser_subprocess_path: CefString::from(utf8(&start.subprocess_path, "subprocess")?.as_str()),
+                browser_subprocess_path: CefString::from(paths.browser_subprocess_path.as_str()),
                 log_file: CefString::from(utf8(&start.log_file, "log file")?.as_str()),
                 locale: CefString::from("en-US"),
                 root_cache_path: CefString::from(values.root_cache_path.as_str()),
@@ -1184,8 +1060,14 @@ mod imp {
                 remote_debugging_port: start.sucrose.debugging_port.map_or(0, i32::from),
                 ..Settings::default()
             };
+            if !paths.framework_dir_path.is_empty() {
+                settings.framework_dir_path = CefString::from(paths.framework_dir_path.as_str());
+            }
+            if !paths.main_bundle_path.is_empty() {
+                settings.main_bundle_path = CefString::from(paths.main_bundle_path.as_str());
+            }
             let args = Args::new();
-            // SAFETY-free API, but it is the call that starts Chromium: it must run on the thread that pumps.
+            // Not an unsafe call, but it is the one that starts Chromium: it must run on the thread that pumps.
             let initialised = cef::initialize(
                 Some(args.as_main_args()),
                 Some(&settings),
@@ -1195,6 +1077,23 @@ mod imp {
             if initialised != 1 {
                 return Err(CefError::Initialize(format!("initialize returned {initialised}")));
             }
+            // On macOS CEF makes no browser before its context is ready, which takes the pump (06-PROBE.md, Round C).
+            // Windows has it ready when initialize returns.
+            if cfg!(target_os = "macos")
+                && !wait_until(
+                    || context_ready.load(Ordering::SeqCst),
+                    || {
+                        window::pooled(|| guard.run(&pump, cef::do_message_loop_work));
+                        window::wait_step();
+                    },
+                    CONTEXT_TIMEOUT,
+                )
+            {
+                cef::shutdown();
+                return Err(CefError::Initialize(
+                    "CEF's context did not get ready in time".to_owned(),
+                ));
+            }
             // The virtual origin must exist before the first navigation, or the page request goes to the network.
             if !crate::scheme::register(start.roots.clone()) {
                 cef::shutdown();
@@ -1202,10 +1101,14 @@ mod imp {
                     "the scheme handler of the virtual origin could not be registered".to_owned(),
                 ));
             }
-            let (width, height) = browser_size(rect);
-            // SAFETY-free: the handle is only an identifier CEF passes to Win32.
-            let parent = cef::sys::HWND(parent_hwnd as usize as *mut cef::sys::HWND__);
-            let window_info = wallpaper_window_info(parent, width, height);
+            window::prepare_context();
+            let window_info = match window::window_info(parent, rect) {
+                Ok(info) => info,
+                Err(error) => {
+                    cef::shutdown();
+                    return Err(error);
+                }
+            };
             let browser_settings = BrowserSettings {
                 // Opaque black until the page paints.
                 background_color: 0xFF00_0000,
@@ -1254,18 +1157,18 @@ mod imp {
                     frame.load_url(Some(&CefString::from(url)));
                 }
             }
-            show_browser_window(&browser);
+            window::show(&browser);
             Ok(Self {
                 browser,
                 pump,
+                guard,
                 shared,
                 thread: thread::current().id(),
                 profile: start.profile.clone(),
-                target: Cell::new(0),
+                input: window::Input::default(),
                 frozen: Cell::new(None),
                 repainted: Arc::new(Repainted::default()),
                 observer: RefCell::new(None),
-                target_missing_logged: Cell::new(false),
             })
         }
 
@@ -1277,85 +1180,21 @@ mod imp {
                 thread::current().id(),
                 "CEF is pumped on the thread that started it"
             );
-            let taken = self.pump.take();
-            cef::do_message_loop_work();
-            // Work CEF asked for while it ran counts; a request that was due now was just served.
-            next_pump_delay_ms(self.pump.peek().or(taken.filter(|delay| *delay > 0)))
+            window::pooled(|| self.guard.run(&self.pump, cef::do_message_loop_work))
         }
 
-        /// Moves the browser window onto the surface rectangle (left, top, right, bottom; physical pixels), to 0,0
-        /// of its parent and the size of the rectangle.
+        /// Fits the browser to the surface again after it moved: on Windows to the size of `rect` (left, top, right,
+        /// bottom; physical pixels) at 0,0 of its parent, on macOS to the surface's view.
+        ///
+        /// # Errors
+        /// [`CefError::Window`] when the browser's window or view is gone.
         pub fn set_rect(&self, rect: [i32; 4]) -> Result<(), CefError> {
-            let host = self
-                .browser
-                .host()
-                .ok_or_else(|| CefError::Window("the browser has no host".to_owned()))?;
-            let handle = host.window_handle();
-            let (width, height) = browser_size(rect);
-            // SAFETY: the window belongs to this thread's browser; SetWindowPos validates the handle and fails with
-            // an error for a window that is gone.
-            unsafe {
-                SetWindowPos(
-                    HWND(handle.0.cast()),
-                    None,
-                    0,
-                    0,
-                    width,
-                    height,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                )
-            }
-            .map_err(|error| CefError::Window(error.to_string()))
+            window::resize(&self.browser, rect)
         }
 
-        /// The Chromium widget of this browser: the child `Chrome_WidgetWin_0` of the browser window, else
-        /// `Chrome_WidgetWin_1`, as the legacy app finds it. Only this browser's own window is searched (T-04-46).
-        fn input_target(&self) -> Option<isize> {
-            let cached = self.target.get();
-            if cached != 0 {
-                return Some(cached);
-            }
-            let host = self.browser.host()?;
-            let browser = HWND(host.window_handle().0.cast());
-            for (name, class) in [
-                ("Chrome_WidgetWin_0", w!("Chrome_WidgetWin_0")),
-                ("Chrome_WidgetWin_1", w!("Chrome_WidgetWin_1")),
-            ] {
-                // SAFETY: `browser` is the window of this thread's browser and the class is a valid NUL-terminated
-                // literal; FindWindowExW only reads the window tree and fails for a window that is gone.
-                if let Ok(child) = unsafe { FindWindowExW(Some(browser), None, class, PCWSTR::null()) } {
-                    tracing::debug!(class = name, "input target found");
-                    self.target.set(child.0 as isize);
-                    return Some(child.0 as isize);
-                }
-            }
-            if !self.target_missing_logged.replace(true) {
-                tracing::warn!("the browser has no Chromium widget window yet, input is not forwarded until it has");
-            }
-            None
-        }
-
-        /// Posts one legacy input message to the Chromium widget of this browser; `false` when there is no such window
-        /// (yet) or the post failed.
+        /// Posts one legacy input message to the page; `false` when nothing took it (on macOS always, so far).
         pub fn post_to_widget(&self, message: u32, wparam: usize, lparam: isize) -> bool {
-            let Some(target) = self.input_target() else {
-                return false;
-            };
-            // SAFETY: plain integers and a window handle of this browser; PostMessageW validates the handle and fails
-            // for a window that is gone, which is handled below.
-            let posted = unsafe {
-                PostMessageW(
-                    Some(HWND(target as *mut core::ffi::c_void)),
-                    message,
-                    WPARAM(wparam),
-                    LPARAM(lparam),
-                )
-            };
-            if posted.is_err() {
-                // The widget may have been recreated: look for it again next time.
-                self.target.set(0);
-            }
-            posted.is_ok()
+            self.input.post(&self.browser, message, wparam, lparam)
         }
 
         /// Turns the mouse wheel by `delta` (120 per notch) at `(x, y)` of the page, through the browser host.
@@ -1390,7 +1229,7 @@ mod imp {
             }
         }
 
-        /// The Heavy step of a pause (D-044): hides the browser window with Chromium's widget in it ([`set_shown`]) and
+        /// The Heavy step of a pause (D-044): hides the browser (on Windows its window with Chromium's widget in it) and
         /// freezes the page lifecycle over the in-process DevTools protocol (`Page.setWebLifecycleState`); when CEF
         /// refuses that, the page's CPU is throttled instead (`Emulation.setCPUThrottlingRate`). The surface holds the
         /// picture meanwhile. A page that is frozen already stays as it is.
@@ -1400,10 +1239,7 @@ mod imp {
             }
             self.observe_frames();
             self.repainted.clear();
-            if let Some(host) = self.browser.host() {
-                let window = HWND(host.window_handle().0.cast());
-                set_shown(window, chromium_widget(window), false);
-            }
+            window::set_shown(&self.browser, false);
             let done = if call_dev_tools(
                 &self.browser,
                 "Page.setWebLifecycleState",
@@ -1425,8 +1261,8 @@ mod imp {
             done
         }
 
-        /// Undoes [`CefHost::freeze`]: the lifecycle is active again (or the throttle off), then the browser window and
-        /// Chromium's widget are shown without activating them, which makes the page visible again. Nothing happens for
+        /// Undoes [`CefHost::freeze`]: the lifecycle is active again (or the throttle off), then the browser is shown
+        /// again without activating it, which makes the page visible again. Nothing happens for
         /// a page that is not frozen.
         pub fn thaw(&self) -> Option<Freeze> {
             let done = self.frozen.take()?;
@@ -1449,16 +1285,7 @@ mod imp {
                 }
                 Freeze::HiddenOnly => {}
             }
-            if let Some(host) = self.browser.host() {
-                let window = HWND(host.window_handle().0.cast());
-                let widget = chromium_widget(window);
-                if widget.is_none() {
-                    tracing::warn!(
-                        "the browser window has no Chromium widget; the page may stay hidden after the resume"
-                    );
-                }
-                set_shown(window, widget, true);
-            }
+            window::set_shown(&self.browser, true);
             let id = if self.observe_frames() {
                 ask_for_frames(&self.browser)
             } else {
@@ -1503,11 +1330,13 @@ mod imp {
         /// Closes the browser, pumps until it is gone and shuts CEF down. Call it before the surface is dropped.
         ///
         /// CEF never gets to send its own close message (see `do_close_answer`): once it is ready (`DoClose`), or
-        /// after [`super::FORCED_TEAR_DOWN_AFTER`] without that, the browser window is destroyed here, and CEF ends
-        /// the browser with `OnBeforeClose`.
+        /// after [`super::FORCED_TEAR_DOWN_AFTER`] without that, the browser window is destroyed here (on macOS the view
+        /// leaves the surface), and CEF ends the browser with `OnBeforeClose`.
         pub fn close(self) {
             let Self {
                 browser,
+                pump,
+                guard,
                 shared,
                 profile,
                 observer,
@@ -1518,7 +1347,7 @@ mod imp {
             // Before CloseBrowser: CEF may ask DoClose from inside it.
             shared.closing.store(true, Ordering::SeqCst);
             if let Some(host) = browser.host() {
-                host.close_browser(1);
+                window::pooled(|| host.close_browser(1));
             }
             let started = Instant::now();
             let mut torn_down = false;
@@ -1542,12 +1371,12 @@ mod imp {
                         if !ready {
                             tracing::warn!("CEF was not ready to close the browser in time, its window is destroyed");
                         }
-                        tear_down(&browser);
+                        window::destroy(&browser);
                         torn_down = true;
                     }
                     CloseStep::Pump => {
-                        cef::do_message_loop_work();
-                        thread::sleep(Duration::from_millis(10));
+                        window::pooled(|| guard.run(&pump, cef::do_message_loop_work));
+                        window::wait_step();
                     }
                 }
             }
@@ -1605,198 +1434,12 @@ mod imp {
             handler.on_before_close(None);
             assert!(shared.closed.load(Ordering::SeqCst));
         }
-
-        // Only builds the window info; no CEF code runs.
-        #[test]
-        fn the_wallpaper_browser_window_is_made_hidden_and_not_activating_as_a_child_of_the_surface() {
-            let parent = cef::sys::HWND(0x1234 as *mut cef::sys::HWND__);
-            let info = wallpaper_window_info(parent, 1920, 1080);
-
-            assert_eq!(
-                info.style & WS_VISIBLE.0,
-                0,
-                "a visible browser window lets Windows paint the Chromium widget's sizing frame into the surface"
-            );
-            let child = windows::Win32::UI::WindowsAndMessaging::WS_CHILD.0;
-            assert_eq!(info.style & child, child, "it stays a child window of the surface");
-            assert_eq!(
-                info.ex_style & WS_EX_NOACTIVATE.0,
-                WS_EX_NOACTIVATE.0,
-                "without it CEF shows the widget activating and focused, which takes the desktop's focus and can take \
-                 the foreground from the user's window"
-            );
-            assert_eq!(info.parent_window.0, parent.0);
-            assert_eq!(
-                (info.bounds.x, info.bounds.y, info.bounds.width, info.bounds.height),
-                (0, 0, 1920, 1080)
-            );
-            assert_eq!(info.runtime_style, RuntimeStyle::ALLOY);
-        }
-
-        #[test]
-        fn only_the_sizing_frame_is_taken_off_a_window_style() {
-            // Chromium's widget style seen under the surface: WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS |
-            // WS_CLIPCHILDREN | WS_THICKFRAME | WS_MAXIMIZEBOX.
-            assert_eq!(without_sizing_frame(0x5605_0000), Some(0x5601_0000));
-            assert_eq!(
-                without_sizing_frame(0x5601_0000),
-                None,
-                "a style without the frame stays as it is"
-            );
-        }
-
-        // A plain Win32 window stands in for Chromium's widget: a hidden child with WS_THICKFRAME gets the default
-        // sizing frame, and after drop_sizing_frame it has no style bit and no non-client area left to paint.
-        #[test]
-        fn a_widget_without_its_sizing_frame_has_no_frame_left_to_paint() {
-            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP};
-
-            // SAFETY: the system STATIC class with valid literals, no menu or creation data; the windows are never
-            // shown and are destroyed below.
-            let parent = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
-                    w!("sucrose test parent"),
-                    WS_POPUP,
-                    0,
-                    0,
-                    400,
-                    300,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .expect("a hidden STATIC window can be created");
-            // SAFETY: as above, a child of the window made just above.
-            let widget = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
-                    w!("sucrose test widget"),
-                    WS_CHILD | WS_VISIBLE | WS_THICKFRAME,
-                    0,
-                    0,
-                    400,
-                    300,
-                    Some(parent),
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .expect("a child STATIC window can be created");
-            let before = non_client_size(widget).expect("the test window has a size");
-
-            drop_sizing_frame(widget);
-
-            let after = non_client_size(widget).expect("the test window has a size");
-            // SAFETY: reads a style of the test window.
-            let style = unsafe { GetWindowLongPtrW(widget, GWL_STYLE) } as u32;
-            // SAFETY: destroys the test windows this thread made; the child goes with its parent.
-            unsafe { DestroyWindow(parent) }.expect("the test window can be destroyed");
-            assert!(
-                before.0 > 0 && before.1 > 0,
-                "a WS_THICKFRAME child starts with a sizing frame: {before:?}"
-            );
-            assert_eq!(after, (0, 0), "no non-client frame is left");
-            assert_eq!(style & WS_THICKFRAME.0, 0);
-            assert_ne!(style & WS_VISIBLE.0, 0, "nothing else of the style changes");
-        }
-
-        // Plain STATIC windows stand in for the browser window and Chromium's widget; the parent is never shown, so
-        // nothing appears on the desktop, and the style bit says what ShowWindow did.
-        #[test]
-        fn the_heavy_step_hides_and_shows_chromiums_widget_with_the_browser_window() {
-            use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP};
-
-            // SAFETY: the system STATIC class with valid literals, no menu or creation data; the top window is never
-            // shown and is destroyed below.
-            let top = unsafe {
-                CreateWindowExW(
-                    WINDOW_EX_STYLE(0),
-                    w!("STATIC"),
-                    w!("sucrose test surface"),
-                    WS_POPUP,
-                    0,
-                    0,
-                    400,
-                    300,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            }
-            .expect("a hidden STATIC window can be created");
-            let child = |parent: HWND, name: PCWSTR| {
-                // SAFETY: as above, a visible child of a window this thread made.
-                unsafe {
-                    CreateWindowExW(
-                        WINDOW_EX_STYLE(0),
-                        w!("STATIC"),
-                        name,
-                        WS_CHILD | WS_VISIBLE,
-                        0,
-                        0,
-                        400,
-                        300,
-                        Some(parent),
-                        None,
-                        None,
-                        None,
-                    )
-                }
-                .expect("a child STATIC window can be created")
-            };
-            let window = child(top, w!("sucrose test browser window"));
-            let widget = child(window, w!("sucrose test widget"));
-            // SAFETY: reads a style of a test window.
-            let visible = |hwnd: HWND| unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_VISIBLE.0 != 0;
-
-            set_shown(window, Some(widget), false);
-            let hidden = (visible(window), visible(widget));
-            set_shown(window, Some(widget), true);
-            let shown = (visible(window), visible(widget));
-            set_shown(window, None, false);
-            let without_widget = (visible(window), visible(widget));
-            // SAFETY: destroys the test windows this thread made; the children go with their parent.
-            unsafe { DestroyWindow(top) }.expect("the test window can be destroyed");
-
-            assert_eq!(
-                hidden,
-                (false, false),
-                "the freeze hides Chromium's widget, not only the browser window"
-            );
-            assert_eq!(shown, (true, true), "the thaw shows both again");
-            assert_eq!(
-                without_widget,
-                (false, true),
-                "a browser window without a widget is still hidden"
-            );
-        }
-
-        #[test]
-        fn chromiums_widget_changes_only_inside_a_visible_browser_window() {
-            assert_eq!(
-                show_order(false),
-                [Part::Widget, Part::Window],
-                "the widget is hidden while the browser window still shows it"
-            );
-            assert_eq!(
-                show_order(true),
-                [Part::Window, Part::Widget],
-                "the widget is shown once the browser window is visible again"
-            );
-        }
     }
 }
 
-/// Targets without a CEF host (macOS so far, other systems and other processors): starting reports
+/// Targets without a CEF host (other systems than Windows and macOS, and other processors): starting reports
 /// [`CefError::Unsupported`].
-#[cfg(not(all(windows, has_cef)))]
+#[cfg(not(has_cef))]
 mod imp {
     use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS, Repainted};
 
@@ -1806,7 +1449,7 @@ mod imp {
 
     impl CefHost {
         /// Always fails: there is no CEF host on this target.
-        pub fn start(_parent_hwnd: u64, _rect: [i32; 4], _url: &str, _start: &CefStart) -> Result<Self, CefError> {
+        pub fn start(_parent: u64, _rect: [i32; 4], _url: &str, _start: &CefStart) -> Result<Self, CefError> {
             Err(CefError::Unsupported)
         }
 
@@ -2088,5 +1731,39 @@ mod tests {
         assert_eq!(pump.peek(), Some(15));
         assert_eq!(pump.take(), Some(15));
         assert_eq!(pump.take(), None);
+    }
+
+    // A call from inside a pump call runs nothing; the running one asks for it again once it is over.
+    #[test]
+    fn the_pump_is_never_entered_again_while_it_runs() {
+        let pump = Pump {
+            requested: Mutex::new(None),
+            wake: Arc::new(|| {}),
+        };
+        let guard = PumpGuard::default();
+        let mut inner = None;
+
+        guard.run(&pump, || {
+            inner = Some(guard.run(&pump, || panic!("the pump was entered again")));
+        });
+
+        assert_eq!(inner, Some(1));
+        assert_eq!(pump.peek(), Some(0), "the left out call is made as soon as possible");
+        let mut ran = false;
+        assert_eq!(guard.run(&pump, || ran = true), MAX_PUMP_DELAY_MS);
+        assert!(ran, "the guard is open again");
+    }
+
+    #[test]
+    fn the_wait_for_cefs_context_ends_with_the_context_or_the_limit() {
+        let steps = std::cell::Cell::new(0);
+
+        assert!(wait_until(
+            || steps.get() == 3,
+            || steps.set(steps.get() + 1),
+            CONTEXT_TIMEOUT
+        ));
+        assert_eq!(steps.get(), 3);
+        assert!(!wait_until(|| false, || {}, Duration::from_millis(5)));
     }
 }

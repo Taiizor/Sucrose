@@ -33,11 +33,11 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# The view CEF's browser goes into.
+# The view CEF's browser goes into, and the run loop the close loop turns.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["std", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = { workspace = true, features = ["std"] }
+objc2-foundation = { workspace = true, features = ["std", "NSDate", "NSRunLoop"] }
 
 [lints]
 workspace = true
