@@ -343,6 +343,16 @@ impl ImageTool for Hdiutil {
     }
 }
 
+/// The new folder an image is mounted on. Dropping it removes the folder when it is empty, so never the content of an image
+/// that would not detach.
+struct MountPoint(PathBuf);
+
+impl Drop for MountPoint {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
 /// A mounted image; dropping it detaches the image, also while a panic unwinds.
 struct Mounted<'a> {
     tool: &'a dyn ImageTool,
@@ -384,13 +394,11 @@ pub(crate) fn open_dmg<T>(
     ));
     // `create_dir`: a folder that is there already is not this run's.
     fs::create_dir(&mount).map_err(|e| format!("cannot create {}: {e}", mount.display()))?;
-    let outcome = attach(archive, &mount, tool).and_then(|()| {
-        let _mounted = Mounted { tool, mount: &mount };
-        copy(&mount)
-    });
-    // Only an empty folder goes: never the content of an image that would not detach.
-    let _ = fs::remove_dir(&mount);
-    outcome
+    // Dropped in reverse order, on every way out: the image is detached, then its folder removed.
+    let folder = MountPoint(mount);
+    attach(archive, &folder.0, tool)?;
+    let _mounted = Mounted { tool, mount: &folder.0 };
+    copy(&folder.0)
 }
 
 fn attach(archive: &Path, mount: &Path, tool: &dyn ImageTool) -> Result<(), String> {
@@ -790,13 +798,16 @@ mod tests {
         // A panic in the copy detaches too.
         let tool = FakeTool::new(0, 0);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            open_dmg::<()>(&archive, &tool, |_| panic!("the copy broke"))
+            open_dmg::<()>(&archive, &tool, |mount| {
+                mounts.borrow_mut().push(mount.to_path_buf());
+                panic!("the copy broke")
+            })
         }));
         assert!(panicked.is_err());
         assert_eq!(tool.calls(), [ATTACH, "detach"]);
 
         let mounts = mounts.into_inner();
-        assert_eq!(mounts.len(), 3);
+        assert_eq!(mounts.len(), 4);
         assert!(mounts.iter().all(|mount| !mount.exists()), "no mount folder is left");
         assert_ne!(mounts[0], mounts[1], "each run has a folder of its own");
     }
