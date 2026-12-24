@@ -147,7 +147,8 @@ fn say(line: std::fmt::Arguments<'_>) {
     }
 }
 
-/// A running service on its own data folder; killed when dropped.
+/// A running service on its own data folder; killed when dropped. The folder stays, for a look at its logs after a failure,
+/// until the next start on the same name. When its test fails it prints the end of its log.
 pub struct TestService {
     /// The data folder the service runs on.
     pub dir: PathBuf,
@@ -293,13 +294,14 @@ impl TestService {
                 drop(connection);
                 return;
             }
+            let ended = self.child.try_wait().expect("the child can be polled");
             assert!(
-                self.child.try_wait().expect("the child can be polled").is_none(),
-                "the service exited before it opened its endpoint"
+                ended.is_none(),
+                "the service exited before it opened its endpoint: {ended:?}"
             );
             assert!(
                 Instant::now() < deadline,
-                "the service did not open its endpoint in time"
+                "the service did not open its endpoint within {START_TIMEOUT:?}"
             );
             thread::sleep(Duration::from_millis(50));
         }
@@ -316,7 +318,32 @@ impl Drop for TestService {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // Every failure of a test ends here, the start that ran out of time and the answer that was not the expected one too.
+        if thread::panicking() {
+            print_log_end(self);
+        }
     }
+}
+
+/// How many lines of its log a scratch service shows when its test fails.
+const LOG_LINES_SHOWN: usize = 40;
+
+/// Prints the end of the log of `service`, so that one failed run explains itself on any OS. On macOS rust.yml also keeps the
+/// whole `Log` folder.
+#[allow(clippy::print_stderr)]
+fn print_log_end(service: &TestService) {
+    let log = service_log(service);
+    let lines: Vec<&str> = log.lines().collect();
+    let shown = &lines[lines.len().saturating_sub(LOG_LINES_SHOWN)..];
+    // Made first and written at once: with `--nocapture` the pieces of two tests would mix.
+    let text = format!(
+        "the last {} of {} lines of the service log in {}:\n{}\n",
+        shown.len(),
+        lines.len(),
+        service.dir.display(),
+        shown.join("\n")
+    );
+    eprint!("{text}");
 }
 
 /// Copies the fixture library of sucrose-core (every kind of theme, damaged ones included) into the scratch library of
@@ -620,7 +647,8 @@ impl Drop for PortalClient {
         for (at, event) in self.events.try_iter() {
             seen.note(at - self.connected, &event);
         }
-        eprintln!("the service sent this Portal {seen}");
+        let text = format!("the service sent this Portal {seen}\n");
+        eprint!("{text}");
     }
 }
 

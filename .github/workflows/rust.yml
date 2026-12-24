@@ -487,7 +487,10 @@ jobs:
             exit 1
           fi
           echo "macos service tests: $passed of ${#tests[@]} passed, none skipped"
-      # The screenshots and the app's own logs, a folder per test, are in target/macos-app already.
+      # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
+      # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
+      # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop
+      # tests have evidence steps of their own.
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}
         shell: bash
@@ -498,6 +501,15 @@ jobs:
           find "$HOME/Library/Logs/DiagnosticReports" -type f \( -name 'sucrose*' -o -name 'macos_app*' \
             -o -name 'macos_fixture*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-app/ \; || true
+          for log in target/tmp/portal/*/Log; do
+            [ -d "$log" ] || continue
+            name="$(basename "$(dirname "$log")")"
+            case "$name" in
+              macos-tracer | macos-desktop-*) continue ;;
+            esac
+            mkdir -p "target/macos-app/service-tests/$name"
+            cp -R "$log" "target/macos-app/service-tests/$name/" || true
+          done
           ls -lR target/macos-app
       - name: Upload the macOS app evidence
         if: ${{ always() && runner.os == 'macOS' }}
