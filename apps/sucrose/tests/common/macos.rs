@@ -2354,7 +2354,9 @@ pub fn second_display() -> Option<SecondDisplay> {
 impl Drop for SecondDisplay {
     fn drop(&mut self) {
         super::report_monitors(None);
-        if self.added {
+        // The fixture's end takes its display away too. A failed test leaves it at that: a second panic here would end the
+        // whole test program.
+        if self.added && !thread::panicking() {
             remove_display(&mut self.fixture);
         }
     }
