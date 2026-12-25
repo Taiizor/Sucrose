@@ -412,17 +412,37 @@ pub const INSPECT_COMMAND_ID: i32 = 26500;
 struct Pump {
     requested: Mutex<Option<i64>>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// Whether a request wakes the surface thread already.
+    waking: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(any(test, has_cef))]
 impl Pump {
+    /// The requests of a host whose surface thread `wake` wakes. With `waking` false a request is only remembered until
+    /// [`Pump::start_waking`]: a loop that does not run yet, as on macOS while CEF starts, keeps every wake and would
+    /// begin with all of them.
+    fn new(wake: Arc<dyn Fn() + Send + Sync>, waking: bool) -> Self {
+        Self {
+            requested: Mutex::new(None),
+            wake,
+            waking: std::sync::atomic::AtomicBool::new(waking),
+        }
+    }
+
+    /// From now on a request wakes the surface thread. What was asked for before is served by the next pump call.
+    fn start_waking(&self) {
+        self.waking.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// CEF wants a pump call in `delay_ms` (any thread): remember the soonest and wake the surface thread.
     fn schedule(&self, delay_ms: i64) {
         {
             let mut requested = self.requested.lock().unwrap_or_else(PoisonError::into_inner);
             *requested = Some(requested.map_or(delay_ms, |old| old.min(delay_ms)));
         }
-        (self.wake)();
+        if self.waking.load(std::sync::atomic::Ordering::SeqCst) {
+            (self.wake)();
+        }
     }
 
     fn take(&self) -> Option<i64> {
@@ -1103,7 +1123,8 @@ mod imp {
     impl CefHost {
         /// Initialises CEF on this thread and opens a windowed browser inside the desktop surface `parent` (the window
         /// handle on Windows, the engine view on macOS), showing `url`. On Windows the browser covers `rect` (left, top,
-        /// right, bottom; the child sits at 0,0 of its parent); on macOS it is as large as the view.
+        /// right, bottom; the child sits at 0,0 of its parent); on macOS it is as large as the view. The caller pumps once
+        /// ([`CefHost::do_work`]) when this returns: CEF's requests of the start have not woken the macOS loop.
         ///
         /// # Errors
         /// [`CefError::Load`] when CEF's files are missing or do not load, before any CEF call; the other variants for
@@ -1117,10 +1138,8 @@ mod imp {
             let paths = window::settings_paths(start)?;
             // CEF requires the API version before any other call.
             let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
-            let pump = Arc::new(Pump {
-                requested: Mutex::new(None),
-                wake: Arc::clone(&start.wake),
-            });
+            // On macOS the start below pumps by itself, and the loop does not run before it is over.
+            let pump = Arc::new(Pump::new(Arc::clone(&start.wake), !cfg!(target_os = "macos")));
             let guard = PumpGuard::default();
             let context_ready = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared {
@@ -1285,6 +1304,7 @@ mod imp {
                 }
             }
             window::show(&browser);
+            pump.start_waking();
             Ok(Self {
                 browser,
                 pump,
@@ -1927,12 +1947,10 @@ mod tests {
     fn scheduling_keeps_the_soonest_request_and_wakes_the_loop() {
         let woken = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counter = Arc::clone(&woken);
-        let pump = Pump {
-            requested: Mutex::new(None),
-            wake: Arc::new(move || {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }),
+        let wake = move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         };
+        let pump = Pump::new(Arc::new(wake), true);
 
         pump.schedule(40);
         pump.schedule(15);
@@ -1944,13 +1962,37 @@ mod tests {
         assert_eq!(pump.take(), None);
     }
 
+    // The loop on macOS keeps every wake from before it runs: a start that takes seconds must not leave it one per request.
+    #[test]
+    fn requests_from_before_the_loop_runs_wake_nobody_and_are_not_lost() {
+        let woken = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counter = Arc::clone(&woken);
+        let wake = move || {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let pump = Pump::new(Arc::new(wake), false);
+        let guard = PumpGuard::default();
+
+        for _ in 0..100 {
+            pump.schedule(5);
+        }
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 0);
+        pump.start_waking();
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(
+            guard.run(&pump, || {}),
+            5,
+            "the pump call after the start gives the timer what CEF asked for"
+        );
+
+        pump.schedule(20);
+        assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     // A call from inside a pump call runs nothing; the running one asks for it again once it is over.
     #[test]
     fn the_pump_is_never_entered_again_while_it_runs() {
-        let pump = Pump {
-            requested: Mutex::new(None),
-            wake: Arc::new(|| {}),
-        };
+        let pump = Pump::new(Arc::new(|| {}), true);
         let guard = PumpGuard::default();
         let mut inner = None;
 
