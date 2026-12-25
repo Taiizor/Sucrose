@@ -125,3 +125,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The answer to the setup's close request can be lost when Sucrose ends
   status: open
   **What:** CI run 51698067987 (commit 91dcccd4, started by a push and cancelled by push 2), check (macos-15-intel, x86_64), step "macOS app tests (Round B)": `the_temp_cleaning_leaves_the_service_reachable` failed in the close that ends it, `close request answered Ok(Err("the connection is closed"))` (`apps/sucrose/tests/common/macos.rs:757`). The connection ended before the `Closing` answer reached the sender. The same test passed on all three images in run 51703266066. A race to look at, in the test helper or in the quit path (the Portal ends before its answer is flushed, by the orchestrator's reading of the log; not investigated here): an answer lost on quit would reach the setup's close request too. Not fixed in 06-37.
+
+- The reason of a disabled Open DevTools is not the button's accessible description when no web wallpaper runs
+  status: open
+  **What:** found in 06-40, read from the code, not checked with a screen reader. The `Disabled` state of `open_devtools_lines` (`apps/sucrose-portal/src/settings/other.rs`) puts its reason in a tooltip of a `div` without a role, which is not in the accessibility tree, on every OS. 06-40 gave the new macOS state a role and a description and left the older state as it was.
+
+- macOS shows the note that tells to use Open DevTools for a running wallpaper
+  status: open
+  **What:** found in 06-40. `Portal.OtherSettingPage.Developer.OpenDevTools.Note` is drawn on every OS; with WKWebView wallpapers alone the button is off on macOS. The note under the button says how WKWebView is inspected. A macOS wording needs a new key, which Round C allows only in 06-40's sixteen.
