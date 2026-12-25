@@ -119,7 +119,10 @@ pub fn needs(test: &str, need: Need) -> bool {
             say(format_args!("{test}: skipped on macOS, Windows only: {reason}"));
             return false;
         }
-        Need::Cef => ("CEF is not in the macOS build yet", "C"),
+        Need::Cef => (
+            "CEF runs in macos_engines.rs; the tests of this file follow in 06-48",
+            "C",
+        ),
         Need::WebView2 => ("the WebView2 tests wait for the macOS web view", "C"),
         Need::Vlc => ("libVLC is not in the macOS build yet", "C"),
         Need::BuiltInGif => ("the built-in GIF renderer is not built for macOS yet", "C"),
@@ -153,6 +156,8 @@ pub struct TestService {
     /// The data folder the service runs on.
     pub dir: PathBuf,
     child: Child,
+    /// The program that was started, kept for a restart.
+    program: PathBuf,
     /// The `SUCROSE_LOG` filter the service was started with, kept for a restart; `None` keeps the default (info).
     log_filter: Option<String>,
 }
@@ -175,15 +180,22 @@ impl TestService {
     /// [`TestService::start`] on the data folder `dir` instead of one under the target tmp folder (the measurement drivers of
     /// Round C keep theirs under `target/measure-drivers`).
     pub fn start_at(dir: PathBuf, overrides: &Value) -> Self {
-        Self::start_in(dir, overrides, None)
+        Self::start_in(Path::new(env!("CARGO_BIN_EXE_sucrose")), dir, overrides, None)
+    }
+
+    /// [`TestService::start_logging`] with another `program` than the built one: a copy of the program folder that a test
+    /// changed.
+    pub fn start_program(program: &Path, name: &str, overrides: &Value, filter: &str) -> Self {
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
+        Self::start_in(program, dir, overrides, Some(filter.to_owned()))
     }
 
     fn start_filtered(name: &str, overrides: &Value, log_filter: Option<String>) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
-        Self::start_in(dir, overrides, log_filter)
+        Self::start_in(Path::new(env!("CARGO_BIN_EXE_sucrose")), dir, overrides, log_filter)
     }
 
-    fn start_in(dir: PathBuf, overrides: &Value, log_filter: Option<String>) -> Self {
+    fn start_in(program: &Path, dir: PathBuf, overrides: &Value, log_filter: Option<String>) -> Self {
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }
@@ -210,7 +222,7 @@ impl TestService {
         )
         .expect("the scratch settings can be written");
 
-        Self::spawn_on(dir, log_filter)
+        Self::spawn_on(program.to_path_buf(), dir, log_filter)
     }
 
     /// Starts the service on `<target tmp>/portal/<name>` with the settings of this machine's classic (C#) install, read
@@ -231,7 +243,7 @@ impl TestService {
         }
         fs::create_dir_all(&dir).expect("the scratch folder can be created");
         write_migrated_settings(&dir, legacy_root, overrides);
-        Self::spawn_on(dir, None)
+        Self::spawn_on(PathBuf::from(env!("CARGO_BIN_EXE_sucrose")), dir, None)
     }
 
     /// The process id of the service, the root of the process tree a measurement reads (its renderers and their web
@@ -242,16 +254,17 @@ impl TestService {
 
     /// Stops this service and starts a new one on the same data folder, as a restart of Sucrose would.
     pub fn restart(self) -> Self {
+        let program = self.program.clone();
         let dir = self.dir.clone();
         let log_filter = self.log_filter.clone();
         // Dropping kills the process and waits for it, so its endpoint is gone before the next one opens.
         drop(self);
-        Self::spawn_on(dir, log_filter)
+        Self::spawn_on(program, dir, log_filter)
     }
 
-    fn spawn_on(dir: PathBuf, log_filter: Option<String>) -> Self {
+    fn spawn_on(program: PathBuf, dir: PathBuf, log_filter: Option<String>) -> Self {
         // `--no-portal`: the start rule opens a Portal otherwise, and no test may open a window.
-        let mut command = Command::new(env!("CARGO_BIN_EXE_sucrose"));
+        let mut command = Command::new(&program);
         command.arg("--no-portal").env("SUCROSE_DATA_DIR", &dir);
         if let Some(filter) = &log_filter {
             command.env("SUCROSE_LOG", filter);
@@ -262,7 +275,12 @@ impl TestService {
             .stderr(Stdio::null())
             .spawn()
             .expect("the sucrose binary starts");
-        let mut service = Self { dir, child, log_filter };
+        let mut service = Self {
+            dir,
+            child,
+            program,
+            log_filter,
+        };
         service.wait_for_endpoint();
         service
     }

@@ -19,6 +19,11 @@
 //!   whether the Portal would ask before it sets another picture
 //! - `picture set <path>` → `picture set <what the call answered>`: asks for `path` on every display; what is shown then
 //!   is for `picture get` to tell
+//! - `responsible <pid>` → `responsible <pid>` or `responsible unknown`: the process macOS holds responsible for that
+//!   one (WebKit's processes, which launchd starts, name their renderer this way), through
+//!   `responsibility_get_pid_responsible_for_pid`, a function Apple does not document, looked up at run time and
+//!   `unknown` where it is gone. 06-CONTEXT D-57 (10) allows it in test code only, never in a program or library of
+//!   Sucrose
 //! - `quit` → `quitting`
 //!
 //! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
@@ -224,6 +229,10 @@ mod imp {
                 }
                 ["picture", "get"] => picture(),
                 ["picture", "set", path @ ..] if !path.is_empty() => Ok(set_picture(&path.join(" "))),
+                ["responsible", pid] => {
+                    let pid = pid.parse().map_err(|error| format!("{pid}: {error}"))?;
+                    Ok(responsible(pid))
+                }
                 _ => Err("unknown command".to_owned()),
             }
         }
@@ -389,6 +398,28 @@ mod imp {
                 window.close();
                 pump(&self.app, Duration::from_secs(1));
             }
+        }
+    }
+
+    /// The answer to `responsible <pid>`. The function is not documented by Apple and may be gone on a later macOS.
+    fn responsible(pid: libc::pid_t) -> String {
+        type Responsible = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+        // SAFETY: a NUL-terminated name, searched in what the process has loaded (libSystem is).
+        let symbol = unsafe {
+            libc::dlsym(
+                libc::RTLD_DEFAULT,
+                c"responsibility_get_pid_responsible_for_pid".as_ptr(),
+            )
+        };
+        if symbol.is_null() {
+            return "responsible unknown".to_owned();
+        }
+        // SAFETY: the symbol of this name is the function of this signature: it takes a process id and returns one.
+        let call = unsafe { std::mem::transmute::<*mut std::ffi::c_void, Responsible>(symbol) };
+        // SAFETY: a plain value; the function only reads what the system knows of that process.
+        match unsafe { call(pid) } {
+            found if found > 0 => format!("responsible {found}"),
+            _ => "responsible unknown".to_owned(),
         }
     }
 

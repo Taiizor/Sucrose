@@ -486,7 +486,8 @@ jobs:
       # app itself has a step of its own below.
       - name: macOS app tests (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 40
+        shell: bash
         env:
           SUCROSE_APP_TEST: "1"
           SUCROSE_APP_SIGNATURE: adhoc
@@ -494,7 +495,23 @@ jobs:
         run: |
           rm -rf target/macos-app
           mkdir -p target/macos-app
-          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file
+          status=0
+          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file || status=1
+          # The engine tests that need the installed app (06-37 on), by their exact names, whatever became of the tests
+          # above. Each one has to say that it passed.
+          engine_app_tests=(
+            the_app_plays_a_web_theme_with_cef
+          )
+          log=target/macos-app/engine-app-tests.log
+          cargo test --workspace --test macos_engines -- --ignored --exact --test-threads=1 --nocapture "${engine_app_tests[@]}" 2>&1 \
+            | tee "$log" || status=1
+          for name in "${engine_app_tests[@]}"; do
+            if ! grep -qF "macos engines: $name passed" "$log"; then
+              echo "::error::macos app tests: $name has no passed line"
+              status=1
+            fi
+          done
+          exit "$status"
       # D-50: the startup test once more with a self-signed certificate made here (the steps proven in macos-probe.yml). It
       # is never trusted and never uploaded and dies with the runner; no secret of the project is used.
       - name: Sign Sucrose.app with a throwaway certificate (Round B)
@@ -603,6 +620,73 @@ jobs:
             exit 1
           fi
           echo "macos service tests: $passed of ${#tests[@]} passed, none skipped"
+      # Round C's engines (06-37): the types each engine of the round plays, CEF first, and what a killed renderer and a
+      # damaged engine leave. The names come from the program itself, so a test a later plan adds needs no change here,
+      # and every one has to say how it ended. The tests named the_app_* need Sucrose.app and run in the app step. The
+      # test process reads these variables, the app never does; a short leg leaves the two-display variants out.
+      - name: macOS engine tests (Round C)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 45
+        shell: bash
+        env:
+          SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
+          SUCROSE_TEST_VIRTUAL_DISPLAY_2X: ${{ matrix.virtual_display_2x && '1' || '' }}
+          SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-engines
+        run: |
+          rm -rf target/macos-engines
+          mkdir -p target/macos-engines
+          names=target/macos-engines/names.txt
+          log=target/macos-engines/engine-tests.log
+          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --list \
+            | grep -oE '^[A-Za-z0-9_:]+: test$' | sed 's/: test$//' > "$names"
+          cat "$names"
+          status=0
+          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --test-threads=1 --nocapture 2>&1 \
+            | tee "$log" || status=$?
+          total=0
+          passed=0
+          untested=0
+          real=0
+          unsaid=0
+          while IFS= read -r name; do
+            total=$((total + 1))
+            if grep -qF "macos engines: $name passed" "$log"; then
+              passed=$((passed + 1))
+            elif [ "$SUCROSE_ENGINE_TESTS" = short ] && grep -qF "macos engines: $name not tested on this leg (short set)" "$log"; then
+              untested=$((untested + 1))
+            elif [[ "$name" == *_plays_a_youtube_theme ]] && grep -qE "macos engines: $name real Mac only: youtube error [0-9]+" "$log"; then
+              real=$((real + 1))
+            else
+              echo "::error::macos engine tests: $name has no line that says how it ended"
+              unsaid=$((unsaid + 1))
+            fi
+          done < "$names"
+          echo "macos engine tests (Round C): $passed passed, $untested not tested on this leg, $real real Mac only, of $total"
+          if [ "$total" -eq 0 ] || [ "$unsaid" -ne 0 ] || [ "$status" -ne 0 ]; then
+            exit 1
+          fi
+      # The pictures are in target/macos-engines already; the logs of the engine tests' scratch services, CEF's own among
+      # them, go beside them, a folder per test.
+      - name: Collect the macOS engine evidence (Round C)
+        if: ${{ always() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          mkdir -p target/macos-engines
+          for log in target/tmp/portal/macos-engines-*/Log; do
+            [ -d "$log" ] || continue
+            folder="target/macos-engines/$(basename "$(dirname "$log")")"
+            mkdir -p "$folder"
+            cp -R "$log" "$folder/" || true
+          done
+          ls -lR target/macos-engines
+      - name: Upload the macOS engine evidence
+        if: ${{ always() && runner.os == 'macOS' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-engines-${{ matrix.os }}
+          path: target/macos-engines/
+          if-no-files-found: warn
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop
@@ -624,7 +708,7 @@ jobs:
             [ -d "$log" ] || continue
             name="$(basename "$(dirname "$log")")"
             case "$name" in
-              macos-tracer | macos-desktop-*) continue ;;
+              macos-tracer | macos-desktop-* | macos-engines-*) continue ;;
             esac
             mkdir -p "target/macos-app/service-tests/$name"
             cp -R "$log" "target/macos-app/service-tests/$name/" || true

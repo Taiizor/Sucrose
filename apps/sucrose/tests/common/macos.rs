@@ -1,18 +1,22 @@
 //! What the macOS tests of this package share (06-08, 06-13, 06-25): the waits and readers of the logs, one screenshot
 //! of a display, the driver of `macos_fixture`, the helper that makes a second display, another application's fullscreen
 //! windows and the lock notifications, and [`AppUnderTest`], the installed `Sucrose.app` on a CI runner's own home
-//! folder.
+//! folder. From 06-37 also what the engine tests share, whatever the engine: themes of flat colour blocks and the check of
+//! a picture against them, a loopback web server, a WebM recorded by CEF itself, a page read through the developer port
+//! and the processes a renderer started.
 
 // What the helpers see is printed for the CI log. Every test target of the package that includes `common` compiles them,
 // not only the two macOS tests that call them.
 #![allow(clippy::print_stdout)]
 
 use std::{
+    collections::HashMap,
     env, fs,
     io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, PoisonError, mpsc},
+    sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -20,7 +24,7 @@ use std::{
 use serde_json::{Value, json};
 use sucrose_ipc::{
     connect,
-    portal::{Launch, LaunchReply, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalRequest},
+    portal::{Launch, LaunchReply, PORTAL_PROTOCOL_VERSION, PortalEvent, PortalRequest, UseOutcome},
     protocol::ToService,
     service_endpoint_for,
 };
@@ -920,4 +924,906 @@ fn display(entry: &str) -> Option<FixtureDisplay> {
         bounds: [x, y, w, h],
         scale,
     })
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The engine tests (06-37; macos_engines.rs): engine-neutral helpers that later plans use for the other engines.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The flat colours of the needle pictures: top left, top right, bottom left and bottom right.
+pub const QUADRANTS: [[u8; 3]; 4] = [[200, 50, 50], [50, 80, 190], [210, 180, 40], [150, 60, 170]];
+/// The centre block of a needle page before what it waits for has arrived.
+pub const WAITING: [u8; 3] = [128, 128, 128];
+/// The centre block once everything it waits for has arrived.
+pub const ARRIVED: [u8; 3] = [40, 180, 60];
+/// The centre block when something it must refuse was granted.
+pub const WRONG: [u8; 3] = [220, 0, 0];
+/// How far each channel of a read colour may be from the wanted one, in sRGB.
+pub const TOLERANCE: u8 = 24;
+
+/// One point of a picture: where it is, as fractions of the display from its top left corner, and its colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Block {
+    pub x: f64,
+    pub y: f64,
+    pub rgb: [u8; 3],
+}
+
+/// One point in each quadrant of a needle picture that fills a display, clear of the menu bar and the Dock, and the
+/// centre block when `centre` says what colour it has.
+pub fn quadrant_blocks(centre: Option<[u8; 3]>) -> Vec<Block> {
+    let mut blocks: Vec<Block> = [(0.2, 0.25), (0.8, 0.25), (0.2, 0.7), (0.8, 0.7)]
+        .into_iter()
+        .zip(QUADRANTS)
+        .map(|((x, y), rgb)| Block { x, y, rgb })
+        .collect();
+    if let Some(rgb) = centre {
+        blocks.push(Block { x: 0.5, y: 0.5, rgb });
+    }
+    blocks
+}
+
+/// The picture at `path` in sRGB: `screencapture` writes the display's own colour space, whose numbers are not the
+/// page's. The picture itself when `sips` cannot convert it, which is said.
+fn in_srgb(path: &Path) -> PathBuf {
+    let out = path.with_extension("srgb.png");
+    let (converted, said) = run_tool(
+        "/usr/bin/sips",
+        &[
+            "--matchTo",
+            "/System/Library/ColorSync/Profiles/sRGB Profile.icc",
+            &path.to_string_lossy(),
+            "--out",
+            &out.to_string_lossy(),
+        ],
+    );
+    if converted && out.is_file() {
+        out
+    } else {
+        println!("macos engines: sips could not convert {}: {said}", path.display());
+        path.to_path_buf()
+    }
+}
+
+/// Why the picture at `path`, which shows `display`, does not have the colours of `blocks`, or `None`. Prints what it read.
+pub fn blocks_problem(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> Option<String> {
+    let id = display.id;
+    let shot = match image::open(in_srgb(path)) {
+        Ok(shot) => shot.to_rgb8(),
+        Err(error) => return Some(format!("the picture of CGDisplay{id} cannot be read: {error}")),
+    };
+    let (width, height) = shot.dimensions();
+    let mut wrong = 0;
+    let read: Vec<String> = blocks
+        .iter()
+        .map(|block| {
+            let at = |fraction: f64, size: u32| (fraction * f64::from(size)) as u32;
+            let pixel = shot.get_pixel_checked(at(block.x, width), at(block.y, height));
+            let found = pixel.map(|pixel| pixel.0);
+            let right = found.is_some_and(|found| {
+                found
+                    .iter()
+                    .zip(block.rgb)
+                    .all(|(got, want)| got.abs_diff(want) <= TOLERANCE)
+            });
+            wrong += usize::from(!right);
+            let mark = if right { "" } else { " WRONG" };
+            format!("({:.2},{:.2}) {found:?} wants {:?}{mark}", block.x, block.y, block.rgb)
+        })
+        .collect();
+    println!(
+        "macos engines: picture of CGDisplay{id}, {width}x{height} pixels, {wrong} wrong of {}: {read:?}",
+        read.len()
+    );
+    (wrong > 0).then(|| format!("CGDisplay{id}: {wrong} of {} colours differ: {read:?}", read.len()))
+}
+
+/// Writes `SucroseInfo.json` of a theme into `<library>/<name>`, made if needed, and returns the folder.
+pub fn needle_theme(library: &Path, name: &str, kind: u8, source: &str) -> PathBuf {
+    let folder = library.join(name);
+    fs::create_dir_all(&folder).unwrap_or_else(|error| panic!("cannot create {}: {error}", folder.display()));
+    let info = json!({
+        "AppVersion": "26.6.19.0",
+        "Version": "1.0.0.0",
+        "Title": format!("Sucrose fixture: {name}"),
+        "Thumbnail": "thumbnail.jpg",
+        "Preview": "preview.gif",
+        "Description": "A fixture theme of flat colour blocks for engine runs.",
+        "Author": "Sucrose",
+        "Contact": "https://example.com/needle",
+        "Type": kind,
+        "Source": source,
+        "Tags": ["fixture"],
+        "Arguments": null,
+    });
+    write_file(
+        &folder.join("SucroseInfo.json"),
+        &serde_json::to_vec_pretty(&info).expect("the theme info encodes"),
+    );
+    folder
+}
+
+fn write_file(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+}
+
+fn css(rgb: [u8; 3]) -> String {
+    format!("rgb({},{},{})", rgb[0], rgb[1], rgb[2])
+}
+
+/// A page whose window is filled by the four quadrants, with the centre block over 40 % to 60 % of it, and `script`.
+pub fn needle_page(title: &str, script: &str) -> String {
+    let [top_left, top_right, bottom_left, bottom_right] = QUADRANTS.map(css);
+    let waiting = css(WAITING);
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title><style>\
+         html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}\
+         div{{position:fixed;width:50%;height:50%}}\
+         #c{{left:40%;top:40%;width:20%;height:20%;background:{waiting}}}\
+         </style></head><body>\
+         <div style=\"left:0;top:0;background:{top_left}\"></div>\
+         <div style=\"left:50%;top:0;background:{top_right}\"></div>\
+         <div style=\"left:0;top:50%;background:{bottom_left}\"></div>\
+         <div style=\"left:50%;top:50%;background:{bottom_right}\"></div>\
+         <div id=\"c\"></div><script>{script}</script></body></html>"
+    )
+}
+
+/// A Web theme whose centre turns [`ARRIVED`] only when its property call arrived with the value of its
+/// `SucroseProperties.json` and its `LoopMode` call with a looping wallpaper (`Engine.WallpaperLoop` true).
+/// `window.needle` holds what arrived.
+pub fn write_needle_web_theme(library: &Path, name: &str) {
+    let folder = needle_theme(library, name, 2, "index.html");
+    let script = format!(
+        "var needle={{property:false,loop:false}};\
+         function check(){{if(needle.property&&needle.loop){{document.getElementById('c').style.background='{}';}}}}\
+         function SucrosePropertyListener(key,control){{if(key==='needle'&&control.value==='Sucrose'){{needle.property=true;check();}}}}\
+         function SucroseLoopMode(value){{if(value==='True'){{needle.loop=true;check();}}}}",
+        css(ARRIVED)
+    );
+    write_file(&folder.join("index.html"), needle_page(name, &script).as_bytes());
+    let properties = json!({
+        "PropertyListener": "SucrosePropertyListener('{0}', {1});",
+        "PropertyList": { "needle": { "type": "textbox", "text": "Needle", "value": "Sucrose" } },
+    });
+    write_file(
+        &folder.join("SucroseProperties.json"),
+        &serde_json::to_vec_pretty(&properties).expect("the properties encode"),
+    );
+    let compatible = json!({ "LoopMode": "SucroseLoopMode('{0}');" });
+    write_file(
+        &folder.join("SucroseCompatible.json"),
+        &serde_json::to_vec_pretty(&compatible).expect("the compatible calls encode"),
+    );
+}
+
+/// The size of the needle images and clips; the display crops them to its shape, the quadrants stay where they are.
+pub const NEEDLE_WIDTH: u32 = 640;
+pub const NEEDLE_HEIGHT: u32 = 360;
+
+/// Frame `number` of the needle images, RGBA: the four quadrants and, in the top left corner, a small square that changes
+/// from frame to frame, so that the images are animations.
+fn needle_frame(number: u8) -> image::RgbaImage {
+    image::RgbaImage::from_fn(NEEDLE_WIDTH, NEEDLE_HEIGHT, |x, y| {
+        let quadrant = usize::from(x >= NEEDLE_WIDTH / 2) + 2 * usize::from(y >= NEEDLE_HEIGHT / 2);
+        let [red, green, blue] = if x < 8 && y < 8 {
+            [number.wrapping_mul(64), 0, 0]
+        } else {
+            QUADRANTS[quadrant]
+        };
+        image::Rgba([red, green, blue, 255])
+    })
+}
+
+/// The needle GIF: two frames of 100 ms that repeat.
+pub fn needle_gif() -> Vec<u8> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).expect("a repeating GIF");
+        let delay = image::Delay::from_numer_denom_ms(100, 1);
+        for number in 0..2 {
+            encoder
+                .encode_frame(image::Frame::from_parts(needle_frame(number), 0, 0, delay))
+                .expect("a GIF frame");
+        }
+    }
+    bytes
+}
+
+/// A Gif theme of [`needle_gif`].
+pub fn write_needle_gif_theme(library: &Path, name: &str) {
+    let folder = needle_theme(library, name, 0, "needle.gif");
+    write_file(&folder.join("needle.gif"), &needle_gif());
+}
+
+/// The needle picture sequence: an animated PNG of two frames of 100 ms that repeat, with stored (uncompressed) deflate
+/// blocks, which need no compressor. The built-in GIF renderer plays it; CEF's GIF page does not.
+pub fn needle_apng() -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0_u32, |mut crc, byte| {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & 0_u32.wrapping_sub(crc & 1));
+            }
+            crc
+        })
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+        out.extend(u32::try_from(data.len()).expect("a small chunk").to_be_bytes());
+        let start = out.len();
+        out.extend(kind);
+        out.extend(data);
+        let crc = crc32(&out[start..]);
+        out.extend(crc.to_be_bytes());
+    }
+    /// The zlib stream of the frame's rows, each behind filter type 0, in stored blocks.
+    fn stored(frame: &image::RgbaImage) -> Vec<u8> {
+        let row = frame.width() as usize * 4;
+        let mut raw = Vec::new();
+        for line in frame.as_raw().chunks(row) {
+            raw.push(0);
+            raw.extend_from_slice(line);
+        }
+        let mut out = vec![0x78, 0x01];
+        let blocks = raw.len().div_ceil(0xFFFF);
+        for (index, block) in raw.chunks(0xFFFF).enumerate() {
+            out.push(u8::from(index + 1 == blocks));
+            let length = u16::try_from(block.len()).expect("a stored block");
+            out.extend(length.to_le_bytes());
+            out.extend((!length).to_le_bytes());
+            out.extend_from_slice(block);
+        }
+        let (mut low, mut high) = (1_u32, 0_u32);
+        for byte in &raw {
+            low = (low + u32::from(*byte)) % 65_521;
+            high = (high + low) % 65_521;
+        }
+        out.extend(((high << 16) | low).to_be_bytes());
+        out
+    }
+    /// The frame control of the full picture: sequence number, size, no offset, 100 ms, no disposal, source blend.
+    fn control(sequence: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        for value in [sequence, NEEDLE_WIDTH, NEEDLE_HEIGHT, 0, 0] {
+            out.extend(value.to_be_bytes());
+        }
+        out.extend(100_u16.to_be_bytes());
+        out.extend(1000_u16.to_be_bytes());
+        out.extend([0, 0]);
+        out
+    }
+    let mut out = vec![0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
+    let mut header = Vec::new();
+    header.extend(NEEDLE_WIDTH.to_be_bytes());
+    header.extend(NEEDLE_HEIGHT.to_be_bytes());
+    header.extend([8, 6, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]);
+    chunk(&mut out, b"fcTL", &control(0));
+    chunk(&mut out, b"IDAT", &stored(&needle_frame(0)));
+    chunk(&mut out, b"fcTL", &control(1));
+    let mut second = 2_u32.to_be_bytes().to_vec();
+    second.extend(stored(&needle_frame(1)));
+    chunk(&mut out, b"fdAT", &second);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// A Gif theme of [`needle_apng`].
+pub fn write_needle_picture_sequence(library: &Path, name: &str) {
+    let folder = needle_theme(library, name, 0, "needle.png");
+    write_file(&folder.join("needle.png"), &needle_apng());
+}
+
+/// A Video theme of the WebM at `webm`, under its own name: CEF's build has no H.264.
+pub fn write_needle_video_theme(library: &Path, name: &str, webm: &Path) {
+    let folder = needle_theme(library, name, 3, "clip.webm");
+    fs::copy(webm, folder.join("clip.webm")).unwrap_or_else(|error| panic!("cannot copy {}: {error}", webm.display()));
+}
+
+/// The pages, files and posts of a [`WebServer`].
+#[derive(Default)]
+struct Site {
+    files: HashMap<String, (String, Arc<Vec<u8>>)>,
+    posts: Vec<(String, Vec<u8>)>,
+}
+
+/// A loopback web server of the test process: it serves what [`WebServer::put`] gave it and keeps what a page posts to it.
+/// Its pages and their posts share one origin, so no rule of Chromium about local networks applies to them. It serves
+/// until the process ends.
+pub struct WebServer {
+    port: u16,
+    site: Arc<Mutex<Site>>,
+}
+
+impl WebServer {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let port = listener.local_addr().expect("the own address").port();
+        let site = Arc::new(Mutex::new(Site::default()));
+        let shared = Arc::clone(&site);
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let site = Arc::clone(&shared);
+                thread::spawn(move || {
+                    if let Err(error) = serve(stream, &site) {
+                        println!("macos engines: web server: {error}");
+                    }
+                });
+            }
+        });
+        Self { port, site }
+    }
+
+    /// The address of `path`, which starts with `/`.
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    pub fn put(&self, path: &str, content_type: &str, bytes: Vec<u8>) {
+        let mut site = self.site.lock().unwrap_or_else(PoisonError::into_inner);
+        site.files
+            .insert(path.to_owned(), (content_type.to_owned(), Arc::new(bytes)));
+    }
+
+    /// The query and the body of the first post to `/post/<name>`, or `None` while there is none.
+    pub fn posted(&self, name: &str) -> Option<(String, Vec<u8>)> {
+        let site = self.site.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = format!("/post/{name}");
+        site.posts.iter().find_map(|(target, body)| {
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            (path == wanted).then(|| (query.to_owned(), body.clone()))
+        })
+    }
+}
+
+/// The head of an HTTP message: its first line, its headers by lower case name, and what of the body came with them.
+type Head = (String, HashMap<String, String>, Vec<u8>);
+
+/// The head of an HTTP message read from `stream`.
+fn read_head(stream: &mut TcpStream) -> Result<Head, String> {
+    let mut bytes = Vec::new();
+    let end = loop {
+        if let Some(at) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at;
+        }
+        let mut chunk = [0_u8; 4096];
+        let read = stream.read(&mut chunk).map_err(|error| format!("read: {error}"))?;
+        if read == 0 {
+            return Err("the connection ended before the headers".to_owned());
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    };
+    let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or_default().to_owned();
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    Ok((first, headers, bytes[end + 4..].to_vec()))
+}
+
+/// The rest of a body of the length the `headers` name, after what came with them.
+fn read_body(stream: &mut TcpStream, headers: &HashMap<String, String>, mut body: Vec<u8>) -> Result<Vec<u8>, String> {
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    while body.len() < length {
+        let mut chunk = vec![0_u8; (length - body.len()).min(65_536)];
+        let read = stream.read(&mut chunk).map_err(|error| format!("read: {error}"))?;
+        if read == 0 {
+            return Err("the connection ended before the body".to_owned());
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    Ok(body)
+}
+
+/// Answers the one request of `stream`. A media element asks for a part of a file, which is answered with that part.
+fn serve(mut stream: TcpStream, site: &Mutex<Site>) -> Result<(), String> {
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .map_err(|error| error.to_string())?;
+    // Chromium opens a connection ahead of a request it may never send.
+    let Ok((first, headers, rest)) = read_head(&mut stream) else {
+        return Ok(());
+    };
+    let mut words = first.split_whitespace();
+    let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    let body = read_body(&mut stream, &headers, rest)?;
+    let (status, content_type, content, extra) = if method == "POST" {
+        let mut site = site.lock().unwrap_or_else(PoisonError::into_inner);
+        site.posts.push((target.to_owned(), body));
+        ("200 OK", "text/plain".to_owned(), Arc::new(Vec::new()), String::new())
+    } else {
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let found = site
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .files
+            .get(path)
+            .cloned();
+        match found {
+            Some((content_type, content)) => {
+                let range = headers
+                    .get("range")
+                    .and_then(|range| range.strip_prefix("bytes="))
+                    .and_then(|range| range.split_once('-'))
+                    .and_then(|(from, to)| {
+                        let from: usize = from.parse().ok()?;
+                        let last = content.len().checked_sub(1)?;
+                        let to = to.parse::<usize>().ok().map_or(last, |to| to.min(last));
+                        (from <= to).then_some((from, to))
+                    });
+                match range {
+                    Some((from, to)) => (
+                        "206 Partial Content",
+                        content_type,
+                        Arc::new(content[from..=to].to_vec()),
+                        format!("Content-Range: bytes {from}-{to}/{}\r\n", content.len()),
+                    ),
+                    None => ("200 OK", content_type, content, String::new()),
+                }
+            }
+            None => (
+                "404 Not Found",
+                "text/plain".to_owned(),
+                Arc::new(Vec::new()),
+                String::new(),
+            ),
+        }
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n{extra}\r\n",
+        content.len()
+    );
+    let sent = stream
+        .write_all(head.as_bytes())
+        .and_then(|()| stream.write_all(&content))
+        .and_then(|()| stream.flush());
+    // A media element drops a connection it needs no more.
+    if let Err(error) = sent {
+        println!("macos engines: web server: {target} not sent whole: {error}");
+    }
+    Ok(())
+}
+
+/// An EBML element at `at`: its id, where its data starts and how long it is (`None` when the length is unknown, as in a
+/// live stream).
+fn element(bytes: &[u8], at: usize) -> Option<(u32, usize, Option<usize>)> {
+    let vint = |at: usize, limit: usize| -> Option<(usize, u64)> {
+        let first = *bytes.get(at)?;
+        let length = first.leading_zeros() as usize + 1;
+        if length > limit {
+            return None;
+        }
+        let value = bytes
+            .get(at..at + length)?
+            .iter()
+            .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+        Some((length, value))
+    };
+    let (id_length, id) = vint(at, 4)?;
+    let (size_length, size) = vint(at + id_length, 8)?;
+    let mask = (1_u64 << (7 * size_length)) - 1;
+    let size = size & mask;
+    let size = (size != mask).then(|| usize::try_from(size).ok()).flatten();
+    Some((u32::try_from(id).ok()?, at + id_length + size_length, size))
+}
+
+/// `webm` with a `Duration` of `ms` in its `Info` element. A recording that `MediaRecorder` wrote as a live stream carries
+/// none, so a player says it lasts for ever until it has reached the end once. A recording that has one already (a
+/// Chromium that finishes its file writes it) comes back unchanged.
+pub fn with_duration(webm: &[u8], ms: f64) -> Result<Vec<u8>, String> {
+    const HEADER: u32 = 0x1A45_DFA3;
+    const SEGMENT: u32 = 0x1853_8067;
+    const INFO: u32 = 0x1549_A966;
+    const TIMECODE_SCALE: u32 = 0x002A_D7B1;
+    const DURATION: u32 = 0x4489;
+    let Some((HEADER, data, Some(size))) = element(webm, 0) else {
+        return Err("no EBML header".to_owned());
+    };
+    let Some((SEGMENT, mut at, segment_size)) = element(webm, data + size) else {
+        return Err("no Segment after the header".to_owned());
+    };
+    loop {
+        let start = at;
+        let (id, data, size) = element(webm, at).ok_or("no Info in the Segment")?;
+        let size = size.ok_or("an element of unknown length before Info")?;
+        let end = data
+            .checked_add(size)
+            .filter(|end| *end <= webm.len())
+            .ok_or("a cut element")?;
+        if id != INFO {
+            at = end;
+            continue;
+        }
+        let mut payload = Vec::new();
+        let mut scale = 1_000_000_u64;
+        let mut child = data;
+        while child < end {
+            let (id, data, size) = element(webm, child).ok_or("a broken Info")?;
+            let next = size.and_then(|size| data.checked_add(size)).filter(|next| *next <= end);
+            let next = next.ok_or("a broken element in Info")?;
+            if id == TIMECODE_SCALE {
+                scale = webm[data..next]
+                    .iter()
+                    .fold(0, |value, byte| (value << 8) | u64::from(*byte));
+            }
+            if id == DURATION {
+                return Ok(webm.to_vec());
+            }
+            payload.extend_from_slice(&webm[child..next]);
+            child = next;
+        }
+        // Adding bytes would also mean writing the Segment's length and every position in it anew.
+        if segment_size.is_some() {
+            return Err("a finished file without a length, which no recorder writes".to_owned());
+        }
+        if scale == 0 {
+            return Err("a TimecodeScale of 0".to_owned());
+        }
+        payload.extend([0x44, 0x89, 0x88]);
+        payload.extend((ms * 1_000_000.0 / scale as f64).to_be_bytes());
+        let mut out = webm[..start].to_vec();
+        out.extend(INFO.to_be_bytes());
+        // The size as 8 bytes, the longest form, so that any length fits.
+        let length = u64::try_from(payload.len()).map_err(|error| error.to_string())?;
+        out.extend((length | (1 << 56)).to_be_bytes());
+        out.extend(payload);
+        out.extend_from_slice(&webm[end..]);
+        return Ok(out);
+    }
+}
+
+/// The developer port of a scratch service's renderers: free now, with the two after it for the renderers of two more
+/// slots.
+pub fn free_developer_port() -> u16 {
+    for _ in 0..50 {
+        let Ok(first) = TcpListener::bind("127.0.0.1:0") else {
+            continue;
+        };
+        let Ok(port) = first.local_addr().map(|address| address.port()) else {
+            continue;
+        };
+        let others = (1..3).all(|offset| {
+            port.checked_add(offset)
+                .is_some_and(|port| TcpListener::bind(("127.0.0.1", port)).is_ok())
+        });
+        if others {
+            return port;
+        }
+    }
+    panic!("no three free loopback ports in a row");
+}
+
+/// The targets behind the developer port `port`, as `/json` lists them.
+pub fn page_targets(port: u16) -> Result<Vec<Value>, String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("port {port}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .map_err(|error| error.to_string())?;
+    write!(
+        stream,
+        "GET /json HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|error| error.to_string())?;
+    let (first, headers, rest) = read_head(&mut stream)?;
+    if !first.contains(" 200 ") {
+        return Err(format!("/json answered {first}"));
+    }
+    let body = read_body(&mut stream, &headers, rest)?;
+    serde_json::from_slice(&body).map_err(|error| format!("/json: {error}"))
+}
+
+/// What `expression` gives in the first page whose address starts with `prefix` behind the developer port `port`: a
+/// promise is awaited, and the call counts as a gesture of the user.
+pub fn page_value_at(port: u16, prefix: &str, expression: &str) -> Result<Value, String> {
+    let targets = page_targets(port)?;
+    let socket = targets
+        .iter()
+        .find(|target| target["url"].as_str().is_some_and(|url| url.starts_with(prefix)))
+        .and_then(|target| target["webSocketDebuggerUrl"].as_str())
+        .ok_or_else(|| {
+            let urls: Vec<&str> = targets.iter().filter_map(|target| target["url"].as_str()).collect();
+            format!("no page of {prefix} among {urls:?}")
+        })?;
+    let path = socket
+        .strip_prefix("ws://")
+        .and_then(|rest| rest.find('/').map(|at| &rest[at..]))
+        .ok_or_else(|| format!("unreadable socket address {socket}"))?;
+    let request = json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": { "expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true },
+    });
+    let answer = websocket_call(port, path, &request)?;
+    if let Some(problem) = answer["result"].get("exceptionDetails") {
+        return Err(format!("the page threw: {problem}"));
+    }
+    Ok(answer["result"]["result"]["value"].clone())
+}
+
+/// What `expression` gives in the wallpaper page (the one of Sucrose's own origin) behind the developer port `port`.
+pub fn page_value(port: u16, expression: &str) -> Result<Value, String> {
+    page_value_at(port, "https://sucrose.wallpaper.engine/", expression)
+}
+
+/// Sends `request` over a WebSocket to `path` of the developer port and returns the answer with the same id. No `Origin`
+/// is sent, which Chromium would refuse.
+fn websocket_call(port: u16, path: &str, request: &Value) -> Result<Value, String> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|error| format!("port {port}: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(45)))
+        .map_err(|error| error.to_string())?;
+    write!(
+        stream,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .map_err(|error| error.to_string())?;
+    let (first, _, mut buffer) = read_head(&mut stream)?;
+    if !first.contains(" 101 ") {
+        return Err(format!("the socket was not opened: {first}"));
+    }
+
+    // One masked text frame.
+    let payload = serde_json::to_vec(request).map_err(|error| error.to_string())?;
+    let mask = [0x12_u8, 0x34, 0x56, 0x78];
+    let mut frame = vec![0x81_u8];
+    match payload.len() {
+        length @ 0..=125 => frame.push(0x80 | length as u8),
+        length @ 126..=0xFFFF => {
+            frame.push(0x80 | 126);
+            frame.extend((length as u16).to_be_bytes());
+        }
+        length => {
+            frame.push(0x80 | 127);
+            frame.extend((length as u64).to_be_bytes());
+        }
+    }
+    frame.extend(mask);
+    frame.extend(payload.iter().enumerate().map(|(at, byte)| byte ^ mask[at % 4]));
+    stream.write_all(&frame).map_err(|error| error.to_string())?;
+
+    // The server's frames are not masked; a long answer comes in parts.
+    let mut message = Vec::new();
+    loop {
+        let mut take = |count: usize| -> Result<Vec<u8>, String> {
+            while buffer.len() < count {
+                let mut chunk = [0_u8; 65_536];
+                let read = stream.read(&mut chunk).map_err(|error| format!("read: {error}"))?;
+                if read == 0 {
+                    return Err("the socket ended without an answer".to_owned());
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            Ok(buffer.drain(..count).collect())
+        };
+        let head = take(2)?;
+        let (finished, opcode) = (head[0] & 0x80 != 0, head[0] & 0x0F);
+        let number = |bytes: Vec<u8>| bytes.iter().fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+        let length = match head[1] & 0x7F {
+            126 => number(take(2)?),
+            127 => number(take(8)?),
+            short => u64::from(short),
+        };
+        let data = take(usize::try_from(length).map_err(|error| error.to_string())?)?;
+        match opcode {
+            0 | 1 => message.extend(data),
+            8 => return Err("the socket was closed without an answer".to_owned()),
+            _ => continue,
+        }
+        if finished {
+            let answer: Value = serde_json::from_slice(&message).map_err(|error| format!("the answer: {error}"))?;
+            if answer["id"] == request["id"] {
+                return Ok(answer);
+            }
+            message.clear();
+        }
+    }
+}
+
+/// Every process as (id, parent, the path of its program).
+pub fn process_table() -> Vec<(u32, u32, String)> {
+    let (_, listed) = run_tool("/bin/ps", &["-axww", "-o", "pid=,ppid=,comm="]);
+    listed
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (parent, program) = rest.trim_start().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, parent.parse().ok()?, program.trim().to_owned()))
+        })
+        .collect()
+}
+
+/// The file name of a program's path.
+pub fn program_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The running processes of the programs `names` whose chain of parents reaches `renderer`, or whose responsible process
+/// (asked of `fixture`) is `renderer`: CEF's helpers are children of their renderer, WebKit's processes are started by
+/// launchd. Asked while the renderer lives.
+pub fn helpers_of(fixture: &mut Fixture, renderer: u32, names: &[&str]) -> Vec<u32> {
+    let table = process_table();
+    let parents: HashMap<u32, u32> = table.iter().map(|(pid, parent, _)| (*pid, *parent)).collect();
+    let descends = |mut pid: u32| {
+        for _ in 0..64 {
+            match parents.get(&pid) {
+                Some(&parent) if parent == renderer => return true,
+                Some(&parent) if parent > 1 => pid = parent,
+                _ => return false,
+            }
+        }
+        false
+    };
+    table
+        .iter()
+        .filter(|(_, _, program)| names.contains(&program_name(program)))
+        .filter(|(pid, ..)| {
+            descends(*pid) || fixture.send(&format!("responsible {pid}")) == format!("responsible {renderer}")
+        })
+        .map(|(pid, ..)| *pid)
+        .collect()
+}
+
+/// The WebM of the needle quadrants, about 3 s long, that CEF itself records: written once a run into
+/// `target/macos-video/vp9.webm`, with its length in it, and checked by CEF's own video element. CEF's official build has
+/// no H.264.
+pub fn webm_fixture() -> PathBuf {
+    static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
+    FIXTURE.get_or_init(record_webm).clone()
+}
+
+/// The page that records: it draws the quadrants on a canvas, records 3 s, plays the recording to its end once to learn
+/// its length, posts both, and then loads the finished file and posts what its video element says.
+pub fn recorder_page() -> String {
+    let quadrants: Vec<String> = QUADRANTS.iter().map(|rgb| format!("'{}'", css(*rgb))).collect();
+    let script = r#"
+const colours = [QUADRANTS], canvas = document.getElementById('canvas'), context = canvas.getContext('2d');
+let frame = 0;
+function draw() {
+  const w = canvas.width / 2, h = canvas.height / 2;
+  colours.forEach((colour, at) => { context.fillStyle = colour; context.fillRect((at % 2) * w, Math.floor(at / 2) * h, w, h); });
+  context.fillStyle = frame++ % 2 ? '#000' : '#222';
+  context.fillRect(0, 0, 8, 8);
+}
+draw();
+setInterval(draw, 33);
+const post = (name, query, body) => fetch('/post/' + name + '?' + query, { method: 'POST', body });
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+function video(url) {
+  const element = document.createElement('video');
+  element.muted = true;
+  element.preload = 'auto';
+  element.src = url;
+  return element;
+}
+(async () => {
+  try {
+    const recorder = new MediaRecorder(canvas.captureStream(30), { mimeType: 'video/webm;codecs=vp9' });
+    const parts = [];
+    recorder.ondataavailable = (event) => parts.push(event.data);
+    const stopped = new Promise((done) => { recorder.onstop = done; });
+    recorder.start();
+    await sleep(3000);
+    recorder.stop();
+    await stopped;
+    const blob = new Blob(parts, { type: 'video/webm' });
+    const first = video(URL.createObjectURL(blob));
+    await new Promise((done, failed) => {
+      first.onended = done;
+      first.onerror = () => failed(new Error('the recording does not play: ' + (first.error && first.error.message)));
+      first.play().catch(failed);
+    });
+    await post('webm', 'ms=' + Math.round(first.duration * 1000), blob);
+    while (!(await fetch('/clip.webm', { cache: 'no-store' })).ok) { await sleep(200); }
+    const finished = video('/clip.webm?finished');
+    await new Promise((done, failed) => {
+      finished.onloadedmetadata = done;
+      finished.onerror = () => failed(new Error('the finished file does not load: ' + (finished.error && finished.error.message)));
+    });
+    await post('duration', 's=' + finished.duration, '');
+  } catch (error) {
+    await post('error', '', String(error));
+  }
+})();
+"#
+    .replace("QUADRANTS", &quadrants.join(","));
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle recorder</title>\
+         <style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}\
+         canvas{{display:block;width:100%;height:100%}}</style></head><body>\
+         <canvas id=\"canvas\" width=\"{NEEDLE_WIDTH}\" height=\"{NEEDLE_HEIGHT}\"></canvas>\
+         <script>{script}</script></body></html>"
+    )
+}
+
+/// What the recorder page posted as `name` to `server`, waited for; its own error ends the wait.
+fn recorded(server: &WebServer, name: &str, logs: impl Fn() -> String) -> (String, Vec<u8>) {
+    wait_seen(&format!("the recorder's {name}"), 90, || {
+        if let Some((_, error)) = server.posted("error") {
+            return Ok(Err(String::from_utf8_lossy(&error).into_owned()));
+        }
+        server.posted(name).map(Ok).ok_or_else(&logs)
+    })
+    .unwrap_or_else(|problem| panic!("{problem}"))
+    .unwrap_or_else(|error| panic!("the recorder page failed: {error}"))
+}
+
+/// Takes the recording of [`recorder_page`] as it comes from `server`, writes it with its length to `out`, serves the
+/// finished file as `/clip.webm` and checks what the page's video element says of it. `logs` explains a wait that ran out.
+pub fn take_recording(server: &WebServer, out: &Path, logs: impl Fn() -> String) {
+    let (query, webm) = recorded(server, "webm", &logs);
+    let measured: f64 = query
+        .strip_prefix("ms=")
+        .and_then(|ms| ms.parse().ok())
+        .filter(|ms: &f64| ms.is_finite() && *ms > 1000.0)
+        .unwrap_or_else(|| panic!("the recorder measured no length: {query}"));
+    assert!(
+        webm.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        "the recording has no EBML header: {} bytes",
+        webm.len()
+    );
+    let recorded_bytes = webm.len();
+    let webm = with_duration(&webm, measured).unwrap_or_else(|error| panic!("the recording: {error}"));
+    let added = webm.len() != recorded_bytes;
+    let folder = out.parent().expect("the fixture lies in a folder");
+    fs::create_dir_all(folder).unwrap_or_else(|error| panic!("cannot create {}: {error}", folder.display()));
+    write_file(out, &webm);
+    let bytes = webm.len();
+    server.put("/clip.webm", "video/webm", webm);
+    let (query, _) = recorded(server, "duration", &logs);
+    let seconds: f64 = query
+        .strip_prefix("s=")
+        .and_then(|seconds| seconds.parse().ok())
+        .unwrap_or(f64::NAN);
+    assert!(
+        (seconds * 1000.0 - measured).abs() <= 100.0,
+        "the finished file says it lasts {seconds} s, the recording lasted {measured} ms"
+    );
+    println!(
+        "macos engines: webm fixture: {bytes} bytes, {measured} ms measured, {seconds} s in the file, length added={added}"
+    );
+}
+
+/// Records the WebM fixture with a Url theme on CEF.
+fn record_webm() -> PathBuf {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/vp9.webm");
+    let server = WebServer::start();
+    server.put("/record", "text/html", recorder_page().into_bytes());
+    let name = "macos-engines-webm";
+    let _logs = LogsOnFailure {
+        folder: PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join("portal")
+            .join(name)
+            .join("Log"),
+        who: "macos engines",
+    };
+    let service = super::TestService::start_logging(
+        name,
+        &json!({
+            "Engine": { "Url": "CefSharpLive" },
+            "Backgroundog": super::rules_resume_except(&[]),
+        }),
+        "info,sucrose=debug,sucrose_engine_cef=debug",
+    );
+    needle_theme(
+        &service.dir.join("Library"),
+        "needle-recorder",
+        1,
+        &server.url("/record"),
+    );
+    let (mut portal, _) = super::PortalClient::hello(&service, None);
+    assert_eq!(super::use_theme(&mut portal, "needle-recorder"), UseOutcome::Applied);
+    take_recording(&server, &out, || super::renderer_logs(&service));
+    drop(portal);
+    drop(service);
+    out
 }

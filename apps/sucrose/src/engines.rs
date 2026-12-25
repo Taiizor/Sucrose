@@ -47,6 +47,9 @@ const CEF_FILES: [&str; 5] = [
 /// The folders CEF needs next to the executable on Windows.
 const CEF_DIRS: [&str; 1] = ["locales"];
 
+/// The file name of CEF's helper program on macOS.
+const CEF_HELPER: &str = "Sucrose Helper";
+
 /// The name the user knows an engine by, for the log (the tray tooltip uses [`tray_label`]).
 pub fn label(engine: EngineId) -> &'static str {
     match engine {
@@ -378,7 +381,7 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     let report = detect_with(
         exe_dir,
         std::env::var_os("PATH").as_deref(),
-        &|path| path.exists(),
+        &|path| present(path),
         &|path| sucrose_engine::mach_o::lacks_code_for(path, Arch::current()),
         vc_missing(found.as_ref()),
         webview2.as_deref(),
@@ -391,6 +394,23 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
         "engines detected"
     );
     report
+}
+
+/// Whether a file or folder is there. CEF's helper program on macOS also has to have an execute bit: without one CEF
+/// cannot start its processes and ends the renderer, so it counts as missing.
+fn present(path: &Path) -> bool {
+    path.exists() && (!path.ends_with(CEF_HELPER) || can_run(path))
+}
+
+#[cfg(unix)]
+fn can_run(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn can_run(_: &Path) -> bool {
+    true
 }
 
 /// The two log lines on the prerequisites only Windows has, each only where there is something to say: the
@@ -1111,6 +1131,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_of_cef_without_an_execute_bit_is_not_there() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let folder = Folder::with(&[CEF_HELPER, "resources.pak"]);
+        let helper = folder.0.join(CEF_HELPER);
+        let mode = |mode| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(mode)).expect("mode");
+
+        mode(0o644);
+        assert!(!present(&helper));
+        mode(0o755);
+        assert!(present(&helper));
+        assert!(
+            present(&folder.0.join("resources.pak")),
+            "other files need no execute bit"
+        );
+        assert!(!present(&folder.0.join("missing")));
+    }
+
     #[test]
     fn cef_on_macos_needs_its_framework_its_data_and_its_helper_and_code_for_this_mac() {
         let program = Path::new("Sucrose.app").join("Contents").join("MacOS");
@@ -1131,13 +1171,9 @@ mod tests {
             assert_eq!(state(&|path| !path.ends_with(name), &nothing_lacks), missing, "{name}");
         }
         // The files Windows needs are not what a Mac is asked for.
+        assert_eq!(state(&|path| path.ends_with("libcef.dll"), &nothing_lacks), missing);
         assert_eq!(
-            state(&|path| path.ends_with("libcef.dll"), &nothing_lacks),
-            missing
-        );
-        assert_eq!(
-            state(&everything_there, &|path| path
-                .ends_with("Chromium Embedded Framework")),
+            state(&everything_there, &|path| path.ends_with("Chromium Embedded Framework")),
             Some(Availability::Unsupported {
                 why: Unsupported::Architecture
             })
