@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 11
+open_count: 12
 waived_count: 0
 fixed_count: 4
-total_count: 15
-last_updated: 2026-12-25T09:07:04.802Z
+total_count: 16
+last_updated: 2026-12-25T11:33:46.933Z
 ---
 
 # Broken Windows Ledger
@@ -30,6 +30,7 @@ last_updated: 2026-12-25T09:07:04.802Z
 | 13 | 06 | unrun-verify | crates/sucrose-engine-webkit/tests/macos_page.rs |  | 06-39: the teardown, settings, store, refusal, certificate, crash, pause and volume checks have not run; they run on the macOS runners at push 3 (06-41) | fixed |  | 2026-12-25T03:50:55.174Z | 2026-12-25T08:18:52.947Z |
 | 14 | 06 | deviation | CLAUDE.md |  | 06-39: the crate list of CLAUDE.md does not name sucrose-engine-webkit; an executor does not edit CLAUDE.md on an agent plan, it needs the maintainer | fixed |  | 2026-12-25T03:50:55.676Z | 2026-12-25T08:18:52.481Z |
 | 15 | 06 | unrun-verify | crates/sucrose-engine-avf/tests/macos_player.rs |  | 06-42: the AVFoundation player and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T09:07:04.802Z |  |
+| 16 | 06 | unrun-verify | crates/sucrose-engine-gif/tests/macos_present.rs |  | 06-45: the Core Animation presenter and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T11:33:46.933Z |  |
 
 ````json
 [
@@ -225,6 +226,19 @@ last_updated: 2026-12-25T09:07:04.802Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-25T09:07:04.802Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 16,
+    "kind": "unrun-verify",
+    "phase": "06",
+    "file": "crates/sucrose-engine-gif/tests/macos_present.rs",
+    "line": null,
+    "description": "06-45: the Core Animation presenter and its test program have not run; its CI step is 06-46's (push 4)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-25T11:33:46.933Z",
     "resolved_at": null,
     "milestone": null
   }

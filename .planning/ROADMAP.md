@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 44/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
+**Plans**: 45/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1049,7 +1049,7 @@ Plans:
 - [x] 06-44-PLAN.md — libVLC on macOS: search, NSView, plugins, volume, a safe end, the bundle
 
 **Wave 42** *(blocked on Wave 41 completion)*
-- [ ] 06-45-PLAN.md — the built-in GIF renderer on macOS: a Core Animation layer over the shared decoder and pump
+- [x] 06-45-PLAN.md — the built-in GIF renderer on macOS: a Core Animation layer over the shared decoder and pump
 
 **Wave 43** *(blocked on Wave 42 completion)*
 - [ ] 06-46-PLAN.md — libVLC, mpv, the built-in player and the GIF renderer through the service, their numbers and docs (push 4)
@@ -1123,7 +1123,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 44/51 | In Progress | - |
+| 6. M5 — macOS | 45/51 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
