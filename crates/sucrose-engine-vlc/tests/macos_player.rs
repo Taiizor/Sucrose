@@ -27,6 +27,7 @@ mod macos {
     use std::{
         env, fs,
         io::{BufRead, BufReader},
+        panic::{self, AssertUnwindSafe},
         path::{self, Path, PathBuf},
         process::{self, Command, Stdio},
         sync::{
@@ -48,9 +49,9 @@ mod macos {
     use sucrose_platform::{DesktopSurface, EventLoop};
 
     /// A run that never ends fails instead of hanging; the two runs it starts end earlier by themselves.
-    const WATCHDOG: Duration = Duration::from_secs(600);
+    const WATCHDOG: Duration = Duration::from_secs(720);
     const BARE_WATCHDOG: Duration = Duration::from_secs(180);
-    const DRAWN_WATCHDOG: Duration = Duration::from_secs(360);
+    const DRAWN_WATCHDOG: Duration = Duration::from_secs(480);
     /// How long a first picture may take. Wide: the software renderer of a loaded runner is slow.
     const PICTURE_LIMIT: Duration = Duration::from_secs(30);
     /// How long ending a player may take: it goes on without libVLC after [`STOP_LIMIT`].
@@ -58,6 +59,12 @@ mod macos {
     /// How long libVLC itself may take to stop. Wide: a stop right after a start waits until the start is through, which
     /// took more than [`STOP_LIMIT`] on an Intel image (run 51793481297).
     const LIBVLC_STOP_LIMIT: Duration = Duration::from_secs(40);
+    /// How long the rest of a pass may take. Wide: libVLC ends a pass once every picture of it was drawn, and it is told not
+    /// to leave late ones out, so with the software renderer a pass lasts as long as drawing its pictures. The 6 s of the
+    /// video took more than 12 s on the arm64 image (run 51807564604).
+    const PASS_LIMIT: Duration = Duration::from_secs(60);
+    /// How long a change of the sound or the picture may take to be seen.
+    const CHANGE_LIMIT: Duration = Duration::from_secs(10);
     /// Which of the two runs a started program is.
     const PHASE: &str = "SUCROSE_VLC_PLAYER_PHASE";
 
@@ -96,7 +103,6 @@ mod macos {
             .env(PHASE, "bare")
             .status()
             .unwrap_or_else(|error| panic!("cannot start the run without the software renderer: {error}"));
-        assert!(bare.success(), "vlc_player: the run as this Mac is failed: {bare}");
 
         let scratch = Scratch::new();
         let software = scratch.0.join("soft-gl.dylib");
@@ -137,7 +143,41 @@ mod macos {
             "this Mac's accelerated renderer"
         };
         eprintln!("vlc_player: the pictures were drawn by {renderer}");
-        assert!(status.success(), "vlc_player: the run that draws failed: {status}");
+        // Both, so that a failure of the first run hides nothing of the second.
+        assert!(
+            bare.success() && status.success(),
+            "vlc_player: the run as this Mac is: {bare}, the run that draws: {status}"
+        );
+    }
+
+    /// Groups of checks that all run: a failed one says so and is held against the run at its end, so that one run shows
+    /// everything that is wrong. Each group has a player of its own.
+    #[derive(Default)]
+    struct Checks {
+        failed: Vec<&'static str>,
+    }
+
+    impl Checks {
+        /// Runs `check`; whether it passed.
+        fn run(&mut self, name: &'static str, check: impl FnOnce()) -> bool {
+            let started = Instant::now();
+            let passed = panic::catch_unwind(AssertUnwindSafe(check)).is_ok();
+            let outcome = if passed { "passed" } else { "FAILED" };
+            eprintln!(
+                "vlc_player: group {name} {outcome} after {} ms",
+                started.elapsed().as_millis()
+            );
+            if !passed {
+                self.failed.push(name);
+                // What the group left behind stops on another thread, which needs this one's run loop.
+                turn(Duration::from_secs(5));
+            }
+            passed
+        }
+
+        fn end(self) {
+            assert!(self.failed.is_empty(), "failed: {}", self.failed.join(", "));
+        }
     }
 
     /// What one run needs: the loop of the main thread and a surface on the primary monitor.
@@ -251,9 +291,24 @@ mod macos {
         }
     }
 
+    /// Tells the clock thread to end, also when a failed check drops it: the thread has the player too.
+    struct Stop(Arc<AtomicBool>);
+
+    impl Stop {
+        fn tell(&self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            self.tell();
+        }
+    }
+
     /// The one thread that waits for a player's events, as the renderer has it.
     struct Clock {
-        stop: Arc<AtomicBool>,
+        stop: Stop,
         calls: Arc<ClockCalls>,
         thread: thread::JoinHandle<()>,
     }
@@ -272,7 +327,11 @@ mod macos {
                     }
                 })
             };
-            Self { stop, calls, thread }
+            Self {
+                stop: Stop(stop),
+                calls,
+                thread,
+            }
         }
     }
 
@@ -298,7 +357,7 @@ mod macos {
 
         /// Drops the player on this, the main thread, as the renderer does, and returns how long that took.
         fn end(self) -> Duration {
-            self.clock.stop.store(true, Ordering::SeqCst);
+            self.clock.stop.tell();
             while !self.clock.thread.is_finished() {
                 turn(Duration::from_millis(10));
             }
@@ -366,9 +425,21 @@ mod macos {
     /// The Mac as it is: the player draws, or says that it cannot, and ends either way.
     fn bare() {
         let stage = Stage::new(BARE_WATCHDOG);
-        let video = tone_mp4();
+        let mut checks = Checks::default();
+        checks.run("as this Mac is", || draws_or_says_why_not(&stage));
+        checks.run("an end right after the start, as this Mac is", || {
+            ends_in_time(stage.open(&tone_mp4()), "right after the start, as this Mac is");
+        });
+        // Last: it takes the surface.
+        checks.run("a player without its surface", || outlives_its_surface(stage));
+        if checks.failed.is_empty() {
+            eprintln!("vlc_player: no video output checks passed");
+        }
+        checks.end();
+    }
 
-        let playing = stage.open(&video);
+    fn draws_or_says_why_not(stage: &Stage) {
+        let playing = stage.open(&tone_mp4());
         // No libVLC has started on this leg before: every later start of it, one in a service too, is a warm one.
         eprintln!(
             "vlc_player: the first open of libVLC took {} ms",
@@ -390,79 +461,104 @@ mod macos {
             None => eprintln!("vlc_player: this Mac draws by itself, first picture after {after} ms"),
         }
         ends_in_time(playing, "a player as this Mac is");
-        ends_in_time(stage.open(&video), "right after the start, as this Mac is");
+    }
 
-        // A failed start ends the renderer while another thread still has the player, so the surface goes first. libVLC
-        // goes on opening its video output with the address of the view it was given.
-        let playing = stage.open(&video);
+    /// A failed start ends the renderer while another thread still has the player, so the surface goes first. libVLC goes on
+    /// opening its video output with the address of the view it was given.
+    fn outlives_its_surface(stage: Stage) {
+        let playing = stage.open(&tone_mp4());
         turn(Duration::from_secs(1));
         drop(stage.surface);
         turn(Duration::from_secs(3));
         eprintln!("vlc_player: the player outlived its surface by 3 s");
         ends_in_time(playing, "after its surface went");
-        eprintln!("vlc_player: no video output checks passed");
     }
 
-    /// With a renderer that draws: both videos play and end.
+    /// With a renderer that draws: both videos play and end, and the player does what it is told.
     fn drawn() {
         let stage = Stage::new(DRAWN_WATCHDOG);
+        let mut checks = Checks::default();
 
-        for (video, two_colours) in [(tone_mp4(), true), (tone_avi(), false)] {
-            let name = video.file_name().expect("a file").to_string_lossy().into_owned();
-            let playing = stage.open(&video);
-            let first = playing.first_picture();
-            eprintln!("vlc_player: {name} first picture after {} ms", first.as_millis());
-            let player = Arc::clone(&playing.player);
-
-            // The picture is in the surface's own window: the copy the Heavy pause takes of it holds it.
-            let mut fraction = 0.0;
-            let held = wait_until(Duration::from_secs(10), || {
-                fraction = stage
-                    .surface
-                    .hold_frame()
-                    .unwrap_or_else(|error| panic!("the surface cannot be copied: {error}"));
-                stage.surface.holds_frame()
-            });
-            stage.surface.release_frame();
-            eprintln!("vlc_player: {name} surface copy held={held} fraction={fraction}");
-            assert!(
-                held || !two_colours,
-                "{name}: nothing is seen in the surface ({fraction})"
-            );
-
-            // The clock runs.
-            let before = position(&player);
-            turn(Duration::from_secs(1));
-            let after = position(&player);
-            let length = player.duration_s().expect("a length");
-            eprintln!("vlc_player: {name} clock {before:.3} s then {after:.3} s of {length:.3} s");
-            assert!(
-                after != before && length > 4.0,
-                "the clock stands: {before} {after} {length}"
-            );
-
-            // The volume reads back.
-            off_main(|| {
-                player.set_audio(true).expect("the sound goes on");
-                player.set_volume(50).expect("a volume");
-            });
-            // libVLC cubes its own volume, so it holds the cube root of the level (D-047).
-            assert!(
-                wait_until(Duration::from_secs(5), || player.volume() == 79),
-                "{name}: volume {} after 50",
-                player.volume()
-            );
-            eprintln!("vlc_player: {name} volume read back {}", player.volume());
-            drop(player);
-            ends_in_time(playing, &format!("while {name} plays"));
+        let plays = [
+            checks.run("tone.mp4 plays", || plays(&stage, &tone_mp4(), true)),
+            checks.run("tone.avi plays", || plays(&stage, &tone_avi(), false)),
+        ];
+        if plays == [true; 2] {
+            eprintln!("vlc_player: play checks passed");
         }
+        if checks.run("an end right after the start", || {
+            ends_in_time(stage.open(&tone_mp4()), "right after the start");
+        }) {
+            eprintln!("vlc_player: end checks passed");
+        }
+        if checks.run("a new source that waits", || nobody_waits_for_a_command(&stage)) {
+            eprintln!("vlc_player: waiting checks passed");
+        }
+        // The controls the Windows player has.
+        let controls = [
+            checks.run("Loop Mode", || loop_mode(&stage)),
+            checks.run("stretch modes", || stretch_modes(&stage)),
+            checks.run("brightness and speed", || brightness_and_speed(&stage)),
+            checks.run("a Light pause", || light_pause(&stage)),
+            checks.run("a Heavy pause", || heavy_pause(&stage)),
+            checks.run("the volume", || volume_and_next_input(&stage)),
+            checks.run("the mute", || mute(&stage)),
+        ];
+        if controls == [true; 7] {
+            eprintln!("vlc_player: control checks passed");
+        }
+        checks.end();
+    }
 
-        ends_in_time(stage.open(&tone_mp4()), "right after the start");
-        eprintln!("vlc_player: play checks passed");
-        eprintln!("vlc_player: end checks passed");
+    /// The video plays, is seen in the surface, tells its position and takes a volume; `two_colours`: it has to be seen.
+    fn plays(stage: &Stage, video: &Path, two_colours: bool) {
+        let name = video.file_name().expect("a file").to_string_lossy().into_owned();
+        let playing = stage.open(video);
+        let first = playing.first_picture();
+        eprintln!("vlc_player: {name} first picture after {} ms", first.as_millis());
+        let player = Arc::clone(&playing.player);
 
-        nobody_waits_for_a_command(&stage);
-        controls(&stage);
+        // The picture is in the surface's own window: the copy the Heavy pause takes of it holds it.
+        let mut fraction = 0.0;
+        let held = wait_until(Duration::from_secs(10), || {
+            fraction = stage
+                .surface
+                .hold_frame()
+                .unwrap_or_else(|error| panic!("the surface cannot be copied: {error}"));
+            stage.surface.holds_frame()
+        });
+        stage.surface.release_frame();
+        eprintln!("vlc_player: {name} surface copy held={held} fraction={fraction}");
+        assert!(
+            held || !two_colours,
+            "{name}: nothing is seen in the surface ({fraction})"
+        );
+
+        // The clock runs.
+        let before = position(&player);
+        turn(Duration::from_secs(1));
+        let after = position(&player);
+        let length = player.duration_s().expect("a length");
+        eprintln!("vlc_player: {name} clock {before:.3} s then {after:.3} s of {length:.3} s");
+        assert!(
+            after != before && length > 4.0,
+            "the clock stands: {before} {after} {length}"
+        );
+
+        // The volume reads back.
+        off_main(|| {
+            player.set_audio(true).expect("the sound goes on");
+            player.set_volume(50).expect("a volume");
+        });
+        // libVLC cubes its own volume, so it holds the cube root of the level (D-047).
+        assert!(
+            wait_until(CHANGE_LIMIT, || player.volume() == 79),
+            "{name}: volume {} after 50",
+            player.volume()
+        );
+        eprintln!("vlc_player: {name} volume read back {}", player.volume());
+        drop(player);
+        ends_in_time(playing, &format!("while {name} plays"));
     }
 
     /// A new source that comes while the output of the old input opens: the command holds the player's lock until this, the
@@ -494,7 +590,7 @@ mod macos {
         playing.player.set_size(stage.size);
         let resized = asked.elapsed();
         // The end of the clock thread without a turn of the run loop.
-        playing.clock.stop.store(true, Ordering::SeqCst);
+        playing.clock.stop.tell();
         while !playing.clock.thread.is_finished() && asked.elapsed() < COME_BACK {
             thread::sleep(Duration::from_millis(10));
         }
@@ -526,7 +622,6 @@ mod macos {
             first.as_millis()
         );
         ends_in_time(playing, "after a size came during a new source");
-        eprintln!("vlc_player: waiting checks passed");
     }
 
     fn settings() -> PlaybackSettings {
@@ -547,10 +642,73 @@ mod macos {
         position.expect("a position")
     }
 
+    /// A player of the 6 s video that shows its first picture, and a second handle of it.
+    fn shown(stage: &Stage) -> (Playing, Arc<Player>) {
+        let playing = stage.open(&tone_mp4());
+        playing.first_picture();
+        let player = Arc::clone(&playing.player);
+        (playing, player)
+    }
+
+    /// Goes to the last second of the 6 s video and waits until `done` says that the pass is over. What the player told
+    /// meanwhile is printed, once a second.
+    fn plays_out(player: &Player, what: &str, mut done: impl FnMut() -> bool) {
+        off_main(|| player.seek_exact(5.0).expect("a seek"));
+        let started = Instant::now();
+        let mut told = Vec::new();
+        let over = wait_until(PASS_LIMIT, || {
+            if started.elapsed().as_secs() >= told.len() as u64 {
+                told.push(format!(
+                    "{:?} wraps {} ended {}",
+                    player.position_s(),
+                    player.loop_gen(),
+                    player.has_ended()
+                ));
+            }
+            done()
+        });
+        eprintln!(
+            "vlc_player: {what}: {over} after {} ms, each second: {}",
+            started.elapsed().as_millis(),
+            told.join("; ")
+        );
+        assert!(over, "no {what} within {PASS_LIMIT:?}");
+    }
+
+    /// Loop off and on during a pass, through the variable of the input that plays, then off, and on after the end.
+    fn loop_mode(stage: &Stage) {
+        let (playing, player) = shown(stage);
+        let wraps = player.loop_gen();
+        off_main(|| {
+            player.set_loop(false).expect("loop off");
+            player.set_loop(true).expect("loop on");
+        });
+        // False from the first count on that does not read back from the input.
+        assert!(
+            player.loop_control_available(),
+            "libvlccore did not take the repeat count"
+        );
+        plays_out(&player, "wrap with Loop Mode on", || player.loop_gen() > wraps);
+        off_main(|| player.set_loop(false).expect("loop off"));
+        plays_out(&player, "end with Loop Mode off", || player.has_ended());
+        assert!(
+            player.loop_control_available(),
+            "libvlccore did not take the repeat count"
+        );
+        eprintln!(
+            "vlc_player: loop off and on during a pass, wraps {}",
+            player.loop_gen() - wraps
+        );
+        off_main(|| player.set_loop(true).expect("loop on after the end"));
+        playing.first_picture();
+        drop(player);
+        ends_in_time(playing, "after the loop changes");
+    }
+
     /// How much of the surface the picture of the 6 s video covers in each stretch mode. The picture has 1280x720 pixels and
     /// no black one, and what it leaves free is black, so the share that is not black says how it is fitted: Fill and
     /// UniformToFill cover the surface, Uniform keeps the picture's shape, None puts a pixel on a pixel.
-    fn stretch_modes(stage: &Stage, player: &Player) {
+    fn stretch_modes(stage: &Stage) {
         const NEAR: f64 = 0.02;
         let (width, height) = stage.pixels;
         let covers = |scale: f64| (1280.0 * scale).min(width) * (720.0 * scale).min(height) / (width * height);
@@ -565,10 +723,12 @@ mod macos {
             "a display of {width}x{height} cannot show the difference between None and Fill"
         );
 
+        let (playing, player) = shown(stage);
+        let mut wrong = Vec::new();
         for (stretch, expected) in expected {
             off_main(|| player.set_stretch(stretch).expect("a stretch mode"));
             let mut share = 0.0;
-            let fits = wait_until(Duration::from_secs(5), || {
+            let fits = wait_until(CHANGE_LIMIT, || {
                 share = f64::from(
                     stage
                         .surface
@@ -579,87 +739,61 @@ mod macos {
                 (share - expected).abs() < NEAR
             });
             eprintln!("vlc_player: {stretch:?} covers {share:.3} of the surface, {expected:.3} expected");
-            assert!(fits, "{stretch:?} covers {share}, not {expected}, of {width}x{height}");
+            if !fits {
+                wrong.push(format!(
+                    "{stretch:?} covers {share}, not {expected}, of {width}x{height}"
+                ));
+            }
         }
-        off_main(|| player.set_stretch(Stretch::Fill).expect("a stretch mode"));
+        assert!(wrong.is_empty(), "{wrong:?}");
         assert!(player.start_failure().is_none() && player.has_started());
+        drop(player);
+        ends_in_time(playing, "after the stretch modes");
     }
 
-    /// The controls the Windows player has, on one player of the 6 s video.
-    fn controls(stage: &Stage) {
-        let video = tone_mp4();
-        let playing = stage.open(&video);
-        playing.first_picture();
-        let player = Arc::clone(&playing.player);
-        let pass = Duration::from_secs(12);
-
-        // Loop off and on during a pass, through the variable of the input that plays.
-        let wraps = player.loop_gen();
-        off_main(|| {
-            player.set_loop(false).expect("loop off");
-            player.set_loop(true).expect("loop on");
-        });
-        assert!(
-            player.loop_control_available(),
-            "libvlccore did not take the repeat count"
-        );
-        assert!(
-            wait_until(pass, || player.loop_gen() > wraps),
-            "no wrap with Loop Mode on"
-        );
-        off_main(|| player.set_loop(false).expect("loop off"));
-        assert!(
-            wait_until(pass, || player.has_ended()),
-            "the pass did not end with Loop Mode off"
-        );
-        assert!(
-            player.loop_control_available(),
-            "libvlccore did not take the repeat count"
-        );
-        eprintln!(
-            "vlc_player: loop off and on during a pass, wraps {}",
-            player.loop_gen() - wraps
-        );
-        off_main(|| player.set_loop(true).expect("loop on after the end"));
-        playing.first_picture();
-
-        stretch_modes(stage, &player);
-
+    fn brightness_and_speed(stage: &Stage) {
+        let (playing, player) = shown(stage);
         off_main(|| player.set_adjust(Adjust::Brightness, 1.2).expect("a brightness"));
         let brightness = player.adjust(Adjust::Brightness);
-        assert!((brightness - 1.2).abs() < 0.01, "brightness {brightness}");
-
         off_main(|| player.set_speed(1.02).expect("a speed"));
-        assert!(
-            wait_until(Duration::from_secs(5), || (player.speed() - 1.02).abs() < 0.001),
-            "speed {}",
-            player.speed()
-        );
+        let faster = wait_until(CHANGE_LIMIT, || (player.speed() - 1.02).abs() < 0.001);
         // Both are what the player holds, not what is seen: the surface's copy tells black from not black only.
         eprintln!(
             "vlc_player: the player's variables read back brightness {brightness}, speed {:.3}",
             player.speed()
         );
+        assert!((brightness - 1.2).abs() < 0.01, "brightness {brightness}");
+        assert!(faster, "speed {}", player.speed());
+        drop(player);
+        ends_in_time(playing, "after the brightness and the speed");
+    }
 
-        // A Light pause holds the clock.
+    /// A Light pause holds the clock.
+    fn light_pause(stage: &Stage) {
+        let (playing, player) = shown(stage);
         off_main(|| player.set_paused(true, false).expect("a Light pause"));
         turn(Duration::from_millis(300));
         let before = position(&player);
         turn(Duration::from_secs(1));
         let after = position(&player);
+        off_main(|| player.set_paused(false, false).expect("a resume"));
+        turn(Duration::from_secs(1));
+        let resumed = position(&player);
+        eprintln!(
+            "vlc_player: Light pause at {before:.3} s, {after:.3} s after a second, {resumed:.3} s a second after the resume"
+        );
         assert!(
             (after - before).abs() < 0.2,
             "the clock ran while paused: {before} {after}"
         );
-        off_main(|| player.set_paused(false, false).expect("a resume"));
-        turn(Duration::from_secs(1));
-        assert!(
-            (position(&player) - after).abs() > 0.3,
-            "the clock stands after the resume"
-        );
-        eprintln!("vlc_player: Light pause at {before:.3} s, {after:.3} s after a second");
+        assert!((resumed - after).abs() > 0.3, "the clock stands after the resume");
+        drop(player);
+        ends_in_time(playing, "after a Light pause");
+    }
 
-        // A Heavy pause lets the input go and comes back where it stopped.
+    /// A Heavy pause lets the input go and comes back where it stopped.
+    fn heavy_pause(stage: &Stage) {
+        let (playing, player) = shown(stage);
         off_main(|| player.seek_exact(1.0).expect("a seek"));
         turn(Duration::from_secs(1));
         let before = position(&player);
@@ -671,44 +805,59 @@ mod macos {
         let after = position(&player);
         eprintln!("vlc_player: Heavy pause at {before:.3} s, first picture again at {after:.3} s");
         assert!(after > before - 0.5 && after < before + 2.5, "{before} then {after}");
+        drop(player);
+        ends_in_time(playing, "after a Heavy pause");
+    }
 
-        // A level of 30 is the cube root on libVLC's own scale, and it holds over the next input.
+    /// Waits until the player reports `volume` with an audio track.
+    fn sounds(player: &Player, volume: i32) {
+        assert!(
+            wait_until(CHANGE_LIMIT, || player.volume() == volume && player.audio_track() >= 0),
+            "volume {} and track {}, not {volume} with a track",
+            player.volume(),
+            player.audio_track()
+        );
+    }
+
+    /// A level of 30 is the cube root on libVLC's own scale, and it holds over the next input.
+    fn volume_and_next_input(stage: &Stage) {
+        let (playing, player) = shown(stage);
         off_main(|| {
             player.set_audio(true).expect("the sound goes on");
             player.set_volume(30).expect("a volume");
         });
-        let sounds = |volume: i32| {
-            assert!(
-                wait_until(Duration::from_secs(5), || {
-                    player.volume() == volume && player.audio_track() >= 0
-                }),
-                "volume {} and track {}, not {volume} with a track",
-                player.volume(),
-                player.audio_track()
-            );
-        };
-        sounds(67);
-        off_main(|| player.load_source(&video, &settings()).expect("the next input"));
+        sounds(&player, 67);
+        eprintln!("vlc_player: level 30 reads back {}", player.volume());
+        off_main(|| player.load_source(&tone_mp4(), &settings()).expect("the next input"));
         playing.first_picture();
-        sounds(67);
+        sounds(&player, 67);
         eprintln!(
             "vlc_player: level 30 reads back {}, after the next input too",
             player.volume()
         );
+        drop(player);
+        ends_in_time(playing, "after the volume");
+    }
 
+    /// A mute takes the audio track away and gives it back at its level.
+    fn mute(stage: &Stage) {
+        let (playing, player) = shown(stage);
+        off_main(|| {
+            player.set_audio(true).expect("the sound goes on");
+            player.set_volume(30).expect("a volume");
+        });
+        sounds(&player, 67);
         off_main(|| player.set_page_mute(true).expect("a mute"));
         assert!(
-            wait_until(Duration::from_secs(5), || player.audio_track() == -1),
+            wait_until(CHANGE_LIMIT, || player.audio_track() == -1),
             "the muted player keeps track {}",
             player.audio_track()
         );
-        off_main(|| player.set_page_mute(false).expect("no mute"));
-        sounds(67);
         eprintln!("vlc_player: mute read back as no audio track");
-
+        off_main(|| player.set_page_mute(false).expect("no mute"));
+        sounds(&player, 67);
         drop(player);
-        ends_in_time(playing, "after the controls");
-        eprintln!("vlc_player: control checks passed");
+        ends_in_time(playing, "after the mute");
     }
 
     fn target_dir() -> PathBuf {

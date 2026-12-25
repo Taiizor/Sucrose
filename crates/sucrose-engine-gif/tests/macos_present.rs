@@ -25,6 +25,7 @@ mod macos {
     use std::{
         cell::RefCell,
         env, fs,
+        panic::{self, AssertUnwindSafe},
         path::{self, PathBuf},
         process, ptr,
         rc::Rc,
@@ -112,11 +113,33 @@ mod macos {
         }
         let scratch = Scratch::new();
 
-        layer_checks(primary, &scratch);
-        fit_checks(primary, retina, &scratch);
-        pace_checks(primary, &scratch);
-        pause_checks(primary, &scratch);
-        memory_checks(primary);
+        let mut checks = Checks::default();
+        checks.run("layer", || layer_checks(primary, &scratch));
+        checks.run("fit", || fit_checks(primary, retina, &scratch));
+        checks.run("pace", || pace_checks(primary, &scratch));
+        checks.run("pause", || pause_checks(primary, &scratch));
+        checks.run("memory", || memory_checks(primary));
+        checks.end();
+    }
+
+    /// Groups of checks that all run: a failed one says so and is held against the run at its end, so that one run shows
+    /// everything that is wrong.
+    #[derive(Default)]
+    struct Checks {
+        failed: Vec<&'static str>,
+    }
+
+    impl Checks {
+        fn run(&mut self, name: &'static str, check: impl FnOnce()) {
+            if panic::catch_unwind(AssertUnwindSafe(check)).is_err() {
+                eprintln!("macos_present: {name} checks FAILED");
+                self.failed.push(name);
+            }
+        }
+
+        fn end(self) {
+            assert!(self.failed.is_empty(), "failed: {}", self.failed.join(", "));
+        }
     }
 
     /// The engine the renderer starts plays a GIF on a layer: two passes in order, one first frame reported, and the

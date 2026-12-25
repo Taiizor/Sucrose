@@ -21,6 +21,7 @@ mod macos {
     use std::{
         env,
         fs::File,
+        panic::{self, AssertUnwindSafe},
         path::{self, PathBuf},
         process, ptr,
         sync::{Arc, Mutex, PoisonError},
@@ -97,13 +98,36 @@ mod macos {
             None => eprintln!("macos_player: no second display at 2x, the checks run on the primary display only"),
         }
 
-        play_checks(&displays);
-        fit_checks(&displays);
-        loop_checks(primary);
-        pause_checks(primary);
-        file_checks(primary);
+        let mut checks = Checks::default();
+        checks.run("play", || play_checks(&displays));
+        checks.run("fit", || fit_checks(&displays));
+        checks.run("loop", || loop_checks(primary));
+        checks.run("moved", || moved_checks(primary));
+        checks.run("pause", || pause_checks(primary));
+        checks.run("file", || file_checks(primary));
         // Last: an exception AVFoundation raises for a file it cannot play would end the program here.
-        refusal_checks(primary);
+        checks.run("refusal", || refusal_checks(primary));
+        checks.end();
+    }
+
+    /// Groups of checks that all run: a failed one says so and is held against the run at its end, so that one run shows
+    /// everything that is wrong.
+    #[derive(Default)]
+    struct Checks {
+        failed: Vec<&'static str>,
+    }
+
+    impl Checks {
+        fn run(&mut self, name: &'static str, check: impl FnOnce()) {
+            if panic::catch_unwind(AssertUnwindSafe(check)).is_err() {
+                eprintln!("macos_player: {name} checks FAILED");
+                self.failed.push(name);
+            }
+        }
+
+        fn end(self) {
+            assert!(self.failed.is_empty(), "failed: {}", self.failed.join(", "));
+        }
     }
 
     /// The tone video plays, and its clock runs as time does.
@@ -250,7 +274,6 @@ mod macos {
         let to = playing.position();
         assert!(to > from, "it plays on: {from} then {to}");
         eprintln!("macos_player: loop off and on within a pass: {before:.3}, {after:.3}, then {from:.3} to {to:.3}");
-        moved_checks(monitor);
         eprintln!("macos_player: loop checks passed");
     }
 
@@ -317,6 +340,7 @@ mod macos {
             );
             playing.shows_picture("the last frame after a loop turned off at a wrap");
         }
+        eprintln!("macos_player: moved checks passed");
     }
 
     /// Light stops and goes on from the same frame; Heavy lets the file go and keeps the position; both also before the
@@ -598,13 +622,15 @@ mod macos {
 
         fn wait_first_frame(&mut self) {
             let since = Instant::now();
+            // Told after the wait: a panic inside the loop's callback ends the process, and the checks after this one with it.
+            let mut failure = None;
             self.wait("first frame", |playing| {
                 let clock = playing.engine.clock().expect("a video has a clock");
-                if let Some(failure) = clock.start_failure() {
-                    panic!("the video did not start: {failure}");
-                }
-                (clock.has_started(), format!("started {}", clock.has_started()))
+                failure = clock.start_failure();
+                let started = clock.has_started();
+                (started || failure.is_some(), format!("started {started}"))
             });
+            assert!(failure.is_none(), "the video did not start: {failure:?}");
             eprintln!("macos_player: first frame after {} ms", since.elapsed().as_millis());
         }
 

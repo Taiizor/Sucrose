@@ -489,7 +489,7 @@ jobs:
       # part of a check says that could be left out without any of those going missing.
       - name: macOS player tests (Round C)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 25
         shell: bash
         run: |
           log=target/macos-player-tests.log
