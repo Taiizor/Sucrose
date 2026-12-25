@@ -25,7 +25,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process,
-    sync::Once,
+    sync::{Once, OnceLock},
     thread,
     time::{Duration, Instant},
 };
@@ -224,6 +224,7 @@ impl Stage {
 
     /// [`Stage::start`] with another program, a copy a test changed.
     fn launch(program: &Path, name: &str, engine: &Engine, extra: &Value) -> Self {
+        earlier_questions();
         side_bundle_facts();
         let name = format!("macos-engines-{name}");
         let port = free_developer_port();
@@ -464,6 +465,42 @@ fn question_windows() -> Vec<(String, WindowEntry)> {
         .collect()
 }
 
+/// The numbers of the question windows that were open before this process started an engine for the first time: an earlier
+/// step left them. Read once for all tests, not once for each: an engine raises its question at its first start, which may
+/// be in the test before the one that looks for it.
+fn earlier_questions() -> &'static [u32] {
+    static EARLIER: OnceLock<Vec<u32>> = OnceLock::new();
+    EARLIER.get_or_init(|| {
+        let open = question_windows();
+        println!("macos engines: questions of macOS from before the first engine: {open:?}");
+        open.iter().map(|(_, window)| window.number).collect()
+    })
+}
+
+/// The questions macOS shows since the first engine of this process started, with a picture of each in `folder`. Looked for
+/// before and after [`network_facts`], which takes a while. The window server has to list the windows of `renderer`, or
+/// an empty answer would say nothing.
+fn questions_raised(renderer: u32, folder: &Path) -> Vec<(String, WindowEntry)> {
+    assert!(
+        !window_server_windows(renderer).is_empty(),
+        "the window server lists no window of renderer {renderer}"
+    );
+    let mut raised: Vec<(String, WindowEntry)> = Vec::new();
+    let mut look = || {
+        let new: Vec<(String, WindowEntry)> = question_windows()
+            .into_iter()
+            .filter(|(_, window)| !earlier_questions().contains(&window.number))
+            .filter(|(_, window)| raised.iter().all(|(_, seen)| seen.number != window.number))
+            .collect();
+        keep_questions(&new, folder);
+        raised.extend(new);
+    };
+    look();
+    network_facts();
+    look();
+    raised
+}
+
 /// Keeps a picture of each question window in `folder`, so that the text of a question is in the record.
 fn keep_questions(questions: &[(String, WindowEntry)], folder: &Path) {
     for (program, window) in questions {
@@ -602,6 +639,8 @@ fn cef_is_reported_ready_and_plays_a_web_theme() {
 #[ignore = "plays a Gif, a Video and a Url theme with CEF on the runner's desktop; rust.yml runs it on the macOS legs"]
 fn cef_plays_every_type_it_supports() {
     const NAME: &str = "cef_plays_every_type_it_supports";
+    // The recording starts CEF too.
+    earlier_questions();
     let webm = webm_fixture();
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
@@ -1137,9 +1176,7 @@ fn cef_asks_the_person_nothing() {
     let helpers = helpers_of(&mut fixture, renderer.pid, &[CEF_HELPER]);
     assert!(!helpers.is_empty(), "no helper of CEF: {:?}", process_table());
     let docked = dock_entries(&helpers);
-    let questions = question_windows();
-    keep_questions(&questions, &folder);
-    network_facts();
+    let questions = questions_raised(renderer.pid, &folder);
     assert!(docked.is_empty(), "a helper has a Dock icon: {docked:?}");
     assert!(questions.is_empty(), "macOS asks the person something: {questions:?}");
     stage.stop();
@@ -1276,6 +1313,7 @@ fn the_app_plays_a_web_theme_with_cef() {
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
 
+    earlier_questions();
     app.open();
     app.wait_service();
     // The service opens the Portal a moment after it looked for the engines. Without the wait for its window this test
@@ -1333,9 +1371,7 @@ fn the_app_plays_a_web_theme_with_cef() {
     }
     let docked = dock_entries(&helpers);
     app.check(docked.is_empty(), || format!("a helper has a Dock icon: {docked:?}"));
-    let questions = question_windows();
-    keep_questions(&questions, &folder);
-    network_facts();
+    let questions = questions_raised(renderer, &folder);
     app.check(questions.is_empty(), || {
         format!("macOS asks the person something: {questions:?}")
     });
