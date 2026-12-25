@@ -468,10 +468,11 @@ impl Stage {
         }
     }
 
-    /// Which renderer drew, for an engine with [`SoftGl`].
-    fn drawn_by(&self) -> &'static str {
-        let (_, stderr) = self.soft_gl.as_ref().expect("an engine with the inserted library");
-        drawn_by(stderr)
+    /// The ending of a line about a picture or its cost: which renderer drew, for an engine with [`SoftGl`], else nothing.
+    fn drawn(&self) -> String {
+        self.soft_gl.as_ref().map_or_else(String::new, |(_, stderr)| {
+            format!(" (libVLC drawn by {})", drawn_by(stderr))
+        })
     }
 
     fn library(&self) -> PathBuf {
@@ -2300,9 +2301,9 @@ fn first_picture_after_ms(log: &str) -> f64 {
     log_span(at("renderer spawned"), at("a renderer shows its first frame")) * 1000.0
 }
 
-/// Prints the mean memory and processor use of the renderer `pid`, which is the whole of a video or GIF engine here,
-/// over [`PLAYER_MEASURE`].
-fn measure_player(engine: &Engine, pid: u32) {
+/// Prints the mean memory and processor use of the renderer `pid` of `stage`, which is the whole of a video or GIF
+/// engine here, over [`PLAYER_MEASURE`].
+fn measure_player(stage: &Stage, engine: &Engine, pid: u32) {
     let (before, _) = usage(&[pid]);
     let started = Instant::now();
     let mut memory = Vec::new();
@@ -2314,9 +2315,10 @@ fn measure_player(engine: &Engine, pid: u32) {
     let cpu = (after - before) / started.elapsed().as_secs_f64() * 100.0;
     let memory = memory.iter().sum::<f64>() / memory.len() as f64;
     println!(
-        "macos engines measurement {} rss {memory:.0} MB cpu {cpu:.1} % (1 process, mean of {} s)",
+        "macos engines measurement {} rss {memory:.0} MB cpu {cpu:.1} % (1 process, mean of {} s){}",
         engine.short,
-        PLAYER_MEASURE.as_secs()
+        PLAYER_MEASURE.as_secs(),
+        stage.drawn()
     );
 }
 
@@ -2348,14 +2350,14 @@ fn shows_the_tone_video(
     sees_the_bar_move(&folder.join(format!("{name}-moving.png")));
 }
 
-/// A Gif and a Video theme on `engine`, each on a service of its own: the report, the Video theme first (with libVLC it
-/// is that engine's first start in a service on this leg), then the GIF. Returns the line's ending: which renderer drew,
-/// for an engine with [`SoftGl`].
+/// A Gif and a Video theme on `engine`, each on a service of its own: the report, the Video theme first, then the GIF.
+/// Returns the line's ending: which renderer drew, for an engine with [`SoftGl`]. The time of libVLC's start is a warm
+/// one: the player and the app step of the leg started it before. The first one is printed by `macos_player` of
+/// sucrose-engine-vlc ("the first open of libVLC").
 fn plays_gif_and_video(engine: &Engine, name: &str) -> String {
     let video = h264_tone();
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
-    let mut drawn = String::new();
 
     let mut stage = Stage::start(&format!("{}-video", engine.short), engine, &json!({}));
     require_ready(name, &stage, engine);
@@ -2365,12 +2367,13 @@ fn plays_gif_and_video(engine: &Engine, name: &str) -> String {
     let renderer = stage.playing(1, engine)[0];
     if engine.soft_gl {
         println!(
-            "macos engines measurement {} first start {:.0} ms",
+            "macos engines measurement {} first start {:.0} ms (warm, to the first picture of a new service){}",
             engine.short,
-            first_picture_after_ms(&service_log(&stage.service))
+            first_picture_after_ms(&service_log(&stage.service)),
+            stage.drawn()
         );
     }
-    measure_player(engine, renderer.pid);
+    measure_player(&stage, engine, renderer.pid);
     shows_the_tone_video(
         &mut fixture,
         &display,
@@ -2379,10 +2382,8 @@ fn plays_gif_and_video(engine: &Engine, name: &str) -> String {
         &folder,
         &format!("{}-video", engine.short),
     );
-    if engine.soft_gl {
-        drawn = format!(" (drawn by {})", stage.drawn_by());
-    }
-    println!("macos engines: {name}: the Video theme shows and moves");
+    let drawn = stage.drawn();
+    println!("macos engines: {name}: the Video theme shows and moves{drawn}");
     stage.stop();
 
     let mut stage = Stage::start(&format!("{}-gif", engine.short), engine, &json!({}));
@@ -2443,7 +2444,7 @@ fn the_built_in_player_plays_a_video_and_hands_a_webm_to_mpv() {
 
     stage.apply("needle-h264");
     let renderer = stage.playing(1, &BUILT_IN_PLAYER)[0];
-    measure_player(&BUILT_IN_PLAYER, renderer.pid);
+    measure_player(&stage, &BUILT_IN_PLAYER, renderer.pid);
     shows_the_tone_video(
         &mut fixture,
         &display,
@@ -2519,7 +2520,7 @@ fn the_built_in_gif_renderer_plays_under_both_legacy_names() {
         stage.apply("needle-gif");
         let renderer = stage.playing(1, engine)[0];
         if at == 0 {
-            measure_player(engine, renderer.pid);
+            measure_player(&stage, engine, renderer.pid);
         }
         shows(
             &mut fixture,
@@ -2714,8 +2715,9 @@ fn spans(
         "the two parts of the picture do not differ"
     );
     println!(
-        "macos engines: {name}: each of the two displays shows its part of {union:?} with {}",
-        stretch.legacy_name()
+        "macos engines: {name}: each of the two displays shows its part of {union:?} with {}{}",
+        stretch.legacy_name(),
+        stage.drawn()
     );
     stage.stop();
 }
@@ -2757,8 +2759,8 @@ fn stripe_share(path: &Path) -> Result<f64, String> {
 }
 
 /// The striped picture on `engine`: the 2x display has to show its stripes, which it can only with one pixel drawn for
-/// each of its own, twice the points in each direction.
-fn draws_every_pixel(fixture: &mut Fixture, engine: &Engine, frames: usize) {
+/// each of its own, twice the points in each direction. Returns which renderer drew, as [`Stage::drawn`].
+fn draws_every_pixel(fixture: &mut Fixture, engine: &Engine, frames: usize) -> String {
     let name = format!("{}-sharp", engine.short);
     let mut stage = Stage::start(&name, engine, &json!({ "Engine": { "StretchType": "Fill" } }));
     write_striped_gif_theme(&stage.library(), "needle-stripes", frames);
@@ -2791,13 +2793,15 @@ fn draws_every_pixel(fixture: &mut Fixture, engine: &Engine, frames: usize) {
         },
     );
     let size = image::image_dimensions(&path).expect("the screenshot's size");
+    let drawn = stage.drawn();
     println!(
         "macos engines: {name}: screenshot {size:?} pixels of {:?} points at {}x, {share:.3} of the neighbouring pixels \
-         differ",
+         differ{drawn}",
         display.bounds, display.scale
     );
     assert_eq!(size, STRIPES, "the screenshot of the 2x display");
     stage.stop();
+    drawn
 }
 
 #[test]
@@ -2839,7 +2843,7 @@ fn the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span() {
         span_blocks,
     );
 
-    draws_every_pixel(&mut fixture, &VLC, 4);
+    let drawn = draws_every_pixel(&mut fixture, &VLC, 4);
     draws_every_pixel(&mut fixture, &BUILT_IN_GIF, 1);
 
     // The built-in player's layer is placed at the scale of its display; its video layer is composed by macOS from the
@@ -2861,7 +2865,7 @@ fn the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span() {
     stage.stop();
 
     remove_display(&mut fixture);
-    passed(NAME);
+    println!("macos engines: {NAME} passed{drawn}");
 }
 
 /// A Gif theme of one picture with the quadrants and the arrived centre, as [`span_blocks`] reads it.

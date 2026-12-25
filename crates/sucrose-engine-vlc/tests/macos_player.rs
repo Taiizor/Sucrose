@@ -182,6 +182,7 @@ mod macos {
             let settings = settings();
             let source = source.to_str().expect("the fixture path is UTF-8");
             let opened = Instant::now();
+            // The library was loaded above; this makes the instance, which looks through all the plugins.
             let player = Player::open(
                 vlc,
                 Some(self.surface.native_handle()),
@@ -191,6 +192,7 @@ mod macos {
                 &[],
             )
             .unwrap_or_else(|error| panic!("cannot open the player: {error}"));
+            let opening = opened.elapsed();
             let player = Arc::new(player);
             let stop = Arc::new(AtomicBool::new(false));
             let clock = {
@@ -207,6 +209,7 @@ mod macos {
                 stop,
                 clock,
                 opened,
+                opening,
             }
         }
     }
@@ -217,6 +220,8 @@ mod macos {
         stop: Arc<AtomicBool>,
         clock: thread::JoinHandle<()>,
         opened: Instant,
+        /// How long `Player::open` took.
+        opening: Duration,
     }
 
     impl Playing {
@@ -294,6 +299,11 @@ mod macos {
         let video = tone_mp4();
 
         let playing = stage.open(&video);
+        // No libVLC has started on this leg before: every later start of it, one in a service too, is a warm one.
+        eprintln!(
+            "vlc_player: the first open of libVLC took {} ms",
+            playing.opening.as_millis()
+        );
         let player = &playing.player;
         assert!(
             wait_until(PICTURE_LIMIT, || player.has_started()
