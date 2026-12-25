@@ -104,6 +104,7 @@ Rules:
 | RM-92 | The energy a playing, a covered and a paused wallpaper costs on battery, engine by engine | 06-47 | On battery, for each engine: play a theme 5 minutes, cover it 5 minutes, then pause it with the pause type Light and with Heavy (lock the screen) 5 minutes each, and read the Energy Impact of every Sucrose process | Numbers recorded in `docs/MEASUREMENTS.md`; a paused engine costs less than a playing one | open |
 | RM-93 | A covered web wallpaper with sound keeps its sound and comes back in step | 06-47, D-087 | Use a web theme with sound and animation on CEF and on WKWebView, cover the whole desktop for a minute, then uncover it | The sound goes on while covered; uncovered, the picture moves at once and shows where its time says, without loading again | open |
 | RM-94 | Two real displays stay in step | 06-47, D-043 | With two displays in Duplicate, play a video theme for 10 minutes with the engine the maintainer uses, watch both and read the renderers' logs | Both show the same moment; no `drift beyond half a second` line after the first ten seconds | open |
+| RM-95 | Two libVLC players stay in step when they draw with accelerated OpenGL | 06-48, D-030 (the hosted Macs draw libVLC in software: followers up to 0.44 s off and one seek in run 51815984029, so `a_video_on_libvlc_plays_in_step_on_two_monitors` only prints the numbers on macOS) | With two displays in Duplicate and libVLC as the Video Player, use a Video theme longer than a minute, let it play for 2 minutes and read the log of the renderer that says `role role=Follower` | Every `follower drift summary` after the first has a `max_drift_frames` below 10, and no `drift beyond half a second, seeking` comes later than 5 s after `engine started` | open |
 
 ## Order of one sitting
 
@@ -114,7 +115,7 @@ One person can go through the rows in this order. The ids stay as they are; a ro
 3. Menu bar, Portal and dialogs: RM-47, RM-48, RM-49, RM-50, RM-51, RM-52, RM-33, RM-30, RM-32, RM-54, RM-55, RM-56, RM-57.
 4. Desktop features and Spaces: RM-46, RM-59, RM-44, RM-45, RM-43, RM-42, RM-40, RM-41.
 5. Performance rules: RM-18, RM-19, RM-23, RM-24, RM-25, RM-26, RM-53, RM-14, RM-13, RM-16, RM-29, RM-91, RM-92.
-6. A second display: RM-06, RM-10, RM-17, RM-27, RM-61, RM-28, RM-94.
+6. A second display: RM-06, RM-10, RM-17, RM-27, RM-61, RM-28, RM-94, RM-95.
 7. Sleep, lock, user switch and log out: RM-20, RM-21, RM-22, RM-15.
 8. A second user account: RM-12.
 9. Start at login (several log outs): RM-62, RM-37, RM-38, RM-31, RM-35, RM-36, RM-39.
