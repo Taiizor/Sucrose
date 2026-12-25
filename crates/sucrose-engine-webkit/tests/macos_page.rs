@@ -163,6 +163,7 @@ window.addEventListener('load', async function () {
         settings_checks();
         store_checks();
         refusal_checks(&log);
+        type_checks(&log);
         certificate_checks(&log);
         pause_checks();
         volume_checks();
@@ -577,6 +578,59 @@ try {
         assert_eq!(answer, "2", "the page is gone");
         shown.close();
         eprintln!("macos_page: refusal checks passed");
+    }
+
+    /// A first page of a type WebKit cannot show is a failed page: the engine hears of it and the view is shown. Once a
+    /// page is there, a way to such a file changes nothing.
+    fn type_checks(log: &Log) {
+        begin("type");
+        let scratch = Scratch::new("type");
+        let surface = desktop();
+        let (_, address) = theme_in(
+            &scratch.0,
+            &[
+                ("index.html", "<!doctype html><title>type</title>"),
+                ("page.bin", "data"),
+            ],
+        );
+        let unshown = address.replace("index.html", "page.bin");
+        let line_of = |mark: usize, words: &str| {
+            let said = log.text().split_off(mark);
+            said.lines()
+                .find(|line| line.contains(words))
+                .unwrap_or_default()
+                .to_owned()
+        };
+
+        let mark = log.text().len();
+        let first = show_any(&surface, plain(&scratch.0, &unshown));
+        let failure = line_of(mark, "page load failed");
+        let alpha = first.web_view.alphaValue();
+        eprintln!(
+            "macos_page: type first: loads={:?} alpha={alpha} {failure}",
+            lock(&first.loads)
+        );
+        assert_eq!(*lock(&first.loads), [(String::new(), 0)], "one failed load");
+        assert!(
+            failure.contains("domain=WebKitErrorDomain") && failure.contains("code=102"),
+            "not stopped by the policy: {failure}"
+        );
+        assert!(alpha > 0.99, "the view stays transparent");
+        first.close();
+
+        let page = show(&surface, plain(&scratch.0, &address));
+        let mark = log.text().len();
+        evaluate(&page.web_view, "location.href = 'page.bin'");
+        let given_up = wait_for("the load that is given up", || {
+            let line = line_of(mark, "a load was given up");
+            (!line.is_empty(), line)
+        });
+        eprintln!("macos_page: type later: loads={:?} {given_up}", lock(&page.loads));
+        assert!(given_up.contains("code=102"), "given up for another reason: {given_up}");
+        assert_eq!(*lock(&page.loads), [(address, 200)], "the page stayed");
+        assert_eq!(evaluate(&page.web_view, "document.title"), "type");
+        page.close();
+        eprintln!("macos_page: type checks passed");
     }
 
     /// The settings of openssl for a certificate of 127.0.0.1, self-signed, also one whose time is over.

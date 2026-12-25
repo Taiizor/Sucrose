@@ -59,6 +59,22 @@ pub fn may_navigate(scheme: &str) -> bool {
         .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
 }
 
+/// `NSURLErrorCancelled`: another load replaced this one.
+const CANCELLED: isize = -999;
+
+/// `WebKitErrorFrameLoadInterruptedByPolicyChange`: Sucrose's answer to the navigation or to its response stopped the
+/// load, for example because WebKit cannot show the type.
+const STOPPED_BY_POLICY: isize = 102;
+
+/// Whether a main-frame load that ended with the error `code` of `domain` is given up without a word: another load
+/// replaced it, or a policy stopped it and `shown`, what an earlier load of the view brought, stays. A first load that a
+/// policy stops leaves nothing to look at, so it is a failed page like any other.
+#[must_use]
+pub fn given_up(domain: &str, code: isize, shown: bool) -> bool {
+    (domain == "NSURLErrorDomain" && code == CANCELLED)
+        || (domain == "WebKitErrorDomain" && code == STOPPED_BY_POLICY && shown)
+}
+
 /// How often a page whose web content process ended is loaded again within [`RESTART_WINDOW`].
 const RESTARTS: usize = 3;
 
@@ -294,6 +310,25 @@ mod tests {
         // A generated page registers no volume script and gets none.
         let mut generated = DocumentScripts::new(None, None);
         assert_eq!(generated.set_volume(30), [NO_SCREEN_CAPTURE]);
+    }
+
+    #[test]
+    fn a_first_load_that_a_policy_stopped_is_a_failed_page() {
+        assert!(!given_up("WebKitErrorDomain", 102, false), "nothing was shown before");
+        assert!(given_up("WebKitErrorDomain", 102, true), "the page stays");
+        // Another load took its place, and that one is reported when it ends.
+        assert!(given_up("NSURLErrorDomain", -999, false));
+        assert!(given_up("NSURLErrorDomain", -999, true));
+        // A server that is not found, and the same numbers of another domain.
+        for (domain, code) in [
+            ("NSURLErrorDomain", -1003),
+            ("NSURLErrorDomain", 102),
+            ("WebKitErrorDomain", -999),
+        ] {
+            for shown in [false, true] {
+                assert!(!given_up(domain, code, shown), "{domain} {code} {shown}");
+            }
+        }
     }
 
     #[test]

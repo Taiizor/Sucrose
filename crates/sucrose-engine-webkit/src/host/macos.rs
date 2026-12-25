@@ -50,7 +50,8 @@ use sucrose_engine_web::{
 use sucrose_platform::input::InputEvent;
 
 use super::{
-    DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts, may_navigate,
+    DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts, given_up,
+    may_navigate,
 };
 use crate::store::{self, DataStore};
 
@@ -64,9 +65,6 @@ const SHOW_AFTER_COMMIT: Duration = Duration::from_secs(2);
 /// The status of a load whose response says nothing else: what a page of the scheme that was served has, and a document
 /// that was handed to the web view.
 const SERVED: i32 = 200;
-
-/// `NSURLErrorCancelled`: a load another one replaced.
-const CANCELLED: NSInteger = -999;
 
 /// How often in a row the YouTube document is loaded again in place of a load of its address, without one that
 /// finished in between.
@@ -238,6 +236,8 @@ struct Ivars {
     reader: DispatchRetained<DispatchQueue>,
     /// The status of the main frame's last response.
     status: Cell<i32>,
+    /// A main-frame load ended and the engine heard of it, so a page or a failed one is shown.
+    shown: Cell<bool>,
     /// What the web view shows.
     page: Page,
     /// The YouTube document was just handed to the web view, so the next load of its address is that one.
@@ -623,22 +623,24 @@ impl Delegate {
             tracing::debug!(kind = call.kind, key = ?call.key, "page call");
             run_script(web_view, &call.script);
         }
+        ivars.shown.set(true);
         (ivars.on_loaded)(&url, status);
         show(web_view);
     }
 
     /// A main-frame load failed: logged by its code only (no address and no path), and reported with status 0.
     fn load_failed(&self, web_view: &WKWebView, error: &NSError) {
+        let ivars = self.ivars();
         let domain = error.domain().to_string();
         let code = error.code();
-        // A load another one replaced, or one a policy stopped, is no failed page.
-        if (domain == "NSURLErrorDomain" && code == CANCELLED) || (domain == "WebKitErrorDomain" && code == 102) {
+        if given_up(&domain, code, ivars.shown.get()) {
             tracing::debug!(domain = %domain, code, "a load was given up");
             return;
         }
         tracing::warn!(domain = %domain, code, "page load failed");
-        self.ivars().status.set(SERVED);
-        (self.ivars().on_loaded)("", 0);
+        ivars.status.set(SERVED);
+        ivars.shown.set(true);
+        (ivars.on_loaded)("", 0);
         show(web_view);
     }
 }
@@ -779,6 +781,7 @@ impl Host {
                     roots: start.roots.clone(),
                     reader: DispatchQueue::new("sucrose.webkit.reader", None),
                     status: Cell::new(SERVED),
+                    shown: Cell::new(false),
                     page: start.page.clone(),
                     own_load: Cell::new(false),
                     reloads: Cell::new(0),
