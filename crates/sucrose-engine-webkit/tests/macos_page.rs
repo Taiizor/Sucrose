@@ -52,6 +52,7 @@ mod macos {
     };
     use sucrose_engine_web::{
         origin::{self, Origin},
+        pages,
         profile::{self, ProfileKind, ProfileLease},
     };
     use sucrose_engine_webkit::{
@@ -164,6 +165,7 @@ window.addEventListener('load', async function () {
         store_checks();
         refusal_checks(&log);
         type_checks(&log);
+        youtube_checks();
         certificate_checks(&log);
         pause_checks();
         volume_checks();
@@ -313,19 +315,22 @@ document.title = 'kept seen=' + found;
                 child.wait().expect("the child is gone");
             }
             let since = Instant::now();
+            // Every one that was not there before the renderer, also one WebKit started after the page was there.
             let left = loop {
-                let now = webkit_processes();
-                let left: Vec<(&u32, &String)> = its_own.iter().filter(|(pid, _)| now.contains_key(pid)).collect();
+                let left = new_since(&before, webkit_processes());
                 if left.is_empty() || since.elapsed() > GONE_WITHIN {
-                    break format!("{left:?}");
+                    break left;
                 }
                 thread::sleep(Duration::from_millis(200));
             };
             eprintln!(
-                "macos_page: teardown {mode}: left after {} ms: {left}",
+                "macos_page: teardown {mode}: left after {} ms: {left:?}",
                 since.elapsed().as_millis()
             );
-            assert_eq!(left, "[]", "WebKit processes outlived the renderer ({mode})");
+            assert!(
+                left.is_empty(),
+                "WebKit processes outlived the renderer ({mode}): {left:?}"
+            );
             let (lease, _) = stored(&data, 0, ProfileKind::Persistent);
             assert_eq!(
                 lease.kind,
@@ -631,6 +636,59 @@ try {
         assert_eq!(evaluate(&page.web_view, "document.title"), "type");
         page.close();
         eprintln!("macos_page: type checks passed");
+    }
+
+    /// Runs before the YouTube page's own script and takes the address of every script element the page makes, so the
+    /// player of YouTube is never asked for: the page is there and nothing comes from the network.
+    const NO_PLAYER: &str = r"(function () {
+  window.held_back = [];
+  Object.defineProperty(HTMLScriptElement.prototype, 'src', {
+    configurable: false,
+    enumerable: true,
+    get: function () { return ''; },
+    set: function (address) { window.held_back.push(String(address)); }
+  });
+})();";
+
+    /// Sucrose's YouTube page is loaded as the answer to its https address, and a reload of it, which the page does itself
+    /// after a player error, loads the document again instead of asking the network. YouTube is not contacted.
+    fn youtube_checks() {
+        begin("youtube");
+        let scratch = Scratch::new("youtube");
+        let surface = desktop();
+        let document = pages::youtube_document("https://www.youtube.com/watch?v=abc").expect("the document");
+        let address = document.url().to_owned();
+        assert!(address.starts_with("https://sucrose.wallpaper.engine/"), "{address}");
+        let mut start = plain(&scratch.0, &address);
+        start.page = Page::YouTube(document);
+        start.document_start_script = Some(NO_PLAYER.to_owned());
+        let shown = show(&surface, start);
+        let asked = "[window.held_back.join(','), performance.getEntriesByType('resource').length, \
+                     typeof window.forceReload, typeof window.before_reload].join(' ')";
+        let first = evaluate(&shown.web_view, asked);
+        eprintln!("macos_page: youtube loads={:?} {first}", lock(&shown.loads));
+        assert_eq!(*lock(&shown.loads), [(address.clone(), 200)], "one load");
+        let player = "https://www.youtube.com/iframe_api 0 function undefined";
+        assert_eq!(first, player, "the page asked for its player and nothing was fetched");
+
+        evaluate(&shown.web_view, "window.before_reload = 1");
+        evaluate(&shown.web_view, "location.reload()");
+        wait_for("the second load", || {
+            let loads = lock(&shown.loads);
+            (loads.len() > 1, format!("{loads:?}"))
+        });
+        // A third load would come at once.
+        settle(Duration::from_secs(1));
+        let second = evaluate(&shown.web_view, asked);
+        eprintln!("macos_page: youtube reload: loads={:?} {second}", lock(&shown.loads));
+        assert_eq!(
+            *lock(&shown.loads),
+            [(address.clone(), 200), (address, 200)],
+            "the reload is the document again"
+        );
+        assert_eq!(second, player, "not a new document of the YouTube page");
+        shown.close();
+        eprintln!("macos_page: youtube checks passed");
     }
 
     /// The settings of openssl for a certificate of 127.0.0.1, self-signed, also one whose time is over.
