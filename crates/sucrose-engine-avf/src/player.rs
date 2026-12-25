@@ -67,7 +67,7 @@ pub enum Command {
 pub enum LoopStep {
     /// Play the file from its start again: the item in the queue is sought back, so its last frame stays until then.
     Replay,
-    /// Give the queue the file again and play it from its start, a wrap: there is no item that could be sought back.
+    /// Load the file again and play it from its start, a wrap: there is no item that could be sought back.
     Restart,
     /// Tell the looper to stop: the pass under way is its last.
     DisableLooper,
@@ -75,7 +75,7 @@ pub enum LoopStep {
     Hold,
     /// The file is at its start again: count the wrap.
     Wrapped,
-    /// Give the queue the file again; no wrap.
+    /// Load the file again; no wrap.
     Reload,
     /// The item stands where the file goes on: show it and play.
     Show,
@@ -109,6 +109,8 @@ impl QueueItem {
 /// What the player does with the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
+    /// The file is read; the queue is empty.
+    Loading,
     /// An item plays, is sought to where the file goes on, or stands at its end.
     Running,
     /// The item reached its end and the looper has not moved the queue on yet.
@@ -125,6 +127,7 @@ enum Stage {
 ///
 /// | State | Loop Mode on | Loop Mode off | The item ends | The queue moves on | The queue is empty |
 /// |---|---|---|---|---|---|
+/// | Loading | counts at once | counts at once | nothing | nothing | nothing |
 /// | A looper plays | - | `DisableLooper`: this is the last pass | waits for the queue | `Wrapped` | waits for the queue |
 /// | One item, or a last pass | counts at its end | - | `Replay` in Loop Mode, else `Hold` | `Wrapped`: that pass is the last | as an end when it ended, else `Reload` |
 /// | At the end of a copy, its looper told to stop | counts at its end | - | as one item after [`END_GRACE`] | `Wrapped`: that pass is the last | as an end |
@@ -153,7 +156,7 @@ impl Playback {
     #[must_use]
     pub fn new(looping: bool) -> Self {
         Self {
-            stage: Stage::Running,
+            stage: Stage::Loading,
             looping,
             looper: looping,
             ended: false,
@@ -191,10 +194,23 @@ impl Playback {
         self.stage == Stage::Replaying
     }
 
-    /// The file goes into an empty queue, with a looper in Loop Mode.
+    /// Whether the file is still read, so that the queue is empty.
+    #[must_use]
+    pub fn loading(&self) -> bool {
+        self.stage == Stage::Loading
+    }
+
+    /// The file is read again; it then goes into an empty queue, with a looper in Loop Mode.
     fn start_loading(&mut self) {
-        self.stage = Stage::Running;
+        self.stage = Stage::Loading;
         self.looper = self.looping;
+    }
+
+    /// Takes that the file was read and is in the queue.
+    pub fn loaded(&mut self) {
+        if self.loading() {
+            self.stage = Stage::Running;
+        }
     }
 
     /// Takes a change of Loop Mode.
@@ -202,6 +218,9 @@ impl Playback {
         self.looping = looping;
         if self.released() {
             return None;
+        }
+        if self.loading() {
+            self.looper = looping;
         }
         if looping && self.ended {
             self.ended = false;
@@ -212,7 +231,7 @@ impl Playback {
             self.stage = Stage::Replaying;
             return Some(LoopStep::Replay);
         }
-        if !looping && self.looper {
+        if !looping && self.looper && !self.loading() {
             self.looper = false;
             return Some(LoopStep::DisableLooper);
         }
@@ -234,7 +253,7 @@ impl Playback {
 
     /// Takes a look at the queue: its current item against the one before, and whether the one before reached its end.
     pub fn queue_seen(&mut self, item: QueueItem, ended: bool) -> Option<LoopStep> {
-        if self.released() {
+        if self.loading() || self.released() {
             return None;
         }
         match item {
@@ -270,7 +289,8 @@ impl Playback {
     /// Takes the end of the pass under way. A looper wraps by itself; without one the file goes back to its start in
     /// Loop Mode, else its last frame stays.
     pub fn pass_ended(&mut self) -> Option<LoopStep> {
-        if self.looper || self.ended || self.resume.is_some() || self.replaying() || self.released() {
+        let plays = matches!(self.stage, Stage::Running | Stage::AtEnd) && self.resume.is_none();
+        if !plays || self.looper || self.ended {
             return None;
         }
         if self.looping {
@@ -316,7 +336,7 @@ impl Playback {
     pub fn resume_target(&self, duration: f64, frame: f64) -> Option<f64> {
         let last_frame = (duration - frame).max(0.0);
         self.resume
-            .filter(|_| self.resuming())
+            .filter(|_| self.stage == Stage::Running)
             .map(|position| position.min(last_frame))
     }
 
@@ -339,7 +359,7 @@ impl Playback {
     /// stands where the file goes on.
     #[must_use]
     pub fn rate(&self, paused: bool, speed: f64) -> f64 {
-        if paused || self.ended || self.resume.is_some() || self.released() {
+        if paused || self.ended || self.resume.is_some() || self.loading() || self.released() {
             0.0
         } else {
             speed
@@ -417,7 +437,7 @@ impl Playback {
     pub fn poll(&self, started: bool, paused: bool, held: Option<Duration>) -> Option<u32> {
         match self.stage {
             Stage::Released => None,
-            Stage::Replaying => Some(STARTING_MS),
+            Stage::Loading | Stage::Replaying => Some(STARTING_MS),
             _ if !started || self.resume.is_some() => Some(STARTING_MS),
             _ if self.ended => held.is_some_and(|held| held < SETTLE).then_some(PLAYING_MS),
             // A paused queue does not move on; one whose looper was told to stop has an end to wait for.
@@ -426,6 +446,13 @@ impl Playback {
             _ => Some(PLAYING_MS),
         }
     }
+}
+
+/// The length of a file that can be played, or `None`: a file without one ends as it starts, and AVFoundation raises an
+/// exception, which ends the program, when a looper is made for it.
+#[must_use]
+pub fn playable_length(seconds: f64) -> Option<f64> {
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
 }
 
 /// Whether `position` is within one frame of the end.
@@ -544,7 +571,7 @@ impl Published {
 
     /// The length of the current file.
     pub fn set_duration(&self, seconds: f64) {
-        self.lock().duration = (seconds.is_finite() && seconds > 0.0).then_some(seconds);
+        self.lock().duration = playable_length(seconds);
     }
 
     /// The frame rate the file declares; a rate that is none leaves the estimate.
@@ -841,6 +868,13 @@ mod tests {
         }
     }
 
+    /// A file that was read and is in the queue.
+    fn playing(looping: bool) -> Playback {
+        let mut playback = Playback::new(looping);
+        playback.loaded();
+        playback
+    }
+
     /// The item of a pass without a looper ended.
     fn ends(playback: &mut Playback) -> Option<LoopStep> {
         playback.queue_seen(QueueItem::Same, true)
@@ -848,21 +882,21 @@ mod tests {
 
     /// A file of one pass that ended with Loop Mode off.
     fn ended() -> Playback {
-        let mut playback = Playback::new(false);
+        let mut playback = playing(false);
         assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
         playback
     }
 
     /// A looping file whose copy ended before the queue moved on.
     fn between_copies() -> Playback {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         assert_eq!(ends(&mut playback), None, "a looper wraps by itself");
         playback
     }
 
     #[test]
     fn a_loop_change_during_a_pass_counts_from_its_end() {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         assert_eq!(playback.set_loop(false), Some(LoopStep::DisableLooper));
         assert_eq!(playback.looper_disabled(true), None);
         // On again while the pass runs: the pass goes on, and the item goes back to its start when it ends.
@@ -875,7 +909,7 @@ mod tests {
         assert_eq!(ends(&mut playback), Some(LoopStep::Replay));
         assert_eq!(playback.sought(true), Some(LoopStep::Wrapped));
 
-        let mut playback = Playback::new(false);
+        let mut playback = playing(false);
         assert_eq!(playback.set_loop(true), None);
         assert_eq!(playback.set_loop(false), None);
         assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
@@ -906,6 +940,36 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_still_read_has_no_looper_to_stop_and_no_end() {
+        let mut playback = Playback::new(true);
+        assert!(playback.loading());
+        assert_eq!(playback.rate(false, 1.0), 0.0);
+        assert_eq!(playback.poll(true, true, None), Some(STARTING_MS));
+        assert_eq!(playback.queue_seen(QueueItem::Gone, true), None);
+        assert_eq!(playback.pass_ended(), None);
+        // The change counts for the file that is read: nothing has to be loaded again.
+        assert_eq!(playback.set_loop(false), None);
+        assert!(!playback.looper());
+        playback.loaded();
+        assert_eq!(playback.rate(false, 1.0), 1.0);
+        assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
+
+        // One that was released meanwhile is not put into the queue.
+        let mut playback = Playback::new(true);
+        playback.release(None);
+        playback.loaded();
+        assert!(playback.released());
+    }
+
+    #[test]
+    fn a_file_without_a_length_is_not_played() {
+        for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(playable_length(seconds), None, "{seconds}");
+        }
+        assert_eq!(playable_length(0.04), Some(0.04));
+    }
+
+    #[test]
     fn a_looper_that_moves_the_queue_on_is_a_wrap() {
         let mut playback = between_copies();
         // For a moment the queue can be empty.
@@ -919,10 +983,11 @@ mod tests {
 
     #[test]
     fn loop_mode_turned_off_before_the_looper_filled_the_queue_loads_the_file_without_one() {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         assert_eq!(playback.set_loop(false), Some(LoopStep::DisableLooper));
         assert_eq!(playback.looper_disabled(false), Some(LoopStep::Reload));
-        assert!(!playback.looper());
+        assert!(playback.loading() && !playback.looper());
+        playback.loaded();
         assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
     }
 
@@ -952,7 +1017,7 @@ mod tests {
     #[test]
     fn an_item_the_queue_let_go_at_its_end_comes_back_at_its_last_frame() {
         // Together with the end, and after it.
-        let mut together = Playback::new(false);
+        let mut together = playing(false);
         assert_eq!(together.queue_seen(QueueItem::Gone, true), Some(LoopStep::Hold));
         let mut later = ended();
         assert_eq!(later.queue_seen(QueueItem::Gone, false), Some(LoopStep::Hold));
@@ -963,6 +1028,8 @@ mod tests {
         );
         for playback in [&mut together, &mut later] {
             assert_eq!(playback.last_frame_lost(), LoopStep::Reload);
+            assert_eq!(playback.resume_target(6.0, 0.5), None, "no item yet");
+            playback.loaded();
             assert_eq!(playback.resume_target(6.0, 0.5), Some(5.5));
             assert_eq!(playback.sought(true), Some(LoopStep::Show));
             assert!(playback.ended() && playback.rate(false, 1.0) == 0.0);
@@ -974,35 +1041,35 @@ mod tests {
         }
 
         // In Loop Mode the next pass begins instead.
-        let mut playback = Playback::new(false);
+        let mut playback = playing(false);
         playback.set_loop(true);
         assert_eq!(playback.queue_seen(QueueItem::Gone, true), Some(LoopStep::Replay));
         assert_eq!(playback.queue_seen(QueueItem::Gone, false), Some(LoopStep::Restart));
         // An item that goes before its end is given again.
-        let mut playback = Playback::new(false);
+        let mut playback = playing(false);
         assert_eq!(playback.queue_seen(QueueItem::Gone, false), Some(LoopStep::Reload));
     }
 
     #[test]
     fn a_player_that_stopped_by_itself_gets_its_rate_again() {
-        let playing = Playback::new(true);
-        assert_eq!(playing.rate_to_set(0.0, false, false, 1.05), Some(1.05));
-        assert_eq!(playing.rate_to_set(f64::from(1.05_f32), false, false, 1.05), None);
+        let looping = playing(true);
+        assert_eq!(looping.rate_to_set(0.0, false, false, 1.05), Some(1.05));
+        assert_eq!(looping.rate_to_set(f64::from(1.05_f32), false, false, 1.05), None);
         // One that should stand still does not run on.
-        assert_eq!(playing.rate_to_set(1.0, false, true, 1.0), Some(0.0));
-        assert_eq!(playing.rate_to_set(0.0, false, true, 1.0), None);
+        assert_eq!(looping.rate_to_set(1.0, false, true, 1.0), Some(0.0));
+        assert_eq!(looping.rate_to_set(0.0, false, true, 1.0), None);
         assert_eq!(ended().rate_to_set(1.0, true, false, 1.0), Some(0.0));
 
         // Within a frame of the end the queue stops an item without a looper, and a looper does not.
-        assert_eq!(playing.rate_to_set(0.0, true, false, 1.0), Some(1.0));
-        let single = Playback::new(false);
+        assert_eq!(looping.rate_to_set(0.0, true, false, 1.0), Some(1.0));
+        let single = playing(false);
         assert_eq!(single.rate_to_set(0.0, true, false, 1.0), None);
         assert_eq!(single.rate_to_set(0.0, false, false, 1.0), Some(1.0));
     }
 
     #[test]
     fn an_item_that_stands_at_its_end_without_a_word_has_ended() {
-        let single = Playback::new(false);
+        let single = playing(false);
         assert!(single.stands_at_end(0.0, true, false, 1.0));
         assert!(!single.stands_at_end(1.0, true, false, 1.0), "it still plays");
         assert!(
@@ -1032,7 +1099,7 @@ mod tests {
 
     #[test]
     fn a_second_heavy_pause_changes_nothing() {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         assert_eq!(playback.release(Some(2.5)), Some(2.5));
         assert_eq!(playback.release(Some(0.0)), None);
         // Nothing plays while the file is released.
@@ -1049,9 +1116,10 @@ mod tests {
 
     #[test]
     fn a_file_goes_on_only_once_it_was_sought() {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         playback.release(Some(2.5));
         playback.resume();
+        playback.loaded();
         assert!(playback.resuming());
         assert_eq!(playback.rate(false, 1.0), 0.0);
         assert_eq!(playback.resume_target(6.0, 0.04), Some(2.5));
@@ -1066,7 +1134,7 @@ mod tests {
 
     #[test]
     fn loop_mode_changed_while_released_counts_at_the_resume() {
-        let mut playback = Playback::new(true);
+        let mut playback = playing(true);
         playback.release(Some(1.0));
         assert_eq!(playback.set_loop(false), None);
         assert_eq!(playback.resume(), Some(1.0));
@@ -1084,6 +1152,8 @@ mod tests {
         playback.release(None);
         playback.resume();
         assert_eq!(playback.set_loop(true), Some(LoopStep::SeekAgain));
+        assert!(playback.looper());
+        playback.loaded();
         assert_eq!(playback.resume_target(6.0, 0.04), Some(0.0));
         assert_eq!(playback.sought(true), Some(LoopStep::Show));
         assert_eq!(playback.rate(false, 1.0), 1.0);
@@ -1099,12 +1169,13 @@ mod tests {
         playback.release(Some(3.0));
         playback.new_file(false);
         assert_eq!(playback.resume(), Some(0.0), "the new file starts at its start");
+        playback.loaded();
         assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
     }
 
     #[test]
     fn the_player_is_looked_at_only_while_something_can_change() {
-        let looping = Playback::new(true);
+        let looping = playing(true);
         assert_eq!(
             looping.poll(false, true, None),
             Some(STARTING_MS),

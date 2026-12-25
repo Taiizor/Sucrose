@@ -23,13 +23,13 @@ use objc2::{
 };
 use objc2_app_kit::{NSView, NSViewFrameDidChangeNotification, NSWindowDidChangeBackingPropertiesNotification};
 use objc2_av_foundation::{
-    AVLayerVideoGravityResize, AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem,
-    AVPlayerItemDidPlayToEndTimeNotification, AVPlayerItemStatus, AVPlayerLayer, AVPlayerLooper, AVPlayerLooperStatus,
-    AVPlayerStatus, AVQueuePlayer,
+    AVAsset, AVAssetTrack, AVAsynchronousKeyValueLoading, AVKeyValueStatus, AVLayerVideoGravityResize,
+    AVMediaTypeVideo, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemDidPlayToEndTimeNotification,
+    AVPlayerItemStatus, AVPlayerLayer, AVPlayerLooper, AVPlayerLooperStatus, AVPlayerStatus, AVQueuePlayer,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_media::{CMTime, CMTimebase, kCMTimeZero};
-use objc2_foundation::{NSError, NSNotification, NSNotificationCenter, NSNotificationName, NSString, NSURL};
+use objc2_foundation::{NSArray, NSError, NSNotification, NSNotificationCenter, NSNotificationName, NSString, NSURL};
 use objc2_quartz_core::{CALayer, CATransaction};
 use sucrose_core::settings::Stretch;
 use sucrose_engine::{PauseLevel, engine::EngineError, fit::layer_rect};
@@ -37,7 +37,7 @@ use sucrose_ipc::protocol::PlaybackSettings;
 
 use super::{
     Command, END_GRACE, FIRST_FRAME_LIMIT, LoopStep, Playback, Published, QueueItem, TimeSource, cannot_play, near_end,
-    presented_size,
+    playable_length, presented_size,
 };
 use crate::engine::Wake;
 
@@ -82,10 +82,11 @@ mod core_media {
         Some(unsafe { CFRetained::retain(timebase) })
     }
 
-    /// The length of the item in seconds; not a number while it is unknown.
-    pub(super) fn duration_of(item: &AVPlayerItem) -> f64 {
-        // SAFETY: `duration` is a read-only property of AVPlayerItem that returns a CMTime.
-        let duration: Time = unsafe { msg_send![item, duration] };
+    /// The length of a file whose "duration" was read ([`super::was_read`]), in seconds; not a number when it has none.
+    pub(super) fn duration_of(asset: &AVAsset) -> f64 {
+        // SAFETY: `duration` is a read-only property of AVAsset that returns a CMTime; it was read, so it does not
+        // block.
+        let duration: Time = unsafe { msg_send![asset, duration] };
         // SAFETY: CMTimeGetSeconds takes any CMTime.
         unsafe { duration.0.seconds() }
     }
@@ -172,6 +173,38 @@ fn said(error: Option<Retained<NSError>>) -> String {
     )
 }
 
+/// What is read of a file before the player gets it. A looper raises an exception, which ends the program, for a file
+/// without a length, and asking for the tracks of a file that was not read blocks the main thread until it is.
+const READ_FIRST: [&str; 2] = ["duration", "tracks"];
+
+/// Whether the values of [`READ_FIRST`] were read; an error when the file has none to give.
+fn was_read(asset: &AVAsset) -> Result<bool, String> {
+    for key in READ_FIRST {
+        let key = NSString::from_str(key);
+        let mut error: Option<Retained<NSError>> = None;
+        // SAFETY: the selector and its types are those of AVAsynchronousKeyValueLoading, which AVAsset implements; it
+        // never blocks. objc2-av-foundation has no binding of it.
+        let status: AVKeyValueStatus = unsafe { msg_send![asset, statusOfValueForKey: &*key, error: &mut error] };
+        if status == AVKeyValueStatus::Failed || status == AVKeyValueStatus::Cancelled {
+            return Err(said(error));
+        }
+        if status != AVKeyValueStatus::Loaded {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The first video track of a file whose tracks were read.
+fn video_track(asset: &AVAsset) -> Option<Retained<AVAssetTrack>> {
+    // SAFETY: a constant of AVFoundation that is never written.
+    let video = unsafe { AVMediaTypeVideo }?;
+    #[allow(deprecated, reason = "the asynchronous form is for tracks that were not read yet")]
+    // SAFETY: on the main thread; the tracks were read, so this does not block.
+    let tracks = unsafe { asset.tracksWithMediaType(video) };
+    tracks.firstObject()
+}
+
 /// What AVFoundation says at the end of a jump the player waits for: whether it got there. Empty until then.
 type Sought = Arc<OnceLock<bool>>;
 
@@ -198,11 +231,13 @@ pub(crate) struct Player {
     /// The addresses of the items that reached their end, from the notification's thread.
     ended: Arc<Mutex<Vec<usize>>>,
     url: Retained<NSURL>,
+    /// The file, from the start of its reading until it is let go.
+    asset: Option<Retained<AVAsset>>,
     /// The last item the queue was seen to play: a looper plays copies of the item it was given, and between two of them
     /// the queue can be empty.
     item: Option<Retained<AVPlayerItem>>,
-    /// Whether the tracks of the file were read.
-    tracks_read: bool,
+    /// Whether the frame rate and the picture of the file's track were taken.
+    track_taken: bool,
     /// The sides of the picture as it is shown, once the file told them.
     picture: Option<(u32, u32)>,
     stretch: Stretch,
@@ -276,8 +311,9 @@ impl Player {
                 wake,
                 ended: Arc::default(),
                 url,
+                asset: None,
                 item: None,
-                tracks_read: false,
+                track_taken: false,
                 picture: None,
                 stretch: settings.stretch,
                 playback: Playback::new(settings.looping),
@@ -335,13 +371,56 @@ impl Player {
         }));
     }
 
-    /// Gives the empty queue the file, through a looper in Loop Mode. The next look starts it once it is ready.
+    /// Starts to read the file; the surface thread is woken when it was read, and the queue is empty until then.
     fn load(&mut self) {
-        // SAFETY: on the main thread; the queue holds no item, so the item can go into it. The player stands still
-        // meanwhile: a looper puts the rate back that it found.
+        let keys = NSArray::from_retained_slice(&READ_FIRST.map(NSString::from_str));
+        let told = Arc::clone(&self.wake);
+        let read = RcBlock::new(move || told());
+        // SAFETY: on the main thread. The block is called on a thread of AVFoundation's and only wakes this one, which
+        // any thread may.
         unsafe {
             self.queue.setRate(0.0);
-            let item = AVPlayerItem::playerItemWithURL(&self.url, self.mtm);
+            let asset = AVAsset::assetWithURL(&self.url);
+            asset.loadValuesAsynchronouslyForKeys_completionHandler(&keys, Some(&read));
+            self.asset = Some(asset);
+        }
+        self.loaded = Instant::now();
+    }
+
+    /// Gives the queue the file once it was read; `true` when it is there.
+    fn take_file(&mut self) -> bool {
+        let Some(asset) = self.asset.clone() else {
+            return false;
+        };
+        match was_read(&asset) {
+            Ok(true) => {}
+            Ok(false) => return false,
+            Err(reason) => {
+                self.fail(&reason);
+                return false;
+            }
+        }
+        let Some(duration) = playable_length(core_media::duration_of(&asset)) else {
+            self.fail("it has no length");
+            return false;
+        };
+        if video_track(&asset).is_none() {
+            self.fail("it has no video track");
+            return false;
+        }
+        self.published.set_duration(duration);
+        self.enqueue(&asset);
+        self.playback.loaded();
+        true
+    }
+
+    /// Puts the file that was read into the empty queue, through a looper in Loop Mode. The next look starts it once it
+    /// is ready.
+    fn enqueue(&mut self, asset: &AVAsset) {
+        // SAFETY: on the main thread; the queue holds no item, so the item can go into it, and the file has a length, as
+        // a looper demands. The player stands still meanwhile: a looper puts the rate back that it found.
+        unsafe {
+            let item = AVPlayerItem::playerItemWithAsset(asset, self.mtm);
             // The last frame stays when no looper runs. A looper sets the queue to move on by itself, and puts this back
             // when it was told to stop or goes.
             self.queue.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause);
@@ -364,8 +443,7 @@ impl Player {
         };
         // SAFETY: on the main thread.
         unsafe { self.layer.setPlayer(shown) };
-        self.tracks_read = false;
-        self.loaded = Instant::now();
+        self.track_taken = false;
     }
 
     /// Gives the player the rate it should run at now.
@@ -686,6 +764,19 @@ impl Player {
         if self.playback.released() {
             return;
         }
+        if !self.playback.loading() || self.take_file() {
+            self.look_at_queue();
+        }
+        if self.published.failure().is_none()
+            && !self.published.has_started()
+            && self.loaded.elapsed() > FIRST_FRAME_LIMIT
+        {
+            self.fail(&format!("no picture came within {} s", FIRST_FRAME_LIMIT.as_secs()));
+        }
+    }
+
+    /// Takes what the queue, its item and the looper tell.
+    fn look_at_queue(&mut self) {
         self.follow_queue();
         // SAFETY: on the main thread.
         let (player_failed, looper_failed) = unsafe {
@@ -717,9 +808,6 @@ impl Player {
                 "avfoundation first frame"
             );
         }
-        if !self.published.has_started() && self.loaded.elapsed() > FIRST_FRAME_LIMIT {
-            self.fail(&format!("no picture came within {} s", FIRST_FRAME_LIMIT.as_secs()));
-        }
     }
 
     /// Takes what the item tells; `true` when it is ready to play.
@@ -734,13 +822,9 @@ impl Player {
         if status != AVPlayerItemStatus::ReadyToPlay {
             return false;
         }
-        if !self.tracks_read {
-            self.tracks_read = true;
-            if !self.read_tracks(item) {
-                self.fail("it has no video track");
-                return false;
-            }
-            self.published.set_duration(core_media::duration_of(item));
+        if !self.track_taken {
+            self.track_taken = true;
+            self.take_track();
         }
         // SAFETY: on the main thread.
         let shown = unsafe { item.presentationSize() };
@@ -756,18 +840,10 @@ impl Player {
         true
     }
 
-    /// The first video track's frame rate and picture; `false` without one. The item is ready, so the tracks are
-    /// loaded and reading them does not block.
-    fn read_tracks(&mut self, item: &AVPlayerItem) -> bool {
-        // SAFETY: a constant of AVFoundation that is never written.
-        let Some(video) = (unsafe { AVMediaTypeVideo }) else {
-            return false;
-        };
-        // SAFETY: on the main thread.
-        #[allow(deprecated, reason = "the asynchronous form is for an asset that is not loaded yet")]
-        let tracks = unsafe { item.asset().tracksWithMediaType(video) };
-        let Some(track) = tracks.firstObject() else {
-            return false;
+    /// Takes the frame rate and the picture of the first video track. The item is ready, so they were read.
+    fn take_track(&mut self) {
+        let Some(track) = self.asset.as_deref().and_then(video_track) else {
+            return;
         };
         // SAFETY: on the main thread; plain values of a loaded track.
         let (natural, turn, rate) = unsafe {
@@ -782,7 +858,6 @@ impl Player {
             self.picture = Some(picture);
         }
         self.published.set_frame_rate(f64::from(rate));
-        true
     }
 
     /// Gives the video layer the rectangle of the stretch mode: `layer_rect` for the view's size in points and the scale
@@ -825,7 +900,7 @@ impl Player {
         );
     }
 
-    /// Empties the queue; the looper is told to stop first, so it adds no further copy.
+    /// Lets go of the file and empties the queue; the looper is told to stop first, so it adds no further copy.
     fn remove_items(&mut self) {
         // SAFETY: on the main thread.
         unsafe {
@@ -836,6 +911,7 @@ impl Player {
             }
             self.queue.removeAllItems();
         }
+        self.asset = None;
         self.item = None;
         self.seeking = None;
         self.standing = None;
