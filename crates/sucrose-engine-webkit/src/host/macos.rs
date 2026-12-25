@@ -13,6 +13,7 @@ use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
+    mem,
     path::{Path, PathBuf},
     ptr,
     sync::{
@@ -25,15 +26,16 @@ use std::{
 use block2::{DynBlock, RcBlock};
 use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime, MainThreadBound};
 use objc2::{
-    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
+    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, ffi, msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel},
+    sel,
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView};
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSString, NSURL, NSURLAuthenticationChallenge,
     NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain, NSURLErrorResourceUnavailable,
-    NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID, ns_string,
+    NSURLProtectionSpace, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID, ns_string,
 };
 use objc2_security::SecTrust;
 use objc2_web_kit::{
@@ -497,15 +499,13 @@ impl Delegate {
         if !self.ivars().allow_invalid_certificates {
             return None;
         }
-        let space = challenge.protectionSpace();
+        let space = protection_space(challenge)?;
         // SAFETY: a constant of Foundation that is never written.
-        let server_trust = unsafe { NSURLAuthenticationMethodServerTrust };
-        if !space.authenticationMethod().isEqualToString(server_trust) {
+        let server_trust_method = unsafe { NSURLAuthenticationMethodServerTrust };
+        if !space.authenticationMethod().isEqualToString(server_trust_method) {
             return None;
         }
-        // SAFETY: -[NSURLProtectionSpace serverTrust] takes no argument and returns the SecTrustRef it holds or null;
-        // Foundation's binding leaves it out because it names a type of the Security framework.
-        let trust: *const SecTrust = unsafe { msg_send![&*space, serverTrust] };
+        let trust = server_trust(&space);
         if trust.is_null() {
             return None;
         }
@@ -643,6 +643,28 @@ impl Delegate {
         (ivars.on_loaded)("", 0);
         show(web_view);
     }
+}
+
+/// The protection space of `challenge`. What WebKit hands its delegate is a stand-in, an `NSProxy` that has no method of a
+/// challenge itself and forwards every message to a real one. `msg_send!`, and with it Foundation's binding, looks the
+/// method up in the class first in a debug build and panics when it is not there, so this message is sent as Objective-C
+/// code sends it. The space that comes back is a real object, whose methods the bindings find.
+fn protection_space(challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLProtectionSpace>> {
+    type Getter = unsafe extern "C-unwind" fn(*const NSURLAuthenticationChallenge, Sel) -> *mut NSURLProtectionSpace;
+    // SAFETY: objc_msgSend is called with the type of the method it runs: -[NSURLAuthenticationChallenge protectionSpace]
+    // takes nothing beside the receiver and the selector and returns an object, on arm64 and on x86_64 alike.
+    let send = unsafe { mem::transmute::<Imp, Getter>(ffi::objc_msgSend) };
+    // SAFETY: the receiver lives for the length of the call and answers this message, itself or by forwarding it.
+    let space = unsafe { send(challenge, sel!(protectionSpace)) };
+    // SAFETY: null, or an object the call returned without giving it away, which nothing has released yet.
+    unsafe { Retained::retain(space) }
+}
+
+/// The trust of the server `space` holds, or null. Foundation's binding leaves the getter out because it names a type of
+/// the Security framework. The space owns what is returned.
+fn server_trust(space: &NSURLProtectionSpace) -> *const SecTrust {
+    // SAFETY: -[NSURLProtectionSpace serverTrust] takes no argument and returns the SecTrustRef it holds or null.
+    unsafe { msg_send![space, serverTrust] }
 }
 
 /// Whether a navigation is refused outright: a download, or an address another program would open.
@@ -937,5 +959,86 @@ impl Drop for Host {
             // Nothing is called on a request of a closed view, and a piece that is still read is thrown away.
             forget_if(|request| request.host == self.id);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and the class does not implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "SucroseTestChallenge"]
+        #[ivars = Retained<NSURLProtectionSpace>]
+        struct Challenge;
+
+        impl Challenge {
+            #[unsafe(method_id(protectionSpace))]
+            fn protection_space(&self) -> Retained<NSURLProtectionSpace> {
+                self.ivars().clone()
+            }
+        }
+    );
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and the class does not implement Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "SucroseTestStandIn"]
+        #[ivars = Retained<Challenge>]
+        struct StandIn;
+
+        impl StandIn {
+            /// As `WKObject` of WebKit does it for every message it has no method for.
+            #[unsafe(method(forwardingTargetForSelector:))]
+            fn target(&self, _message: Sel) -> *mut AnyObject {
+                Retained::as_ptr(self.ivars()).cast_mut().cast()
+            }
+        }
+    );
+
+    /// WebKit's challenge has no method of its own for the message, so a look-up in its class finds nothing (CI run
+    /// 51733164595: "method not found" ended the renderer of a debug build). What comes back is asked as usual.
+    #[test]
+    fn the_space_of_a_challenge_that_forwards_its_messages_is_read() {
+        autoreleasepool(|_| {
+            // SAFETY: a constant of Foundation that is never written.
+            let method = unsafe { NSURLAuthenticationMethodServerTrust };
+            let space = NSURLProtectionSpace::initWithHost_port_protocol_realm_authenticationMethod(
+                NSURLProtectionSpace::alloc(),
+                ns_string!("127.0.0.1"),
+                443,
+                Some(ns_string!("https")),
+                None,
+                Some(method),
+            );
+            let challenge = Challenge::alloc().set_ivars(space.clone());
+            // SAFETY: -[NSObject init] takes no arguments and returns the initialised object.
+            let challenge: Retained<Challenge> = unsafe { msg_send![super(challenge), init] };
+            let stand_in = StandIn::alloc().set_ivars(challenge);
+            // SAFETY: as above.
+            let stand_in: Retained<StandIn> = unsafe { msg_send![super(stand_in), init] };
+            assert!(
+                stand_in.class().instance_method(sel!(protectionSpace)).is_none(),
+                "the stand-in has the method itself, so this test shows nothing"
+            );
+
+            // SAFETY: only this one message is sent to it, which it forwards to an object that answers as a challenge does.
+            let as_webkit_gives_it = unsafe { &*Retained::as_ptr(&stand_in).cast::<NSURLAuthenticationChallenge>() };
+            let read = protection_space(as_webkit_gives_it).expect("a space");
+
+            assert_eq!(Retained::as_ptr(&read), Retained::as_ptr(&space));
+            assert!(read.authenticationMethod().isEqualToString(method));
+            assert!(server_trust(&read).is_null(), "a space made by hand holds no trust");
+        });
+    }
+
+    /// A debug build compares the types of every message with those of the method, and a difference would end the renderer:
+    /// the one message of [`Delegate::accepted_trust`] that needs a real trust is compared here.
+    #[test]
+    fn a_credential_takes_the_trust_of_a_server() {
+        let credentials = class!(NSURLCredential).metaclass();
+        let checked = credentials.verify_sel::<(*const SecTrust,), *mut AnyObject>(sel!(credentialForTrust:));
+        assert!(checked.is_ok(), "{checked:?}");
     }
 }
