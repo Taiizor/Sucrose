@@ -42,7 +42,10 @@ mod macos {
     };
     use objc2::rc::{Retained, autoreleasepool};
     use objc2_app_kit::NSView;
-    use objc2_core_graphics::{CGDataProvider, CGImage};
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImage, CGImageAlphaInfo, kCGColorSpaceSRGB,
+    };
     use objc2_quartz_core::CALayer;
     use sucrose_core::{
         settings::{EngineType, Stretch},
@@ -134,6 +137,22 @@ mod macos {
         eprintln!("macos_present: frames on the layer {numbers:?}");
         assert_eq!(numbers[..9], [0, 1, 2, 3, 0, 1, 2, 3, 0], "the file's order, twice");
         assert_eq!(playing.load(Ordering::SeqCst), 1, "the first frame is reported once");
+
+        // Frame 1 has another value in each channel, so channels that changed places show.
+        let mut colour = None;
+        run_until(&mut *pump, "frame 1 for its colour", |_| {
+            let number = picture_number(&surface);
+            if number == Some(1) {
+                colour = image_colour(&surface);
+            }
+            (colour.is_some(), format!("frame {number:?}"))
+        });
+        let (got, wanted) = (colour.expect("a colour"), frame_colour(1));
+        eprintln!("macos_present: frame 1 is drawn in {got:?}, the file has {wanted:?}");
+        assert!(
+            got.iter().zip(wanted).all(|(got, wanted)| got.abs_diff(wanted) <= 2),
+            "the wrong colour: {got:?}, not {wanted:?}"
+        );
         shows_picture(&mut *pump, &surface, "the GIF playing");
 
         let view = view_of(&surface);
@@ -763,6 +782,34 @@ mod macos {
         })
     }
 
+    /// The colour of the image on the layer as red, green, blue and alpha in sRGB. Core Graphics draws it into one pixel, so
+    /// it reads the bytes by what the image says about them, their order and their colour space, as it does for the screen.
+    fn image_colour(surface: &DesktopSurface) -> Option<[u8; 4]> {
+        with_image(surface, |image| {
+            // SAFETY: a constant of Core Graphics that is never written.
+            let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("the sRGB colour space");
+            let mut pixel = [0_u8; 4];
+            // SAFETY: `pixel` is one row of one pixel of four bytes, as the context is told, and outlives the context,
+            // which is dropped before the bytes are read.
+            let context = unsafe {
+                CGBitmapContextCreate(
+                    pixel.as_mut_ptr().cast(),
+                    1,
+                    1,
+                    8,
+                    4,
+                    Some(&srgb),
+                    CGImageAlphaInfo::PremultipliedLast.0,
+                )
+            }
+            .expect("a bitmap of one pixel");
+            let all = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(1.0, 1.0));
+            CGContext::draw_image(Some(&context), all, Some(image));
+            drop(context);
+            pixel
+        })
+    }
+
     /// The number of the frame on the layer, read from the bytes of the image it holds.
     fn picture_number(surface: &DesktopSurface) -> Option<u32> {
         with_image(surface, |image| {
@@ -779,6 +826,17 @@ mod macos {
         (u32::from(pixels[2]) + 35) / 70 + 4 * ((u32::from(pixels[1]) + 15).saturating_sub(20) / 30)
     }
 
+    /// The colour of frame `index` of [`Scratch::gif`]: red `(index % 4) * 70`, green `20 + (index / 4) * 30` and blue 160,
+    /// so up to 32 frames have a number of their own.
+    fn frame_colour(index: usize) -> [u8; 4] {
+        [
+            u8::try_from(index % 4 * 70).expect("below 256"),
+            u8::try_from(20 + index / 4 * 30).expect("below 256"),
+            160,
+            255,
+        ]
+    }
+
     /// A folder of this process for the animations, removed when the run ends.
     struct Scratch(PathBuf);
 
@@ -789,8 +847,7 @@ mod macos {
             Self(dir)
         }
 
-        /// A GIF of flat colours of `size`, one delay per frame: frame `i` has red `(i % 4) * 70` and green
-        /// `20 + (i / 4) * 30`, so up to 32 frames have a number of their own.
+        /// A GIF of flat colours of `size` ([`frame_colour`]), one delay per frame.
         fn gif(&self, name: &str, size: (u32, u32), delays_ms: &[u32]) -> PathBuf {
             let file = self.0.join(format!("{name}.gif"));
             let mut bytes = Vec::new();
@@ -798,9 +855,7 @@ mod macos {
                 let mut encoder = GifEncoder::new_with_speed(&mut bytes, 10);
                 encoder.set_repeat(Repeat::Infinite).expect("repeat");
                 for (index, delay) in delays_ms.iter().enumerate() {
-                    let red = u8::try_from(index % 4 * 70).expect("below 256");
-                    let green = u8::try_from(20 + index / 4 * 30).expect("below 256");
-                    let image = RgbaImage::from_pixel(size.0, size.1, Rgba([red, green, 160, 255]));
+                    let image = RgbaImage::from_pixel(size.0, size.1, Rgba(frame_colour(index)));
                     encoder
                         .encode_frame(Frame::from_parts(image, 0, 0, Delay::from_numer_denom_ms(*delay, 1)))
                         .expect("frame");

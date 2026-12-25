@@ -69,6 +69,8 @@ objc2-quartz-core = { workspace = true, features = [
 # The macOS presenter test: the job it builds names a web profile, which every job carries; the resident memory of the
 # process; the log of the run.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The colour of a frame on the layer, drawn into a bitmap of one pixel.
+objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGContext"] }
 sucrose-engine-web = { workspace = true }
 sysinfo = { workspace = true }
 tracing-subscriber = { workspace = true }
