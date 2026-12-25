@@ -111,30 +111,38 @@ impl Restarts {
 }
 
 /// What is registered to run in every new document and frame, before the page's own scripts, in this order: the refusal of
-/// every capture, the time base shim of a page in a theme group, and the volume script of a theme page or website.
+/// every capture, the time base shim of a page in a theme group, the volume script of a theme page or website, and what
+/// hides YouTube's controls in the player's frame.
 #[derive(Debug, Clone)]
 pub struct DocumentScripts {
     start: Option<String>,
     volume: Option<String>,
+    player_frame: Option<String>,
 }
 
 impl DocumentScripts {
-    /// The scripts of a page: `document_start` and `volume_shim` as [`HostStart`] names them.
+    /// The scripts of a page: `document_start`, `volume_shim` and `player_frame` as [`HostStart`] names them.
     #[must_use]
-    pub fn new(document_start: Option<String>, volume_shim: Option<String>) -> Self {
+    pub fn new(document_start: Option<String>, volume_shim: Option<String>, player_frame: Option<String>) -> Self {
         Self {
             start: document_start,
             volume: volume_shim,
+            player_frame,
         }
     }
 
     /// Every script, in the order they are registered.
     #[must_use]
     pub fn list(&self) -> Vec<&str> {
-        [Some(NO_SCREEN_CAPTURE), self.start.as_deref(), self.volume.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect()
+        [
+            Some(NO_SCREEN_CAPTURE),
+            self.start.as_deref(),
+            self.volume.as_deref(),
+            self.player_frame.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Takes the volume script at `level` in place of the one before, and returns the whole list to register again. A
@@ -172,6 +180,9 @@ pub struct HostStart {
     /// The page volume script with the level the renderer starts at, for every new document and frame of a theme's own
     /// page (Web or Url); `None` for a generated page, which applies the volume itself.
     pub page_volume_shim: Option<String>,
+    /// The script that hides YouTube's title, controls and panels inside the player's frame, which the page of a YouTube
+    /// theme cannot reach into here (`youtube::player_frame_script`); `None` for every other wallpaper.
+    pub player_frame_script: Option<String>,
     /// The data store the page keeps its data in.
     pub data_store: DataStore,
     /// `General.UserAgent` as the service decided it; empty keeps WebKit's own.
@@ -289,7 +300,7 @@ mod tests {
     /// The text only: what the script does in a page is checked by `tests/macos_page.rs` on a Mac.
     #[test]
     fn the_first_script_takes_the_camera_the_microphone_and_the_screen_away() {
-        assert_eq!(DocumentScripts::new(None, None).list(), [NO_SCREEN_CAPTURE]);
+        assert_eq!(DocumentScripts::new(None, None, None).list(), [NO_SCREEN_CAPTURE]);
         for taken in ["refuse('getUserMedia',", "refuse('getDisplayMedia',"] {
             assert_eq!(NO_SCREEN_CAPTURE.matches(taken).count(), 1, "{taken}");
         }
@@ -306,15 +317,20 @@ mod tests {
     #[test]
     fn a_level_change_replaces_the_registered_volume_script() {
         let (at_50, at_30) = (pages::page_volume_shim(50), pages::page_volume_shim(30));
-        let mut scripts = DocumentScripts::new(Some("time();".to_owned()), Some(at_50.clone()));
+        let mut scripts = DocumentScripts::new(Some("time();".to_owned()), Some(at_50.clone()), None);
         assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_50.as_str()]);
 
         assert_eq!(scripts.set_volume(30), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()]);
         assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()], "kept");
 
         // A generated page registers no volume script and gets none.
-        let mut generated = DocumentScripts::new(None, None);
+        let mut generated = DocumentScripts::new(None, None, None);
         assert_eq!(generated.set_volume(30), [NO_SCREEN_CAPTURE]);
+
+        // Every script is registered again, so what hides YouTube's controls stays.
+        let mut youtube = DocumentScripts::new(None, None, Some("hide();".to_owned()));
+        assert_eq!(youtube.list(), [NO_SCREEN_CAPTURE, "hide();"]);
+        assert_eq!(youtube.set_volume(30), [NO_SCREEN_CAPTURE, "hide();"]);
     }
 
     #[test]

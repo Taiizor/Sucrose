@@ -35,6 +35,7 @@ use sucrose_engine_web::{
     pages::{self, GeneratedPage, PageError},
     pause::{PauseState, Step},
     profile::{self, ProfileKind, ProfileLease},
+    youtube,
 };
 use sucrose_ipc::protocol::{Assignment, PlaybackSettings};
 use sucrose_platform::input::InputEvent;
@@ -231,6 +232,12 @@ fn wallpaper_page(kind: WallpaperType, theme_dir: &Path, source: &str) -> Result
     })
 }
 
+/// What hides YouTube's own title, controls and panels inside the player's frame. Only Sucrose's YouTube page holds such a
+/// frame of its own; a website that shows a YouTube video keeps the player as YouTube draws it.
+fn player_frame_script(page: &Page) -> Option<String> {
+    matches!(page, Page::YouTube(_)).then(youtube::player_frame_script)
+}
+
 /// The web data folder of this renderer (D-33, D-040): `<data_dir>/Web/WebKit` when the service chose this renderer (the
 /// primary monitor's) to ask for it and no other running WKWebView renderer holds it, otherwise an emptied ephemeral
 /// folder of this slot. A failure to get any folder is logged and the page keeps nothing.
@@ -320,6 +327,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             reason: error.to_string(),
         }
     })?;
+    let player_frame_script = player_frame_script(&page);
     let (lease, data_store) = web_data(assignment.slot, &assignment.monitor, assignment.web_profile);
     tracing::info!(
         developer_mode = web.developer_mode,
@@ -369,6 +377,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         page_volume_shim: generated
             .is_none()
             .then(|| pages::page_volume_shim(assignment.settings.volume)),
+        player_frame_script,
         data_store,
         user_agent: web.user_agent.clone(),
         developer_mode: web.developer_mode,
@@ -835,6 +844,21 @@ mod tests {
             shown: Arc::new(AtomicBool::new(true)),
         };
         (engine, receiver, wakes)
+    }
+
+    #[test]
+    fn only_the_page_of_a_youtube_theme_gets_the_script_for_the_players_frame() {
+        let theme = Path::new("/themes/one");
+        let video = "https://www.youtube.com/watch?v=abc";
+
+        let youtube = wallpaper_page(WallpaperType::YouTube, theme, video).expect("a page");
+        assert_eq!(player_frame_script(&youtube), Some(youtube::player_frame_script()));
+
+        // A website is the person's own choice, also when it is YouTube itself.
+        for (kind, source) in [(WallpaperType::Url, video), (WallpaperType::Web, "index.html")] {
+            let page = wallpaper_page(kind, theme, source).expect("a page");
+            assert_eq!(player_frame_script(&page), None, "{kind:?}");
+        }
     }
 
     #[test]

@@ -814,7 +814,11 @@ impl Host {
                     on_failed: start.on_failed.clone(),
                 },
             );
-            let scripts = DocumentScripts::new(start.document_start_script.clone(), start.page_volume_shim.clone());
+            let scripts = DocumentScripts::new(
+                start.document_start_script.clone(),
+                start.page_volume_shim.clone(),
+                start.player_frame_script.clone(),
+            );
             // SAFETY: main thread; every object is new or a part of the new configuration, the values are plain, and
             // the handler and the delegate are kept by the configuration and by the host.
             let web_view = unsafe {

@@ -54,6 +54,7 @@ mod macos {
         origin::{self, Origin},
         pages,
         profile::{self, ProfileKind, ProfileLease},
+        youtube,
     };
     use sucrose_engine_webkit::{
         engine,
@@ -172,6 +173,7 @@ window.addEventListener('load', async function () {
         type_checks(&log);
         youtube_checks();
         certificate_checks(&log);
+        player_frame_checks();
         pause_checks();
         volume_checks();
         crash_checks(&before);
@@ -789,6 +791,150 @@ commonName = supplied
         );
     }
 
+    /// Writes the settings of openssl, a key and a self-signed certificate of 127.0.0.1 into `folder`.
+    fn self_signed(folder: &Path) {
+        fs::write(folder.join("settings.cnf"), CERTIFICATE_SETTINGS).expect("write the settings");
+        openssl(
+            folder,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                "key.pem",
+                "-out",
+                "certificate.pem",
+                "-days",
+                "2",
+                "-config",
+                "settings.cnf",
+            ],
+        );
+    }
+
+    /// A document with the parts of YouTube's embed the rules know: the player with its video, a title and a caption in it,
+    /// and controls and a panel next to it. More comes later, as in the real one. It tells the page that holds it what
+    /// each part's display is.
+    const PLAYER_FRAME: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>player</title>
+<div id="player"><div id="holder">
+  <div id="movie_player" class="html5-video-player">
+    <div id="container" class="html5-video-container"><video id="video" class="video-stream html5-main-video"></video></div>
+    <div id="title" class="ytp-chrome-top">title</div>
+    <div id="caption" class="ytp-caption-window-container">caption</div>
+  </div>
+  <div id="player-controls">controls</div>
+</div></div>
+<div id="bottom-sheet-wrapper">panel</div>
+<script>
+setTimeout(function () {
+  const inside = document.createElement('div');
+  inside.id = 'late-inside';
+  document.getElementById('movie_player').append(inside);
+  const beside = document.createElement('div');
+  beside.id = 'late-beside';
+  document.getElementById('holder').append(beside);
+}, 300);
+setInterval(function () {
+  const parts = ['movie_player', 'container', 'video', 'caption', 'title', 'player-controls', 'bottom-sheet-wrapper',
+    'late-inside', 'late-beside'];
+  parent.postMessage(parts.map(function (id) {
+    const part = document.getElementById(id);
+    return id + '=' + (part ? getComputedStyle(part).display : 'missing');
+  }).join(' '), '*');
+}, 100);
+</script>
+"#;
+
+    /// Puts the frame at `address` into the page, beside a `movie_player` of the page's own, waits until the frame has all
+    /// its parts and returns what it said a moment later, whether the page can reach into it, and the display of what the
+    /// page's own `movie_player` holds.
+    fn frame_in(shown: &Shown, address: &str) -> String {
+        evaluate(
+            &shown.web_view,
+            &format!(
+                "(function () {{
+                   window.said = 'nothing';
+                   window.addEventListener('message', function (event) {{ window.said = event.data; }});
+                   document.body.insertAdjacentHTML('beforeend',
+                     '<div id=\"movie_player\"><p id=\"own\">own</p></div><iframe id=\"frame\" src=\"{address}\"></iframe>');
+                 }})()"
+            ),
+        );
+        let since = Instant::now();
+        loop {
+            settle(Duration::from_millis(500));
+            let said = evaluate(
+                &shown.web_view,
+                "[window.said, 'reachable=' + (document.getElementById('frame').contentDocument !== null), \
+                 'own=' + getComputedStyle(document.getElementById('own')).display].join(' ')",
+            );
+            if !said.starts_with("nothing") && !said.contains("missing") {
+                return said;
+            }
+            assert!(
+                since.elapsed() < LIMIT,
+                "the frame of {address} has not all its parts: {said}"
+            );
+        }
+    }
+
+    /// What hides YouTube's controls runs in a frame of another origin, which the page cannot reach into: the simulated
+    /// YouTube page holds a frame of a server on this Mac, so nothing is asked of the network and YouTube is not contacted.
+    /// The script is the product's, with that server's host in place of YouTube's; the product's own does nothing there.
+    fn player_frame_checks() {
+        begin("player frame");
+        let scratch = Scratch::new("player-frame");
+        let folder = &scratch.0;
+        self_signed(folder);
+        fs::write(folder.join("page.html"), PLAYER_FRAME).expect("write the player");
+        let server = Server::start(folder, "certificate.pem");
+        let surface = desktop();
+        let start = |script: String| {
+            let document = pages::youtube_document("https://www.youtube.com/watch?v=abc").expect("the document");
+            let mut start = plain(folder, document.url());
+            start.page = Page::YouTube(document);
+            start.document_start_script = Some(NO_PLAYER.to_owned());
+            start.player_frame_script = Some(script);
+            start.allow_invalid_certificates = true;
+            start
+        };
+
+        let shown = show(&surface, start(youtube::player_frame_script()));
+        let untouched = frame_in(&shown, &server.address);
+        eprintln!("macos_page: a frame of another host than YouTube's: {untouched}");
+        assert_eq!(
+            untouched,
+            "movie_player=block container=block video=inline caption=block title=block player-controls=block \
+             bottom-sheet-wrapper=block late-inside=block late-beside=block reachable=false own=block",
+            "the script acted in a frame that is not YouTube's"
+        );
+        shown.close();
+
+        // The page's own host is on the list too: the script leaves the page itself alone all the same.
+        let script = youtube::player_frame_script_for(&["127.0.0.1", "sucrose.wallpaper.engine"]);
+        let hidden = "movie_player=block container=block video=inline caption=block title=none player-controls=none \
+                      bottom-sheet-wrapper=none late-inside=none late-beside=none reachable=false own=block";
+        let shown = show(&surface, start(script));
+        let first = frame_in(&shown, &server.address);
+        eprintln!("macos_page: the player's frame: {first}");
+        assert_eq!(first, hidden, "the rules do not hold in the player's frame");
+
+        evaluate(&shown.web_view, "location.reload()");
+        wait_for("the page again", || {
+            let loads = lock(&shown.loads);
+            (loads.len() > 1, format!("{loads:?}"))
+        });
+        let again = frame_in(&shown, &server.address);
+        eprintln!("macos_page: the player's frame after a reload of the page: {again}");
+        assert_eq!(again, hidden, "the rules are gone after a reload");
+        shown.close();
+        eprintln!("macos_page: player frame checks passed");
+    }
+
     /// Loads `address` with or without Allow invalid certificates and returns the status of the load and the title.
     fn visit_server(surface: &DesktopSurface, roots: &Path, address: &str, allow: bool) -> (i32, String) {
         let mut start = plain(roots, address);
@@ -815,27 +961,9 @@ commonName = supplied
         let scratch = Scratch::new("certificate");
         let folder = &scratch.0;
         fs::write(folder.join("page.html"), "<!doctype html><title>served</title>").expect("write the page");
-        fs::write(folder.join("settings.cnf"), CERTIFICATE_SETTINGS).expect("write the settings");
         fs::write(folder.join("index.txt"), "").expect("write the empty index");
         fs::write(folder.join("serial"), "01\n").expect("write the serial number");
-        openssl(
-            folder,
-            &[
-                "req",
-                "-x509",
-                "-newkey",
-                "rsa:2048",
-                "-nodes",
-                "-keyout",
-                "key.pem",
-                "-out",
-                "certificate.pem",
-                "-days",
-                "2",
-                "-config",
-                "settings.cnf",
-            ],
-        );
+        self_signed(folder);
         openssl(
             folder,
             &[
@@ -1467,6 +1595,7 @@ document.getElementById('video').play().then(
             on_loaded: Arc::new(|_, _| {}),
             document_start_script: None,
             page_volume_shim: None,
+            player_frame_script: None,
             data_store: DataStore::Ephemeral,
             user_agent: String::new(),
             developer_mode: false,

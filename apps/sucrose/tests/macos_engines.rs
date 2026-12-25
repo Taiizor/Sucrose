@@ -1285,9 +1285,10 @@ fn cef_plays_a_youtube_theme() {
 }
 
 /// WKWebView has no developer port, so the player is read from the screen, or from the window server's copy of the
-/// wallpaper while a question of macOS lies over it: a playing video goes on changing the picture, and a message of
-/// YouTube stands still in one colour with something on it. Its number cannot be read there: 0. Only error 153, a fault of
-/// the address Sucrose loads its page as, is told apart, by the width of its button.
+/// wallpaper while a question of macOS lies over it: a playing video goes on changing the picture. Where YouTube refuses to
+/// play, its message is hidden like its controls (`player_frame_script`), as in CEF, and the picture stays black: a message
+/// that is seen means that the script did not reach YouTube's frame. Which refusal it was, and whether the player came at
+/// all, cannot be told from a black picture: the error is 0.
 #[test]
 #[ignore = "plays the public YouTube fixture video on the runner's desktop; rust.yml runs it on the macOS legs"]
 fn wkwebview_plays_a_youtube_theme() {
@@ -1299,9 +1300,6 @@ fn wkwebview_plays_a_youtube_theme() {
     /// How many looks in a row have to differ from the one before: loading alone changes the picture twice, from black to
     /// the empty player and from that to a message.
     const PLAYING_LOOKS: u32 = 4;
-    /// The widest white button of a message that is no fault of Sucrose, in points. In the pictures of 06-31 "Sign in" of
-    /// the bot check has a run of 98 to 99 and "Watch video on YouTube" of error 153 one of 182 to 183.
-    const WIDEST_BUTTON: f64 = 140.0;
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
     let mut stage = Stage::start("wkwebview-youtube", &WEBKIT, &json!({}));
@@ -1364,20 +1362,20 @@ fn wkwebview_plays_a_youtube_theme() {
         last.asked
     );
     assert!(
-        other >= 0.001,
-        "one colour alone: no page or no player: {}",
+        changed < STILL,
+        "a picture that is neither a playing video nor a refusal: {}",
         stage.slot_log(renderer.slot)
     );
+    // In the pictures of 06-31 the button "Sign in" of the bot check has a run of 98 to 99 points, and "Watch video on
+    // YouTube" of error 153, a fault of the address Sucrose loads its page as, one of 182 to 183.
     assert!(
-        changed < STILL && one >= 0.8,
-        "a picture that is neither a playing video nor a message of YouTube: {}",
+        other < 0.001,
+        "something of YouTube is still seen, so its message is not hidden (a white run of {} points), see \
+         youtube-wkwebview.png: {}",
+        f64::from(button) / display.scale,
         stage.slot_log(renderer.slot)
     );
-    assert!(
-        f64::from(button) <= WIDEST_BUTTON * display.scale,
-        "the message has the wide button of error 153, a fault of the address Sucrose loads its page as: {button} \
-         pixels, see youtube-wkwebview.png"
-    );
+    println!("macos engines: {NAME}: nothing of YouTube is seen where it refuses to play");
     println!("macos engines: {NAME} real Mac only: youtube error 0");
     stage.stop();
 }
