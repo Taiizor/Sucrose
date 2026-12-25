@@ -119,6 +119,8 @@ pub fn screenshot_problem(who: &str, display: u32, path: &Path) -> Option<String
     {
         return Some(format!("cannot create {}: {error}", folder.display()));
     }
+    // A picture from before must not stand for this one.
+    let _ = fs::remove_file(path);
     let mut child = match Command::new("/usr/sbin/screencapture")
         .args(["-x", "-D", &display.to_string()])
         .arg(path)
@@ -1571,6 +1573,9 @@ pub fn page_value_at(port: u16, prefix: &str, expression: &str) -> Result<Value,
         "params": { "expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true },
     });
     let answer = websocket_call(port, path, &request)?;
+    if let Some(problem) = answer.get("error") {
+        return Err(format!("the developer port refused the call: {problem}"));
+    }
     if let Some(problem) = answer["result"].get("exceptionDetails") {
         return Err(format!("the page threw: {problem}"));
     }
@@ -1657,17 +1662,20 @@ fn websocket_call(port: u16, path: &str, request: &Value) -> Result<Value, Strin
     }
 }
 
-/// Every process as (id, parent, the path of its program).
+/// Every process as (id, parent, the path of its program). Never empty: a test that looks for a program would read that as
+/// "it does not run".
 pub fn process_table() -> Vec<(u32, u32, String)> {
     let (_, listed) = run_tool("/bin/ps", &["-axww", "-o", "pid=,ppid=,comm="]);
-    listed
+    let table: Vec<(u32, u32, String)> = listed
         .lines()
         .filter_map(|line| {
             let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
             let (parent, program) = rest.trim_start().split_once(char::is_whitespace)?;
             Some((pid.parse().ok()?, parent.parse().ok()?, program.trim().to_owned()))
         })
-        .collect()
+        .collect();
+    assert!(!table.is_empty(), "ps lists no process: {listed}");
+    table
 }
 
 /// How long a renderer may take to end after its service stopped.

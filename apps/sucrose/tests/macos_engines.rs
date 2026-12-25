@@ -429,6 +429,7 @@ fn shows(fixture: &mut Fixture, renderer: u32, display: &FixtureDisplay, number:
     let copy = path.with_extension("window.png");
     let copy_problem = match surface_of(renderer, display) {
         Some(window) => {
+            let _ = fs::remove_file(&copy);
             let (taken, said) = run_tool(
                 "/usr/sbin/screencapture",
                 &["-x", "-o", &format!("-l{}", window.number), &copy.to_string_lossy()],
@@ -544,6 +545,7 @@ fn network_facts() {
 /// What `lsappinfo` lists for the processes `pids`, and those of them that have a Dock icon.
 fn dock_entries(pids: &[u32]) -> Vec<String> {
     let (_, listed) = run_tool("/usr/bin/lsappinfo", &["list"]);
+    assert!(listed.contains("pid = "), "lsappinfo lists no application: {listed}");
     let of_them: Vec<&str> = listed
         .lines()
         .filter(|line| pids.iter().any(|pid| line.contains(&format!("pid = {pid} "))))
@@ -663,7 +665,12 @@ fn cef_plays_every_type_it_supports() {
         &quadrant_blocks(None),
         &folder.join("cef-gif.png"),
     );
-    println!("macos engines: {NAME}: the Gif theme shows");
+    // The square in its corner has another colour in each of the two frames.
+    page_until(
+        stage.port_of(renderer.slot),
+        "new Promise((done) => { const c = document.getElementById('player').getContext('2d'), seen = new Set(), end = performance.now() + 5000; (function look() { seen.add(c.getImageData(2, 2, 1, 1).data[0]); if (seen.size > 1) { done(true); } else if (performance.now() > end) { done([...seen]); } else { setTimeout(look, 30); } })(); })",
+    );
+    println!("macos engines: {NAME}: the Gif theme shows and moves");
     stage.stop();
 
     // Video: the WebM CEF recorded, in CEF's generated page.
@@ -1170,7 +1177,7 @@ fn cef_asks_the_person_nothing() {
     );
     let log = stage.slot_log(renderer.slot);
     assert!(
-        !log.contains("CEF did not take the preference"),
+        log.contains("Chromium does not ask why a page failed to load"),
         "Chromium's own lookup of a failed page stays on: {log}"
     );
     let helpers = helpers_of(&mut fixture, renderer.pid, &[CEF_HELPER]);
@@ -1229,13 +1236,7 @@ fn damaged(program: &Path, name: &str, tone: &Path) {
     let web = use_theme(&mut stage.portal, "needle-web");
     println!("macos engines: {name}: Use of a Web theme: {web:?}");
     match &web {
-        UseOutcome::Applied => {
-            let log = stage.slot_log(0);
-            assert!(
-                !log.contains("engine=\"Cef\""),
-                "CEF plays although it is damaged: {log}"
-            );
-        }
+        UseOutcome::Applied => {}
         // The Portal words the refusal: no installed engine plays the type, or the sentence of a failure.
         UseOutcome::Refused(UseRefusal::NoEngine) => {}
         UseOutcome::Failed { reason } => assert!(!reason.is_empty(), "no reason"),
@@ -1243,14 +1244,20 @@ fn damaged(program: &Path, name: &str, tone: &Path) {
     }
     stage.apply("tone-video");
     let started = wait_until("the video on another engine", PLAY_LIMIT, || {
+        // The Web theme before it may have started another engine in the same slot.
         let log = stage.slot_log(0);
-        log.lines()
-            .rfind(|line| line.contains("engine started"))
+        last_run(&log)
+            .lines()
+            .find(|line| line.contains("engine started") && line.contains("engine=\"Mpv\""))
             .map(str::to_owned)
-            .ok_or_else(|| format!("service log: {}", service_log(&stage.service)))
+            .ok_or_else(|| format!("renderer log: {log}; service log: {}", service_log(&stage.service)))
     });
     println!("macos engines: {name}: a Video theme set to CEF: {started}");
-    assert!(started.contains("engine=\"Mpv\""), "mpv plays it: {started}");
+    let log = stage.slot_log(0);
+    assert!(
+        !log.contains("engine=\"Cef\""),
+        "CEF played although it is damaged: {log}"
+    );
     println!("macos engines: {name}: fallbacks {:?}", stage.report.fallbacks);
     assert!(
         !stage.service.exits_within(Duration::from_secs(1)),

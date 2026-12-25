@@ -85,7 +85,12 @@ pub(super) fn prepare_context() {
                 Some(&mut error),
             ) == 1
     });
-    if !set {
+    if set {
+        tracing::debug!(
+            preference = ALTERNATE_ERROR_PAGES,
+            "Chromium does not ask why a page failed to load"
+        );
+    } else {
         tracing::warn!(
             preference = ALTERNATE_ERROR_PAGES,
             %error,
