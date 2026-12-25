@@ -99,7 +99,7 @@
 "Portal.FallbackToast.Install": "Εγκατάσταση του %{engine}"
 "Portal.FallbackToast.Repair": "Επιδιόρθωση του %{engine}"
 "Portal.FallbackToast.Codec.Title": "Το ενσωματωμένο πρόγραμμα αναπαραγωγής δεν μπορεί να αναπαραγάγει αυτό το βίντεο."
-"Portal.FallbackToast.Codec.Body": "Το ενσωματωμένο πρόγραμμα αναπαραγωγής του macOS δεν μπορεί να αναπαραγάγει αυτήν τη μορφή βίντεο. Αναπαράγεται με %{fallback} στη θέση της."
+"Portal.FallbackToast.Codec.Body": "Το ενσωματωμένο πρόγραμμα αναπαραγωγής του macOS δεν μπορεί να αναπαραγάγει αυτήν τη μορφή βίντεο. Αναπαράγεται με %{fallback} στη θέση του."
 "Portal.FallbackToast.Codec.UseMpv": "Χρήση του mpv για βίντεο"
 "Portal.EngineInstall.Title": "Εγκατάσταση του %{prerequisite}"
 "Portal.EngineInstall.Body": "Το Sucrose θα κατεβάσει το πρόγραμμα εγκατάστασης από τη Microsoft, θα ελέγξει ότι είναι υπογεγραμμένο από τη Microsoft και στη συνέχεια θα το εκτελέσει. Τα Windows ενδέχεται να ζητήσουν την άδειά σας."
