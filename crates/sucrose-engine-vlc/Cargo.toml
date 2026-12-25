@@ -26,6 +26,8 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# The surface's view is retained for as long as libVLC has its address (src/player.rs); already in Cargo.lock.
+objc2 = { workspace = true }
 # The main run loop turns while libVLC stops (src/player.rs); already in Cargo.lock.
 objc2-core-foundation = { workspace = true, features = ["std", "CFDate", "CFRunLoop", "CFString"] }
 

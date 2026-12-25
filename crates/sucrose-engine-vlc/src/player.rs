@@ -33,6 +33,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "macos")]
+use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
 use sucrose_core::settings::Stretch;
 use sucrose_engine::{engine::EngineError, sync::frame_period};
 use sucrose_ipc::protocol::PlaybackSettings;
@@ -579,10 +581,16 @@ pub struct Player {
     paused: AtomicBool,
     /// Whether a Loop Mode change during a pass sets the repeat count of the input that plays.
     loop_control: LoopControl,
+    /// The view of the surface libVLC draws in. libVLC has its address only and retains it anew for each video output it
+    /// opens, and the surface can go first: when a failed start ends the renderer, another thread still has the player,
+    /// and a stop that takes longer than [`STOP_LIMIT`] goes on after it. So the view stays until libVLC is gone.
+    #[cfg(target_os = "macos")]
+    view: Option<Retained<AnyObject>>,
 }
 
 // SAFETY: the raw pointers are libVLC objects that are only freed in `Drop`, and libVLC's player API may be called from
-// any thread (the callbacks are the only place it must not be). The pointers are never exposed.
+// any thread (the callbacks are the only place it must not be). The pointers are never exposed. The view (macOS) is only
+// retained and released, the release on the main thread alone.
 unsafe impl Send for Player {}
 // SAFETY: see `Send`; every call goes through libVLC's own locking, and what the commands change through the state's lock.
 unsafe impl Sync for Player {}
@@ -646,6 +654,8 @@ impl Player {
             size_dirty: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             loop_control,
+            #[cfg(target_os = "macos")]
+            view: None,
         };
         let options = instance_args(extra);
         let argv: Vec<*const c_char> = options.iter().map(|option| option.as_ptr()).collect();
@@ -701,7 +711,7 @@ impl Player {
     /// Gives libVLC the window it draws in: on Windows a window handle, on macOS the surface's `NSView`, whose address
     /// the surface exposed. libVLC exports both setters on every system, and each is called on its own system only.
     /// Linux has no desktop surface yet, so there is nothing to give.
-    fn set_output(&self, wid: u64) {
+    fn set_output(&mut self, wid: u64) {
         #[cfg(windows)]
         // SAFETY: `player` is live; the window handle is the surface's, which outlives the player.
         unsafe {
@@ -710,13 +720,13 @@ impl Player {
                 .libvlc_media_player_set_hwnd(self.player, wid as usize as *mut c_void);
         }
         #[cfg(target_os = "macos")]
-        // SAFETY: `player` is live; `wid` is the exposed address of the view the desktop surface owns, which the
-        // renderer drops after the player, and libVLC's video output retains the view while it uses it.
-        unsafe {
-            self.vlc.api.libvlc_media_player_set_nsobject(
-                self.player,
-                ptr::with_exposed_provenance_mut::<c_void>(wid as usize),
-            );
+        {
+            let view = ptr::with_exposed_provenance_mut::<AnyObject>(wid as usize);
+            // SAFETY: `wid` is the exposed address of the view the desktop surface owns, which is alive while the engine
+            // starts (null gives `None`).
+            self.view = unsafe { Retained::retain(view) };
+            // SAFETY: `player` is live, and `view` is kept alive above until libVLC has let go of the player.
+            unsafe { self.vlc.api.libvlc_media_player_set_nsobject(self.player, view.cast()) };
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         let _ = wid;
@@ -1602,10 +1612,7 @@ fn end(teardown: Teardown) -> bool {
 fn end(teardown: Teardown) -> bool {
     use objc2_core_foundation::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
 
-    let on_main = CFRunLoop::current()
-        .zip(CFRunLoop::main())
-        .is_some_and(|(current, main)| ptr::eq::<CFRunLoop>(&*current, &*main));
-    if !on_main {
+    if MainThreadMarker::new().is_none() {
         teardown.run();
         return true;
     }
@@ -1663,6 +1670,14 @@ impl Drop for Player {
         if !ended {
             // libVLC may still run in the thread left behind: the library is never unloaded then.
             std::mem::forget(Arc::clone(&self.vlc));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(view) = self.view.take()
+            && (!ended || MainThreadMarker::new().is_none())
+        {
+            // Never released: the libVLC left behind may still use it, or this is not the thread AppKit frees views on.
+            // In every other case it is released here, after libVLC and on the main thread.
+            std::mem::forget(view);
         }
         // SAFETY: `data` came from `Arc::into_raw` in `open` and is given back exactly once, after the last detach.
         drop(unsafe { Arc::from_raw(self.data) });

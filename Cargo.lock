@@ -7844,6 +7844,7 @@ name = "sucrose-engine-vlc"
 version = "26.11.22+1"
 dependencies = [
  "libloading 0.9.1",
+ "objc2 0.6.5",
  "objc2-core-foundation",
  "serde_json",
  "sucrose-core",

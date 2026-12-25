@@ -308,6 +308,15 @@ mod macos {
         }
         ends_in_time(playing, "a player as this Mac is");
         ends_in_time(stage.open(&video), "right after the start, as this Mac is");
+
+        // A failed start ends the renderer while another thread still has the player, so the surface goes first. libVLC
+        // goes on opening its video output with the address of the view it was given.
+        let playing = stage.open(&video);
+        turn(Duration::from_secs(1));
+        drop(stage.surface);
+        turn(Duration::from_secs(3));
+        eprintln!("vlc_player: the player outlived its surface by 3 s");
+        ends_in_time(playing, "after its surface went");
         eprintln!("vlc_player: no video output checks passed");
     }
 
