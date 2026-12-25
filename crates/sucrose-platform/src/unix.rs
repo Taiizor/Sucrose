@@ -1,4 +1,5 @@
-//! What macOS and Linux share: the uid of the user and a folder that is theirs alone, where the IPC socket lives.
+//! What macOS and Linux share: the uid of the user, a folder that is theirs alone, where the IPC socket lives, and the
+//! signals that end a process.
 //!
 //! Nothing here reads the environment (`TMPDIR`, `XDG_RUNTIME_DIR`, `USER`): the service, its renderers and the Portal
 //! can be started with different environments and must still come to the same folder (06-CONTEXT D-48).
@@ -8,15 +9,42 @@ use std::{fs, os::unix::fs::MetadataExt};
 
 use std::{
     ffi::CString,
-    io,
+    io, mem,
     os::unix::ffi::OsStrExt as _,
     path::{Path, PathBuf},
+    ptr,
 };
 
 /// The numeric uid of the user this process runs as, the key of that user on macOS.
 pub fn current_uid() -> u32 {
     // SAFETY: getuid takes no argument, reads only the credentials of the process and cannot fail.
     unsafe { libc::getuid() }
+}
+
+/// The signals that ask a process to end.
+const TERMINATION_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
+
+/// Runs `work` and then puts back what SIGTERM, SIGINT and SIGHUP did in this process before it. For the start of a
+/// library that takes these signals over, as Chromium does: its handler would turn the `kill` of a renderer into a clean
+/// exit, which the service leaves alone instead of starting a new one.
+pub fn keep_termination_signals<T>(work: impl FnOnce() -> T) -> T {
+    let before = TERMINATION_SIGNALS.map(|signal| (signal, signal_action(signal)));
+    let result = work();
+    for (signal, action) in before {
+        // SAFETY: `action` is what sigaction gave for this signal and lives until the call returns; no old action is
+        // asked for. The call fails only for a signal that cannot be caught, and none of the three is one.
+        unsafe { libc::sigaction(signal, &raw const action, ptr::null_mut()) };
+    }
+    result
+}
+
+/// What this process does at `signal`, one of [`TERMINATION_SIGNALS`].
+fn signal_action(signal: libc::c_int) -> libc::sigaction {
+    // SAFETY: a sigaction is integers and, on Linux, an optional function pointer, and all of them may be zero.
+    let mut action: libc::sigaction = unsafe { mem::zeroed() };
+    // SAFETY: no new action is set, and the old one is written into `action`, which lives until the call returns.
+    unsafe { libc::sigaction(signal, ptr::null(), &raw mut action) };
+    action
 }
 
 /// The temporary folder of this user: on macOS the one the OS keeps per user (`/var/folders/.../T/`), on Linux
@@ -52,10 +80,7 @@ pub fn touch(path: &Path) -> io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn own_folder() -> Option<PathBuf> {
-    use std::{
-        ffi::{CStr, OsStr},
-        ptr,
-    };
+    use std::ffi::{CStr, OsStr};
 
     // SAFETY: a null buffer of length 0 only asks how long the value is, its NUL included.
     let needed = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, ptr::null_mut(), 0) };
@@ -101,6 +126,35 @@ mod tests {
             current_uid().to_string(),
             String::from_utf8_lossy(&output.stdout).trim()
         );
+    }
+
+    #[test]
+    fn a_library_that_takes_the_termination_signals_does_not_keep_them() {
+        extern "C" fn own(_signal: libc::c_int) {}
+
+        let set = |signal, action| {
+            // SAFETY: `own` only returns, so it may run at any point, and the other two actions are the system's own.
+            let before = unsafe { libc::signal(signal, action) };
+            assert_ne!(before, libc::SIG_ERR, "signal {signal}");
+        };
+        let actions = || TERMINATION_SIGNALS.map(|signal| signal_action(signal).sa_sigaction);
+        // A handler of the process itself, as the service's loop has one, beside the default of the other two.
+        set(libc::SIGTERM, own as *const () as libc::sighandler_t);
+        let before = actions();
+        assert_eq!(before[0], own as *const () as libc::sighandler_t);
+
+        let (answer, during) = keep_termination_signals(|| {
+            for signal in TERMINATION_SIGNALS {
+                set(signal, libc::SIG_IGN);
+            }
+            (7, actions())
+        });
+        let after = actions();
+        set(libc::SIGTERM, libc::SIG_DFL);
+
+        assert_eq!(answer, 7);
+        assert_eq!(during, [libc::SIG_IGN; 3], "the library had taken them");
+        assert_eq!(after, before);
     }
 
     #[test]

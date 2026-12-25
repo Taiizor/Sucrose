@@ -1144,12 +1144,14 @@ mod imp {
             }
             let args = Args::new();
             // Not an unsafe call, but it is the one that starts Chromium: it must run on the thread that pumps.
-            let initialised = cef::initialize(
-                Some(args.as_main_args()),
-                Some(&settings),
-                Some(&mut app),
-                std::ptr::null_mut(),
-            );
+            let initialised = window::keep_signals(|| {
+                cef::initialize(
+                    Some(args.as_main_args()),
+                    Some(&settings),
+                    Some(&mut app),
+                    std::ptr::null_mut(),
+                )
+            });
             if initialised != 1 {
                 return Err(CefError::Initialize(format!("initialize returned {initialised}")));
             }

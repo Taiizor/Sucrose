@@ -53,6 +53,11 @@ pub(super) fn settings_paths(start: &CefStart) -> Result<SettingsPaths, CefError
 /// Nothing: CEF's context is ready when `CefInitialize` returns, and no preference is set.
 pub(super) fn prepare_context() {}
 
+/// What the call that starts Chromium runs in; Windows has no signals it could take over.
+pub(super) fn keep_signals<T>(start: impl FnOnce() -> T) -> T {
+    start()
+}
+
 /// What a function of this module runs in; Windows needs nothing around it.
 pub(super) fn pooled<T>(work: impl FnOnce() -> T) -> T {
     work()

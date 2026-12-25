@@ -92,6 +92,12 @@ pub(super) fn prepare_context() {
     }
 }
 
+/// Runs `start`, the call that starts Chromium, and puts back what the termination signals did before it. Chromium answers
+/// them by ending the process with exit code 0, and the service would take a `kill` of the renderer for a clean exit.
+pub(super) fn keep_signals<T>(start: impl FnOnce() -> T) -> T {
+    sucrose_platform::keep_termination_signals(start)
+}
+
 /// Runs `work` in an autorelease pool of its own, which is drained before the call returns.
 pub(super) fn pooled<T>(work: impl FnOnce() -> T) -> T {
     autoreleasepool(|_| work())

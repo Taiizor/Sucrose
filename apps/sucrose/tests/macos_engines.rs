@@ -923,6 +923,34 @@ fn a_killed_cef_renderer_leaves_no_helper() {
         left.is_empty(),
         "helpers {left:?} outlived their renderer by {HELPER_END_LIMIT} s"
     );
+
+    // The service starts another renderer, and SIGTERM has to end that one as a signal too: Chromium's own handler would
+    // make it a clean exit, after which the service starts none.
+    let next = |before: u32| {
+        let renderer = wait_until(&format!("a renderer after {before}"), PLAY_LIMIT, || {
+            stage
+                .renderers()
+                .into_iter()
+                .find(|renderer| renderer.pid != before)
+                .ok_or_else(|| format!("service log: {}", service_log(&stage.service)))
+        });
+        wait_until("the page of the new renderer", PLAY_LIMIT, || {
+            match page_value(stage.port_of(renderer.slot), "needle.property && needle.loop")? {
+                Value::Bool(true) => Ok(()),
+                other => Err(format!("{other}")),
+            }
+        });
+        renderer
+    };
+    let second = next(renderer.pid);
+    send_signal(second.pid, "-TERM");
+    let third = next(second.pid);
+    let log = service_log(&stage.service);
+    let ended: Vec<&str> = log.lines().filter(|line| line.contains("a renderer ended")).collect();
+    println!(
+        "macos engines: {NAME}: renderer {} after SIGTERM to {}: {ended:#?}",
+        third.pid, second.pid
+    );
     stage.stop();
     passed(NAME);
 }
