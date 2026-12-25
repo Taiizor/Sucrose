@@ -94,8 +94,14 @@ impl Engine for AvfEngine {
         NAME
     }
 
+    /// Light pauses the player. Heavy, after the surface holds the picture, also lets go of the item and the decoder and
+    /// keeps the position; the resume loads the file again there (D-044).
     fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
         self.published.set_paused(paused);
+        if paused && level == PauseLevel::Heavy {
+            // At once, not when the surface thread gets to it: the held frame must not go before the resumed picture.
+            self.published.let_go();
+        }
         self.queue(Command::Pause { paused, level });
         Ok(())
     }
@@ -128,10 +134,21 @@ impl Engine for AvfEngine {
         Ok(())
     }
 
-    fn load_source(&self, _source: &Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
-        Err(EngineError::Unsupported {
-            what: "Replacing the file".to_owned(),
-        })
+    /// Plays another verified local file in the same player (D-26): the surface, the layer and the connection stay.
+    fn load_source(&self, source: &Path, settings: &PlaybackSettings) -> Result<(), EngineError> {
+        let source = source.to_string_lossy();
+        let source = local_file(&source)?;
+        self.queue(Command::Load(source.to_owned(), *settings));
+        Ok(())
+    }
+
+    /// The player's layer shows nothing after a Heavy resume until its first frame, so the held frame stays above it.
+    fn held_frame_above(&self) -> bool {
+        true
+    }
+
+    fn shows_resumed_picture(&self) -> bool {
+        self.published.has_started()
     }
 
     fn clock(&self) -> Option<&dyn EngineClock> {
@@ -254,9 +271,14 @@ mod imp {
     }
 
     impl AvfPump {
-        /// Lets the player look at its state and arms the timer for the next look. `rearm` starts the timer also when its
-        /// interval did not change: a wake is rare, and a loop that ran before may have ended the timer with it.
+        /// Carries out what was queued, lets the player look at its state and arms the timer for the next look. The
+        /// commands come first, so no look sees a player that was already told something else. `rearm` starts the timer
+        /// also when its interval did not change: a wake is rare, and a loop that ran before may have ended the timer
+        /// with it.
         fn turn(&mut self, rearm: bool) {
+            while let Ok(command) = self.commands.try_recv() {
+                self.player.apply(command);
+            }
             let next = self.player.tick();
             if next == self.armed && !rearm {
                 return;
@@ -277,9 +299,6 @@ mod imp {
 
     impl SurfacePump for AvfPump {
         fn on_wake(&mut self) {
-            while let Ok(command) = self.commands.try_recv() {
-                self.player.apply(command);
-            }
             self.turn(true);
         }
 
@@ -313,6 +332,24 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::*;
+
+    #[test]
+    fn a_heavy_pause_takes_the_picture_away_before_the_surface_thread_acts() {
+        let published = Arc::new(Published::default());
+        let (engine, queued) = AvfEngine::new(Arc::new(|| {}), Arc::clone(&published));
+        published.first_frame();
+
+        engine.set_paused(true, PauseLevel::Light).expect("queued");
+        assert!(engine.shows_resumed_picture() && engine.held_frame_above());
+        engine.set_paused(true, PauseLevel::Heavy).expect("queued");
+        assert!(!engine.shows_resumed_picture());
+        engine.set_paused(false, PauseLevel::Heavy).expect("queued");
+        assert!(
+            !engine.shows_resumed_picture(),
+            "only the player's next first frame counts"
+        );
+        assert_eq!(queued.try_iter().count(), 3);
+    }
 
     #[test]
     fn a_command_is_queued_with_a_wake_and_the_clock_tells_the_new_state_at_once() {

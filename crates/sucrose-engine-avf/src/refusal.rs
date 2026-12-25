@@ -14,13 +14,285 @@ pub enum Refusal {
     Codec(String),
 }
 
+/// How many boxes of one box are looked at.
+pub const BOXES: usize = 64;
+/// How many bytes of a file are read at most.
+pub const READ_LIMIT: u64 = 1 << 20;
+/// How much of a file an EBML header is looked for in.
+const EBML_BYTES: usize = 64;
+/// The first bytes of an EBML document.
+const EBML: [u8; 4] = [0x1A, 0x45, 0xDF, 0xA3];
+/// The EBML element that names the kind of document.
+const DOC_TYPE: u64 = 0x4282;
+/// The boxes an ISO media or QuickTime file can start with.
+const FIRST_BOXES: [&[u8; 4]; 7] = [b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip", b"pnot"];
+
 /// Why the built-in player cannot play `file`, or `None` when only the player can tell. `av1` says whether the Mac
-/// decodes AV1 ([`av1_decoder`]).
+/// decodes AV1 ([`av1_decoder`]). Anything that is not understood, a cut or damaged file included, is `None`.
 ///
 /// # Errors
 /// When the file cannot be read.
-pub fn refusal<R: Read + Seek>(_file: &mut R, _av1: bool) -> io::Result<Option<Refusal>> {
-    Ok(None)
+pub fn refusal<R: Read + Seek>(file: &mut R, av1: bool) -> io::Result<Option<Refusal>> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let mut file = Bounded { file, length, read: 0 };
+    let mut head = [0; EBML_BYTES];
+    let count = file.take(0, &mut head)?;
+    let head = &head[..count];
+    if head.starts_with(&EBML) {
+        return Ok(is_matroska(head).then_some(Refusal::Matroska));
+    }
+    let is_iso = head
+        .get(4..8)
+        .is_some_and(|name| FIRST_BOXES.iter().any(|first| first.as_slice() == name));
+    if !is_iso {
+        return Ok(None);
+    }
+    let codec = file.video_codec(Span { start: 0, end: length })?;
+    Ok(codec.and_then(|codec| {
+        let refused = match &codec {
+            b"vp08" | b"vp09" => true,
+            b"av01" => !av1,
+            _ => false,
+        };
+        refused.then(|| Refusal::Codec(String::from_utf8_lossy(&codec).into_owned()))
+    }))
+}
+
+/// Whether this Mac decodes AV1 in hardware, which is what AVFoundation plays it with; `false` on another OS and when
+/// VideoToolbox cannot be asked.
+#[must_use]
+pub fn av1_decoder() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        /// `kCMVideoCodecType_AV1`.
+        const AV1: u32 = u32::from_be_bytes(*b"av01");
+        // SAFETY: a system framework of macOS; loading it runs no code of this program's choosing.
+        let Ok(library) =
+            (unsafe { libloading::Library::new("/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox") })
+        else {
+            return false;
+        };
+        // SAFETY: `Boolean VTIsHardwareDecodeSupported(CMVideoCodecType)`, available since macOS 10.13; the library stays
+        // loaded while the symbol is called.
+        unsafe {
+            library
+                .get::<unsafe extern "C" fn(u32) -> u8>(b"VTIsHardwareDecodeSupported\0")
+                .is_ok_and(|supported| supported(AV1) != 0)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// A number of EBML's variable length and how many bytes it takes: the leading zeros of its first byte say how many.
+/// `marker` keeps the bit that ends them, as an element's ID does; a size does not.
+fn ebml_number(bytes: &[u8], marker: bool) -> Option<(u64, usize)> {
+    let first = *bytes.first()?;
+    let length = first.leading_zeros() as usize + 1;
+    if length > 8 {
+        return None;
+    }
+    let bytes = bytes.get(..length)?;
+    let top = if marker { first } else { first & !(0x80 >> (length - 1)) };
+    let value = bytes[1..]
+        .iter()
+        .fold(u64::from(top), |value, byte| (value << 8) | u64::from(*byte));
+    Some((value, length))
+}
+
+/// Whether the EBML header at the start of `head` names a Matroska or WebM document.
+fn is_matroska(head: &[u8]) -> bool {
+    let header = || {
+        let rest = head.get(EBML.len()..)?;
+        let (size, length) = ebml_number(rest, false)?;
+        let body = rest.get(length..)?;
+        // A header that goes on behind the bytes read is looked at as far as they go.
+        Some(&body[..body.len().min(usize::try_from(size).unwrap_or(usize::MAX))])
+    };
+    let Some(mut elements) = header() else {
+        return false;
+    };
+    // Every turn takes at least the two bytes of an ID and a size.
+    while let Some((id, id_length)) = ebml_number(elements, true) {
+        let Some((size, size_length)) = ebml_number(&elements[id_length..], false) else {
+            break;
+        };
+        let start = id_length + size_length;
+        let end = usize::try_from(size).ok().and_then(|size| start.checked_add(size));
+        let Some(data) = end.and_then(|end| elements.get(start..end)) else {
+            break;
+        };
+        if id == DOC_TYPE {
+            let name = data.split(|byte| *byte == 0).next().unwrap_or_default();
+            return name == b"webm" || name == b"matroska";
+        }
+        elements = &elements[start + data.len()..];
+    }
+    false
+}
+
+/// A part of the file: from the first byte of a box's body to the byte behind its last one.
+#[derive(Clone, Copy)]
+struct Span {
+    start: u64,
+    end: u64,
+}
+
+/// One box of an ISO media file.
+#[derive(Clone, Copy)]
+struct Atom {
+    name: [u8; 4],
+    body: Span,
+}
+
+/// The body of the first box of that name.
+fn named(boxes: &[Atom], name: &[u8; 4]) -> Option<Span> {
+    boxes.iter().find(|atom| &atom.name == name).map(|atom| atom.body)
+}
+
+/// A file that gives no more than [`READ_LIMIT`] bytes and nothing from behind its end.
+struct Bounded<'a, R> {
+    file: &'a mut R,
+    length: u64,
+    read: u64,
+}
+
+impl<R: Read + Seek> Bounded<'_, R> {
+    /// Fills as much of `buffer` from `at` as the file and the limit give, and says how much.
+    fn take(&mut self, at: u64, buffer: &mut [u8]) -> io::Result<usize> {
+        let available = self.length.saturating_sub(at).min(READ_LIMIT - self.read);
+        let wanted = buffer.len().min(usize::try_from(available).unwrap_or(usize::MAX));
+        if wanted == 0 {
+            return Ok(0);
+        }
+        self.file.seek(SeekFrom::Start(at))?;
+        let mut count = 0;
+        while count < wanted {
+            match self.file.read(&mut buffer[count..wanted]) {
+                Ok(0) => break,
+                Ok(more) => count += more,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.read += count as u64;
+        Ok(count)
+    }
+
+    /// The first `N` bytes of `span`, or `None` when it has fewer.
+    fn bytes<const N: usize>(&mut self, span: Span) -> io::Result<Option<[u8; N]>> {
+        if span.end.saturating_sub(span.start) < N as u64 {
+            return Ok(None);
+        }
+        let mut buffer = [0; N];
+        Ok((self.take(span.start, &mut buffer)? == N).then_some(buffer))
+    }
+
+    /// The boxes inside `within`, at most [`BOXES`] of them, up to the first one whose size cannot be right.
+    fn boxes(&mut self, within: Span) -> io::Result<Vec<Atom>> {
+        let mut boxes = Vec::new();
+        let mut at = within.start;
+        while boxes.len() < BOXES {
+            let rest = Span {
+                start: at,
+                end: within.end,
+            };
+            let Some(header) = self.bytes::<8>(rest)? else {
+                break;
+            };
+            let [a, b, c, d, name @ ..] = header;
+            let remaining = within.end - at;
+            let (size, head) = match u32::from_be_bytes([a, b, c, d]) {
+                // To the end of what holds it.
+                0 => (remaining, 8),
+                // The size is the 64 bit number behind the name.
+                1 => {
+                    let Some(large) = self.bytes::<8>(Span {
+                        start: at + 8,
+                        end: within.end,
+                    })?
+                    else {
+                        break;
+                    };
+                    (u64::from_be_bytes(large), 16)
+                }
+                size => (u64::from(size), 8),
+            };
+            if size < head || size > remaining {
+                break;
+            }
+            boxes.push(Atom {
+                name,
+                body: Span {
+                    start: at + head,
+                    end: at + size,
+                },
+            });
+            at += size;
+        }
+        Ok(boxes)
+    }
+
+    /// The body of the box `path` leads to from `boxes`, one name a level.
+    fn follow(&mut self, boxes: &[Atom], path: &[&[u8; 4]]) -> io::Result<Option<Span>> {
+        let Some((last, above)) = path.split_last() else {
+            return Ok(None);
+        };
+        let mut boxes = boxes.to_vec();
+        for name in above {
+            let Some(body) = named(&boxes, name) else {
+                return Ok(None);
+            };
+            boxes = self.boxes(body)?;
+        }
+        Ok(named(&boxes, last))
+    }
+
+    /// The codec of the video track the player takes: the first one that is switched on, else the first one. The path
+    /// to it is fixed (`moov`, `trak`, `mdia`, `minf`, `stbl`, `stsd`), so boxes nested otherwise lead nowhere.
+    fn video_codec(&mut self, file: Span) -> io::Result<Option<[u8; 4]>> {
+        let top = self.boxes(file)?;
+        let Some(movie) = named(&top, b"moov") else {
+            return Ok(None);
+        };
+        let mut switched_off = None;
+        for track in self.boxes(movie)? {
+            if &track.name != b"trak" {
+                continue;
+            }
+            let parts = self.boxes(track.body)?;
+            let Some(media) = named(&parts, b"mdia") else {
+                continue;
+            };
+            let media = self.boxes(media)?;
+            let handler = match named(&media, b"hdlr") {
+                Some(handler) => self.bytes::<12>(handler)?,
+                None => None,
+            };
+            if handler.is_none_or(|handler| &handler[8..] != b"vide") {
+                continue;
+            }
+            let Some(description) = self.follow(&media, &[b"minf", b"stbl", b"stsd"])? else {
+                continue;
+            };
+            // Version and flags, the number of entries, then the first entry's size and name.
+            let Some(entry) = self.bytes::<16>(description)? else {
+                continue;
+            };
+            let codec = [entry[12], entry[13], entry[14], entry[15]];
+            let flags = match named(&parts, b"tkhd") {
+                Some(header) => self.bytes::<4>(header)?,
+                None => None,
+            };
+            if flags.is_none_or(|flags| flags[3] & 1 == 1) {
+                return Ok(Some(codec));
+            }
+            switched_off.get_or_insert(codec);
+        }
+        Ok(switched_off)
+    }
 }
 
 #[cfg(test)]

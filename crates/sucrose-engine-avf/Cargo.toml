@@ -18,6 +18,8 @@ tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = { workspace = true }
+# VideoToolbox's answer about AV1 is asked by name at run time (refusal.rs); already in Cargo.lock.
+libloading = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "std",

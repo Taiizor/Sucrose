@@ -7743,6 +7743,7 @@ version = "26.11.22+1"
 dependencies = [
  "block2 0.6.2",
  "crossbeam-channel",
+ "libloading 0.9.1",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-av-foundation",

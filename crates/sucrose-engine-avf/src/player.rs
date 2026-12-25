@@ -3,13 +3,14 @@
 //! its rotation. The AVFoundation side, which only the main thread runs, is in `player/macos.rs`.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
 use sucrose_core::settings::Stretch;
 use sucrose_engine::{PauseLevel, sync::DEFAULT_FRAME_S};
+use sucrose_ipc::protocol::PlaybackSettings;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -41,6 +42,8 @@ pub enum Command {
     Mute(bool),
     /// Whether this renderer plays the sound (D-02).
     Audio(bool),
+    /// Another verified local file for the same player, with its settings (D-26).
+    Load(PathBuf, PlaybackSettings),
 }
 
 /// What a change of Loop Mode or the end of a pass asks the player to do.
@@ -54,12 +57,18 @@ pub enum LoopStep {
     Hold,
 }
 
-/// The rules of Loop Mode and of a Heavy pause: whether a looper drives the queue, whether the file ended, and where a
-/// released file goes on.
+/// The rules of Loop Mode and of a Heavy pause, without a player: whether a looper drives the queue, whether the file
+/// ended, and where a released file goes on. A change of Loop Mode during a pass counts from the end of that pass, and
+/// a looper is only ever made at the start of one (the rule of the web video's loop: turned on after the end, the file
+/// plays from the start).
 #[derive(Debug, Clone, Copy)]
 pub struct Playback {
     looping: bool,
     looper: bool,
+    /// The last pass ended with Loop Mode off.
+    ended: bool,
+    /// Where a Heavy pause let the file go.
+    released: Option<f64>,
 }
 
 impl Playback {
@@ -69,6 +78,8 @@ impl Playback {
         Self {
             looping,
             looper: looping,
+            ended: false,
+            released: None,
         }
     }
 
@@ -78,29 +89,82 @@ impl Playback {
         self.looper
     }
 
+    /// Whether the last pass ended and the last frame stays.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Whether a Heavy pause let the file go.
+    #[must_use]
+    pub fn released(&self) -> bool {
+        self.released.is_some()
+    }
+
     /// Takes a change of Loop Mode.
     pub fn set_loop(&mut self, looping: bool) -> Option<LoopStep> {
         self.looping = looping;
+        if self.released.is_some() {
+            return None;
+        }
+        if looping && self.ended {
+            self.ended = false;
+            self.looper = true;
+            return Some(LoopStep::MakeLooper);
+        }
+        if !looping && self.looper {
+            self.looper = false;
+            return Some(LoopStep::DisableLooper);
+        }
         None
     }
 
-    /// Takes the end of the pass under way.
+    /// Takes the end of the pass under way. A looper wraps by itself; without one the file starts over in Loop Mode, else
+    /// its last frame stays.
     pub fn pass_ended(&mut self) -> Option<LoopStep> {
-        None
+        if self.released.is_some() || self.looper || self.ended {
+            return None;
+        }
+        if self.looping {
+            self.looper = true;
+            Some(LoopStep::MakeLooper)
+        } else {
+            self.ended = true;
+            Some(LoopStep::Hold)
+        }
     }
 
     /// Takes a Heavy pause at `position`; `false` when the file is released already.
-    pub fn release(&mut self, _position: f64) -> bool {
-        false
+    pub fn release(&mut self, position: f64) -> bool {
+        if self.released.is_some() {
+            return false;
+        }
+        self.released = Some(position);
+        self.looper = false;
+        true
     }
 
-    /// Takes the resume of a Heavy pause: the position to load the file again at.
+    /// Takes the resume of a Heavy pause: the position to load the file again at, or `None` when it was not released.
     pub fn resume(&mut self) -> Option<f64> {
-        None
+        let position = self.released.take()?;
+        self.looper = self.looping;
+        if self.ended && self.looping {
+            self.ended = false;
+            return Some(0.0);
+        }
+        Some(position)
     }
 
-    /// Takes another file, with its Loop Mode.
-    pub fn new_file(&mut self, _looping: bool) {}
+    /// Takes another file, with its Loop Mode. A released file stays released and starts at its start.
+    pub fn new_file(&mut self, looping: bool) {
+        self.looping = looping;
+        self.ended = false;
+        if self.released.is_some() {
+            self.released = Some(0.0);
+        } else {
+            self.looper = looping;
+        }
+    }
 }
 
 /// Where the playing video is, readable from any thread.
@@ -246,11 +310,18 @@ impl Published {
     /// The position in seconds, or `None` before the first picture.
     #[must_use]
     pub fn position(&self) -> Option<f64> {
+        if !self.lock().first_frame {
+            return None;
+        }
+        self.clock_seconds()
+    }
+
+    /// The position the clock gives, also before the first picture and after a Heavy pause let it go: what a Heavy
+    /// pause remembers.
+    #[must_use]
+    pub fn clock_seconds(&self) -> Option<f64> {
         let (clock, duration) = {
             let state = self.lock();
-            if !state.first_frame {
-                return None;
-            }
             (state.clock.clone()?, state.duration)
         };
         // Read outside the lock: the clock is the OS's.
@@ -259,6 +330,17 @@ impl Published {
             return None;
         }
         Some(seconds.clamp(0.0, duration.unwrap_or(f64::MAX)))
+    }
+
+    /// Takes the first picture away at once, for a Heavy pause: what is shown after the resume counts as the first again,
+    /// so the frame the surface holds stays until then (D-044).
+    pub fn let_go(&self) {
+        self.event(|state| state.first_frame = false);
+    }
+
+    /// Counts a wrap from the end of the file to its start.
+    pub fn wrapped(&self) {
+        self.event(|state| state.loops = state.loops.saturating_add(1));
     }
 
     /// Whether the first picture of the current file is shown.

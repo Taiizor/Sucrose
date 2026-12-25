@@ -20,6 +20,7 @@ fn main() {
 mod macos {
     use std::{
         env,
+        fs::File,
         path::{self, PathBuf},
         process, ptr,
         sync::{Arc, Mutex, PoisonError},
@@ -35,14 +36,17 @@ mod macos {
         theme::WallpaperType,
     };
     use sucrose_engine::{
-        Engine,
-        engine::{SurfaceHooks, SurfacePump},
+        Engine, PauseLevel,
+        engine::{EngineClock, SurfaceHooks, SurfacePump},
         fit::layer_rect,
     };
-    use sucrose_engine_avf::engine;
+    use sucrose_engine_avf::{
+        engine,
+        refusal::{self, Refusal},
+    };
     use sucrose_engine_web::profile::ProfileKind;
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
-    use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo};
+    use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo, RectPx};
 
     /// A run that never ends fails instead of hanging. Three such programs share the time of one CI step.
     const WATCHDOG: Duration = Duration::from_secs(300);
@@ -90,6 +94,10 @@ mod macos {
 
         play_checks(&displays);
         fit_checks(&displays);
+        loop_checks(primary);
+        pause_checks(primary);
+        refusal_checks(primary);
+        file_checks(primary);
     }
 
     /// The tone video plays, and its clock runs as time does.
@@ -149,6 +157,275 @@ mod macos {
         eprintln!("macos_player: fit checks passed");
     }
 
+    /// Loop Mode: a file wraps and each wrap is counted, turned off the last frame stays, turned on after the end the
+    /// file plays from its start again, and a change during a pass counts from its end. The gap at a wrap is measured,
+    /// not judged: no loop is claimed gapless (06-PROBE.md, c_avf_loop).
+    fn loop_checks(monitor: &MonitorInfo) {
+        for (file, wraps) in [("tone.mp4", 1), ("short.mp4", 4), ("silent.mp4", 1)] {
+            let mut playing = Playing::start(monitor, file, PlaybackSettings::default());
+            playing.wait_first_frame();
+            let mut last = None;
+            let mut moved = Instant::now();
+            let mut longest = Duration::ZERO;
+            let mut after_wraps = None;
+            playing.wait(&format!("{wraps} wraps of {file}"), |playing| {
+                let (position, loops) = (playing.clock().position_s(), playing.clock().loop_gen());
+                if position.is_some() && position != last {
+                    longest = longest.max(moved.elapsed());
+                    moved = Instant::now();
+                    last = position;
+                }
+                if loops >= wraps {
+                    after_wraps.get_or_insert_with(Instant::now);
+                }
+                // Half a second past the last wrap, so that its gap is seen whole.
+                let done = after_wraps.is_some_and(|since| since.elapsed() > Duration::from_millis(500));
+                (done, format!("loop_gen {loops}, position {position:?}"))
+            });
+            eprintln!(
+                "macos_player: loop {file}: {} wraps, the position stood still for at most {} ms",
+                playing.clock().loop_gen(),
+                longest.as_millis()
+            );
+        }
+
+        // Off from the start: the pass ends and stays; on again: from the start; off: it stays again.
+        let settings = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
+        };
+        let mut playing = Playing::start(monitor, "short.mp4", settings);
+        playing.wait_first_frame();
+        playing.wait_at_end("the end of the only pass");
+        assert_eq!(playing.clock().loop_gen(), 0, "no wrap without Loop Mode");
+        playing.engine.set_loop(true).expect("Loop Mode on");
+        playing.wait("wraps after Loop Mode was turned on", |playing| {
+            let loops = playing.clock().loop_gen();
+            (loops >= 3, format!("loop_gen {loops}"))
+        });
+        playing.engine.set_loop(false).expect("Loop Mode off");
+        playing.run_for(Duration::from_millis(800));
+        playing.wait_at_end("the end after Loop Mode was turned off");
+        let loops = playing.clock().loop_gen();
+        playing.run_for(Duration::from_secs(1));
+        assert_eq!(playing.clock().loop_gen(), loops, "the ended file stays");
+        eprintln!(
+            "macos_player: loop off and on: loop_gen {loops}, position {:?}",
+            playing.clock().position_s()
+        );
+
+        // Off and on during one pass: the pass goes on to its end, then the file starts over.
+        let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+        playing.wait_first_frame();
+        playing.run_for(Duration::from_secs(1));
+        playing.engine.set_loop(false).expect("Loop Mode off");
+        playing.run_for(Duration::from_millis(500));
+        let before = playing.position();
+        playing.engine.set_loop(true).expect("Loop Mode on");
+        playing.run_for(Duration::from_millis(500));
+        let after = playing.position();
+        assert!(after > before, "the pass goes on: {before} then {after}");
+        assert_eq!(playing.clock().loop_gen(), 0);
+        playing.wait("the wrap at the end of the pass", |playing| {
+            let (position, loops) = (playing.clock().position_s(), playing.clock().loop_gen());
+            (
+                loops == 1 && position.is_some_and(|position| position < 3.0),
+                format!("loop_gen {loops}, position {position:?}"),
+            )
+        });
+        let from = playing.position();
+        playing.run_for(Duration::from_secs(1));
+        let to = playing.position();
+        assert!(to > from, "it plays on: {from} then {to}");
+        eprintln!("macos_player: loop off and on within a pass: {before:.3}, {after:.3}, then {from:.3} to {to:.3}");
+        eprintln!("macos_player: loop checks passed");
+    }
+
+    /// Light stops and goes on from the same frame; Heavy lets the file go and keeps the position; both also before the
+    /// first frame; a set speed survives a pause.
+    fn pause_checks(monitor: &MonitorInfo) {
+        let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+        playing.wait_first_frame();
+        playing.run_for(Duration::from_secs(1));
+        playing.pause(true, PauseLevel::Light);
+        let held = playing.stands_still("light");
+        playing.pause(false, PauseLevel::Light);
+        playing.run_for(Duration::from_secs(1));
+        let on = playing.position();
+        assert!(on > held + 0.5 && on < held + 1.5, "a resume goes on from {held}: {on}");
+
+        playing.clock().set_speed(1.5).expect("a speed");
+        playing.run_for(Duration::from_millis(500));
+        let fast = playing.rate();
+        playing.pause(true, PauseLevel::Light);
+        playing.run_for(Duration::from_millis(500));
+        playing.pause(false, PauseLevel::Light);
+        playing.run_for(Duration::from_millis(500));
+        let still_fast = playing.rate();
+        eprintln!("macos_player: speed 1.5: {fast:.3}, after a pause {still_fast:.3}");
+        assert!(
+            (fast - 1.5).abs() < 0.15 && (still_fast - 1.5).abs() < 0.15,
+            "{fast} {still_fast}"
+        );
+        playing.clock().set_speed(1.0).expect("a speed");
+
+        playing.pause(true, PauseLevel::Light);
+        let held = playing.stands_still("before heavy");
+        playing.pause(true, PauseLevel::Heavy);
+        assert!(playing.engine.held_frame_above() && !playing.engine.shows_resumed_picture());
+        playing.run_for(Duration::from_millis(500));
+        playing.pause(true, PauseLevel::Heavy);
+        playing.run_for(Duration::from_millis(500));
+        assert!(!playing.clock().has_started() && playing.clock().position_s().is_none());
+        playing.pause(false, PauseLevel::Heavy);
+        playing.wait_first_frame();
+        assert!(playing.engine.shows_resumed_picture());
+        let resumed = playing.position();
+        eprintln!("macos_player: heavy pause at {held:.3}, resumed at {resumed:.3}");
+        assert!(
+            resumed > held - 0.1 && resumed < held + 1.0,
+            "the resume keeps the position: {held} {resumed}"
+        );
+
+        // A rectangle that changes with the resume: the new picture is placed in the new view.
+        playing.pause(true, PauseLevel::Light);
+        playing.pause(true, PauseLevel::Heavy);
+        playing.run_for(Duration::from_millis(500));
+        let smaller = RectPx {
+            left: monitor.rect.left + 100,
+            top: monitor.rect.top + 100,
+            right: monitor.rect.right - 100,
+            bottom: monitor.rect.bottom - 100,
+        };
+        playing.pause(false, PauseLevel::Heavy);
+        playing.move_to(smaller);
+        playing.wait_first_frame();
+        playing.wait_for_fit("tone.mp4", Stretch::default(), &[(1280, 720)]);
+
+        // Before the first frame.
+        for heavy in [false, true] {
+            let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+            playing.pause(true, PauseLevel::Light);
+            if heavy {
+                playing.pause(true, PauseLevel::Heavy);
+                playing.run_for(Duration::from_secs(1));
+                assert!(!playing.clock().has_started(), "a released file has no picture");
+                playing.pause(false, PauseLevel::Heavy);
+                playing.wait_first_frame();
+            } else {
+                playing.wait_first_frame();
+                let held = playing.stands_still("light before the first frame");
+                assert!(held < 0.2, "paused at the start: {held}");
+                playing.pause(false, PauseLevel::Light);
+            }
+            let from = playing.position();
+            playing.run_for(Duration::from_secs(1));
+            let to = playing.position();
+            eprintln!("macos_player: paused before the first frame, heavy {heavy}: {from:.3} to {to:.3}");
+            assert!(from < 1.0 && to > from + 0.5, "it plays from the start: {from} {to}");
+        }
+        eprintln!("macos_player: pause checks passed");
+    }
+
+    /// The byte rule on the real files, and what the player itself does with the files it may not know: a picture or the
+    /// sentence that names mpv, never a hang.
+    fn refusal_checks(monitor: &MonitorInfo) {
+        let tone_video = workspace_target().join("tone-video/Library/tone-video/tone.avi");
+        assert!(
+            tone_video.is_file(),
+            "no tone video at {}: cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures \
+             --select tone-video --force writes it",
+            tone_video.display()
+        );
+        let av1 = refusal::av1_decoder();
+        let read = |path: &path::Path| {
+            let mut file = File::open(path).unwrap_or_else(|error| panic!("cannot open {}: {error}", path.display()));
+            refusal::refusal(&mut file, av1).expect("the file is read")
+        };
+        assert_eq!(read(&video("tone.mp4")), None);
+        assert_eq!(read(&tone_video), None);
+        assert_eq!(read(&video("header.webm")), Some(Refusal::Matroska));
+        assert_eq!(read(&video("webm-named.mp4")), Some(Refusal::Matroska));
+        eprintln!("macos_player: refusal by the bytes checked, AV1 decoder {av1}");
+
+        // The expectations are c_avf_plays of 06-PROBE.md: the hosted images play the tone AVI and not the WebM header.
+        for (file, expected) in [(tone_video, "a picture"), (video("header.webm"), "a failure")] {
+            let name = file.file_name().expect("a file").to_string_lossy().into_owned();
+            let mut playing = Playing::start_file(monitor, &file, PlaybackSettings::default());
+            let since = Instant::now();
+            let mut failure = None;
+            playing.wait(&format!("a picture or a failure of {name}"), |playing| {
+                failure = playing.clock().start_failure();
+                let done = failure.is_some() || playing.clock().has_started();
+                (done, format!("started {}", playing.clock().has_started()))
+            });
+            let took = since.elapsed();
+            match &failure {
+                Some(failure) => {
+                    eprintln!(
+                        "macos_player: {name} after {} ms (expected {expected}): {failure}",
+                        took.as_millis()
+                    );
+                    assert!(failure.contains("Choose mpv"), "{failure}");
+                }
+                None => eprintln!(
+                    "macos_player: {name} after {} ms (expected {expected}): a picture",
+                    took.as_millis()
+                ),
+            }
+            assert!(
+                took < Duration::from_secs(10),
+                "8 s and the start of the player: {took:?}"
+            );
+        }
+        eprintln!("macos_player: refusal checks passed");
+    }
+
+    /// The other fixtures play, and another file takes the place of the one playing (D-26).
+    fn file_checks(monitor: &MonitorInfo) {
+        for (file, seconds) in [
+            ("odd.mp4", 6.0),
+            ("rotated.mp4", 6.0),
+            ("vfr.mp4", 6.0),
+            ("silent.mp4", 6.0),
+            ("short.mp4", 0.5),
+        ] {
+            let mut playing = Playing::start(monitor, file, PlaybackSettings::default());
+            playing.wait_first_frame();
+            let duration = playing.clock().duration_s().expect("a ready file has a length");
+            let (frame, known) = playing.clock().frame_period();
+            let (from, loops) = (playing.position(), playing.clock().loop_gen());
+            playing.run_for(Duration::from_millis(1200));
+            let (to, wraps) = (playing.position(), playing.clock().loop_gen() - loops);
+            eprintln!(
+                "macos_player: {file}: duration {duration:.3} s, frame {frame:.5} s known {known}, {from:.3} to {to:.3}, \
+                 {wraps} wraps"
+            );
+            assert!((duration - seconds).abs() < 0.2, "{file}: {duration}");
+            assert!(known && frame > 0.0, "{file}: {frame} {known}");
+            if seconds < 1.0 {
+                assert!(wraps >= 1, "{file} loops: {wraps}");
+            } else {
+                assert!(to > from + 0.5, "{file} plays: {from} {to}");
+            }
+        }
+
+        let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+        playing.wait_first_frame();
+        playing
+            .engine
+            .load_source(&video("rotated.mp4"), &PlaybackSettings::default())
+            .expect("another file");
+        playing.wait_for_fit("rotated.mp4", Stretch::default(), &[(720, 1280)]);
+        playing.wait_first_frame();
+        let from = playing.position();
+        playing.run_for(Duration::from_secs(1));
+        let to = playing.position();
+        eprintln!("macos_player: another file in the same player: {from:.3} to {to:.3}");
+        assert!(to > from + 0.5, "the new file plays: {from} {to}");
+        eprintln!("macos_player: file checks passed");
+    }
+
     /// A wallpaper that plays in a desktop surface of its own.
     struct Playing {
         engine: Arc<dyn Engine>,
@@ -159,6 +436,10 @@ mod macos {
 
     impl Playing {
         fn start(monitor: &MonitorInfo, file: &str, settings: PlaybackSettings) -> Self {
+            Self::start_file(monitor, &video(file), settings)
+        }
+
+        fn start_file(monitor: &MonitorInfo, video: &path::Path, settings: PlaybackSettings) -> Self {
             let surface = DesktopSurface::attach(monitor.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
             let event_loop = event_loop();
             let hooks = SurfaceHooks {
@@ -168,9 +449,8 @@ mod macos {
                 on_data_wanted: Arc::new(|_| {}),
             };
             drop(event_loop);
-            let video = video(file);
-            let started = engine::start(surface.native_handle(), &assignment(&video, settings), hooks)
-                .unwrap_or_else(|error| panic!("cannot start the engine for {file}: {error}"));
+            let started = engine::start(surface.native_handle(), &assignment(video, settings), hooks)
+                .unwrap_or_else(|error| panic!("cannot start the engine for {}: {error}", video.display()));
             Self {
                 engine: started.engine,
                 pump: started.pump.expect("the engine has a pump"),
@@ -236,6 +516,72 @@ mod macos {
                 (clock.has_started(), format!("started {}", clock.has_started()))
             });
             eprintln!("macos_player: first frame after {} ms", since.elapsed().as_millis());
+        }
+
+        fn clock(&self) -> &dyn EngineClock {
+            self.engine.clock().expect("a video has a clock")
+        }
+
+        /// The position, waited for: between two copies of a looping file there is none for a moment.
+        fn position(&mut self) -> f64 {
+            let mut position = None;
+            self.wait("position", |playing| {
+                position = playing.clock().position_s();
+                (position.is_some(), format!("{position:?}"))
+            });
+            position.expect("the wait ended with a position")
+        }
+
+        /// Sends a pause or a resume and lets the player carry it out.
+        fn pause(&mut self, paused: bool, level: PauseLevel) {
+            self.engine.set_paused(paused, level).expect("a pause or a resume");
+            self.pump.on_wake();
+        }
+
+        /// Lets the loop run and checks that the position does not move; where it stands.
+        fn stands_still(&mut self, what: &str) -> f64 {
+            self.run_for(Duration::from_millis(400));
+            let from = self.position();
+            self.run_for(Duration::from_secs(1));
+            let to = self.position();
+            eprintln!("macos_player: {what}: paused at {from:.3}, a second later {to:.3}");
+            assert!((to - from).abs() < 0.02, "a pause holds the frame: {from} {to}");
+            to
+        }
+
+        /// How many seconds of the file play in a second, over two of them.
+        fn rate(&mut self) -> f64 {
+            let duration = self.clock().duration_s().expect("a length");
+            let (from, since) = (self.position(), Instant::now());
+            self.run_for(Duration::from_secs(2));
+            let (to, elapsed) = (self.position(), since.elapsed().as_secs_f64());
+            (to - from).rem_euclid(duration) / elapsed
+        }
+
+        /// Waits until the position stands at the end of the file, half a second long.
+        fn wait_at_end(&mut self, what: &str) {
+            let mut since = None;
+            self.wait(what, |playing| {
+                let (position, duration) = (playing.clock().position_s(), playing.clock().duration_s());
+                let at_end = position
+                    .zip(duration)
+                    .is_some_and(|(position, duration)| position > duration - 0.1);
+                if at_end {
+                    since.get_or_insert_with(Instant::now);
+                } else {
+                    since = None;
+                }
+                let held = since.is_some_and(|since: Instant| since.elapsed() > Duration::from_millis(500));
+                (held, format!("position {position:?} of {duration:?}"))
+            });
+        }
+
+        /// Moves the surface, as the renderer does, and tells the player.
+        fn move_to(&mut self, rect: RectPx) {
+            self.surface
+                .set_rect(rect)
+                .unwrap_or_else(|error| panic!("cannot move the surface to {rect:?}: {error}"));
+            self.pump.set_rect([rect.left, rect.top, rect.right, rect.bottom]);
         }
 
         fn view(&self) -> Retained<NSView> {
