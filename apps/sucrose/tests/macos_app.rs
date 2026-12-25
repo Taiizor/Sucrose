@@ -34,7 +34,7 @@ use common::{
     log_instant, log_span,
     macos::{
         APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, evidence_dir,
-        refuse_outside_ci, run_tool, send_signal, wait_seen,
+        launch_services, refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
 };
 use serde_json::Value;
@@ -108,27 +108,6 @@ fn use_the_theme(app: &mut AppUnderTest) {
         Ok(renderers) => println!("macos app: renderer {renderers:?} plays the tone video"),
         Err(problem) => app.fail(problem),
     }
-}
-
-/// The block of `lsappinfo list` about the process `pid`: what LaunchServices knows of it.
-fn launch_services_block(pid: u32) -> Option<String> {
-    let (_, list) = run_tool("/usr/bin/lsappinfo", &["list"]);
-    let mut blocks: Vec<String> = Vec::new();
-    for line in list.lines() {
-        let starts = line
-            .trim_start()
-            .split_once(") \"")
-            .is_some_and(|(number, _)| number.parse::<u32>().is_ok());
-        if starts || blocks.is_empty() {
-            blocks.push(String::new());
-        }
-        if let Some(block) = blocks.last_mut() {
-            block.push_str(line);
-            block.push('\n');
-        }
-    }
-    let wanted = format!("pid = {pid} ");
-    blocks.into_iter().find(|block| block.contains(&wanted))
 }
 
 /// What the OS itself writes for an app outside the app's data folder, by where it lies below the home folder: the
@@ -231,7 +210,7 @@ fn opening_the_app_starts_one_service_and_the_portal() {
     app.check(!warned, || "the service warns about a Dock icon".to_owned());
 
     // No Dock icon: LaunchServices calls the activation policy Accessory "UIElement".
-    match launch_services_block(service) {
+    match launch_services(Some(service)).first() {
         Some(block) => {
             println!("macos app: lsappinfo of the service:\n{block}");
             app.check(block.contains("\"UIElement\""), || {
@@ -275,8 +254,7 @@ fn opening_the_app_starts_one_service_and_the_portal() {
 #[ignore = "changes the Mac it runs on; rust.yml runs it on the macOS runners"]
 fn opening_it_again_brings_the_portal_forward() {
     let mut app = AppUnderTest::new("opening_it_again_brings_the_portal_forward", evidence_dir());
-    app.open();
-    let service = app.wait_service();
+    let service = app.open_and_wait();
     end_the_portal_of_the_opening(&app);
     use_the_theme(&mut app);
 
@@ -643,8 +621,7 @@ fn normal_startup_leaves_one_entry_and_no_second_sucrose() {
     app.check((signature == "adhoc") == signed.contains("Signature=adhoc"), || {
         format!("the app is not signed as asked ({signature})")
     });
-    app.open();
-    let service = app.wait_service();
+    let service = app.open_and_wait();
     end_the_portal_of_the_opening(&app);
 
     let before = login_lines(&app);
@@ -717,8 +694,7 @@ fn startup_on_again(app: &mut AppUnderTest) {
     let entry = one_entry(app, case);
     println!("macos app: startup on again case={case} entry={entry}");
     app.close();
-    app.open();
-    app.wait_service();
+    app.open_and_wait();
     end_the_portal_of_the_opening(app);
     if entry == "file" {
         file_stays(app, 2, "a service a person opened");
@@ -883,8 +859,7 @@ fn force_the_fallback(installed: &InstalledApp, dead: DeadItem) -> Forced {
         return Forced::Missed(format!("{dead:?}: {problem}"));
     }
     let mut app = AppUnderTest::new("a_login_item_that_starts_nothing_gives_way_to_the_file", evidence_dir());
-    app.open();
-    let service = app.wait_service();
+    let service = app.open_and_wait();
     end_the_portal_of_the_opening(&app);
     // An item a failed test left registered would not count as new. The log is waited for, not the answer: what the
     // service read about its entry at its start names the mode None too.
@@ -1164,8 +1139,7 @@ fn given_back(app: &mut AppUnderTest, before: Option<&str>, finder: Option<u32>,
 
 /// Opens the app and ends the Portal its opening shows.
 fn open_without_portal(app: &mut AppUnderTest) -> u32 {
-    app.open();
-    let service = app.wait_service();
+    let service = app.open_and_wait();
     end_the_portal_of_the_opening(app);
     service
 }
@@ -1390,8 +1364,7 @@ fn the_desktop_picture_is_set_and_comes_back_after_a_kill() {
     }
     // Background Image is still on, so the next service sets a copy again: a line of its own, after the ones so far.
     let set = app.service_log().matches(PICTURE_SET).count();
-    app.open();
-    app.wait_service();
+    app.open_and_wait();
     app.end_portal();
     if let Err(problem) = wait_seen("set of the next service", 30, || {
         let now = app.service_log().matches(PICTURE_SET).count();

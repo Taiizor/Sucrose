@@ -3,12 +3,12 @@
 
 mod common;
 
-use std::{cell::RefCell, path::Path, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    kept_its_time, names_a_portal_that_left, next_look, no_portal_is_connected, run_each, same_steps,
-    says_pause_changed, step_of, sync_problem, went_by,
+    kept_its_time, launch_services_entries, names_a_portal_that_left, next_look, no_portal_is_connected,
+    nothing_started, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -378,6 +378,49 @@ fn a_portal_is_connected_until_the_service_logs_its_end() {
     ] {
         assert_eq!(no_portal_is_connected(&log), free, "{log}");
     }
+}
+
+#[test]
+fn the_entries_of_launch_services_are_told_apart() {
+    // From run 51847276534, the first and the last entry shortened.
+    const LISTED: &str = r#" 1) "loginwindow" ASN:0x0-0x1001:
+    bundleID="com.apple.loginwindow"
+37) "Sucrose" ASN:0x0-0xee0ee:
+    bundleID="dev.sucrose.Sucrose"
+    bundle path="/Applications/Sucrose.app"
+    executable path="/Applications/Sucrose.app/Contents/MacOS/sucrose"
+    pid = 42533 type="UIElement" flavor=3 Version="26.11.22.1" fileType="APPL" creator="????" Arch=ARM64
+    coalition: 2427  { 42533 42535 42538 }
+38) "Finder" ASN:0x0-0xf00f:
+    pid = 340 type="Foreground"
+"#;
+    let entries = launch_services_entries(LISTED);
+    assert_eq!(entries.len(), 3, "{entries:#?}");
+    assert_eq!(entries.concat(), LISTED);
+    let sucrose: Vec<&String> = entries
+        .iter()
+        .filter(|entry| entry.contains("bundle path=\"/Applications/Sucrose.app\""))
+        .collect();
+    assert_eq!(sucrose, [&entries[1]]);
+    assert!(entries[1].contains("pid = 42533 ") && !entries[1].contains("Finder"));
+    assert!(launch_services_entries("").is_empty());
+}
+
+#[test]
+fn an_app_that_started_and_ended_is_not_opened_again() {
+    let reports = |names: &[&str]| -> BTreeSet<String> { names.iter().map(|name| (*name).to_owned()).collect() };
+    let (none, before) = (reports(&[]), reports(&["sucrose-1.ips"]));
+    let log = "the service is starting";
+    // What run 51847276534 left: no process, no log and no report 60 s after an opening that macOS called a success.
+    assert!(nothing_started(0, 0, "", [&none, &none]));
+    // A log and a report from before say nothing about this opening.
+    assert!(nothing_started(0, log.len(), log, [&before, &before]));
+    assert!(!nothing_started(1, 0, "", [&none, &none]), "a process runs");
+    assert!(!nothing_started(0, 0, log, [&none, &none]), "it logged and ended");
+    assert!(
+        !nothing_started(0, 0, "", [&none, &before]),
+        "it crashed before it logged"
+    );
 }
 
 #[test]

@@ -12,7 +12,7 @@
 #![allow(clippy::print_stdout)]
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -36,7 +36,7 @@ use sucrose_platform::{
 };
 
 pub use super::readings::{STEP_MS, STEPS};
-use super::readings::{no_portal_is_connected, step_of};
+use super::readings::{launch_services_entries, no_portal_is_connected, nothing_started, step_of};
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
@@ -469,6 +469,35 @@ pub fn bundle_processes() -> Vec<(u32, Program, String)> {
         .collect()
 }
 
+/// What LaunchServices knows of the process `pid`, or of every process of [`APP`] it holds when there is none.
+pub fn launch_services(pid: Option<u32>) -> Vec<String> {
+    let (_, listed) = run_tool("/usr/bin/lsappinfo", &["list"]);
+    let wanted = pid.map_or_else(|| format!("bundle path=\"{APP}\""), |pid| format!("pid = {pid} "));
+    let mut entries = launch_services_entries(&listed);
+    entries.retain(|entry| entry.contains(&wanted));
+    entries
+}
+
+/// How long LaunchServices may take to notice that every process of the app has ended.
+const LET_GO: u64 = 15;
+
+/// How long an opened app may take to show a first sign, a process or a line in its log, before it is opened again.
+/// Opened on macos-latest its service logs after 0.1 s.
+const FIRST_SIGN: u64 = 15;
+
+/// The crash reports macOS has written for a program of Sucrose or of WebKit, by their file names.
+pub fn crash_reports() -> BTreeSet<String> {
+    let home = PathBuf::from(env::var_os("HOME").expect("a home folder"));
+    let Ok(entries) = fs::read_dir(home.join("Library/Logs/DiagnosticReports")) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.to_ascii_lowercase().contains("sucrose") || name.starts_with("com.apple.WebKit"))
+        .collect()
+}
+
 /// Sends `signal` (`-9`, `-TERM`) to the process `pid` of this test run.
 pub fn send_signal(pid: u32, signal: &str) {
     let (sent, said) = run_tool("/bin/kill", &[signal, &pid.to_string()]);
@@ -645,6 +674,55 @@ impl AppUnderTest {
         }
     }
 
+    /// Opens the app where none of its processes runs and returns the id of its service. macOS can call an opening a
+    /// success and start nothing: in run 51847276534 no process, no log and no crash report came in 60 s, 2 s after the
+    /// failed test before had killed the app. Then what macOS says about it is printed and the app is opened a second time,
+    /// once. An app that came and ended is not opened again ([`nothing_started`]), so a start that fails fails the test.
+    pub fn open_and_wait(&self) -> u32 {
+        let (logged, reports) = (self.service_log().len(), crash_reports());
+        self.open();
+        let sign = wait_seen("sign of the opened app", FIRST_SIGN, || {
+            let running = bundle_processes().len();
+            if nothing_started(running, logged, &self.service_log(), [&reports, &crash_reports()]) {
+                Err("no process, no line in its log and no crash report".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(problem) = sign {
+            println!("macos app: {problem}; the app is opened a second time");
+            self.explain_opening();
+            self.open();
+        }
+        self.wait_service()
+    }
+
+    /// Prints what tells why an opening of the app started nothing: what LaunchServices holds of it, what the parts of
+    /// macOS that start an app logged about it, and a picture, for a question or a message on the screen.
+    fn explain_opening(&self) {
+        println!("macos app: LaunchServices holds {:#?}", launch_services(None));
+        let parts = [
+            "open",
+            "launchservicesd",
+            "lsd",
+            "runningboardd",
+            "launchd",
+            "CoreServicesUIAgent",
+            "syspolicyd",
+            "amfid",
+        ]
+        .map(|process| format!("process == \"{process}\""));
+        let about = format!("eventMessage CONTAINS[c] \"sucrose\" AND ({})", parts.join(" OR "));
+        let args = ["show", "--last", "1m", "--style", "compact", "--predicate", &about];
+        let (_, logged) = run_tool("/usr/bin/log", &args);
+        let lines: Vec<&str> = logged.lines().collect();
+        println!(
+            "macos app: the system log of the opening:\n{}",
+            lines[lines.len().saturating_sub(80)..].join("\n")
+        );
+        self.screenshot(&format!("{}-not-opened.png", self.test));
+    }
+
     /// The ids of the running processes of `program`.
     pub fn pids(&self, program: Program) -> Vec<u32> {
         bundle_processes()
@@ -717,7 +795,9 @@ impl AppUnderTest {
         .unwrap_or_else(|problem| panic!("{problem}"));
     }
 
-    /// Waits until no process of the bundle runs, so that the next open starts the app and nothing races it.
+    /// Waits until no process of the bundle runs, so that the next open starts the app and nothing races it. Then
+    /// LaunchServices gets [`LET_GO`] to notice: while it holds a process that is gone, it can hand the next opening to that
+    /// one. How long it took is printed, and what it still holds after that; the processes alone decide the answer.
     pub fn wait_all_gone(&self, seconds: u64) -> Result<(), String> {
         wait_seen("end of every Sucrose process", seconds, || {
             let running = bundle_processes();
@@ -726,7 +806,20 @@ impl AppUnderTest {
             } else {
                 Err(format!("{running:?}"))
             }
-        })
+        })?;
+        let since = Instant::now();
+        let held = wait_seen("end of the app in LaunchServices", LET_GO, || {
+            let held = launch_services(None);
+            if held.is_empty() { Ok(()) } else { Err(held.concat()) }
+        });
+        match held {
+            Ok(()) => println!(
+                "macos app: LaunchServices holds no process of the app after {} ms",
+                since.elapsed().as_millis()
+            ),
+            Err(problem) => println!("macos app: {problem}"),
+        }
+        Ok(())
     }
 
     /// Ends every process of the bundle, the Portal first. Never panics: it also runs while a failed test unwinds.

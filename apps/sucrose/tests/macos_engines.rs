@@ -29,7 +29,7 @@
 mod common;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     env, fs,
     net::ToSocketAddrs as _,
     os::unix::fs::PermissionsExt as _,
@@ -46,13 +46,13 @@ use common::{
     macos::{
         APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, Program, ProgramCopy, QUADRANTS,
         STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
-        connected_renderer, crashes, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port,
-        helpers_of, last_run, main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes,
-        ordered, page_value, pid_of, process_table, program_name, quadrant_blocks, remove_display, require_web_content,
-        run_tool, screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video,
-        steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture,
-        with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme,
-        wrong_blocks,
+        connected_renderer, crash_reports, crashes, displays_rest, drawn_by, end_problem, evidence_dir,
+        free_developer_port, helpers_of, last_run, main_display, needle_apng, needle_gif, needle_page, needle_theme,
+        new_webkit_processes, ordered, page_value, pid_of, process_table, program_name, quadrant_blocks,
+        remove_display, require_web_content, run_tool, screenshot_problem, sees_steps, send_signal, step_now,
+        step_seen, steps_few_frames_video, steps_video, steps_webm, stop_service, virtual_displays, wait_seen,
+        webkit_processes, webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme,
+        write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -2714,8 +2714,7 @@ fn write_needle_span_gif_theme(library: &Path, name: &str) {
 
 /// Opens `Sucrose.app` and ends the Portal it opens, so that the test can connect in its place.
 fn open_and_end_the_portal(app: &AppUnderTest) {
-    app.open();
-    app.wait_service();
+    app.open_and_wait();
     // The service opens the Portal a moment after it looked for the engines. Without the wait for its window this test
     // would end none, and the Portal would then answer in its place or lie over the wallpaper.
     app.portal_window(45);
@@ -3794,19 +3793,6 @@ fn capture_both(paths: &[PathBuf; 2]) {
         taken && paths.iter().all(|path| path.is_file()),
         "no capture of both displays: {said}"
     );
-}
-
-/// The crash reports macOS has written for a program of Sucrose or of WebKit, by their file names.
-fn crash_reports() -> BTreeSet<String> {
-    let home = PathBuf::from(env::var_os("HOME").expect("a home folder"));
-    let Ok(entries) = fs::read_dir(home.join("Library/Logs/DiagnosticReports")) else {
-        return BTreeSet::new();
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.to_ascii_lowercase().contains("sucrose") || name.starts_with("com.apple.WebKit"))
-        .collect()
 }
 
 /// How far into a run a follower may still seek for drift, in seconds.

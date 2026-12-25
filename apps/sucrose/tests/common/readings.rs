@@ -190,6 +190,33 @@ pub fn no_portal_is_connected(log: &str) -> bool {
     lines("portal registered") <= lines("the portal disconnected")
 }
 
+/// The entries of `listed`, what `lsappinfo list` printed: one for each application LaunchServices knows, from the line with
+/// its number and name on.
+pub fn launch_services_entries(listed: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in listed.lines() {
+        let starts = line
+            .trim_start()
+            .split_once(") \"")
+            .is_some_and(|(number, _)| number.parse::<u32>().is_ok());
+        if starts || entries.is_empty() {
+            entries.push(String::new());
+        }
+        if let Some(entry) = entries.last_mut() {
+            entry.push_str(line);
+            entry.push('\n');
+        }
+    }
+    entries
+}
+
+/// Whether an opening of the app that macOS called a success started nothing at all, so that a second one hides no failed
+/// start: no process of the app runs, its service wrote no line since (`logged` bytes before, `log` now) and macOS wrote no
+/// new crash report (`reports` before and now).
+pub fn nothing_started(running: usize, logged: usize, log: &str, reports: [&BTreeSet<String>; 2]) -> bool {
+    running == 0 && log.len() <= logged && reports[1].is_subset(reports[0])
+}
+
 /// Whether `line` of a renderer's log says that the wallpaper was paused (`paused`) or resumed. Its clock lines have a
 /// field `paused` too.
 pub fn says_pause_changed(line: &str, paused: bool) -> bool {
