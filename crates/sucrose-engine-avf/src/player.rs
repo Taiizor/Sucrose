@@ -31,6 +31,9 @@ pub const END_GRACE: Duration = Duration::from_millis(500);
 /// its last pass, and that can take the item away whose last frame should stay.
 pub const SETTLE: Duration = Duration::from_secs(2);
 
+/// How soon after a file was loaded once more a second failure ends the tries.
+pub const RELOAD_AGAIN: Duration = Duration::from_secs(30);
+
 /// How far the player's rate may be from the one it was given: the difference between an `f32` and an `f64`.
 const RATE_TOLERANCE: f64 = 0.001;
 
@@ -119,6 +122,8 @@ enum Stage {
     Replaying,
     /// A Heavy pause let the file go.
     Released,
+    /// The file failed after its first picture, and again after it was loaded once more.
+    GaveUp,
 }
 
 /// The passes of a video through the queue, without a player: whether a looper drives the queue, whether the file
@@ -135,7 +140,9 @@ enum Stage {
 /// | Ended | `Replay` | - | nothing | `Wrapped`: one more pass | `Hold`: its last frame is loaded again |
 /// | Sought to where it goes on | after the end: from the start | `DisableLooper` | nothing | - | `Reload` |
 /// | Released | counts at the resume | counts at the resume | nothing | nothing | nothing |
+/// | Given up | counts at the next load | counts at the next load | nothing | nothing | nothing |
 ///
+/// A failure after the first picture loads the file once more where it was, and a second one soon after gives up.
 /// A Heavy pause leads from every state to Released and keeps the position; the resume loads the file and seeks. A new
 /// file starts every state over, and a released one stays released. A change of Loop Mode during a pass counts from the
 /// end of that pass, and a looper is only ever made for a file that is loaded: one that goes on without a looper is
@@ -185,10 +192,22 @@ impl Playback {
         self.stage == Stage::Released
     }
 
+    /// Whether the file failed for good: nothing of it is asked any more until it is loaded again.
+    #[must_use]
+    pub fn gave_up(&self) -> bool {
+        self.stage == Stage::GaveUp
+    }
+
     /// Whether the item is on its way to where the file goes on, and not shown yet.
     #[must_use]
     pub fn resuming(&self) -> bool {
         self.resume.is_some() && !self.released()
+    }
+
+    /// Whether the picture is still awaited: the first one, or the one of a file that was loaded again.
+    #[must_use]
+    pub fn awaits_picture(&self, started: bool) -> bool {
+        !self.released() && !self.gave_up() && (!started || self.loading() || self.resuming())
     }
 
     /// Whether the item is on its way back to its start.
@@ -220,7 +239,7 @@ impl Playback {
     /// Takes a change of Loop Mode.
     pub fn set_loop(&mut self, looping: bool) -> Option<LoopStep> {
         self.looping = looping;
-        if self.released() {
+        if self.released() || self.gave_up() {
             return None;
         }
         if self.loading() {
@@ -258,7 +277,7 @@ impl Playback {
 
     /// Takes a look at the queue: its current item against the one before, and whether the one before reached its end.
     pub fn queue_seen(&mut self, item: QueueItem, ended: bool) -> Option<LoopStep> {
-        if self.loading() || self.released() {
+        if self.loading() || self.released() || self.gave_up() {
             return None;
         }
         match item {
@@ -373,7 +392,8 @@ impl Playback {
     /// stands where the file goes on.
     #[must_use]
     pub fn rate(&self, paused: bool, speed: f64) -> f64 {
-        if paused || self.ended || self.resume.is_some() || self.loading() || self.released() {
+        let still = matches!(self.stage, Stage::Loading | Stage::Released | Stage::GaveUp);
+        if still || paused || self.ended || self.resume.is_some() {
             0.0
         } else {
             speed
@@ -405,6 +425,23 @@ impl Playback {
     fn kept(&self, clock: Option<f64>) -> f64 {
         let without_clock = if self.ended { f64::MAX } else { 0.0 };
         self.resume.or(clock).unwrap_or(without_clock)
+    }
+
+    /// Takes a failure after the first picture, while the item's clock is at `clock`: the file is loaded once more and
+    /// goes on where it was. `since_reload` is how long ago that was done before; a failure within [`RELOAD_AGAIN`] of
+    /// it is the last (`None`).
+    pub fn failed(&mut self, clock: Option<f64>, since_reload: Option<Duration>) -> Option<LoopStep> {
+        if self.released() || self.gave_up() {
+            return None;
+        }
+        if since_reload.is_some_and(|since| since < RELOAD_AGAIN) {
+            self.stage = Stage::GaveUp;
+            self.resume = None;
+            return None;
+        }
+        self.resume = Some(self.kept(clock)).filter(|position| *position > 0.0);
+        self.start_loading();
+        Some(LoopStep::Reload)
     }
 
     /// Takes a Heavy pause while the item's clock is at `clock`: the position the file goes on from, or `None` when it
@@ -450,7 +487,7 @@ impl Playback {
     #[must_use]
     pub fn poll(&self, started: bool, paused: bool, held: Option<Duration>) -> Option<u32> {
         match self.stage {
-            Stage::Released => None,
+            Stage::Released | Stage::GaveUp => None,
             Stage::Loading | Stage::Replaying => Some(STARTING_MS),
             _ if !started || self.resume.is_some() => Some(STARTING_MS),
             _ if self.ended => held.is_some_and(|held| held < SETTLE).then_some(PLAYING_MS),
@@ -1183,6 +1220,52 @@ mod tests {
         }
         assert_eq!(playback.jump(-1.0), Some(LoopStep::SeekAgain));
         assert_eq!(playback.resume_target(6.0, 0.04), Some(0.0));
+    }
+
+    #[test]
+    fn a_failure_after_the_first_picture_loads_the_file_once_more_and_then_ends() {
+        let mut playback = playing(true);
+        assert_eq!(playback.failed(Some(2.5), None), Some(LoopStep::Reload));
+        assert!(playback.loading() && playback.looper() && playback.awaits_picture(true));
+        playback.loaded();
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(2.5), "it goes on where it was");
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert!(!playback.awaits_picture(true) && playback.awaits_picture(false));
+
+        // A failure long after the reload is a new one.
+        assert_eq!(playback.failed(Some(3.0), Some(RELOAD_AGAIN)), Some(LoopStep::Reload));
+        // Soon after it, and before the file got to where it goes on: that was the last try.
+        assert_eq!(playback.failed(None, Some(Duration::from_secs(1))), None);
+        assert!(playback.gave_up() && !playback.awaits_picture(true));
+        assert_eq!(playback.poll(true, false, None), None, "nothing is looked at any more");
+        assert_eq!(playback.rate(false, 1.0), 0.0);
+        assert_eq!(playback.failed(None, None), None);
+        assert_eq!(playback.queue_seen(QueueItem::Gone, true), None);
+        assert_eq!(playback.set_loop(false), None);
+
+        // A Heavy pause and its resume, or another file, try it again.
+        let mut paused = playback;
+        assert!(paused.release(None).is_some());
+        assert!(paused.resume().is_some() && paused.loading() && !paused.looper());
+        playback.new_file(true);
+        assert!(playback.loading() && playback.looper());
+    }
+
+    #[test]
+    fn a_failure_keeps_the_last_frame_and_the_way_to_a_position() {
+        let mut playback = ended();
+        assert_eq!(playback.failed(None, None), Some(LoopStep::Reload));
+        playback.loaded();
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(5.96));
+        assert!(playback.ended());
+
+        let mut playback = playing(true);
+        playback.release(Some(2.5));
+        assert_eq!(playback.failed(None, None), None, "nothing plays that could fail");
+        playback.resume();
+        assert_eq!(playback.failed(Some(0.0), None), Some(LoopStep::Reload));
+        playback.loaded();
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(2.5));
     }
 
     #[test]

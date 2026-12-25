@@ -249,6 +249,8 @@ pub(crate) struct Player {
     standing: Option<Instant>,
     /// When the last frame was left standing.
     held: Option<Instant>,
+    /// When the file was loaded once more after a failure.
+    reloaded: Option<Instant>,
     paused: bool,
     speed: f64,
     volume: u8,
@@ -320,6 +322,7 @@ impl Player {
                 seeking: None,
                 standing: None,
                 held: None,
+                reloaded: None,
                 paused: false,
                 speed: 1.0,
                 volume: settings.volume,
@@ -376,6 +379,13 @@ impl Player {
         let keys = NSArray::from_retained_slice(&READ_FIRST.map(NSString::from_str));
         let told = Arc::clone(&self.wake);
         let read = RcBlock::new(move || told());
+        // SAFETY: on the main thread.
+        if unsafe { self.queue.status() } == AVPlayerStatus::Failed {
+            // A player that failed plays nothing any more. The layer gets the new one with the file.
+            // SAFETY: on the main thread.
+            self.queue = unsafe { AVQueuePlayer::new(self.mtm) };
+            self.apply_sound();
+        }
         // SAFETY: on the main thread. The block is called on a thread of AVFoundation's and only wakes this one, which
         // any thread may.
         unsafe {
@@ -508,6 +518,7 @@ impl Player {
             return;
         };
         self.remove_items();
+        self.reloaded = None;
         // SAFETY: on the main thread.
         unsafe { self.layer.setPlayer(None) };
         self.published.new_media();
@@ -530,6 +541,7 @@ impl Player {
         self.volume = settings.volume;
         self.apply_sound();
         self.remove_items();
+        self.reloaded = None;
         self.playback.new_file(settings.looping);
         self.published.new_media();
         let Some(path) = path.to_str() else {
@@ -752,26 +764,39 @@ impl Player {
         self.playback.poll(self.published.has_started(), self.paused, held)
     }
 
-    fn fail(&self, reason: &str) {
+    /// Ends the start of a file that cannot be played. One that failed after its first picture is loaded once more where
+    /// it was; when that fails too it is said once, and the player is left alone.
+    fn fail(&mut self, reason: &str) {
         let sentence = cannot_play(reason);
         if self.published.fail(sentence.clone()) {
             tracing::error!(reason = sentence, "the video does not start");
             // SAFETY: on the main thread.
             unsafe { self.queue.setRate(0.0) };
-        } else {
-            tracing::warn!(reason, "the video player reports an error");
+            return;
+        }
+        let since_reload = self.reloaded.map(|since| since.elapsed());
+        match self.playback.failed(self.published.clock_seconds(), since_reload) {
+            Some(step) => {
+                tracing::warn!(reason, "the video failed, it is loaded once more");
+                self.reloaded = Some(Instant::now());
+                self.carry_out(step);
+            }
+            None => {
+                tracing::error!(reason, "the video failed again, it stays as it is");
+                self.apply_rate();
+            }
         }
     }
 
     fn look(&mut self) {
-        if self.playback.released() {
+        if self.playback.released() || self.playback.gave_up() {
             return;
         }
         if !self.playback.loading() || self.take_file() {
             self.look_at_queue();
         }
         if self.published.failure().is_none()
-            && !self.published.has_started()
+            && self.playback.awaits_picture(self.published.has_started())
             && self.loaded.elapsed() > FIRST_FRAME_LIMIT
         {
             self.fail(&format!("no picture came within {} s", FIRST_FRAME_LIMIT.as_secs()));
