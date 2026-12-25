@@ -7,6 +7,7 @@
 //! come from pure functions that are tested on every OS; the links and the signing need a Mac.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -16,7 +17,7 @@ use sucrose_core::version::LegacyVersion;
 use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, bundled_agent_plist};
 
 use crate::engines_mac::{FRAMEWORK, HELPER_APP, HELPER_NAME, SIDE_BUNDLE, helper_plist};
-use crate::fetch_engines::{is_plain_dylib_name, macos_cef_dist};
+use crate::fetch_engines::{file_sha256, is_plain_dylib_name, macos_cef_dist};
 
 const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--out <folder>] [--sign adhoc|identity]";
 
@@ -43,6 +44,10 @@ const LIBMPV: &str = "libmpv.2.dylib";
 /// The SHA-1 of the certificate `--sign identity` signs with. Nothing else about a certificate is read.
 const IDENTITY_ENV: &str = "SUCROSE_MAC_SIGN_IDENTITY";
 const CODESIGN: &str = "/usr/bin/codesign";
+/// How often the bundle is made before a signature that does not verify fails the task. In CI run 51733164595 the new
+/// signature of CEF's framework did not verify on a hosted Intel Mac ("invalid signature (code or signature have been
+/// modified)"), and the bundle made of the same files a few seconds later did. The cause is not known.
+const TRIES: u32 = 2;
 
 /// What the bundle is made of; every `to` is relative to the bundle and uses `/`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -381,12 +386,36 @@ fn build(options: &Options) -> Result<(), String> {
     check_replaceable(&bundle)?;
     let staging = Staging::create(&out)?;
     let staged = staging.0.join(BUNDLE_NAME);
-    assemble(&plan, &staged)?;
-    for code in sign_order(&plan) {
-        let path = staging.0.join(code);
-        codesign(&["--force", "--timestamp=none", "--sign", &identity], &path, &identity)?;
-    }
-    codesign(&["--verify", "--deep", "--strict"], &staged, &identity)?;
+    let order = sign_order(&plan);
+    let sources: Vec<Hashes> = plan
+        .trees
+        .iter()
+        .map(|(from, _)| file_hashes(from))
+        .collect::<Result<_, _>>()?;
+    make_until_it_verifies(|number| {
+        if number > 1 {
+            fs::remove_dir_all(&staged).map_err(|error| format!("cannot remove {}: {error}", staged.display()))?;
+        }
+        assemble(&plan, &staged)?;
+        // codesign would seal a damaged copy without a word.
+        for ((from, to), source) in plan.trees.iter().zip(&sources) {
+            if let Some(name) = first_difference(source, &file_hashes(&staged.join(to))?) {
+                return Ok(Some(format!("{name} is not what it is in {}", from.display())));
+            }
+        }
+        for code in &order {
+            let path = staging.0.join(code);
+            codesign(&["--force", "--timestamp=none", "--sign", &identity], &path, &identity)?;
+        }
+        let Err(problem) = codesign(&["--verify", "--deep", "--strict"], &staged, &identity) else {
+            return Ok(None);
+        };
+        say_what_does_not_verify(&order, &staging.0, &identity);
+        for ((_, to), source) in plan.trees.iter().zip(&sources) {
+            say_what_changed(source, &staged.join(to));
+        }
+        Ok(Some(problem))
+    })?;
     move_into_place(&staged, &bundle, &staging.0.join("previous.app"))?;
     println!("built {}", bundle.display());
     // What macOS will know the app by: with an ad hoc signature, a hash of this very build.
@@ -395,6 +424,113 @@ fn build(options: &Options) -> Result<(), String> {
         codesign(&["--display", "--requirements", "-"], &bundle, &identity)?
     );
     Ok(())
+}
+
+/// Makes the bundle with `make` until its signature verifies, at most [`TRIES`] times. `make` gets the number of the try and
+/// answers what is wrong with what it made, if anything; an error of its own ends the task at once.
+fn make_until_it_verifies(mut make: impl FnMut(u32) -> Result<Option<String>, String>) -> Result<(), String> {
+    let mut problem = String::new();
+    for number in 1..=TRIES {
+        match make(number)? {
+            None => return Ok(()),
+            Some(found) => {
+                eprintln!("app-bundle: try {number} of {TRIES} is not good: {found}");
+                problem = found;
+            }
+        }
+    }
+    Err(problem)
+}
+
+/// The SHA-256 of each file of a folder tree, by its path in the tree with `/`.
+type Hashes = BTreeMap<String, String>;
+
+/// Reads every file below `folder`; links are not followed and not listed.
+fn file_hashes(folder: &Path) -> Result<Hashes, String> {
+    fn add(folder: &Path, prefix: &str, hashes: &mut Hashes) -> Result<(), String> {
+        let unreadable = |error: io::Error| format!("cannot read {}: {error}", folder.display());
+        for entry in fs::read_dir(folder).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
+            let kind = entry.file_type().map_err(unreadable)?;
+            if kind.is_dir() {
+                add(&entry.path(), &format!("{name}/"), hashes)?;
+            } else if kind.is_file() {
+                hashes.insert(name, file_sha256(&entry.path())?);
+            }
+        }
+        Ok(())
+    }
+    let mut hashes = Hashes::new();
+    add(folder, "", &mut hashes)?;
+    Ok(hashes)
+}
+
+/// The first file that `source` and `copy` do not both hold with the same content.
+fn first_difference<'a>(source: &'a Hashes, copy: &'a Hashes) -> Option<&'a str> {
+    source
+        .iter()
+        .find(|(name, hash)| copy.get(*name) != Some(*hash))
+        .map(|(name, _)| name)
+        .or_else(|| copy.keys().find(|name| !source.contains_key(*name)))
+        .map(String::as_str)
+}
+
+/// Prints which code of `order` below `folder` does not verify by itself, asked twice, with its signature. Nothing may be
+/// left to print: then the bundle failed once and every part of it verifies now.
+fn say_what_does_not_verify(order: &[String], folder: &Path, identity: &str) {
+    let mut good = true;
+    for code in order {
+        let path = folder.join(code);
+        let verify = || codesign_says(&["--verify", "--strict", "--verbose=4"], &path, identity);
+        let (verified, said) = verify();
+        if verified {
+            continue;
+        }
+        good = false;
+        let (verified, again) = verify();
+        eprintln!("app-bundle: {code} does not verify: {said}");
+        eprintln!("app-bundle: {code} asked again: verified={verified} {again}");
+        let (_, signature) = codesign_says(&["--display", "--verbose=4"], &path, identity);
+        eprintln!("app-bundle: the signature of {code}: {signature}");
+    }
+    if good {
+        eprintln!("app-bundle: every part of the bundle verifies by itself now");
+    }
+}
+
+/// Prints the files of the signed tree `tree` that are not what they were in `source`, and those that read differently
+/// twice in a row. Signing changes the code and adds its seal, and nothing else.
+fn say_what_changed(source: &Hashes, tree: &Path) {
+    let (first, second) = match (file_hashes(tree), file_hashes(tree)) {
+        (Ok(first), Ok(second)) => (first, second),
+        (Err(error), _) | (_, Err(error)) => {
+            eprintln!("app-bundle: {error}");
+            return;
+        }
+    };
+    let of = |hashes: &Hashes, name: &str| hashes.get(name).cloned().unwrap_or_else(|| "none".to_owned());
+    let mut names: Vec<&String> = source.keys().chain(first.keys()).chain(second.keys()).collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        let (before, now, again) = (of(source, name), of(&first, name), of(&second, name));
+        if before != now || now != again {
+            eprintln!("app-bundle: {name}: before signing {before}, now {now}, read again {again}");
+        }
+    }
+}
+
+/// Runs `codesign <args> <path>` and returns whether it succeeded and all it said.
+fn codesign_says(args: &[&str], path: &Path, identity: &str) -> (bool, String) {
+    match Command::new(CODESIGN).args(args).arg(path).output() {
+        Ok(output) => {
+            let said = [output.stdout, output.stderr].concat();
+            let said = redact(String::from_utf8_lossy(&said).trim(), identity);
+            (output.status.success(), said)
+        }
+        Err(error) => (false, format!("cannot run {CODESIGN}: {error}")),
+    }
 }
 
 /// The dylibs of the `mpv` folder `fetch-engines` placed beside the programs, by name.
@@ -520,7 +656,7 @@ fn assemble(plan: &BundlePlan, bundle: &Path) -> Result<(), String> {
         Ok(path)
     };
     for (from, to) in &plan.files {
-        fs::copy(from, place(to)?).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+        copy_file(from, &place(to)?).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
     }
     for (from, to) in &plan.trees {
         copy_tree_with_links(from, &place(to)?).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
@@ -534,8 +670,18 @@ fn assemble(plan: &BundlePlan, bundle: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Copies a folder tree as it is: folders (empty ones too), files with their modes (`fs::copy`, which clones on APFS) and
-/// symbolic links with the target they name, never followed: a followed link would break a framework's signature.
+/// Copies a file with its mode, byte by byte. `fs::copy` clones on APFS: the copy shares its blocks with a file of the
+/// build folder until one of the two is written, and `codesign` rewrites it at once. The one signature that did not verify
+/// ([`TRIES`]) was of a clone; whether that was the cause is not known.
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    let mut source = fs::File::open(from)?;
+    let mut copy = fs::File::create(to)?;
+    io::copy(&mut source, &mut copy)?;
+    copy.set_permissions(source.metadata()?.permissions())
+}
+
+/// Copies a folder tree as it is: folders (empty ones too), files with their modes ([`copy_file`]) and symbolic links with
+/// the target they name, never followed: a followed link would break a framework's signature.
 fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -547,7 +693,7 @@ fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
         } else if kind.is_dir() {
             copy_tree_with_links(&entry.path(), &destination)?;
         } else {
-            fs::copy(entry.path(), &destination)?;
+            copy_file(&entry.path(), &destination)?;
         }
     }
     Ok(())
@@ -915,6 +1061,56 @@ mod tests {
         assert!(
             !order.iter().any(|code| code.ends_with("Contents/MacOS/Sucrose Helper")),
             "the helper's program is signed with its app"
+        );
+    }
+
+    #[test]
+    fn a_bundle_whose_signature_does_not_verify_is_made_again_once() {
+        let made = |answers: &[Result<Option<&str>, &str>]| {
+            let mut numbers = Vec::new();
+            let result = make_until_it_verifies(|number| {
+                numbers.push(number);
+                answers[numbers.len() - 1]
+                    .map(|problem| problem.map(str::to_owned))
+                    .map_err(str::to_owned)
+            });
+            (result, numbers)
+        };
+        assert_eq!(made(&[Ok(None)]), (Ok(()), vec![1]));
+        assert_eq!(made(&[Ok(Some("modified")), Ok(None)]), (Ok(()), vec![1, 2]));
+        assert_eq!(
+            made(&[Ok(Some("modified")), Ok(Some("modified again"))]),
+            (Err("modified again".to_owned()), vec![1, 2])
+        );
+        assert_eq!(made(&[Err("no codesign")]), (Err("no codesign".to_owned()), vec![1]));
+    }
+
+    #[test]
+    fn a_copy_that_differs_from_its_source_is_named() {
+        let scratch = Scratch::new("hashes");
+        let (from, to) = (scratch.0.join("from"), scratch.0.join("to"));
+        put(&from, "Binary", "code");
+        put(&from, "Resources/en.lproj/locale.pak", "words");
+        copy_tree_with_links(&from, &to).expect("copied");
+        let source = file_hashes(&from).expect("readable");
+        let names: Vec<&str> = source.keys().map(String::as_str).collect();
+        assert_eq!(names, ["Binary", "Resources/en.lproj/locale.pak"]);
+        let now = || file_hashes(&to).expect("readable");
+        assert_eq!(first_difference(&source, &now()), None);
+
+        put(&to, "Resources/seal", "new");
+        assert_eq!(
+            first_difference(&source, &now()),
+            Some("Resources/seal"),
+            "a file too many"
+        );
+        put(&to, "Binary", "code, signed");
+        assert_eq!(first_difference(&source, &now()), Some("Binary"));
+        fs::remove_file(to.join("Binary")).expect("removed");
+        assert_eq!(
+            first_difference(&source, &now()),
+            Some("Binary"),
+            "a file that is missing"
         );
     }
 
