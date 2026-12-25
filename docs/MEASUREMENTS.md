@@ -141,3 +141,33 @@ These are virtual machines with a paravirtual display (the Intel images have no 
 | macos-26-intel (short set) | 310, 2.7, 5 | 79, 0.4, 4 | 51.3 | 0.9 / 3.1 / 3.3 | 123 → 120 |
 
 RSS counts shared pages once per process, so the sums are above what the engines take from a Mac, more so for CEF. These are virtual machines with a paravirtual display (the Intel images have no WebGL), so they say nothing about a user's Mac, a moving page or WebGL. No Intel leg went above 90 minutes, so no leg changes its engine set; with a cold Rust cache macos-26-intel took 84 minutes (run 51733164595). Nothing was tuned.
+
+**macOS engines: libVLC, AVFoundation and the GIF renderer (06-46).** CI runner, debug build, run 51815984029 (commit 6d298542), one run per leg: resident memory and processor time of the one renderer process, read with `ps` as the mean of 10 s after the first picture, with mpv beside the three for comparison. The video engines played the H.264 tone video of `MakeVideo.swift` (1280x720, 30 frames a second), the GIF renderer a GIF of 640x360 with frames of 100 ms, each on the main display from the build folder. No release build was measured (06-REAL-MAC.md).
+
+| Leg | libVLC: RSS (MiB), CPU (% of one core) | Built-in player (AVFoundation) | mpv | Built-in GIF renderer |
+|---|---|---|---|---|
+| macos-latest (arm64) | 159, 105.8 | 58, 5.4 | 179, 100.7 | 53, 22.8 |
+| macos-15-intel | 167, 108.7 | 30, 6.3 | 154, 102.5 | 29, 39.2 |
+| macos-26-intel | 171, 105.2 | 33, 5.8 | 175, 101.7 | 32, 32.3 |
+
+The CPU of libVLC, mpv and the GIF renderer is that of a debug build drawing in software: these images have no accelerated OpenGL, libVLC draws there only with Apple's software renderer that a library of test code inserts, and mpv uses the software renderer with `hwdec=no`. In a release build converting one 640x360 GIF frame took 1.6 ms against 22 ms in the debug build (measured in the Linux container), so the GIF renderer's number says little. AVFoundation decodes and composes in macOS's own processes too, which are not counted. So none of these numbers says what an engine costs on a user's Mac.
+
+**libVLC's start on the images.** libVLC loads its plugins without a plugin cache (none is shipped yet).
+
+| Leg | First `libvlc` open of the leg (ms) | A new service to its first picture, plugins already read once (ms) | A start as the image is, no software renderer: failure after (ms) |
+|---|---|---|---|
+| macos-latest (arm64) | 4820 | 2050 | 12844 |
+| macos-15-intel | 7133 | 3396 | 15152 |
+| macos-26-intel | 7430 | 3741 | 15451 |
+
+The renderer's limit of 8 s counts the time an input plays without a video output, not the open, so a slow first open does not fail a start; the failure of the last column is the open and then that limit. No first start was above 8 s, so no plugin cache is asked for Round E on these numbers; a first open of 7.4 s on an Intel image is close to it. The service's start was not the first of the leg (the player step and the app step ran libVLC before), so the files were in the disk cache.
+
+**Loop and pace on the images.** At a wrap the built-in player's position stood still for at most 260, 282 and 167 ms on arm64 (a 6 s file with sound, a 0.5 s file and a 6 s file without), 151, 201 and 166 ms on macos-15-intel and 166, 168 and 168 ms on macos-26-intel. The GIF renderer's pass of 20 frames with delays of 50 ms, 20 ms and 0 (played at 100 ms) took 1005, 991 and 2034 ms on arm64, 1156, 855 and 2006 ms on macos-15-intel and 1077, 822 and 2018 ms on macos-26-intel, for delays of 1000, 400 and 2000 ms. The frames of 20 ms came late because the test loop's own 10 ms timer came up to 92 ms after the one before, while showing a frame took at most 1.0 ms: these are the runner's timers, not the renderer.
+
+| Leg | Job (min) | Player / app / engine test step (min) |
+|---|---|---|
+| macos-latest (arm64) | 61.0 | 4.5 / 3.9 / 6.8 |
+| macos-15-intel | 62.3 | 5.2 / 6.3 / 8.9 |
+| macos-26-intel (short set) | 54.7 | 5.1 / 5.8 / 5.8 |
+
+No Intel leg went above 90 minutes, so no leg changes its engine set. Nothing was tuned.
