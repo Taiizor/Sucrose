@@ -292,9 +292,16 @@ fn complete(file: &Path) -> bool {
     let Some(folder) = file.parent() else {
         return false;
     };
-    file.is_file()
-        && folder.join(CORE_NAME).is_file()
+    readable(file)
+        && readable(&folder.join(CORE_NAME))
         && std::fs::read_dir(folder.join(PLUGINS_FOLDER)).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether `file` is there and, outside Windows, can be opened for reading. A library without the read permission
+/// cannot be loaded; taken as there, it would be chosen and the renderer would fail at every start instead of another
+/// engine playing.
+fn readable(file: &Path) -> bool {
+    file.is_file() && (cfg!(windows) || std::fs::File::open(file).is_ok())
 }
 
 /// The first candidate that exists with its core library and plugins beside it, without loading it. The service may
@@ -579,6 +586,26 @@ mod tests {
             first_complete(none).expect_err("nothing").to_string(),
             "libVLC was not found: no folder could be searched"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_library_or_core_without_the_read_permission_is_not_there() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = Scratch::new("unreadable");
+        let exe = scratch.0.join("exe");
+        let bundle = scratch.package("exe/vlc");
+        for name in [LIBRARY_NAMES[0], CORE_NAME] {
+            let file = bundle.join(name);
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("take the permissions");
+            // A superuser reads it all the same, and then there is nothing to check.
+            if fs::File::open(&file).is_err() {
+                assert_eq!(locate(&exe, None), None, "{name} cannot be read");
+            }
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("give them back");
+            assert_eq!(locate(&exe, None), Some(bundle.join(LIBRARY_NAMES[0])), "{name}");
+        }
     }
 
     #[test]
