@@ -2,7 +2,8 @@
 //! bounded channel of 2, so one frame is in flight and the animation is never in memory as a whole. The presenter and the
 //! frame timer belong to the thread that owns the desktop surface, so the engine is split in two, like CEF and
 //! WebView2: [`GifEngine`] is the thread-safe handle the IPC threads call (it queues commands and wakes the loop), and
-//! [`GifPump`] owns the presenter and the decoder and is the only thing that touches them.
+//! [`GifPump`] owns the presenter and the decoder and is the only thing that touches them. Windows and macOS share all
+//! of it but the presenter (`crate::present`).
 
 use std::{
     path::{Path, PathBuf},
@@ -44,7 +45,7 @@ const QUEUE_CAPACITY: usize = 64;
 const FRAME_CHANNEL: usize = 2;
 
 /// How long `start` waits for the first frame before it gives up on the file.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const FIRST_FRAME_WAIT: Duration = Duration::from_secs(8);
 
 /// What a `gif fit` line was about: the stretch mode, the frame size and the surface size.
@@ -847,6 +848,8 @@ impl GifPump {
     pub fn resize_to(&mut self, rect: [i32; 4]) {
         let size = surface_size(rect);
         self.presenter.resize(size.0, size.1);
+        // A presenter with a size of its own is asked again: its view may have changed with the surface.
+        let size = first_bound(self.presenter.as_ref(), rect);
         if size == self.bound {
             return;
         }
@@ -889,13 +892,70 @@ pub fn surface_size(rect: [i32; 4]) -> (u32, u32) {
     (side(rect[0], rect[2]), side(rect[1], rect[3]))
 }
 
-/// Starts the built-in GIF renderer on the calling thread, which must own the surface `wid` and run its message loop.
+/// The size in pixels frames are prepared for: the presenter's own where it names one (macOS: the view in backing
+/// pixels), else the surface rectangle's.
+fn first_bound(presenter: &dyn Presenter, rect: [i32; 4]) -> (u32, u32) {
+    presenter.draw_size().unwrap_or_else(|| surface_size(rect))
+}
+
+/// Starts the built-in GIF renderer on the calling thread, which must own the surface `wid` and run its message loop. It
+/// draws with Direct2D on Windows and with Core Animation on macOS.
 ///
 /// # Errors
-/// [`EngineError::Unsupported`] on a system without Direct2D, [`EngineError::Start`] when the presenter cannot be
+/// [`EngineError::Unsupported`] on a system with neither (Linux), [`EngineError::Start`] when the presenter cannot be
 /// created or the file has no playable first frame.
 pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
     imp::start(wid, assignment, hooks)
+}
+
+/// The part of a start that Windows and macOS share: the pump over `presenter`, its first frame decoded.
+#[cfg(any(windows, target_os = "macos"))]
+fn start_on(
+    presenter: Box<dyn Presenter>,
+    assignment: &Assignment,
+    hooks: SurfaceHooks,
+) -> Result<Started, EngineError> {
+    let SurfaceHooks {
+        proxy,
+        timers,
+        on_playing,
+        on_data_wanted: _,
+    } = hooks;
+    let bound = first_bound(presenter.as_ref(), assignment.rect);
+    let stretch = assignment.settings.stretch;
+    tracing::info!("gif presenter={} stretch={stretch:?}", presenter.name());
+    let source = Source::Path(PathBuf::from(&assignment.source));
+    let wake: Wake = Arc::new(move || proxy.wake());
+    let (engine, mut pump) = GifPump::new(
+        presenter,
+        Box::new(timers),
+        source,
+        bound,
+        stretch,
+        assignment.settings.looping,
+        wake,
+        on_playing,
+    );
+    if let Err(reason) = pump.wait_first_frame(FIRST_FRAME_WAIT) {
+        tracing::error!(%reason, source = %assignment.source, "the animation cannot be played");
+        Box::new(pump).close();
+        return Err(EngineError::Start {
+            reason: format!("The animation cannot be played: {reason}."),
+        });
+    }
+    // The first frame is waiting: the first tick shows it even before the first wake arrives.
+    pump.timers.set(GIF_TIMER, 1);
+    Ok(Started {
+        engine,
+        pump: Some(Box::new(pump)),
+    })
+}
+
+/// A presenter that could not be made, as a start failure.
+#[cfg(any(windows, target_os = "macos"))]
+fn no_presenter(reason: String) -> EngineError {
+    tracing::error!(%reason, "cannot create the GIF presenter");
+    EngineError::Start { reason }
 }
 
 #[cfg(windows)]
@@ -903,48 +963,26 @@ mod imp {
     use super::*;
 
     pub(super) fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
-        let SurfaceHooks {
-            proxy,
-            timers,
-            on_playing,
-            on_data_wanted: _,
-        } = hooks;
-        let bound = surface_size(assignment.rect);
-        let stretch = assignment.settings.stretch;
-        let presenter = crate::present::open(wid, bound.0, bound.1, stretch).map_err(|reason| {
-            tracing::error!(%reason, "cannot create the GIF presenter");
-            EngineError::Start { reason }
-        })?;
-        tracing::info!("gif presenter={} stretch={stretch:?}", presenter.name());
-        let source = Source::Path(PathBuf::from(&assignment.source));
-        let wake: Wake = Arc::new(move || proxy.wake());
-        let (engine, mut pump) = GifPump::new(
-            Box::new(presenter),
-            Box::new(timers),
-            source,
-            bound,
-            stretch,
-            assignment.settings.looping,
-            wake,
-            on_playing,
-        );
-        if let Err(reason) = pump.wait_first_frame(FIRST_FRAME_WAIT) {
-            tracing::error!(%reason, source = %assignment.source, "the animation cannot be played");
-            Box::new(pump).close();
-            return Err(EngineError::Start {
-                reason: format!("The animation cannot be played: {reason}."),
-            });
-        }
-        // The first frame is waiting: the first tick shows it even before the first wake arrives.
-        pump.timers.set(GIF_TIMER, 1);
-        Ok(Started {
-            engine,
-            pump: Some(Box::new(pump)),
-        })
+        let (width, height) = surface_size(assignment.rect);
+        let presenter = crate::present::open(wid, width, height, assignment.settings.stretch).map_err(no_presenter)?;
+        start_on(Box::new(presenter), assignment, hooks)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    use super::*;
+    use crate::present::LayerPresenter;
+
+    pub(super) fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
+        let proxy = hooks.proxy.clone();
+        let wake: Wake = Arc::new(move || proxy.wake());
+        let presenter = LayerPresenter::open(wid, assignment.settings.stretch, wake).map_err(no_presenter)?;
+        start_on(Box::new(presenter), assignment, hooks)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::*;
 
@@ -973,6 +1011,8 @@ mod tests {
         shown: Mutex<Vec<(u32, u32, u32)>>,
         resizes: Mutex<Vec<(u32, u32)>>,
         stretches: Mutex<Vec<Stretch>>,
+        /// The size of the presenter's own, as the macOS one has; `None` as on Windows.
+        size: Mutex<Option<(u32, u32)>>,
     }
 
     struct FakePresenter(Arc<Recorder>);
@@ -993,6 +1033,10 @@ mod tests {
 
         fn set_stretch(&mut self, stretch: Stretch) {
             self.0.stretches.lock().expect("lock").push(stretch);
+        }
+
+        fn draw_size(&self) -> Option<(u32, u32)> {
+            *self.0.size.lock().expect("lock")
         }
 
         fn name(&self) -> &'static str {
@@ -1486,6 +1530,32 @@ mod tests {
             "a one-frame animation is shown once whatever the time base says"
         );
         assert!(rig.pump.finished && rig.pump.still);
+    }
+
+    #[test]
+    fn the_surface_rectangle_is_the_bound_of_a_presenter_without_a_size_of_its_own() {
+        let presenter = FakePresenter(Arc::default());
+
+        assert_eq!(first_bound(&presenter, [10, 20, 110, 80]), (100, 60));
+    }
+
+    #[test]
+    fn a_presenter_with_a_size_of_its_own_decides_the_bound() {
+        let mut rig = Rig::new(4, (64, 36), (64, 36), true);
+        *rig.recorder.size.lock().expect("lock") = Some((64, 36));
+        let presenter = FakePresenter(Arc::clone(&rig.recorder));
+        assert_eq!(first_bound(&presenter, [0, 0, 1920, 1080]), (64, 36));
+        rig.run_until(|rig| rig.numbers().len() >= 2);
+        let generation = rig.pump.generation();
+
+        // A new rectangle with the presenter's size as before: nothing is decoded again.
+        rig.pump.resize_to([0, 0, 32, 18]);
+        assert_eq!((rig.pump.bound, rig.pump.generation()), ((64, 36), generation));
+
+        // The presenter's size changed with the rectangle: it is asked after its resize and decides.
+        *rig.recorder.size.lock().expect("lock") = Some((16, 9));
+        rig.pump.resize_to([0, 0, 32, 18]);
+        assert_eq!((rig.pump.bound, rig.pump.generation()), ((16, 9), generation + 1));
     }
 
     #[test]

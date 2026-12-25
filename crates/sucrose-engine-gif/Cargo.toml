@@ -1,6 +1,6 @@
 [package]
 name = "sucrose-engine-gif"
-description = "Built-in GIF renderer: lazy animation decoding and Direct2D presentation on the desktop surface"
+description = "Built-in GIF renderer: lazy animation decoding and presentation on the desktop surface (Direct2D, Core Animation)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,6 +27,56 @@ windows = { workspace = true, features = [
     "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The view, its layers and their notifications, and a frame as a CGImage (present/layer.rs); all already in Cargo.lock.
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+    "objc2-quartz-core",
+] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { workspace = true, features = [
+    "std",
+    "CGColor",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+    "objc2",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSGeometry",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { workspace = true, features = [
+    "std",
+    "CALayer",
+    "CATransaction",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+] }
+
+# The macOS presenter test: the job it builds names a web profile, which every job carries; the resident memory of the
+# process; the log of the run.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+sucrose-engine-web = { workspace = true }
+sysinfo = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# The presenter lives on the process main thread, which the default harness never gives a test.
+[[test]]
+name = "macos_present"
+harness = false
 
 [lints]
 workspace = true

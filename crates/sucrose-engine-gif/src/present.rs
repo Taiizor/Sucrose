@@ -1,7 +1,9 @@
 //! Showing a decoded frame. [`Presenter`] is what the engine's pump needs. On Windows the frame goes to a child window of
 //! the desktop surface through Direct2D ([`D2dPresenter`], research Finding 4, Pitfall 12, A15) and, where Direct2D
 //! cannot draw, through GDI `StretchDIBits` ([`GdiPresenter`]). [`Fallback`] chooses between them and carries the logic
-//! of the switch, which is pure and tested without a window. Both draw the rectangles of [`crate::fit`].
+//! of the switch, which is pure and tested without a window. Both draw the rectangles of [`crate::fit`]. On macOS the
+//! frame is the contents of a Core Animation layer in the surface's view (`LayerPresenter`, D-011: the one other place
+//! with `unsafe`), placed with `sucrose_engine::fit::layer_rect`.
 
 use sucrose_core::settings::Stretch;
 
@@ -39,6 +41,12 @@ pub trait Presenter {
 
     /// The stretch mode changed: the kept frame is drawn again with the new rectangles.
     fn set_stretch(&mut self, stretch: Stretch);
+
+    /// The size in pixels the presenter draws at when the surface rectangle does not say it, which frames are then
+    /// prepared for; `None` where the rectangle does.
+    fn draw_size(&self) -> Option<(u32, u32)> {
+        None
+    }
 
     /// A copy of the frame on screen, for the presenter that takes over from this one.
     fn kept_frame(&self) -> Option<DecodedFrame> {
@@ -229,6 +237,11 @@ pub fn open(parent: u64, width: u32, height: u32, stretch: Stretch) -> Result<Fa
 pub use d2d::D2dPresenter;
 #[cfg(windows)]
 pub use gdi::GdiPresenter;
+
+#[cfg(target_os = "macos")]
+mod layer;
+#[cfg(target_os = "macos")]
+pub use layer::LayerPresenter;
 
 /// The child window both presenters draw on.
 #[cfg(windows)]

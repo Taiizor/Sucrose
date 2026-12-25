@@ -7786,14 +7786,24 @@ dependencies = [
 name = "sucrose-engine-gif"
 version = "26.11.22+1"
 dependencies = [
+ "block2 0.6.2",
  "crossbeam-channel",
  "image",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "sucrose-core",
  "sucrose-engine",
+ "sucrose-engine-web",
  "sucrose-ipc",
  "sucrose-platform",
+ "sysinfo 0.40.4",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "windows 0.62.2",
 ]
 

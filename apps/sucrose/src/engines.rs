@@ -478,9 +478,13 @@ fn detect_with(
         ),
         EngineId::Cef => cef_state(exe_dir, exists, lacks_code, vc_missing.clone()),
         EngineId::OsWebView => os_web_view_state(sucrose_engine_webkit::BUILT, os_web_view_version),
-        EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
-        // AVFoundation is the system's, as the OS web view beside it is: it carries the version of macOS.
-        EngineId::BuiltInVideo => built_in_video_state(
+        // On macOS the built-in renderer and the built-in player draw with what the system brings (Core Animation,
+        // AVFoundation) and carry its version, as the OS web view beside them does.
+        EngineId::BuiltInGif => built_in_gif_state(
+            sucrose_engine_gif::BUILT,
+            os_web_view_version.filter(|_| cfg!(target_os = "macos")),
+        ),
+        EngineId::BuiltInVideo => built_in_state(
             sucrose_engine_mf::BUILT || sucrose_engine_avf::BUILT,
             os_web_view_version.filter(|_| sucrose_engine_avf::BUILT),
         ),
@@ -505,25 +509,19 @@ fn library_state(found: Option<&Path>, lacks_code: &dyn Fn(&Path) -> bool) -> Av
 /// The application embedder (TYPE-06): part of the executable like the GIF renderer, so it is installed wherever it is built
 /// (Windows, D-002); the program it embeds is the theme's own.
 fn app_embedder_state(built: bool) -> Availability {
-    built_in_gif_state(built)
+    built_in_state(built, None)
 }
 
-/// The built-in GIF renderer: part of the executable, so it is installed wherever it is built (Windows); it has no files
-/// and no version of its own.
-fn built_in_gif_state(built: bool) -> Availability {
-    if built {
-        Availability::Installed { version: None }
-    } else {
-        Availability::Unsupported {
-            why: Unsupported::NotInThisBuild,
-        }
-    }
+/// The built-in GIF renderer (Direct2D on Windows, Core Animation on macOS): see [`built_in_state`].
+fn built_in_gif_state(built: bool, system: Option<&str>) -> Availability {
+    built_in_state(built, system)
 }
 
-/// The built-in video player (Media Foundation on Windows, AVFoundation on macOS): part of the executable like the GIF
-/// renderer, so it is installed wherever it is built (D-002) and has no files. On macOS it is the system's and carries
-/// `system`, the version of macOS (06-CONTEXT D-20); which codecs it plays is the OS installation's.
-fn built_in_video_state(built: bool, system: Option<&str>) -> Availability {
+/// An engine that is part of the executable (the built-in GIF renderer and video player, the application embedder): it is
+/// installed wherever it is built (D-002) and has no files. On macOS the renderer and the player draw with what the
+/// system brings and carry `system`, the version of macOS (06-CONTEXT D-20); elsewhere `system` is `None`. Which codecs
+/// the video player plays is the OS installation's.
+fn built_in_state(built: bool, system: Option<&str>) -> Availability {
     if built {
         Availability::Installed {
             version: system.map(str::to_owned),
@@ -1581,17 +1579,14 @@ mod tests {
     fn the_built_in_video_player_is_installed_where_it_is_built() {
         // macOS: the player is the system's and carries its version. Windows has none to give.
         assert_eq!(
-            built_in_video_state(true, Some("15.7.1")),
+            built_in_state(true, Some("15.7.1")),
             Availability::Installed {
                 version: Some("15.7.1".to_owned())
             }
         );
+        assert_eq!(built_in_state(true, None), Availability::Installed { version: None });
         assert_eq!(
-            built_in_video_state(true, None),
-            Availability::Installed { version: None }
-        );
-        assert_eq!(
-            built_in_video_state(false, Some("15.7.1")),
+            built_in_state(false, Some("15.7.1")),
             Availability::Unsupported {
                 why: Unsupported::NotInThisBuild
             }
@@ -1600,7 +1595,7 @@ mod tests {
         let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, system);
         assert_eq!(
             report.availability(EngineId::BuiltInVideo),
-            built_in_video_state(
+            built_in_state(
                 sucrose_engine_mf::BUILT || sucrose_engine_avf::BUILT,
                 system.filter(|_| sucrose_engine_avf::BUILT)
             )
@@ -1608,19 +1603,45 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_gif_renderer_is_installed_where_it_is_built() {
-        assert_eq!(built_in_gif_state(true), Availability::Installed { version: None });
+    fn the_built_in_gif_renderer_is_ready_with_the_system_version_on_macos() {
         assert_eq!(
-            built_in_gif_state(false),
+            built_in_gif_state(true, Some("15.7.1")),
+            Availability::Installed {
+                version: Some("15.7.1".to_owned())
+            }
+        );
+        assert_eq!(
+            built_in_gif_state(true, None),
+            Availability::Installed { version: None }
+        );
+        assert_eq!(
+            built_in_gif_state(false, Some("15.7.1")),
             Availability::Unsupported {
                 why: Unsupported::NotInThisBuild
             }
         );
-        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, None);
-        assert_eq!(
-            report.availability(EngineId::BuiltInGif),
-            built_in_gif_state(sucrose_engine_gif::BUILT)
+        // The report of the machine that runs this: Windows has the renderer without a version, macOS with the system's,
+        // Linux not at all.
+        let report = detect_with(
+            Path::new("."),
+            None,
+            &everything_there,
+            &nothing_lacks,
+            None,
+            Some("15.7.1"),
         );
+        let expected = if cfg!(target_os = "macos") {
+            Availability::Installed {
+                version: Some("15.7.1".to_owned()),
+            }
+        } else if cfg!(windows) {
+            Availability::Installed { version: None }
+        } else {
+            Availability::Unsupported {
+                why: Unsupported::NotInThisBuild,
+            }
+        };
+        assert_eq!(report.availability(EngineId::BuiltInGif), expected);
     }
 
     #[test]
