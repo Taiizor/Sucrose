@@ -9,6 +9,7 @@
 #![allow(unsafe_code)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+pub mod engine;
 pub mod host;
 
 /// Whether this build contains WKWebView: only macOS has it (D-002).

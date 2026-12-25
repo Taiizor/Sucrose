@@ -21,7 +21,7 @@ use sucrose_engine_web::{
         GeneratedPage, PAGE_VOLUME_SHIM, PageError, SucroseLevels, apply_sucrose_change, builtin_set, effective_volume,
         engine_volume_level, ensure_file, ensure_file_with, ensure_written, generated_url, generated_url_on,
         loop_script, page_volume_script, page_volume_shim, prepare_in, shuffle_script, stretch_script, sucrose_levels,
-        sucrose_set, volume_script,
+        sucrose_set, volume_script, youtube_document,
     },
 };
 
@@ -392,6 +392,21 @@ fn a_webkit_youtube_address_carries_the_ids_on_the_scheme_origin() {
         url(GeneratedPage::Video, "C:/lib/t/media/clip one.mp4"),
         "sucrose-wallpaper://sucrose.wallpaper.engine/VideoContent.html?src=media%2Fclip%20one.mp4"
     );
+}
+
+#[test]
+fn the_youtube_document_carries_its_ids_and_its_https_address() {
+    let document = youtube_document("https://www.youtube.com/watch?v=abc&list=PL-1_x").expect("a document");
+
+    assert_eq!(
+        document.url(),
+        "https://sucrose.wallpaper.engine/YouTubeContent.html?v=abc&list=PL-1_x"
+    );
+    assert_eq!(document.html(), GeneratedPage::YouTube.html());
+    assert!(matches!(
+        youtube_document("https://www.youtube.com/"),
+        Err(PageError::NoYouTubeId)
+    ));
 }
 
 #[test]

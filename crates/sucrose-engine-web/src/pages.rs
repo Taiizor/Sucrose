@@ -193,6 +193,38 @@ pub fn generated_url_on(
     Ok(url)
 }
 
+/// Sucrose's own YouTube page with the https address it is loaded as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct YouTubeDocument {
+    html: &'static str,
+    url: String,
+}
+
+impl YouTubeDocument {
+    /// The text of the page.
+    #[must_use]
+    pub fn html(&self) -> &'static str {
+        self.html
+    }
+
+    /// The address the page is loaded as.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// The YouTube page as a document for the YouTube address `source`.
+///
+/// # Errors
+/// [`PageError::NoYouTubeId`] for an address without a usable id.
+pub fn youtube_document(_source: &str) -> Result<YouTubeDocument, PageError> {
+    Ok(YouTubeDocument {
+        html: "",
+        url: String::new(),
+    })
+}
+
 /// Makes sure `path` holds exactly `bytes`, with `rename` as the way a finished temporary file replaces it. An identical
 /// file is not touched (`Ok(false)`). A different or missing one is written to a temporary file next to it and renamed
 /// over it (`Ok(true)`), so a reader never sees half a page. When the rename is refused (another renderer has the
