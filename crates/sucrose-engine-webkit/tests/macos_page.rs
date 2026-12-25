@@ -174,6 +174,7 @@ window.addEventListener('load', async function () {
         youtube_checks();
         certificate_checks(&log);
         player_frame_checks();
+        player_property_checks();
         pause_checks();
         volume_checks();
         crash_checks(&before);
@@ -933,6 +934,171 @@ setInterval(function () {
         assert_eq!(again, hidden, "the rules are gone after a reload");
         shown.close();
         eprintln!("macos_page: player frame checks passed");
+    }
+
+    /// Runs before the YouTube page's own script: counts the animation frames the page asks for.
+    const COUNT_FRAMES: &str = r"(function () {
+  const ask = window.requestAnimationFrame;
+  window.frames_asked = 0;
+  window.requestAnimationFrame = function (callback) {
+    window.frames_asked += 1;
+    return ask.call(window, callback);
+  };
+})();";
+
+    /// The rules YouTube's embed has for its body and its player, which fill its frame.
+    const PLAYER_LAYOUT: &str = "<style>
+html { overflow: hidden; }
+body { position: absolute; margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+#player { width: 100%; height: 100%; }
+</style>";
+
+    /// The properties of a YouTube theme, as the engine sends them after a load, each with a value that is not its default.
+    const PROPERTIES: &str = r"(function () {
+  const values = {
+    'scale': -5, 'saturate': 50, 'hue-rotate': 20, 'brightness': 25, 'contrast': -50, 'blur': 4, 'grayscale': 25,
+    'sepia': 50, 'invert': 75, 'mirror': 2, 'animation': 0, 'playbackRate': 1.5, 'caption': true
+  };
+  for (const key in values) { SucrosePropertyListener(key, { value: values[key] }); }
+})()";
+
+    /// Stands in for YouTube's IFrame API: a frame takes the place of the page's `player` element, the player is ready
+    /// when the frame is loaded, and what the page asks of the player is kept. `SOURCE` gives the frame its document.
+    const FAKE_PLAYER: &str = r"(function () {
+  window.told = [];
+  window.YT = {
+    PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 },
+    Player: function (id, options) {
+      for (const name of ['setLoop', 'setPlaybackQuality', 'setVolume', 'mute', 'unMute', 'playVideo', 'pauseVideo',
+        'setPlaybackRate', 'loadModule', 'setOption']) {
+        this[name] = function () { window.told.push(name + ':' + JSON.stringify(Array.from(arguments))); };
+      }
+      this.getOption = function () { return [{ languageCode: 'xx', is_default: true }]; };
+      const frame = document.createElement('iframe');
+      frame.id = id;
+      frame.setAttribute('frameborder', '0');
+      frame.addEventListener('load', () => options.events.onReady({ target: this }));
+      SOURCE
+      document.getElementById(id).replaceWith(frame);
+    }
+  };
+  onYouTubeIframeAPIReady();
+})()";
+
+    /// Where the properties of the picture went and what they do there: the page's own body and its frame, or the body and
+    /// the player inside the frame where the page can reach into it. The place is in parts of the page's size.
+    const PICTURE: &str = r"(function () {
+  const frame = document.querySelector('iframe'), inside = frame.contentDocument;
+  const [body, player] = inside ? [inside.body, inside.getElementById('player')] : [document.body, frame];
+  const look = player.ownerDocument.defaultView, style = look.getComputedStyle(player);
+  const at = player.getBoundingClientRect();
+  return ['open=' + (inside !== null),
+    'zoom=' + look.getComputedStyle(body).transform,
+    'at=' + [at.left / innerWidth, at.top / innerHeight, at.width / innerWidth, at.height / innerHeight]
+      .map(part => part.toFixed(2)).join(),
+    'mirror=' + style.transform,
+    'filter=' + style.filter].join(' | ');
+})()";
+
+    /// Gives the animation property each of its values and answers the name the player then has, with how many animations
+    /// run there: none without the rules of that name in the player's own document.
+    const ANIMATIONS: &str = r"(function () {
+  const frame = document.querySelector('iframe'), inside = frame.contentDocument;
+  const player = inside ? inside.getElementById('player') : frame;
+  const seen = [];
+  for (const value of [1, 2, 3, 4, 5, 0]) {
+    SucrosePropertyListener('animation', { value: value });
+    seen.push(player.ownerDocument.defaultView.getComputedStyle(player).animationName + ':' + player.getAnimations().length);
+  }
+  return seen.join(' ');
+})()";
+
+    /// The properties of a YouTube theme give the same picture whether the page can reach into the player's frame, as in
+    /// CEF and WebView2, or not, as with YouTube in WKWebView, and no wait for the player asks for animation frames. The
+    /// closed frame is one of a server on this Mac, the open one a document of the page itself; YouTube is not contacted.
+    fn player_property_checks() {
+        begin("player property");
+        let scratch = Scratch::new("player-property");
+        let folder = &scratch.0;
+        self_signed(folder);
+        fs::write(folder.join("page.html"), PLAYER_FRAME).expect("write the player");
+        let server = Server::start(folder, "certificate.pem");
+        let surface = desktop();
+
+        let closed = format!("frame.src = '{}';", server.address);
+        // The text is ASCII with line breaks and quotes, whose escapes are the same in JavaScript.
+        let open = format!("frame.srcdoc = {:?};", format!("{PLAYER_LAYOUT}{PLAYER_FRAME}"));
+        for (reached, source) in [(false, closed), (true, open)] {
+            let document = pages::youtube_document("https://www.youtube.com/watch?v=abc").expect("the document");
+            let mut start = plain(folder, document.url());
+            start.page = Page::YouTube(document);
+            start.document_start_script = Some(format!("{NO_PLAYER}\n{COUNT_FRAMES}"));
+            start.allow_invalid_certificates = true;
+            let shown = show(&surface, start);
+            let frames = || evaluate(&shown.web_view, "window.frames_asked");
+
+            // The engine's calls come after the load, before the player is there, and without a network it never comes.
+            evaluate(&shown.web_view, PROPERTIES);
+            settle(Duration::from_millis(500));
+            let waiting = frames();
+            eprintln!("macos_page: properties open={reached}: animation frames while no player is there: {waiting}");
+            assert_eq!(waiting, "0", "the wait for the player asks for animation frames");
+
+            evaluate(&shown.web_view, &FAKE_PLAYER.replace("SOURCE", &source));
+            let since = Instant::now();
+            let told = loop {
+                settle(Duration::from_millis(500));
+                let told = evaluate(&shown.web_view, "window.told.join(' ')");
+                // The captions come last, half a second after their module is asked for.
+                if told.contains("setOption") {
+                    break told;
+                }
+                assert!(
+                    since.elapsed() < LIMIT,
+                    "the properties did not reach the player (open={reached}), it was told {told:?}"
+                );
+            };
+            eprintln!("macos_page: properties open={reached}: the player was told {told}");
+            for call in [
+                "setPlaybackRate:[1.5]",
+                r#"loadModule:["captions"]"#,
+                r#"setOption:["captions","track",{"languageCode":"xx"}]"#,
+            ] {
+                assert!(told.contains(call), "the player was not told {call}: {told}");
+            }
+
+            let picture = evaluate(&shown.web_view, PICTURE);
+            eprintln!("macos_page: properties {picture}");
+            assert_eq!(
+                picture,
+                format!(
+                    "open={reached} | zoom=matrix(0.5, 0, 0, 0.5, 0, 0) | at=0.25,0.25,0.50,0.50 | \
+                     mirror=matrix(-1, 0, 0, 1, 0, 0) | filter=saturate(1.5) hue-rotate(20deg) brightness(1.25) \
+                     contrast(0.5) blur(4px) grayscale(0.25) sepia(0.5) invert(0.75)"
+                )
+            );
+            let own = evaluate(
+                &shown.web_view,
+                "[document.documentElement, document.body, document.querySelector('iframe')]\
+                 .filter(part => part.className || part.style.length).length",
+            );
+            assert_eq!(
+                own,
+                if reached { "0" } else { "3" },
+                "the page's own elements take the properties only for a closed frame"
+            );
+
+            let animations = evaluate(&shown.web_view, ANIMATIONS);
+            eprintln!("macos_page: properties open={reached}: animations {animations}");
+            assert_eq!(animations, "flip:1 pulse:1 shake:1 bounce:1 wiggle:1 Flat:0");
+
+            settle(Duration::from_secs(1));
+            let left = frames();
+            eprintln!("macos_page: properties open={reached}: animation frames at the end: {left}");
+            assert_eq!(left, "0", "an animation-frame loop is left");
+            shown.close();
+        }
+        eprintln!("macos_page: player property checks passed");
     }
 
     /// Loads `address` with or without Allow invalid certificates and returns the status of the load and the title.

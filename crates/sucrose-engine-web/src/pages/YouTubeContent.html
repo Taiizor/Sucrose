@@ -13,6 +13,17 @@
 body{margin:0;padding:0;overflow:hidden;background:#000}
 iframe{margin:0;position:absolute;left:0;top:0;overflow:hidden}
 #player{width:100%;height:100vh}
+/* Where the player frame stays closed to the page (SucroseFindPlayerFrame), the page's body and the iframe take the
+   properties. They get the size and the clipping that the body and the player have inside YouTube's frame, and the
+   animations, which are those of hideIframeElement. */
+.closed-frame,.closed-frame body{height:100%;overflow:hidden}
+.closed-frame body{position:absolute;width:100%}
+@keyframes flip{0%{transform:rotateY(0)}100%{transform:rotateY(360deg)}}
+@keyframes pulse{0%{transform:scale(1);opacity:1}50%{transform:scale(1.1);opacity:0.7}100%{transform:scale(1);opacity:1}}
+@keyframes shake{0%{transform:translateX(0)}25%{transform:translateX(-5px)}50%{transform:translateX(5px)}75%{transform:translateX(-5px)}100%{transform:translateX(0)}}
+@keyframes bounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-20px)}}
+@keyframes rotate{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}
+@keyframes wiggle{0%{transform:translateX(0)}25%{transform:translateX(-10px)}50%{transform:translateX(10px)}75%{transform:translateX(-10px)}100%{transform:translateX(0)}}
 </style>
 </head>
 <body>
@@ -69,6 +80,7 @@ function onPlayerReady(e) {
   e.target.setVolume(0);
   ready = true;
   try { hideIframeElement(); } catch (error) { console.warn("The player frame could not be reached: " + error); }
+  SucroseFindPlayerFrame();
   toggleFullScreen();
   SucroseApplyVolume();
   if (paused) { player.pauseVideo(); }
@@ -132,6 +144,7 @@ async function SucrosePropertyListener(e, t) {
     if (ready) { if (propertyMuted) { player.mute(); } else { player.unMute(); } }
     return;
   }
+  if (null == customPlayer) { await frameKnown; }
   switch (null == customPlayer && await waitForCondition(() => null != customPlayer), e) {
     case "scale": customBody.style.transform = `scale(${1 + t.value / 10})`; break;
     case "saturate": customPlayer.style.filter = applyFilter(customPlayer.style.filter, `saturate(${1 + t.value / 100})`); break;
@@ -280,6 +293,25 @@ async function toggleAudioTrack(e, t) {
   if (l) { console.info(`Audio track set to '${l.languageCode}'.`); }
   else { l = r.find(e => e.is_default) || r[0]; console.warn(`Audio track in '${a}' not found, switched to '${l.languageCode}'.`); }
   player.setOption("audioTracks", "track", { languageCode: l.languageCode });
+}
+
+// Whether the page can reach into the player frame is known once the player is ready. Until then the properties wait for
+// frameKnown and not for animation frames, because without a network the player never comes. CEF and WebView2 reach the
+// frame, and hideIframeElement finds the body and the player in it that take the properties. WKWebView keeps web security
+// on, so the frame stays closed. It fills the page, so there the page's own body and the iframe take the same CSS and
+// show the same picture.
+var frameLookedAt, frameKnown = new Promise(resolve => { frameLookedAt = resolve; });
+
+function SucroseFindPlayerFrame() {
+  const frame = document.querySelector("iframe");
+  let open = false;
+  try { open = Boolean(frame.contentDocument || frame.contentWindow.document); } catch (error) { }
+  if (!open) {
+    document.documentElement.classList.add("closed-frame");
+    customBody = document.body;
+    customPlayer = frame;
+  }
+  frameLookedAt();
 }
 
 // Hides every YouTube control except the video and the captions. This reaches into the player frame, which works only

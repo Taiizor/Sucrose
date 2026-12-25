@@ -559,6 +559,100 @@ fn the_youtube_page_hides_the_controls_next_to_the_player_not_only_inside_it() {
     assert!(hide.contains(r#"e.textContent = "[data-sucrose-hidden]{display:none !important}@keyframes flip{"#));
 }
 
+/// The properties change the body and the player inside YouTube's frame where the page can reach into it (CEF, WebView2).
+/// WKWebView keeps that frame closed, so every property but the volume and the mute did nothing there, and each call of
+/// one waited in an animation-frame loop that never ended. There the page's own body and the iframe take the same CSS,
+/// and the wait for the player is a promise. What this does in a page is checked by `tests/macos_page.rs` of
+/// sucrose-engine-webkit on a Mac, with a frame of each kind.
+#[test]
+fn the_youtube_properties_go_on_the_iframe_only_where_the_player_frame_is_closed() {
+    let html = GeneratedPage::YouTube.html();
+
+    let find = page_function(html, "SucroseFindPlayerFrame");
+    assert!(
+        find.contains(
+            "try { open = Boolean(frame.contentDocument || frame.contentWindow.document); } catch (error) { }"
+        ),
+        "the way hideIframeElement reaches the frame decides: {find}"
+    );
+    let (before, closed) = find.split_once("  if (!open) {\n").expect("the closed frame");
+    let (closed, after) = closed.split_once("\n  }\n").expect("the end of the closed frame");
+    assert_eq!(
+        closed.lines().map(str::trim).collect::<Vec<_>>(),
+        [
+            r#"document.documentElement.classList.add("closed-frame");"#,
+            "customBody = document.body;",
+            "customPlayer = frame;",
+        ]
+    );
+    assert!(
+        !before.contains("custom") && after.trim() == "frameLookedAt();",
+        "an open frame changes nothing, and both end the wait: {find}"
+    );
+
+    let ready = page_function(html, "onPlayerReady");
+    let hidden = ready
+        .find("try { hideIframeElement(); } catch")
+        .expect("the open frame");
+    let found = ready
+        .find("\n  SucroseFindPlayerFrame();\n")
+        .expect("the look at the frame");
+    assert!(hidden < found, "what the open frame gives comes first: {ready}");
+
+    // One frame-by-frame wait is left, for the player of an open frame that YouTube still builds.
+    let listener = page_function(html, "SucrosePropertyListener");
+    assert!(
+        listener.contains(
+            "  if (null == customPlayer) { await frameKnown; }\n  \
+             switch (null == customPlayer && await waitForCondition(() => null != customPlayer), e) {\n"
+        ),
+        "{listener}"
+    );
+    assert_eq!(
+        html.matches("waitForCondition(").count(),
+        2,
+        "its definition and that wait"
+    );
+    assert_eq!(
+        html.matches("requestAnimationFrame(").count(),
+        1,
+        "only in waitForCondition"
+    );
+}
+
+/// The iframe and the page's body stand in for the player and the body inside YouTube's frame, so they need the size and
+/// the clipping those have there, and the animations: the ones `hideIframeElement` puts into an open frame.
+#[test]
+fn a_closed_player_frame_gets_the_size_and_the_animations_of_an_open_one() {
+    let html = GeneratedPage::YouTube.html();
+
+    let rules = style_rules(html);
+    let of = |element: &str| -> String {
+        rules
+            .iter()
+            .filter(|(selectors, _)| selectors.iter().any(|selector| selector == element))
+            .map(|(_, declarations)| format!("{declarations};"))
+            .collect()
+    };
+    assert_eq!(of(".closed-frame"), "height:100%;overflow:hidden;");
+    assert_eq!(
+        of(".closed-frame body"),
+        "height:100%;overflow:hidden;position:absolute;width:100%;",
+        "a zoomed body is as large as the page, so it is scaled about its centre"
+    );
+
+    let keyframes = |text: &str| -> String {
+        let start = text.find("@keyframes flip{").expect("the first animation");
+        text[start..].chars().filter(|c| !c.is_whitespace()).collect()
+    };
+    let style = &html[..html.find("</style>").expect("the end of the style block")];
+    let hide = page_function(html, "hideIframeElement");
+    let hide = &hide[..hide
+        .find("\";\n      t.head.appendChild(e);")
+        .expect("the end of its style sheet")];
+    assert_eq!(keyframes(style), keyframes(hide));
+}
+
 /// The text of the page function `name`, from `function name(` to its closing brace at the start of a line.
 fn page_function<'a>(html: &'a str, name: &str) -> &'a str {
     let start = html
