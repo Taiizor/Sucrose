@@ -893,11 +893,10 @@ impl Host {
         });
     }
 
-    /// Gives the documents that exist the volume `level` (0..=100) and registers the scripts again, so the next document
-    /// starts at it and keeps the other scripts.
+    /// Registers the scripts again with the volume `level` (0..=100), so the next document starts at it and keeps the other
+    /// scripts, then gives the documents that exist the level.
     pub fn set_page_volume(&self, level: u8) {
         autoreleasepool(|_| {
-            run_script(&self.web_view, &pages::page_volume_script(level));
             let mtm = self.web_view.mtm();
             let mut scripts = self.scripts.borrow_mut();
             // SAFETY: main thread (the host is not Send); the configuration is a copy that shares the controller of the
@@ -908,6 +907,8 @@ impl Host {
             for script in scripts.set_volume(level) {
                 add_script(&controller, script, mtm);
             }
+            // Last: a document that starts from here on has the new script, and one that is there already is told now.
+            run_script(&self.web_view, &pages::page_volume_script(level));
         });
     }
 
