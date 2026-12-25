@@ -1274,14 +1274,13 @@ impl PortalApp {
                         let mut actions = Vec::new();
                         if toast::offers_mpv(&fallback) {
                             let link = link.clone();
-                            actions.push(toast::ToastAction::new(
-                                tr("Portal.FallbackToast.Codec.UseMpv"),
-                                move |_, _| {
+                            let use_mpv =
+                                toast::ToastAction::new(tr("Portal.FallbackToast.Codec.UseMpv"), move |_, _| {
                                     link.send(PortalRequest::Change(SettingChange::VideoEngine(
                                         EngineType::MpvPlayerLive,
                                     )));
-                                },
-                            ));
+                                });
+                            actions.push(use_mpv.primary());
                         }
                         // Install or Repair only when the service can install the missing part itself (UI-SPEC E3).
                         if !codec && let Some(action) = engine_install_action(Some(&report), engine) {

@@ -97,11 +97,13 @@ pub fn show_error(text: impl Into<SharedString>, window: &mut Window, cx: &mut A
 /// What a toast button runs.
 type ToastHandler = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One ghost button of a warning toast: it runs `run` and closes the toast.
+/// One button of a warning toast: it runs `run` and closes the toast. A ghost button unless [`Self::primary`] says
+/// otherwise.
 #[derive(Clone)]
 pub struct ToastAction {
     label: SharedString,
     run: ToastHandler,
+    primary: bool,
 }
 
 impl ToastAction {
@@ -110,12 +112,19 @@ impl ToastAction {
         Self {
             label: label.into(),
             run: std::rc::Rc::new(run),
+            primary: false,
         }
+    }
+
+    /// The filled button of the toast: the step the toast recommends (06-UI-SPEC, "Use mpv for Videos").
+    pub fn primary(mut self) -> Self {
+        self.primary = true;
+        self
     }
 }
 
-/// Shows a warning toast (UI-SPEC E3): 12 s, with the close button and ghost actions (Install or Repair, then the
-/// snooze) that each run their handler and close the toast.
+/// Shows a warning toast (UI-SPEC E3): 12 s, with the close button and its actions (Install or Repair, or the
+/// filled "Use mpv for Videos", then the snooze) that each run their handler and close the toast.
 pub fn show_warning(
     title: impl Into<SharedString>,
     body: impl Into<SharedString>,
@@ -128,14 +137,20 @@ pub fn show_warning(
         .content(move |_, _, cx| {
             let buttons = actions.iter().enumerate().map(|(index, action)| {
                 let run = action.run.clone();
-                let button = Button::new(("toast-action", index))
-                    .ghost()
-                    .small()
-                    .label(action.label.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        run(window, cx);
-                        this.dismiss(window, cx);
-                    }));
+                let button = Button::new(("toast-action", index));
+                let button = if action.primary {
+                    button.primary()
+                } else {
+                    button.ghost()
+                };
+                let button =
+                    button
+                        .small()
+                        .label(action.label.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            run(window, cx);
+                            this.dismiss(window, cx);
+                        }));
                 div()
                     .debug_selector(move || format!("toast-action-{index}"))
                     .child(button)
