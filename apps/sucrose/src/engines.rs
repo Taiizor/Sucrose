@@ -970,16 +970,10 @@ mod tests {
             None,
         );
 
-        // From 06-33 to 06-44 the loader searches no folder on macOS, and the macOS legs run this test.
-        let looked_for = !sucrose_engine_vlc::loader::candidates(&whole.0, Some(OsStr::new(""))).is_empty();
-        let whole_package = if looked_for {
+        assert_eq!(
+            found.availability(EngineId::Vlc),
             Availability::Installed { version: None }
-        } else {
-            Availability::Missing {
-                hint: Hint::FilesMissing,
-            }
-        };
-        assert_eq!(found.availability(EngineId::Vlc), whole_package);
+        );
         for report in [torn_core, torn_plugins] {
             assert_eq!(
                 report.availability(EngineId::Vlc),
