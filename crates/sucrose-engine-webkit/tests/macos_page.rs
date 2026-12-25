@@ -16,13 +16,21 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 #[allow(clippy::print_stderr, reason = "the run has to show what it checked")]
+#[allow(
+    clippy::print_stdout,
+    reason = "a child of the teardown check tells the run that its page is there"
+)]
 #[allow(unsafe_code)]
 mod macos {
     use std::{
         cell::RefCell,
-        env, fs, io,
+        collections::BTreeMap,
+        env, fs,
+        io::{self, BufRead, BufReader, Write},
+        net::{TcpListener, TcpStream},
         path::{self, Path, PathBuf},
-        process, ptr,
+        process::{self, Child, Command, Stdio},
+        ptr,
         rc::Rc,
         sync::{Arc, Mutex, PoisonError},
         thread,
@@ -37,21 +45,31 @@ mod macos {
     use objc2_app_kit::NSView;
     use objc2_foundation::{NSError, NSString};
     use objc2_web_kit::WKWebView;
-    use sucrose_core::{compatible::DataGroup, settings::EngineType, theme::WallpaperType};
-    use sucrose_engine::engine::{SurfaceHooks, SurfacePump};
+    use sucrose_core::{compatible::DataGroup, paths::DATA_DIR_ENV, settings::EngineType, theme::WallpaperType};
+    use sucrose_engine::{
+        Engine,
+        engine::{SurfaceHooks, SurfacePump},
+    };
     use sucrose_engine_web::{
         origin::{self, Origin},
-        profile::ProfileKind,
+        profile::{self, ProfileKind, ProfileLease},
     };
     use sucrose_engine_webkit::{
         engine,
-        host::{Host, HostStart, Page},
+        host::{Host, HostStart, Page, new_identifier},
+        store::{self, DataStore},
     };
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
     use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx};
 
-    /// A run that never ends fails instead of hanging. Longer than every wait of the checks together.
-    const WATCHDOG: Duration = Duration::from_secs(180);
+    /// A run that never ends fails instead of hanging: below the 10 minutes its CI step has.
+    const WATCHDOG: Duration = Duration::from_secs(480);
+    /// How long one check may take, so that a hang names its check.
+    const CHECK_LIMIT: Duration = Duration::from_secs(60);
+    /// How long the WebKit processes of an ended renderer may stay.
+    const GONE_WITHIN: Duration = Duration::from_secs(10);
+    /// The check that runs, for the watchdog.
+    static CHECK: Mutex<Option<(&str, Instant)>> = Mutex::new(None);
     /// How long one wait for a page may take.
     const LIMIT: Duration = Duration::from_secs(40);
     /// The timer that looks at the page.
@@ -118,16 +136,63 @@ window.addEventListener('load', async function () {
 "#;
 
     pub(super) fn run() {
-        if !env::args().any(|argument| argument == "--ignored") {
+        let arguments: Vec<String> = env::args().collect();
+        if !arguments.iter().any(|argument| argument == "--ignored") {
             eprintln!("macos_page: skipped, it opens a wallpaper window and needs the tone video: run with --ignored");
             return;
         }
-        thread::spawn(|| {
-            thread::sleep(WATCHDOG);
-            eprintln!("macos_page: timed out");
-            process::exit(1);
+        if let Some(at) = arguments.iter().position(|argument| argument == "--child") {
+            child(&arguments[at + 1], Path::new(&arguments[at + 2]));
+            return;
+        }
+        // No page of this run reads or writes a real data folder.
+        let data = Scratch::new("data");
+        // SAFETY: the first thing this process does: no other thread of it reads or writes the environment yet.
+        unsafe { env::set_var(DATA_DIR_ENV, &data.0) };
+        watch(WATCHDOG);
+        // What the engine and the planner say is what a failure on a runner is read from, and checks read it too.
+        let log = start_log();
+        // The WebKit processes that are not of this run.
+        let before = webkit_processes();
+
+        teardown_checks();
+        begin("origin");
+        origin_checks(&log);
+        begin("call");
+        call_checks();
+        settings_checks();
+        store_checks();
+        refusal_checks(&log);
+        certificate_checks(&log);
+        crash_checks(&before);
+    }
+
+    /// Ends the process when the run or the check that runs takes too long.
+    fn watch(longest: Duration) {
+        let since = Instant::now();
+        thread::spawn(move || {
+            loop {
+                thread::sleep(Duration::from_millis(500));
+                if since.elapsed() > longest {
+                    eprintln!("macos_page: timed out");
+                    process::exit(1);
+                }
+                if let Some((name, begun)) = *lock(&CHECK)
+                    && begun.elapsed() > CHECK_LIMIT
+                {
+                    eprintln!("macos_page: the {name} check timed out after {CHECK_LIMIT:?}");
+                    process::exit(1);
+                }
+            }
         });
-        // What the engine and the planner say is what a failure on a runner is read from, and one check reads it too.
+    }
+
+    /// The check `name` begins now.
+    fn begin(name: &'static str) {
+        *lock(&CHECK) = Some((name, Instant::now()));
+    }
+
+    fn start_log() -> Log {
         let log = Log::default();
         let writer = log.clone();
         tracing_subscriber::fmt()
@@ -135,9 +200,610 @@ window.addEventListener('load', async function () {
             .with_max_level(tracing::Level::DEBUG)
             .with_ansi(false)
             .init();
+        log
+    }
 
-        origin_checks(&log);
-        call_checks();
+    /// The page of the teardown check: it says what it found of an earlier run and leaves a value behind.
+    const KEEPING_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>starting</title>
+<script>
+const found = localStorage.getItem('sucrose-test');
+localStorage.setItem('sucrose-test', 'stored');
+document.title = 'kept seen=' + found;
+</script>
+"#;
+
+    /// A renderer of its own: the engine with the persistent profile. It says when its page is there, waits for the word
+    /// of the run, closes its page and ends; the run kills the second one instead.
+    fn child(mode: &str, theme: &Path) {
+        watch(CHECK_LIMIT);
+        let log = start_log();
+        let surface = desktop();
+        let (engine, mut pump) = start_engine(&surface, theme, ProfileKind::Persistent);
+        let web_view = web_view_of(&surface);
+        let title = wait_for("the page of the child", || {
+            pump.on_wake();
+            let title = title_of(&web_view);
+            (title.starts_with("kept "), title)
+        });
+        assert!(
+            log.text().contains("kind=Persistent"),
+            "the child did not get the persistent store"
+        );
+        println!("child ready {title}");
+        io::stdout().flush().expect("tell the run");
+        let mut word = String::new();
+        io::stdin().read_line(&mut word).expect("wait for the run");
+        assert_eq!(mode, "close", "the run kills this child");
+        drop(web_view);
+        pump.close();
+        drop(engine);
+        // What the page stored is on its way to WebKit's network process.
+        settle(Duration::from_secs(2));
+    }
+
+    /// The WebKit processes that run, by their process id. macOS starts them through launchd, so they are children of
+    /// nobody that could be asked.
+    fn webkit_processes() -> BTreeMap<u32, String> {
+        let output = Command::new("/bin/ps")
+            .args(["-axo", "pid=,comm="])
+            .output()
+            .expect("ps runs");
+        assert!(output.status.success(), "ps: {}", output.status);
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (pid, program) = line.trim_start().split_once(' ')?;
+                let name = program.trim().rsplit('/').next()?;
+                let webkit = [
+                    "com.apple.WebKit.WebContent",
+                    "com.apple.WebKit.GPU",
+                    "com.apple.WebKit.Networking",
+                ];
+                webkit
+                    .contains(&name)
+                    .then(|| Some((pid.parse().ok()?, name.to_owned())))?
+            })
+            .collect()
+    }
+
+    /// The processes of `now` that are not in `then`.
+    fn new_since(then: &BTreeMap<u32, String>, now: BTreeMap<u32, String>) -> BTreeMap<u32, String> {
+        now.into_iter().filter(|(pid, _)| !then.contains_key(pid)).collect()
+    }
+
+    /// A renderer that closed its page and ended, and one that was killed, leave no WebKit process behind and do not keep
+    /// the persistent profile; what the first one stored is there for the second.
+    fn teardown_checks() {
+        let scratch = Scratch::new("teardown");
+        let (data, theme) = (scratch.0.join("data"), scratch.0.join("theme"));
+        fs::create_dir_all(&theme).expect("create the theme folder");
+        fs::write(theme.join("index.html"), KEEPING_PAGE).expect("write the page");
+
+        for (mode, seen) in [("close", "kept seen=null"), ("kill", "kept seen=stored")] {
+            begin("teardown");
+            let before = webkit_processes();
+            let mut child = Command::new(env::current_exe().expect("this binary"))
+                .args(["--ignored", "--child", mode])
+                .arg(&theme)
+                .env(DATA_DIR_ENV, &data)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start the child");
+            let ready = ready_line(&mut child);
+            let its_own = new_since(&before, webkit_processes());
+            eprintln!("macos_page: teardown {mode}: {ready}, its WebKit processes {its_own:?}");
+            assert!(
+                its_own.values().any(|name| name.ends_with(".WebContent")),
+                "the child has no web content process"
+            );
+            if mode == "close" {
+                let mut input = child.stdin.take().expect("its input");
+                input.write_all(b"close\n").expect("tell the child to close");
+                drop(input);
+                let status = child.wait().expect("the child ends");
+                assert!(status.success(), "the child ended with {status}");
+            } else {
+                child.kill().expect("kill the child");
+                child.wait().expect("the child is gone");
+            }
+            let since = Instant::now();
+            let left = loop {
+                let now = webkit_processes();
+                let left: Vec<(&u32, &String)> = its_own.iter().filter(|(pid, _)| now.contains_key(pid)).collect();
+                if left.is_empty() || since.elapsed() > GONE_WITHIN {
+                    break format!("{left:?}");
+                }
+                thread::sleep(Duration::from_millis(200));
+            };
+            eprintln!(
+                "macos_page: teardown {mode}: left after {} ms: {left}",
+                since.elapsed().as_millis()
+            );
+            assert_eq!(left, "[]", "WebKit processes outlived the renderer ({mode})");
+            let (lease, _) = stored(&data, 0, ProfileKind::Persistent);
+            assert_eq!(
+                lease.kind,
+                ProfileKind::Persistent,
+                "the profile is still locked ({mode})"
+            );
+            assert!(ready.ends_with(seen), "{mode}: {ready}, expected {seen}");
+        }
+        eprintln!("macos_page: teardown checks passed");
+    }
+
+    /// The line the child prints once its page is there.
+    fn ready_line(child: &mut Child) -> String {
+        let output = BufReader::new(child.stdout.take().expect("its output"));
+        output
+            .lines()
+            .map_while(Result::ok)
+            .find(|line| line.starts_with("child ready "))
+            .unwrap_or_else(|| panic!("the child said nothing, it ended with {:?}", child.wait()))
+    }
+
+    /// The profile folder and the data store the engine would take for the data folder `data`.
+    fn stored(data: &Path, slot: u8, wanted: ProfileKind) -> (ProfileLease, DataStore) {
+        let lease = profile::acquire(
+            &data.join("Web"),
+            "WebKit",
+            &data.join("Cache").join("WebEphemeral"),
+            slot,
+            wanted,
+            Duration::ZERO,
+        )
+        .expect("a profile folder");
+        let data_store = DataStore::for_lease(Some(&lease), new_identifier);
+        (lease, data_store)
+    }
+
+    /// The web view gets the user agent and the developer setting.
+    fn settings_checks() {
+        begin("settings");
+        let scratch = Scratch::new("settings");
+        let surface = desktop();
+        let (_, address) = theme_in(&scratch.0, &[("index.html", "<!doctype html><title>settings</title>")]);
+        for (user_agent, developer_mode) in [("Sucrose/0.0 (macos_page) SucroseWebKit", true), ("", false)] {
+            let mut start = plain(&scratch.0, &address);
+            user_agent.clone_into(&mut start.user_agent);
+            start.developer_mode = developer_mode;
+            let shown = show(&surface, start);
+            let seen = evaluate(&shown.web_view, "navigator.userAgent");
+            // SAFETY: main thread; a plain getter of the live web view.
+            let inspectable = unsafe { shown.web_view.isInspectable() };
+            eprintln!("macos_page: settings user_agent={seen:?} inspectable={inspectable}");
+            if user_agent.is_empty() {
+                assert!(seen.contains("AppleWebKit"), "not WebKit's own user agent: {seen}");
+            } else {
+                assert_eq!(seen, user_agent);
+            }
+            assert_eq!(inspectable, developer_mode);
+            shown.close();
+        }
+        eprintln!("macos_page: settings checks passed");
+    }
+
+    /// What a page stores stays with the persistent store of its data folder, and nowhere else.
+    fn store_checks() {
+        begin("store");
+        let scratch = Scratch::new("store");
+        let surface = desktop();
+        let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
+        let (_, address) = theme_in(&scratch.0, &[("index.html", KEEPING_PAGE)]);
+        let open = |data_store: DataStore| {
+            let mut start = plain(&scratch.0, &address);
+            start.data_store = data_store;
+            let shown = show(&surface, start);
+            let title = wait_for("the report of the page", || {
+                let title = title_of(&shown.web_view);
+                (title.starts_with("kept "), title)
+            });
+            (shown, title)
+        };
+        let visit = |name: &str, data: &Path, wanted: ProfileKind, expected: &str| {
+            let (lease, data_store) = stored(data, 0, wanted);
+            let (shown, title) = open(data_store);
+            eprintln!("macos_page: store {name}: {:?} {title}", data_store.kind());
+            assert_eq!(data_store.kind(), wanted, "{name}");
+            assert_eq!(title, expected, "{name}");
+            shown.close();
+            drop(lease);
+        };
+
+        visit("new folder", &first, ProfileKind::Persistent, "kept seen=null");
+        visit("the same folder", &first, ProfileKind::Persistent, "kept seen=stored");
+        visit("another folder", &second, ProfileKind::Persistent, "kept seen=null");
+        visit("not persistent", &first, ProfileKind::Ephemeral, "kept seen=null");
+
+        let identifier = fs::read_to_string(first.join("Web").join("WebKit").join(store::FILE)).expect("Store.id");
+        assert!(store::parse(&identifier).is_some(), "Store.id holds no identifier");
+
+        // Two at once: the second renderer finds the lock held and keeps nothing.
+        let (holder, held) = stored(&first, 0, ProfileKind::Persistent);
+        let (one, title) = open(held);
+        assert_eq!(title, "kept seen=stored");
+        let (other, kept_nothing) = stored(&first, 1, ProfileKind::Persistent);
+        assert_eq!(kept_nothing, DataStore::Ephemeral, "the second holds no store");
+        let (two, title) = open(kept_nothing);
+        eprintln!("macos_page: store second renderer: {title}");
+        assert_eq!(title, "kept seen=null");
+        two.close();
+        one.close();
+        drop((holder, other));
+        eprintln!("macos_page: store checks passed");
+    }
+
+    /// The page of the refusal check: everything a page could ask a person for, or open beside itself.
+    const REFUSED_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>asking</title>
+<body></body>
+<script>
+const words = [];
+function answer(run) {
+  return new Promise(function (resolve) {
+    const late = setTimeout(function () { resolve('pending'); }, 10000);
+    function done(word) { clearTimeout(late); resolve(word); }
+    try {
+      run().then(function () { done('granted'); }, function (error) { done('refused:' + error.name); });
+    } catch (error) {
+      done('refused:' + error.name);
+    }
+  });
+}
+function fromFrame() {
+  return new Promise(function (resolve) {
+    const late = setTimeout(function () { resolve('pending'); }, 10000);
+    window.addEventListener('message', function (event) { clearTimeout(late); resolve(event.data); });
+    const frame = document.createElement('iframe');
+    frame.src = 'frame.html';
+    document.body.appendChild(frame);
+  });
+}
+window.addEventListener('load', async function () {
+  words.push('alert=' + (alert('sucrose') === undefined ? 'returned' : 'other'));
+  words.push('confirm=' + confirm('sucrose'));
+  words.push('prompt=' + prompt('sucrose'));
+  words.push('open=' + (window.open('frame.html') === null ? 'null' : 'window'));
+  words.push('camera=' + await answer(() => navigator.mediaDevices.getUserMedia({ video: true })));
+  words.push('microphone=' + await answer(() => navigator.mediaDevices.getUserMedia({ audio: true })));
+  words.push('screen=' + await answer(() => navigator.mediaDevices.getDisplayMedia()));
+  words.push('frame=' + await fromFrame());
+  words.push('fullscreen=' + await answer(() => document.documentElement.requestFullscreen()));
+  const link = document.createElement('a');
+  link.href = 'data.bin';
+  link.download = 'data.bin';
+  document.body.appendChild(link);
+  link.click();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  location.href = 'mailto:nobody@example.invalid';
+  await new Promise(resolve => setTimeout(resolve, 500));
+  document.title = 'refused done: ' + words.join(' ');
+});
+</script>
+"#;
+
+    /// The frame of the refusal check: it asks for the screen too.
+    const REFUSED_FRAME: &str = r#"<!doctype html>
+<script>
+try {
+  navigator.mediaDevices.getDisplayMedia().then(
+    () => parent.postMessage('granted', '*'),
+    error => parent.postMessage('refused:' + error.name, '*'));
+} catch (error) {
+  parent.postMessage('refused:' + error.name, '*');
+}
+</script>
+"#;
+
+    /// A page asks for everything a wallpaper does not get, and every answer comes at once without a person.
+    fn refusal_checks(log: &Log) {
+        begin("refusal");
+        let scratch = Scratch::new("refusal");
+        let surface = desktop();
+        let (_, address) = theme_in(
+            &scratch.0,
+            &[
+                ("index.html", REFUSED_PAGE),
+                ("frame.html", REFUSED_FRAME),
+                ("data.bin", "data"),
+            ],
+        );
+        let mark = log.text().len();
+        let shown = show(&surface, plain(&scratch.0, &address));
+        let title = wait_for("the answers to the page", || {
+            let title = title_of(&shown.web_view);
+            (title.starts_with("refused done:"), title)
+        });
+        eprintln!("macos_page: refusal {title}");
+        let words: Vec<&str> = title.split(' ').collect();
+        for word in [
+            "alert=returned",
+            "confirm=false",
+            "prompt=null",
+            "open=null",
+            "screen=refused:NotAllowedError",
+            "frame=refused:NotAllowedError",
+        ] {
+            assert!(words.contains(&word), "the page did not get {word}: {title}");
+        }
+        for asked in ["camera=refused:", "microphone=refused:", "fullscreen=refused:"] {
+            assert!(
+                words.iter().any(|word| word.starts_with(asked)),
+                "not refused, {asked} {title}"
+            );
+        }
+        let said = log.text().split_off(mark);
+        for line in [
+            "a download of the page is refused",
+            "a navigation to another program is refused",
+        ] {
+            assert!(said.contains(line), "not logged: {line}");
+        }
+        assert_eq!(*lock(&shown.loads), [(address, 200)], "the page stayed");
+        // Last, because WebKit then counts the window as closing: the wallpaper stays all the same.
+        let mark = log.text().len();
+        evaluate(&shown.web_view, "window.close()");
+        settle(Duration::from_millis(500));
+        let asked = log.text().split_off(mark).contains("the page asked to be closed");
+        let answer = evaluate(&shown.web_view, "1 + 1");
+        eprintln!("macos_page: refusal window.close reached the delegate={asked}, the page answers {answer}");
+        assert_eq!(answer, "2", "the page is gone");
+        shown.close();
+        eprintln!("macos_page: refusal checks passed");
+    }
+
+    /// The settings of openssl for a certificate of 127.0.0.1, self-signed, also one whose time is over.
+    const CERTIFICATE_SETTINGS: &str = "[req]
+distinguished_name = name
+x509_extensions = extensions
+prompt = no
+[name]
+CN = 127.0.0.1
+[extensions]
+subjectAltName = IP:127.0.0.1
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+[ca]
+default_ca = own
+[own]
+database = index.txt
+serial = serial
+new_certs_dir = .
+default_md = sha256
+policy = anything
+x509_extensions = extensions
+[anything]
+commonName = supplied
+";
+
+    /// An https server with a certificate of this test, killed when the check ends.
+    struct Server {
+        child: Child,
+        address: String,
+    }
+
+    impl Server {
+        /// `openssl s_server` in `folder`, which serves the files of that folder.
+        fn start(folder: &Path, certificate: &str) -> Self {
+            let port = TcpListener::bind("127.0.0.1:0")
+                .and_then(|listener| listener.local_addr())
+                .expect("a free port")
+                .port();
+            let child = Command::new("/usr/bin/openssl")
+                .args([
+                    "s_server",
+                    "-accept",
+                    &port.to_string(),
+                    "-cert",
+                    certificate,
+                    "-key",
+                    "key.pem",
+                    "-WWW",
+                ])
+                .current_dir(folder)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .spawn()
+                .expect("openssl starts");
+            let server = Self {
+                child,
+                address: format!("https://127.0.0.1:{port}/page.html"),
+            };
+            let since = Instant::now();
+            while TcpStream::connect(("127.0.0.1", port)).is_err() {
+                assert!(since.elapsed() < Duration::from_secs(10), "the server does not listen");
+                thread::sleep(Duration::from_millis(100));
+            }
+            server
+        }
+    }
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn openssl(folder: &Path, arguments: &[&str]) {
+        let output = Command::new("/usr/bin/openssl")
+            .args(arguments)
+            .current_dir(folder)
+            .stdin(Stdio::null())
+            .output()
+            .expect("openssl runs");
+        assert!(
+            output.status.success(),
+            "openssl {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Loads `address` with or without Allow invalid certificates and returns the status of the load and the title.
+    fn visit_server(surface: &DesktopSurface, roots: &Path, address: &str, allow: bool) -> (i32, String) {
+        let mut start = plain(roots, address);
+        start.allow_invalid_certificates = allow;
+        let shown = show_any(surface, start);
+        let status = lock(&shown.loads).first().map_or(-1, |(_, status)| *status);
+        // The title follows the load a moment later.
+        settle(Duration::from_millis(500));
+        let title = title_of(&shown.web_view);
+        shown.close();
+        (status, title)
+    }
+
+    /// An invalid certificate is rejected by default and accepted with the setting (D-037).
+    fn certificate_checks(log: &Log) {
+        begin("certificate");
+        let scratch = Scratch::new("certificate");
+        let folder = &scratch.0;
+        fs::write(folder.join("page.html"), "<!doctype html><title>served</title>").expect("write the page");
+        fs::write(folder.join("settings.cnf"), CERTIFICATE_SETTINGS).expect("write the settings");
+        fs::write(folder.join("index.txt"), "").expect("write the empty index");
+        fs::write(folder.join("serial"), "01\n").expect("write the serial number");
+        openssl(
+            folder,
+            &[
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-nodes",
+                "-keyout",
+                "key.pem",
+                "-out",
+                "certificate.pem",
+                "-days",
+                "2",
+                "-config",
+                "settings.cnf",
+            ],
+        );
+        openssl(
+            folder,
+            &[
+                "req",
+                "-new",
+                "-key",
+                "key.pem",
+                "-out",
+                "request.csr",
+                "-config",
+                "settings.cnf",
+            ],
+        );
+        openssl(
+            folder,
+            &[
+                "ca",
+                "-batch",
+                "-selfsign",
+                "-config",
+                "settings.cnf",
+                "-keyfile",
+                "key.pem",
+                "-in",
+                "request.csr",
+                "-out",
+                "expired.pem",
+                "-notext",
+                "-startdate",
+                "240101000000Z",
+                "-enddate",
+                "240201000000Z",
+            ],
+        );
+        let surface = desktop();
+
+        let server = Server::start(folder, "certificate.pem");
+        let mark = log.text().len();
+        let (status, title) = visit_server(&surface, folder, &server.address, false);
+        let said = log.text().split_off(mark);
+        let failure = said
+            .lines()
+            .find(|line| line.contains("page load failed"))
+            .unwrap_or_default()
+            .to_owned();
+        eprintln!("macos_page: certificate by default: status={status} title={title:?} {failure}");
+        assert_eq!(status, 0, "a self-signed certificate was accepted without the setting");
+        assert!(
+            failure.contains("domain=NSURLErrorDomain")
+                && (1200..=1204).any(|code| failure.contains(&format!("code=-{code}"))),
+            "not a certificate error: {failure}"
+        );
+        let (status, title) = visit_server(&surface, folder, &server.address, true);
+        eprintln!("macos_page: certificate with the setting: status={status} title={title:?}");
+        assert_eq!((status, title.as_str()), (200, "served"));
+        drop(server);
+
+        let server = Server::start(folder, "expired.pem");
+        let mark = log.text().len();
+        let (status, title) = visit_server(&surface, folder, &server.address, true);
+        let said = log.text().split_off(mark);
+        let failure = said
+            .lines()
+            .find(|line| line.contains("page load failed"))
+            .unwrap_or_default();
+        // Recorded, not required (06-CONTEXT D-57 (8)).
+        eprintln!("macos_page: expired certificate with the setting: status={status} title={title:?} {failure}");
+        eprintln!("macos_page: certificate checks passed");
+    }
+
+    /// The web content processes of this run, ended with SIGKILL: those that were not there when it began, so on a runner
+    /// only its own.
+    fn kill_web_content(before: &BTreeMap<u32, String>) {
+        let pids: Vec<String> = new_since(before, webkit_processes())
+            .into_iter()
+            .filter(|(_, name)| name.ends_with(".WebContent"))
+            .map(|(pid, _)| pid.to_string())
+            .collect();
+        assert!(!pids.is_empty(), "there is no web content process to kill");
+        eprintln!("macos_page: crash kills {pids:?}");
+        // One that ended meanwhile makes kill fail; the check reads what the page does.
+        Command::new("/bin/kill")
+            .arg("-9")
+            .args(&pids)
+            .status()
+            .expect("kill runs");
+    }
+
+    /// A web content process that ends is started again three times in a minute, then the engine gives up.
+    fn crash_checks(before: &BTreeMap<u32, String>) {
+        begin("crash");
+        let scratch = Scratch::new("crash");
+        let page = "<!doctype html><title>starting</title><script>document.title = 'loaded ' + Math.random();</script>";
+        fs::write(scratch.0.join("index.html"), page).expect("write the page");
+        let surface = desktop();
+        let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
+        let web_view = web_view_of(&surface);
+        let mut last = String::new();
+        for round in 0..=3 {
+            if round > 0 {
+                kill_web_content(before);
+            }
+            let title = wait_for("the page", || {
+                pump.on_wake();
+                let title = title_of(&web_view);
+                (title.starts_with("loaded ") && title != last, title)
+            });
+            eprintln!("macos_page: crash round {round}: {title}");
+            assert_eq!(engine.runtime_failure(), None, "round {round}");
+            last = title;
+        }
+        kill_web_content(before);
+        let reason = wait_for("the failure of the engine", || {
+            pump.on_wake();
+            let failure = engine.runtime_failure();
+            (failure.is_some(), failure.unwrap_or_default())
+        });
+        eprintln!("macos_page: crash gives up: {reason}");
+        drop(web_view);
+        pump.close();
+        eprintln!("macos_page: crash checks passed");
     }
 
     /// A page of a theme folder loads through the scheme and can do what a theme page does: read its own files, run
@@ -174,8 +840,7 @@ window.addEventListener('load', async function () {
                     Vec::new()
                 }),
                 on_loaded: Arc::new(move |url, status| lock(&loaded).push((url.to_owned(), status))),
-                document_start_script: None,
-                page_volume_shim: None,
+                ..plain(&theme, &address)
             },
         )
         .unwrap_or_else(|error| panic!("cannot start the web view: {error}"));
@@ -244,26 +909,12 @@ window.addEventListener('load', async function () {
             on_data_wanted: Arc::new(move |groups| lock(&asked).extend(groups)),
         };
         drop(event_loop);
-        let assignment = Assignment {
-            slot: 0,
-            monitor: "test".to_owned(),
-            rect: [0, 0, 1, 1],
-            source: theme.join("index.html").to_string_lossy().into_owned(),
-            settings: PlaybackSettings::default(),
-            kind: WallpaperType::Web,
-            engine: EngineType::WebViewLive,
-            theme_dir: theme.to_string_lossy().into_owned(),
-            web: WebOptions::default(),
-            input: InputSettings::default(),
-            web_profile: ProfileKind::Ephemeral,
-            time_base: None,
-            properties: None,
-            properties_kind: None,
-            arguments: None,
-            picture: None,
-        };
-        let started = engine::start(surface.native_handle(), &assignment, hooks)
-            .unwrap_or_else(|error| panic!("cannot start the engine: {error}"));
+        let started = engine::start(
+            surface.native_handle(),
+            &assignment(&theme, ProfileKind::Ephemeral),
+            hooks,
+        )
+        .unwrap_or_else(|error| panic!("cannot start the engine: {error}"));
         let engine = started.engine;
         let mut pump = started.pump.expect("the engine has a pump");
         let web_view = web_view_of(&surface);
@@ -342,6 +993,137 @@ window.addEventListener('load', async function () {
         eprintln!("macos_page: call checks passed");
     }
 
+    /// What a host gets when a check has nothing of its own to say: a store that keeps nothing and every setting off.
+    fn plain(theme: &Path, address: &str) -> HostStart {
+        HostStart {
+            roots: vec![theme.to_path_buf()],
+            page: Page::Address(address.to_owned()),
+            page_calls: Arc::new(|_, _| Vec::new()),
+            on_loaded: Arc::new(|_, _| {}),
+            document_start_script: None,
+            page_volume_shim: None,
+            data_store: DataStore::Ephemeral,
+            user_agent: String::new(),
+            developer_mode: false,
+            allow_invalid_certificates: false,
+            on_failed: Arc::new(|reason| eprintln!("macos_page: the host gave up: {reason}")),
+        }
+    }
+
+    /// Writes the files of a theme into `folder` and returns it with the address of its `index.html`.
+    fn theme_in(folder: &Path, files: &[(&str, &str)]) -> (PathBuf, String) {
+        for (name, content) in files {
+            fs::write(folder.join(name), content).expect("write a file of the theme");
+        }
+        let page = folder.join("index.html");
+        let address = origin::page_url_on(Origin::WebKit, folder, &page.to_string_lossy());
+        (folder.to_path_buf(), address)
+    }
+
+    /// A host whose page was loaded, or failed to.
+    struct Shown {
+        host: Host,
+        web_view: Retained<WKWebView>,
+        loads: Arc<Mutex<Vec<(String, i32)>>>,
+    }
+
+    impl Shown {
+        fn close(self) {
+            drop(self.web_view);
+            self.host.close();
+        }
+    }
+
+    /// Starts a host and waits for its load to end, with whatever status.
+    fn show_any(surface: &DesktopSurface, mut start: HostStart) -> Shown {
+        let loads = Arc::new(Mutex::new(Vec::new()));
+        let loaded = Arc::clone(&loads);
+        start.on_loaded = Arc::new(move |url, status| lock(&loaded).push((url.to_owned(), status)));
+        let host = Host::start(surface.native_handle(), &start)
+            .unwrap_or_else(|error| panic!("cannot start the web view: {error}"));
+        let web_view = web_view_of(surface);
+        wait_for("the end of the load", || {
+            let loads = lock(&loads);
+            (!loads.is_empty(), format!("{loads:?}"))
+        });
+        Shown { host, web_view, loads }
+    }
+
+    /// [`show_any`] of a page that must be there.
+    fn show(surface: &DesktopSurface, start: HostStart) -> Shown {
+        let shown = show_any(surface, start);
+        let status = lock(&shown.loads).first().map(|(_, status)| *status);
+        assert_eq!(status, Some(200), "the page did not load");
+        shown
+    }
+
+    /// The engine of a Web theme in `theme` over `surface`.
+    fn start_engine(
+        surface: &DesktopSurface,
+        theme: &Path,
+        web_profile: ProfileKind,
+    ) -> (Arc<dyn Engine>, Box<dyn SurfacePump>) {
+        let event_loop = event_loop();
+        let hooks = SurfaceHooks {
+            proxy: event_loop.proxy(),
+            timers: event_loop.timers(),
+            on_playing: Arc::new(|| {}),
+            on_data_wanted: Arc::new(|_| {}),
+        };
+        drop(event_loop);
+        let started = engine::start(surface.native_handle(), &assignment(theme, web_profile), hooks)
+            .unwrap_or_else(|error| panic!("cannot start the engine: {error}"));
+        (started.engine, started.pump.expect("the engine has a pump"))
+    }
+
+    /// The job of a Web theme whose page is `index.html` in `theme`.
+    fn assignment(theme: &Path, web_profile: ProfileKind) -> Assignment {
+        Assignment {
+            slot: 0,
+            monitor: "test".to_owned(),
+            rect: [0, 0, 1, 1],
+            source: theme.join("index.html").to_string_lossy().into_owned(),
+            settings: PlaybackSettings::default(),
+            kind: WallpaperType::Web,
+            engine: EngineType::WebViewLive,
+            theme_dir: theme.to_string_lossy().into_owned(),
+            web: WebOptions::default(),
+            input: InputSettings::default(),
+            web_profile,
+            time_base: None,
+            properties: None,
+            properties_kind: None,
+            arguments: None,
+            picture: None,
+        }
+    }
+
+    /// What `script` answers in the main frame, as text.
+    fn evaluate(web_view: &WKWebView, script: &str) -> String {
+        let answer = Rc::new(RefCell::new(None));
+        let given = Rc::clone(&answer);
+        let done = RcBlock::new(move |value: *mut AnyObject, error: *mut NSError| {
+            // SAFETY: WebKit passes null or the value of the script, which lives for the length of the call.
+            let value = unsafe { value.as_ref() }.and_then(|value| value.downcast_ref::<NSString>());
+            // SAFETY: WebKit passes null or an error that lives for the length of the call.
+            let error = unsafe { error.as_ref() }.map(|error| format!("error:{}", error.localizedDescription()));
+            *given.borrow_mut() = Some(value.map(ToString::to_string).or(error).unwrap_or_default());
+        });
+        let script = NSString::from_str(&format!("String({script})"));
+        // SAFETY: main thread; the string is copied and the block is copied until it was called.
+        unsafe { web_view.evaluateJavaScript_completionHandler(&script, Some(&done)) };
+        wait_for("the answer of a script", || {
+            let answer = answer.borrow().clone();
+            (answer.is_some(), answer.unwrap_or_default())
+        })
+    }
+
+    /// Runs the loop for `time`.
+    fn settle(time: Duration) {
+        let since = Instant::now();
+        wait_for("the wait", || (since.elapsed() >= time, String::new()));
+    }
+
     /// Reads the calls the fixture page recorded. The answer of a script comes later, so each look takes the last
     /// answer and asks again.
     #[derive(Default)]
@@ -417,14 +1199,15 @@ window.addEventListener('load', async function () {
         seen
     }
 
-    /// The web view the host put into the surface's view.
+    /// The web view the last host put into the surface's view.
     fn web_view_of(surface: &DesktopSurface) -> Retained<WKWebView> {
         let address = usize::try_from(surface.native_handle()).expect("a pointer fits");
         // SAFETY: the handle is the exposed address of the view the live surface owns, and this is the main thread.
         let view = unsafe { &*ptr::with_exposed_provenance::<NSView>(address) };
         view.subviews()
             .iter()
-            .find_map(|child| child.downcast::<WKWebView>().ok())
+            .filter_map(|child| child.downcast::<WKWebView>().ok())
+            .last()
             .expect("the host put a web view into the surface")
     }
 

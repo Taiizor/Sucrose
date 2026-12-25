@@ -34,13 +34,17 @@ objc2-foundation = { workspace = true, features = [
     "NSString",
     "NSURL",
     "NSURLAuthenticationChallenge",
+    "NSURLCredential",
     "NSURLError",
+    "NSURLProtectionSpace",
     "NSURLRequest",
     "NSURLResponse",
+    "NSURLSession",
     "NSUUID",
 ] }
-objc2-security = { workspace = true, features = ["SecTrust"] }
+objc2-security = { workspace = true, features = ["SecTrust", "objc2"] }
 objc2-web-kit = { workspace = true, features = [
+    "WKContentWorld",
     "WKFrameInfo",
     "WKNavigation",
     "WKNavigationAction",
@@ -57,6 +61,7 @@ objc2-web-kit = { workspace = true, features = [
     "WKWebViewConfiguration",
     "WKWebpagePreferences",
     "WKWebsiteDataStore",
+    "WKWindowFeatures",
     "block2",
     "objc2-app-kit",
     "objc2-core-foundation",

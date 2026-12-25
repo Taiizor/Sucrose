@@ -16,25 +16,28 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use block2::{DynBlock, RcBlock};
 use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime, MainThreadBound};
 use objc2::{
-    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
+    AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, class, define_class, msg_send,
     rc::{Retained, autoreleasepool},
-    runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject},
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView};
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSString, NSURL, NSURLErrorDomain,
-    NSURLErrorResourceUnavailable, NSURLRequest, ns_string,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSString, NSURL, NSURLAuthenticationChallenge,
+    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain, NSURLErrorResourceUnavailable,
+    NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID, ns_string,
 };
+use objc2_security::SecTrust;
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKURLSchemeHandler, WKURLSchemeTask,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKAudiovisualMediaTypes, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserScript,
+    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use sucrose_engine_web::{
     origin::{self, Origin, WEBKIT_SCHEME},
@@ -42,7 +45,10 @@ use sucrose_engine_web::{
 };
 use sucrose_platform::input::InputEvent;
 
-use super::{HostError, HostStart, LoadedHook, Page, PageCallsHook};
+use super::{
+    FailedHook, HostError, HostStart, LoadedHook, NO_SCREEN_CAPTURE, Page, PageCallsHook, Restarts, may_navigate,
+};
+use crate::store::{self, DataStore};
 
 /// The most bytes of a file read and handed to WebKit at once.
 const PIECE: u64 = 1024 * 1024;
@@ -232,6 +238,10 @@ struct Ivars {
     reloads: Cell<u8>,
     page_calls: PageCallsHook,
     on_loaded: LoadedHook,
+    allow_invalid_certificates: bool,
+    /// How often the web content process of this page was started again.
+    restarts: RefCell<Restarts>,
+    on_failed: FailedHook,
 }
 
 define_class!(
@@ -268,6 +278,10 @@ define_class!(
             decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
         ) {
             autoreleasepool(|_| {
+                if refused(action) {
+                    decide.call((WKNavigationActionPolicy::Cancel,));
+                    return;
+                }
                 if !self.would_ask_the_network(action) {
                     decide.call((WKNavigationActionPolicy::Allow,));
                     return;
@@ -337,6 +351,106 @@ define_class!(
         fn failed_early(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
             autoreleasepool(|_| self.load_failed(web_view, error));
         }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn challenge(
+            &self,
+            _web_view: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            answer: &DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            autoreleasepool(|_| match self.accepted_trust(challenge) {
+                Some(credential) => answer.call((
+                    NSURLSessionAuthChallengeDisposition::UseCredential,
+                    Retained::as_ptr(&credential).cast_mut(),
+                )),
+                None => answer.call((
+                    NSURLSessionAuthChallengeDisposition::PerformDefaultHandling,
+                    ptr::null_mut(),
+                )),
+            });
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn content_process_ended(&self, web_view: &WKWebView) {
+            autoreleasepool(|_| self.restart(web_view));
+        }
+    }
+
+    // SAFETY: every method has the signature the protocol declares, and each completion handler is called once, before
+    // the method returns: nothing a page asks for waits for a person.
+    unsafe impl WKUIDelegate for Delegate {
+        /// No new window and no new tab.
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            _web_view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            _action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            tracing::debug!("a new window of the page is refused");
+            None
+        }
+
+        #[unsafe(method(webViewDidClose:))]
+        fn closed(&self, _web_view: &WKWebView) {
+            tracing::debug!("the page asked to be closed, the wallpaper stays");
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(&self, _web_view: &WKWebView, _message: &NSString, _frame: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            done.call(());
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(
+            &self,
+            _web_view: &WKWebView,
+            _message: &NSString,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            done.call((Bool::NO,));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _web_view: &WKWebView,
+            _prompt: &NSString,
+            _default_text: Option<&NSString>,
+            _frame: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            done.call((ptr::null_mut(),));
+        }
+
+        /// Camera and microphone (06-CONTEXT D-57 (1)).
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_capture(
+            &self,
+            _web_view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
+            decide: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            tracing::debug!("a page asked for the camera or the microphone, refused");
+            decide.call((WKPermissionDecision::Deny,));
+        }
+
+        #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
+        fn motion(
+            &self,
+            _web_view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            decide: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            tracing::debug!("a page asked for the motion of the device, refused");
+            decide.call((WKPermissionDecision::Deny,));
+        }
     }
 );
 
@@ -367,6 +481,46 @@ impl Delegate {
             }
         }
         Ok(())
+    }
+
+    /// The credential for the trust of a server, only with Allow invalid certificates (D-037); `None` leaves every
+    /// challenge to macOS, which rejects an invalid certificate.
+    fn accepted_trust(&self, challenge: &NSURLAuthenticationChallenge) -> Option<Retained<NSURLCredential>> {
+        if !self.ivars().allow_invalid_certificates {
+            return None;
+        }
+        let space = challenge.protectionSpace();
+        // SAFETY: a constant of Foundation that is never written.
+        let server_trust = unsafe { NSURLAuthenticationMethodServerTrust };
+        if !space.authenticationMethod().isEqualToString(server_trust) {
+            return None;
+        }
+        // SAFETY: -[NSURLProtectionSpace serverTrust] takes no argument and returns the SecTrustRef it holds or null;
+        // Foundation's binding leaves it out because it names a type of the Security framework.
+        let trust: *const SecTrust = unsafe { msg_send![&*space, serverTrust] };
+        if trust.is_null() {
+            return None;
+        }
+        // SAFETY: +[NSURLCredential credentialForTrust:] takes the SecTrustRef read above, which the protection space
+        // keeps alive here, and returns a new autoreleased credential that retains it.
+        Some(unsafe { msg_send![class!(NSURLCredential), credentialForTrust: trust] })
+    }
+
+    /// The web content process of the page ended: the page is loaded again, at most 3 times in 60 s. After that the
+    /// wallpaper cannot be shown.
+    fn restart(&self, web_view: &WKWebView) {
+        // WebKit stops the requests of an ended process; none of them may be called again either way.
+        let host = self.ivars().host;
+        forget_if(|request| request.host == host);
+        if !self.ivars().restarts.borrow_mut().allow(Instant::now()) {
+            (self.ivars().on_failed)("the web content process of the page ended again and again");
+            return;
+        }
+        tracing::warn!("the web content process of the page ended, the page is loaded again");
+        if let Err(error) = self.load(web_view) {
+            tracing::warn!(%error, "the page cannot be loaded again");
+            (self.ivars().on_failed)("the page cannot be loaded again after its web content process ended");
+        }
     }
 
     /// Whether `action` would fetch the address of the YouTube document from the network: a reload of the page (its own
@@ -481,6 +635,47 @@ impl Delegate {
     }
 }
 
+/// Whether a navigation is refused outright: a download, or an address another program would open.
+fn refused(action: &WKNavigationAction) -> bool {
+    // SAFETY: main thread; the calls only read the action WebKit passed in.
+    let (download, request) = unsafe { (action.shouldPerformDownload(), action.request()) };
+    if download {
+        tracing::debug!("a download of the page is refused");
+        return true;
+    }
+    let scheme = request
+        .URL()
+        .and_then(|url| url.scheme())
+        .map(|scheme| scheme.to_string());
+    if scheme.is_some_and(|scheme| !may_navigate(&scheme)) {
+        tracing::debug!("a navigation to another program is refused");
+        return true;
+    }
+    false
+}
+
+/// The data store of `store`.
+fn data_store(store: DataStore, mtm: MainThreadMarker) -> Retained<WKWebsiteDataStore> {
+    // SAFETY: main thread; the call takes no argument. It comes before any other class method of WKWebsiteDataStore: a
+    // program without a bundle crashed at one in a process that had made no store object yet (06-PROBE.md, stores).
+    let nothing = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
+    let DataStore::Persistent(id) = store else {
+        return nothing;
+    };
+    let Some(uuid) = NSUUID::from_string(&NSString::from_str(&store::text(&id))) else {
+        tracing::warn!("the identifier of the web data store is refused, the page keeps nothing this run");
+        return nothing;
+    };
+    // SAFETY: main thread; the identifier is a valid NSUUID that is not all zeros.
+    unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) }
+}
+
+/// A new random identifier for a data store; all zeros, which nothing accepts, when it cannot be read.
+#[must_use]
+pub fn new_identifier() -> [u8; 16] {
+    autoreleasepool(|_| store::parse(&NSUUID::UUID().UUIDString().to_string()).unwrap_or_default())
+}
+
 /// The URL of an address.
 fn url_of(address: &str) -> Result<Retained<NSURL>, HostError> {
     NSURL::URLWithString(&NSString::from_str(address)).ok_or(HostError::Address)
@@ -578,14 +773,16 @@ impl Host {
                     reloads: Cell::new(0),
                     page_calls: start.page_calls.clone(),
                     on_loaded: start.on_loaded.clone(),
+                    allow_invalid_certificates: start.allow_invalid_certificates,
+                    restarts: RefCell::default(),
+                    on_failed: start.on_failed.clone(),
                 },
             );
             // SAFETY: main thread; every object is new or a part of the new configuration, the values are plain, and
             // the handler and the delegate are kept by the configuration and by the host.
             let web_view = unsafe {
                 let configuration = WKWebViewConfiguration::new(mtm);
-                // Nothing a page stores is kept yet; the lasting store of a data folder comes with its identifier.
-                configuration.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
+                configuration.setWebsiteDataStore(&data_store(start.data_store, mtm));
                 configuration.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::None);
                 configuration.setURLSchemeHandler_forURLScheme(
                     Some(ProtocolObject::from_ref(&*delegate)),
@@ -594,6 +791,7 @@ impl Host {
                 let preferences = configuration.preferences();
                 preferences.setElementFullscreenEnabled(false);
                 preferences.setJavaScriptCanOpenWindowsAutomatically(false);
+                add_script(&configuration, NO_SCREEN_CAPTURE, mtm);
                 for script in [&start.document_start_script, &start.page_volume_shim]
                     .into_iter()
                     .flatten()
@@ -603,6 +801,12 @@ impl Host {
                 let web_view =
                     WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), parent.bounds(), &configuration);
                 web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+                if !start.user_agent.is_empty() {
+                    web_view.setCustomUserAgent(Some(&NSString::from_str(&start.user_agent)));
+                }
+                // Only Safari's Develop menu opens the inspector (D-22).
+                web_view.setInspectable(start.developer_mode);
                 web_view.setUnderPageBackgroundColor(Some(&NSColor::blackColor()));
                 web_view
             };
@@ -664,6 +868,7 @@ impl Drop for Host {
             unsafe {
                 self.web_view.stopLoading();
                 self.web_view.setNavigationDelegate(None);
+                self.web_view.setUIDelegate(None);
             }
             self.web_view.removeFromSuperview();
             // Nothing is called on a request of a closed view, and a piece that is still read is thrown away.

@@ -11,7 +11,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -34,11 +34,18 @@ use sucrose_engine_web::{
     page::{self, Complaints, PageKind, PageState},
     pages::{self, GeneratedPage, PageError},
     pause::{PauseState, Step},
+    profile::{self, ProfileKind, ProfileLease},
 };
 use sucrose_ipc::protocol::{Assignment, PlaybackSettings};
 use sucrose_platform::input::InputEvent;
 
-use crate::host::{Host, HostError, HostStart, Page};
+use crate::{
+    host::{self, Host, HostError, HostStart, Page},
+    store::DataStore,
+};
+
+/// The engine name of WKWebView's web data folder (`<data_dir>/Web/WebKit`, D-35) and of its profile lock.
+const PROFILE_ENGINE: &str = "WebKit";
 
 /// How many commands may wait for the surface thread. A full queue drops the newest command and logs it, so the IPC
 /// thread never blocks (T-04-13); the engine's state values below always hold the latest of each.
@@ -93,8 +100,12 @@ fn initial_state(
     .with_working_copy(working_copy)
 }
 
+/// Why the page can no longer be shown, once the host knows.
+type Failure = Arc<Mutex<Option<String>>>;
+
 /// The thread-safe handle of a WKWebView renderer.
 pub struct WebKitEngine {
+    failure: Failure,
     commands: Sender<Command>,
     /// Wakes the surface thread's message loop; callable from any thread.
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -117,6 +128,9 @@ impl std::fmt::Debug for WebKitEngine {
 /// The surface-thread half of a WKWebView renderer: owns the host and is the only thing that calls WebKit.
 pub struct WebKitPump {
     host: Host,
+    /// The web data folder this renderer holds. Below the host, so it is let go of after the web view is gone; the lock
+    /// of the persistent folder goes with it, or with the process.
+    _lease: Option<ProfileLease>,
     commands: Receiver<Command>,
     state: Arc<PageState>,
     pending_move: PendingMove,
@@ -163,18 +177,67 @@ fn wallpaper_page(kind: WallpaperType, theme_dir: &Path, source: &str) -> Result
     })
 }
 
+/// The web data folder of this renderer (D-33, D-040): `<data_dir>/Web/WebKit` when the service chose this renderer (the
+/// primary monitor's) to ask for it and no other running WKWebView renderer holds it, otherwise an emptied ephemeral
+/// folder of this slot. A failure to get any folder is logged and the page keeps nothing.
+fn acquire_profile(slot: u8, wanted: ProfileKind) -> Option<ProfileLease> {
+    let web = sucrose_core::paths::web_dir()?;
+    let ephemeral = sucrose_core::paths::cache_dir()?.join("WebEphemeral");
+    match profile::acquire(&web, PROFILE_ENGINE, &ephemeral, slot, wanted, profile::START_WAIT) {
+        Ok(lease) => Some(lease),
+        Err(error) => {
+            tracing::warn!(%error, engine = PROFILE_ENGINE, slot, "no web profile folder; the page keeps nothing");
+            None
+        }
+    }
+}
+
+/// The data folder and the data store of this renderer. The folder's line is logged once the store is known, so its
+/// kind is the one the page really gets.
+fn web_data(slot: u8, monitor: &str, wanted: ProfileKind) -> (Option<ProfileLease>, DataStore) {
+    let lease = acquire_profile(slot, wanted);
+    let store = DataStore::for_lease(lease.as_ref(), host::new_identifier);
+    if let Some(lease) = &lease {
+        let kind = store.kind();
+        tracing::info!(
+            kind = ?kind,
+            wanted = ?wanted,
+            monitor,
+            engine = PROFILE_ENGINE,
+            path = ?lease.path,
+            slot,
+            "web profile"
+        );
+        if wanted == ProfileKind::Persistent && lease.kind == ProfileKind::Ephemeral {
+            tracing::info!(
+                slot,
+                monitor,
+                "the persistent web profile is still held by another renderer, so this page keeps nothing across runs"
+            );
+        }
+    }
+    (lease, store)
+}
+
 /// Starts WKWebView on the calling thread, which must be the main thread, the one that owns the surface `wid` and runs
 /// its message loop, showing the page of the assignment. Returns the thread-safe handle and the pump the loop drives.
 ///
 /// # Errors
 /// [`EngineError::Unsupported`] on a system without WKWebView and [`EngineError::Start`] for every other failure.
 pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
+    // Nothing is written for a system without WKWebView.
+    if !crate::BUILT {
+        return Err(start_failure(&HostError::Unsupported));
+    }
     let SurfaceHooks {
         proxy,
         timers: _,
         on_playing,
         on_data_wanted,
     } = hooks;
+    let failure = Failure::default();
+    let failed = Arc::clone(&failure);
+    let quit = proxy.clone();
     let told = AtomicBool::new(false);
     let asked = AtomicBool::new(false);
     let complaints = Complaints::default();
@@ -199,6 +262,13 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             reason: error.to_string(),
         }
     })?;
+    let (lease, data_store) = web_data(assignment.slot, &assignment.monitor, assignment.web_profile);
+    tracing::info!(
+        developer_mode = web.developer_mode,
+        allow_invalid_certificates = web.allow_invalid_certificates,
+        user_agent = ?web.user_agent,
+        "web view settings"
+    );
     let host_start = HostStart {
         // The theme folder first, then the generated content (D-14).
         roots: [
@@ -236,6 +306,15 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         page_volume_shim: generated
             .is_none()
             .then(|| pages::page_volume_shim(assignment.settings.volume)),
+        data_store,
+        user_agent: web.user_agent.clone(),
+        developer_mode: web.developer_mode,
+        allow_invalid_certificates: web.allow_invalid_certificates,
+        // The renderer ends as a failed start, so the restart budget applies and the service shows the reason (D-22).
+        on_failed: Arc::new(move |reason| {
+            *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason.to_owned());
+            quit.quit();
+        }),
     };
     let host = Host::start(wid, &host_start).map_err(|error| {
         tracing::error!(%error, "cannot start WKWebView");
@@ -246,6 +325,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
     let pending_move = PendingMove::default();
     Ok(Started {
         engine: Arc::new(WebKitEngine {
+            failure,
             commands: sender,
             wake: Arc::new(move || proxy.wake()),
             state: Arc::clone(&state),
@@ -255,6 +335,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         }),
         pump: Some(Box::new(WebKitPump {
             host,
+            _lease: lease,
             commands: receiver,
             state,
             pending_move,
@@ -317,9 +398,15 @@ impl WebKitEngine {
     }
 }
 
+// `open_devtools` keeps the trait's refusal: WKWebView has no call that opens an inspector, only Safari's Develop menu
+// does, for a view the developer setting made inspectable (06-CONTEXT D-22).
 impl Engine for WebKitEngine {
     fn name(&self) -> &'static str {
         "WebKit"
+    }
+
+    fn runtime_failure(&self) -> Option<String> {
+        self.failure.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
@@ -623,6 +710,7 @@ mod tests {
         let wakes = Arc::new(AtomicU8::new(0));
         let counter = Arc::clone(&wakes);
         let engine = WebKitEngine {
+            failure: Failure::default(),
             commands: sender,
             wake: Arc::new(move || {
                 counter.fetch_add(1, Ordering::SeqCst);

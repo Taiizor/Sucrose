@@ -1,9 +1,16 @@
 //! WKWebView on the surface thread: what an engine hands its host, and the host itself by OS. The host in
 //! `host/macos.rs` lives on the main thread; on other systems a stub refuses to start (D-002).
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use sucrose_engine_web::{js::PageCall, pages::YouTubeDocument};
+use sucrose_engine_web::{js::PageCall, origin::WEBKIT_SCHEME, pages::YouTubeDocument};
+
+use crate::store::DataStore;
 
 /// Called on the main thread after every main-frame load, with its URL and HTTP status (200 for a page of the scheme
 /// that was served, 0 when the load failed).
@@ -12,6 +19,65 @@ pub type LoadedHook = Arc<dyn Fn(&str, i32) + Send + Sync>;
 /// Called on the main thread at the end of every main-frame load, before [`LoadedHook`], with the same values. The
 /// scripts it returns run in that page in order (WAPI-01, WAPI-02).
 pub type PageCallsHook = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Sync>;
+
+/// Called on the main thread when a page that had started can no longer be shown, with the reason.
+pub type FailedHook = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Takes the picture of the screen away from every page (06-CONTEXT D-57 (1)). WebKit has no public delegate method for
+/// screen capture, so the function is replaced in every frame before the page's own scripts run, and in a way the page
+/// cannot undo.
+pub const NO_SCREEN_CAPTURE: &str = r"(function () {
+  'use strict';
+  var devices = window.MediaDevices && window.MediaDevices.prototype;
+  if (!devices) { return; }
+  Object.defineProperty(devices, 'getDisplayMedia', {
+    configurable: false,
+    enumerable: true,
+    writable: false,
+    value: function getDisplayMedia() {
+      return Promise.reject(new DOMException('A wallpaper gets no picture of the screen', 'NotAllowedError'));
+    }
+  });
+})();";
+
+/// Whether a page may navigate to an address of `scheme`: the web, the documents a page makes itself and Sucrose's own
+/// scheme. Every other scheme would hand the address to another program.
+#[must_use]
+pub fn may_navigate(scheme: &str) -> bool {
+    ["http", "https", "about", "blob", "data", WEBKIT_SCHEME]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+}
+
+/// How often a page whose web content process ended is loaded again within [`RESTART_WINDOW`].
+const RESTARTS: usize = 3;
+
+/// The time in which [`RESTARTS`] are counted.
+const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// The crash rule of a page: its web content process is started again at most 3 times in 60 s.
+#[derive(Debug, Default)]
+pub struct Restarts {
+    at: VecDeque<Instant>,
+}
+
+impl Restarts {
+    /// Whether a process that ended at `now` is started again; a `true` is counted.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        while self
+            .at
+            .front()
+            .is_some_and(|then| now.saturating_duration_since(*then) >= RESTART_WINDOW)
+        {
+            self.at.pop_front();
+        }
+        let allowed = self.at.len() < RESTARTS;
+        if allowed {
+            self.at.push_back(now);
+        }
+        allowed
+    }
+}
 
 /// What the web view loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +104,16 @@ pub struct HostStart {
     /// The page volume script with the level the renderer starts at, for every new document and frame of a theme's own
     /// page (Web or Url); `None` for a generated page, which applies the volume itself.
     pub page_volume_shim: Option<String>,
+    /// The data store the page keeps its data in.
+    pub data_store: DataStore,
+    /// `General.UserAgent` as the service decided it; empty keeps WebKit's own.
+    pub user_agent: String,
+    /// `Engine.DeveloperMode`: the view can be opened in Safari's Web Inspector.
+    pub developer_mode: bool,
+    /// `Engine.AllowInvalidCertificates`: the trust of a server is accepted whatever its certificate (D-037).
+    pub allow_invalid_certificates: bool,
+    /// Called when a page that had started can no longer be shown.
+    pub on_failed: FailedHook,
 }
 
 /// Why WKWebView did not start.
@@ -60,16 +136,22 @@ pub enum HostError {
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::Host;
+pub use macos::{Host, new_identifier};
 
 #[cfg(not(target_os = "macos"))]
-pub use stub::Host;
+pub use stub::{Host, new_identifier};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
     use sucrose_platform::input::InputEvent;
 
     use super::{HostError, HostStart};
+
+    /// No system call makes identifiers here, and none is needed: the engine does not start.
+    #[must_use]
+    pub fn new_identifier() -> [u8; 16] {
+        [0; 16]
+    }
 
     /// The host of a system without WKWebView: it never starts, so nothing below is ever called.
     #[derive(Debug)]
@@ -101,5 +183,40 @@ mod stub {
 
         /// Nothing to close.
         pub fn close(self) {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_navigates_to_the_web_and_to_its_own_documents_only() {
+        for scheme in ["http", "HTTPS", "about", "blob", "data", "sucrose-wallpaper"] {
+            assert!(may_navigate(scheme), "{scheme}");
+        }
+        for scheme in [
+            "file",
+            "mailto",
+            "tel",
+            "javascript",
+            "facetime",
+            "x-apple.systempreferences",
+            "",
+        ] {
+            assert!(!may_navigate(scheme), "{scheme}");
+        }
+    }
+
+    #[test]
+    fn a_page_is_started_again_three_times_in_a_minute() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut restarts = Restarts::default();
+
+        assert!(restarts.allow(at(0)) && restarts.allow(at(1)) && restarts.allow(at(2)));
+        assert!(!restarts.allow(at(59)), "a fourth in the same minute");
+        assert!(restarts.allow(at(60)), "the first one is a minute old");
+        assert!(!restarts.allow(at(60)));
     }
 }

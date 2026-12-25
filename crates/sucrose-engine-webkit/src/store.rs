@@ -4,9 +4,13 @@
 //! renamed home folder keeps its data. No store is ever removed here: a Store.id that is missing may belong to another
 //! data folder. Plain file code, tested on every OS.
 
-use std::{io, path::Path};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::Path,
+};
 
-use sucrose_engine_web::profile::ProfileLease;
+use sucrose_engine_web::profile::{ProfileKind, ProfileLease};
 
 /// The file in the persistent profile folder that holds the identifier.
 pub const FILE: &str = "Store.id";
@@ -20,33 +24,174 @@ pub enum DataStore {
     Ephemeral,
 }
 
+/// The file the new identifier is written into before it takes the place of [`FILE`].
+const NEW_FILE: &str = "Store.id.tmp";
+
+/// More bytes than any Store.id with a few blanks has; a longer file holds no identifier.
+const MOST_BYTES: u64 = 128;
+
+/// The names tried for something that is set aside.
+const MOST_ASIDE: u32 = 1000;
+
 impl DataStore {
-    /// The store of a renderer that holds `lease`.
+    /// The store of a renderer that holds `lease`: only the holder of the persistent profile reads Store.id, or writes it
+    /// with what `fresh` gives. Without a usable Store.id, and without the persistent profile, the page runs with the
+    /// store that keeps nothing.
     #[must_use]
-    pub fn for_lease(_lease: Option<&ProfileLease>, _fresh: impl FnOnce() -> [u8; 16]) -> Self {
-        Self::Ephemeral
+    pub fn for_lease(lease: Option<&ProfileLease>, fresh: impl FnOnce() -> [u8; 16]) -> Self {
+        let Some(lease) = lease.filter(|lease| lease.kind == ProfileKind::Persistent) else {
+            return Self::Ephemeral;
+        };
+        match identifier(&lease.path, fresh) {
+            Ok(id) => Self::Persistent(id),
+            Err(error) => {
+                tracing::warn!(
+                    kind = ?error.kind(),
+                    "the identifier of the web data store cannot be read or written, the page keeps nothing this run"
+                );
+                Self::Ephemeral
+            }
+        }
+    }
+
+    /// The kind of profile the page really gets.
+    #[must_use]
+    pub fn kind(&self) -> ProfileKind {
+        match self {
+            Self::Persistent(_) => ProfileKind::Persistent,
+            Self::Ephemeral => ProfileKind::Ephemeral,
+        }
     }
 }
 
-/// The identifier kept in `folder`.
+/// The canonical 36 character form of an identifier.
+#[must_use]
+pub fn text(id: &[u8; 16]) -> String {
+    let hex = format!("{:032x}", u128::from_be_bytes(*id));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
+/// The identifier `text` holds: the canonical form in any case, surrounding blanks ignored. `None` for any other text
+/// and for all zeros, which WebKit does not take as the identifier of a store.
+#[must_use]
+pub fn parse(text: &str) -> Option<[u8; 16]> {
+    let text = text.trim().as_bytes();
+    if text.len() != 36 {
+        return None;
+    }
+    let mut value = 0_u128;
+    for (at, byte) in text.iter().enumerate() {
+        if matches!(at, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return None;
+            }
+        } else {
+            value = (value << 4) | u128::from(char::from(*byte).to_digit(16)?);
+        }
+    }
+    (value != 0).then(|| value.to_be_bytes())
+}
+
+/// What lies where Store.id belongs.
+enum Kept {
+    Identifier([u8; 16]),
+    Nothing,
+    /// A file without a usable identifier.
+    Damaged,
+    /// A folder, or anything else that is no file.
+    NotAFile,
+}
+
+fn look(place: &Path) -> io::Result<Kept> {
+    match fs::metadata(place) {
+        Ok(metadata) if !metadata.is_file() => return Ok(Kept::NotAFile),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Kept::Nothing),
+        Err(error) => return Err(error),
+    }
+    let mut bytes = Vec::new();
+    File::open(place)?.take(MOST_BYTES + 1).read_to_end(&mut bytes)?;
+    let identifier = std::str::from_utf8(&bytes)
+        .ok()
+        .filter(|_| bytes.len() as u64 <= MOST_BYTES)
+        .and_then(parse);
+    Ok(identifier.map_or(Kept::Damaged, Kept::Identifier))
+}
+
+/// The identifier kept in `folder`; when there is none, what `fresh` gives is written and kept from then on. A Store.id
+/// without a usable identifier is replaced, and something in its place that is no file is renamed and stays in the
+/// folder, both with a warning.
 ///
 /// # Errors
-/// Any I/O error of reading or writing `Store.id`.
-pub fn identifier(_folder: &Path, _fresh: impl FnOnce() -> [u8; 16]) -> io::Result<[u8; 16]> {
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+/// Any I/O error of reading a Store.id that is there, or of writing the new one; the file is then left as it is.
+/// [`io::ErrorKind::InvalidInput`] when `fresh` gives all zeros.
+pub fn identifier(folder: &Path, fresh: impl FnOnce() -> [u8; 16]) -> io::Result<[u8; 16]> {
+    let place = folder.join(FILE);
+    let kept = look(&place)?;
+    if let Kept::Identifier(id) = kept {
+        return Ok(id);
+    }
+    let id = fresh();
+    if id == [0; 16] {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let staged = folder.join(NEW_FILE);
+    let mut file = File::create(&staged)?;
+    file.write_all(format!("{}\n", text(&id)).as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    if matches!(kept, Kept::NotAFile) {
+        set_aside(folder, &place)?;
+    }
+    fs::rename(&staged, &place)?;
+    match kept {
+        Kept::Damaged => tracing::warn!(
+            "the identifier of the web data store was unusable and is replaced, the page starts without its old data"
+        ),
+        Kept::NotAFile => tracing::warn!(
+            "something that is no file lay in the place of the web data store's identifier and is set aside, the page \
+             starts without its old data"
+        ),
+        Kept::Identifier(_) | Kept::Nothing => {}
+    }
+    Ok(id)
+}
+
+/// Renames what lies at `place` to the first free name of Store.id.old, Store.id.2.old and so on. Nothing is deleted.
+fn set_aside(folder: &Path, place: &Path) -> io::Result<()> {
+    for number in 1..=MOST_ASIDE {
+        let name = match number {
+            1 => format!("{FILE}.old"),
+            _ => format!("{FILE}.{number}.old"),
+        };
+        let aside = folder.join(name);
+        match fs::symlink_metadata(&aside) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return fs::rename(place, aside),
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
 
 #[cfg(test)]
 mod tests {
     use std::{
-        env, fs,
+        env,
         path::PathBuf,
         process,
         sync::atomic::{AtomicU32, Ordering},
         time::Duration,
     };
 
-    use sucrose_engine_web::profile::{self, ProfileKind};
+    use sucrose_engine_web::profile;
 
     use super::*;
 
