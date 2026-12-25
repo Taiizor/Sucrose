@@ -6,6 +6,8 @@
 
 use std::{
     path::PathBuf,
+    sync::{Arc, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -290,6 +292,61 @@ fn a_light_pause_holds_the_position_and_the_stretch_modes_do_not_disturb_playbac
     let (period, is_final) = player.frame_period();
     eprintln!("frame period {period:.4} s, final {is_final}");
     assert!(is_final, "the container's frame rate is read once playing");
+}
+
+/// The thread that owns the surface gives a new size, and the clock thread waits for events and reads the position, while
+/// a command is at work. libVLC can need the first of the two threads before that command ends, and it joins the other at
+/// the renderer's end, so neither call may wait for the command (review of plan 06-44, a deadlock on macOS).
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_new_size_and_the_clock_never_wait_for_a_command_and_the_size_follows_it() {
+    let player = Arc::new(open(false));
+    wait_until(12, "position", || player.position_s().is_some());
+    // The events of the start are handled: what wakes below is the end of the command.
+    while player.wait_event(Duration::from_millis(300)) {}
+    // Due for the clock thread's next wait, as after every change of the role.
+    player.set_audio(true).expect("the master plays sound");
+
+    let other = Arc::clone(&player);
+    let (done, finished) = mpsc::channel();
+    let read = player.while_a_command_works(|| {
+        thread::spawn(move || {
+            other.set_size((1280, 720));
+            other.wait_event(Duration::from_millis(10));
+            let _ = done.send((other.position_s(), other.has_taken_the_size()));
+        });
+        finished.recv_timeout(Duration::from_secs(5))
+    });
+
+    let (position, taken) = read.expect("a call of the surface's or the clock's thread waited for the command");
+    assert_eq!(position, None, "no position is read under a command");
+    assert!(!taken, "libVLC is given nothing under a command");
+
+    let asked = Instant::now();
+    assert!(
+        player.wait_event(Duration::from_secs(5)),
+        "the end of the command wakes the clock thread"
+    );
+    eprintln!("woken {} ms after the command", asked.elapsed().as_millis());
+    assert!(player.has_taken_the_size(), "the clock thread gave libVLC the size");
+    assert!(player.position_s().is_some(), "the position is read again");
+
+    // Without a command at work the size is taken at once, as before.
+    player.set_size((1920, 1080));
+    assert!(player.has_taken_the_size());
+
+    // After the end of a pass every wait looks whether the video has to play again.
+    wait_until(12, "end", || player.has_ended());
+    let other = Arc::clone(&player);
+    let (done, finished) = mpsc::channel();
+    let waited = player.while_a_command_works(|| {
+        thread::spawn(move || {
+            other.wait_event(Duration::from_millis(10));
+            let _ = done.send(());
+        });
+        finished.recv_timeout(Duration::from_secs(5))
+    });
+    waited.expect("the wait after the end of a pass waited for the command");
 }
 
 #[test]

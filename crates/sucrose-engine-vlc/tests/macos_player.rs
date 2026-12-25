@@ -339,9 +339,9 @@ mod macos {
             );
 
             // The clock runs.
-            let before = player.position_s().expect("a position after the first picture");
+            let before = position(&player);
             turn(Duration::from_secs(1));
-            let after = player.position_s().expect("a position");
+            let after = position(&player);
             let length = player.duration_s().expect("a length");
             eprintln!("vlc_player: {name} clock {before:.3} s then {after:.3} s of {length:.3} s");
             assert!(
@@ -369,7 +369,67 @@ mod macos {
         eprintln!("vlc_player: play checks passed");
         eprintln!("vlc_player: end checks passed");
 
+        nobody_waits_for_a_command(&stage);
         controls(&stage);
+    }
+
+    /// A new source that comes while the output of the old input opens: the command holds the player's lock until this, the
+    /// main thread, has made libVLC's view. The new size of the surface comes on this thread, and the renderer joins its
+    /// clock thread here at its end, so neither may wait for the command, else all of them stand still for ever.
+    fn nobody_waits_for_a_command(stage: &Stage) {
+        const COME_BACK: Duration = Duration::from_secs(5);
+        let video = tone_mp4();
+        let playing = stage.open(&video);
+        // The run loop stands still, so libVLC gets as far as the view it wants from this thread.
+        thread::sleep(Duration::from_secs(3));
+        let loading = {
+            let player = Arc::clone(&playing.player);
+            let video = video.clone();
+            thread::spawn(move || player.load_source(&video, &settings()).expect("the next input"))
+        };
+        thread::sleep(Duration::from_secs(1));
+        assert!(
+            !loading.is_finished(),
+            "the new source did not wait for the main thread, so this run proves nothing"
+        );
+
+        let asked = Instant::now();
+        let (width, height) = stage.size;
+        playing.player.set_size((width, height / 2));
+        playing.player.set_size(stage.size);
+        let resized = asked.elapsed();
+        // What the renderer's clock thread calls, and the join of it without a turn of the run loop.
+        let clock = {
+            let player = Arc::clone(&playing.player);
+            thread::spawn(move || {
+                player.wait_event(Duration::from_millis(50));
+                (player.position_s(), player.speed())
+            })
+        };
+        while !clock.is_finished() && asked.elapsed() < COME_BACK {
+            thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!(
+            "vlc_player: under a new source that waits, a size took {} us and the clock's calls {} ms, still waiting: {}",
+            resized.as_micros(),
+            asked.elapsed().as_millis(),
+            !loading.is_finished()
+        );
+        assert!(clock.is_finished(), "the clock's calls wait for the command");
+        clock.join().expect("the clock's calls");
+
+        assert!(
+            wait_until(PICTURE_LIMIT, || loading.is_finished()),
+            "the new source does not end while the run loop turns"
+        );
+        loading.join().expect("the new source");
+        let first = playing.first_picture();
+        eprintln!(
+            "vlc_player: the new source shows its picture {} ms after the start",
+            first.as_millis()
+        );
+        ends_in_time(playing, "after a size came during a new source");
+        eprintln!("vlc_player: waiting checks passed");
     }
 
     fn settings() -> PlaybackSettings {
@@ -380,8 +440,14 @@ mod macos {
         }
     }
 
+    /// Asked again for a moment, because there is no position while the clock thread works on the player.
     fn position(player: &Player) -> f64 {
-        player.position_s().expect("a position")
+        let mut position = None;
+        wait_until(Duration::from_secs(1), || {
+            position = player.position_s();
+            position.is_some()
+        });
+        position.expect("a position")
     }
 
     /// The controls the Windows player has, on one player of the 6 s video.

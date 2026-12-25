@@ -3,8 +3,15 @@
 //!
 //! libVLC calls its event callbacks on its own threads and deadlocks when a callback calls back into the player
 //! (T-04-159), so a callback only sets flags and wakes the clock thread through a channel; every libVLC call is made from
-//! the renderer's own threads. The commands (pause, loop, stretch, a new source) go through one lock, the clock reads
-//! do not take it.
+//! the renderer's own threads.
+//!
+//! The commands (pause, loop, stretch, a new source) go through one lock ([`Commands`]), and two threads never wait for
+//! it: the thread that owns the surface (the process main thread on macOS) and the clock thread, which that thread joins
+//! at the end. A new source, a rebuilt media and the stop of a Heavy pause hold the lock while libVLC ends the old input
+//! (`release_input_thread` in lib/media_player.c, under libVLC's own input lock, which nearly every call takes for a
+//! moment). libVLC then joins the input thread, that one its decoders, a decoder that is opening a video output waits for
+//! the output's thread, and on macOS that one waits for the main thread (`dispatch_sync` in caopengllayer.m,
+//! `waitUntilDone:YES` in macosx.m). A main thread that waited for the lock would close that circle.
 //!
 //! On macOS libVLC draws into the surface's view and its video output talks to the main thread while it opens and
 //! closes. A player that is dropped on the main thread therefore stops on a helper thread while the main run loop turns,
@@ -14,10 +21,11 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
+    ops::{Deref, DerefMut},
     path::Path,
     ptr,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -417,7 +425,102 @@ impl LoopControl {
     }
 }
 
-/// What the commands change; every command holds the lock for its whole libVLC work, so changes apply in order.
+/// The lock of what the commands change (see the module docs). A command takes it with [`Commands::lock`] and holds it for
+/// its whole libVLC work, so changes apply in order. The surface's thread and the clock thread only try it
+/// ([`Commands::try_lock`]) and leave what they wanted to the clock thread's next wait, which the end of the command cuts
+/// short.
+struct Commands<T> {
+    state: Mutex<T>,
+    /// Set by a try that found the lock taken: whoever holds it wakes the clock thread once it is free.
+    refused: AtomicBool,
+    wake: Sender<()>,
+}
+
+impl<T> Commands<T> {
+    fn new(state: T, wake: Sender<()>) -> Self {
+        Self {
+            state: Mutex::new(state),
+            refused: AtomicBool::new(false),
+            wake,
+        }
+    }
+
+    /// Waits for the lock: only for a command, on a thread that neither owns the surface nor is joined by that one, and
+    /// for the start on the surface's thread, while nobody else has the player.
+    fn lock(&self) -> Held<'_, T> {
+        self.held(self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The lock when it is free, else `None` at once; the clock thread is then woken when it is free.
+    fn try_lock(&self) -> Option<Held<'_, T>> {
+        let state = self.free().or_else(|| {
+            // Tried again once the flag is set: a holder that let go in between did not see it.
+            self.refused.store(true, Ordering::SeqCst);
+            self.free()
+        })?;
+        Some(self.held(state))
+    }
+
+    fn free(&self) -> Option<MutexGuard<'_, T>> {
+        match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        }
+    }
+
+    fn held<'a>(&'a self, state: MutexGuard<'a, T>) -> Held<'a, T> {
+        Held {
+            state,
+            _after: WakeRefused {
+                refused: &self.refused,
+                wake: &self.wake,
+            },
+        }
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.state.get_mut().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The state while its lock is held.
+struct Held<'a, T> {
+    state: MutexGuard<'a, T>,
+    /// Dropped after the guard (fields go in their order), so the lock is free when the clock thread is woken.
+    _after: WakeRefused<'a>,
+}
+
+impl<T> Deref for Held<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.state
+    }
+}
+
+impl<T> DerefMut for Held<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.state
+    }
+}
+
+/// Wakes the clock thread when dropped, if the lock was refused to someone meanwhile.
+struct WakeRefused<'a> {
+    refused: &'a AtomicBool,
+    wake: &'a Sender<()>,
+}
+
+impl Drop for WakeRefused<'_> {
+    fn drop(&mut self) {
+        if self.refused.swap(false, Ordering::SeqCst) {
+            // A closed channel means the engine is going away.
+            let _ = self.wake.send(());
+        }
+    }
+}
+
+/// What the commands change, behind [`Commands`].
 struct State {
     media: MediaPtr,
     source: CString,
@@ -436,8 +539,6 @@ struct State {
     starts_late: bool,
     hardware_decoding: bool,
     stretch: Stretch,
-    /// The surface size in pixels, which the stretch arguments follow (DESK-05).
-    size: (u32, u32),
     /// Whether this player plays sound: only the master clock does (D-02).
     audio_on: bool,
     /// Whether the page mute is on (the audio controller's mute: a follower, a wallpaper volume of 0). It switches the
@@ -468,7 +569,12 @@ pub struct Player {
     shared: Arc<Shared>,
     /// The channel the callbacks wake; only the clock thread waits on it.
     events: Mutex<Receiver<()>>,
-    state: Mutex<State>,
+    state: Commands<State>,
+    /// The size in pixels of the view libVLC draws in, which the stretch arguments follow (DESK-05), as [`packed`] makes it.
+    /// Outside the state, because the surface's thread sets it and must not wait for the lock.
+    size: AtomicU64,
+    /// Set while libVLC has not been given the newest size.
+    size_dirty: AtomicBool,
     /// Whether the wallpaper is paused (Light and Heavy alike).
     paused: AtomicBool,
     /// Whether a Loop Mode change during a pass sets the repeat count of the input that plays.
@@ -478,7 +584,7 @@ pub struct Player {
 // SAFETY: the raw pointers are libVLC objects that are only freed in `Drop`, and libVLC's player API may be called from
 // any thread (the callbacks are the only place it must not be). The pointers are never exposed.
 unsafe impl Send for Player {}
-// SAFETY: see `Send`; every call goes through libVLC's own locking and the state's lock.
+// SAFETY: see `Send`; every call goes through libVLC's own locking, and what the commands change through the state's lock.
 unsafe impl Sync for Player {}
 
 fn start_failure(reason: impl Into<String>) -> EngineError {
@@ -501,7 +607,7 @@ impl Player {
         extra: &[&str],
     ) -> Result<Self, EngineError> {
         let (wake, events) = mpsc::channel();
-        let mut shared = Shared::new(wake);
+        let mut shared = Shared::new(wake.clone());
         // A player without a window (the crate's tests) has dummy outputs, which answer like real ones.
         shared.needs_video_out = cfg!(target_os = "macos");
         let shared = Arc::new(shared);
@@ -517,23 +623,27 @@ impl Player {
             data: Arc::into_raw(Arc::clone(&shared)),
             shared,
             events: Mutex::new(events),
-            state: Mutex::new(State {
-                media: MediaPtr(ptr::null_mut()),
-                source,
-                looping: settings.looping,
-                media_loops: settings.looping,
-                input_loops: settings.looping,
-                starts_late: false,
-                hardware_decoding: settings.hardware_decoding,
-                stretch: settings.stretch,
-                size,
-                audio_on: false,
-                page_muted: false,
-                level: settings.volume.min(100),
-                released: None,
-                adjust_enabled: false,
-                set_speed: None,
-            }),
+            state: Commands::new(
+                State {
+                    media: MediaPtr(ptr::null_mut()),
+                    source,
+                    looping: settings.looping,
+                    media_loops: settings.looping,
+                    input_loops: settings.looping,
+                    starts_late: false,
+                    hardware_decoding: settings.hardware_decoding,
+                    stretch: settings.stretch,
+                    audio_on: false,
+                    page_muted: false,
+                    level: settings.volume.min(100),
+                    released: None,
+                    adjust_enabled: false,
+                    set_speed: None,
+                },
+                wake,
+            ),
+            size: AtomicU64::new(packed(size)),
+            size_dirty: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             loop_control,
         };
@@ -580,10 +690,8 @@ impl Player {
             player.vlc.api.libvlc_video_set_key_input(player.player, 0);
             player.vlc.api.libvlc_video_set_mouse_input(player.player, 0);
         }
-        {
-            let mut state = player.state.lock().unwrap_or_else(PoisonError::into_inner);
-            player.begin(&mut state, None)?;
-        }
+        // Nobody else has the player yet, so the lock is free.
+        player.begin(&mut player.state.lock(), None)?;
         // Whether libvlccore's functions are there; the first count that does not read back turns the path off with a
         // warning ([`LoopControl::record`]).
         tracing::info!(available = player.loop_control.usable(), "libvlccore loop control");
@@ -772,7 +880,7 @@ impl Player {
 
     /// Sets the aspect ratio, the crop and the scale the stretch mode asks for on the surface's size (DESK-05).
     fn apply_stretch(&self, state: &State) {
-        let args = stretch_args(state.stretch, state.size);
+        let args = stretch_args(state.stretch, unpacked(self.size.load(Ordering::SeqCst)));
         let aspect = args.aspect.and_then(|text| CString::new(text).ok());
         let crop = args.crop.and_then(|text| CString::new(text).ok());
         // SAFETY: `player` is live; a null pointer resets the setting, otherwise the strings are NUL-terminated and
@@ -843,7 +951,7 @@ impl Player {
     /// # Errors
     /// When the resume cannot start playing again; the file stays released and the next resume tries again.
     pub fn set_paused(&self, paused: bool, heavy: bool) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         if paused {
             if state.released.is_none() {
                 // SAFETY: `player` is live.
@@ -963,7 +1071,7 @@ impl Player {
     /// # Errors
     /// Never today; the result keeps the shape of the engine trait.
     pub fn set_page_mute(&self, muted: bool) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.page_muted = muted;
         if state.released.is_none() && self.shared.audio_ready() {
             self.apply_sound(&state);
@@ -979,7 +1087,7 @@ impl Player {
     /// # Errors
     /// Never today; the result keeps the shape of the engine trait.
     pub fn set_volume(&self, level: u8) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.level = level.min(100);
         if state.released.is_none() && self.shared.audio_ready() {
             self.apply_sound(&state);
@@ -1007,7 +1115,7 @@ impl Player {
     /// # Errors
     /// Never today; the result keeps the shape of the engine trait.
     pub fn set_audio(&self, on: bool) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.audio_on = on;
         if state.released.is_none() && self.shared.audio_ready() {
             self.apply_sound(&state);
@@ -1034,7 +1142,7 @@ impl Player {
     /// # Errors
     /// When libVLC cannot play the rebuilt media.
     pub fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         if state.looping == looping {
             return Ok(());
         }
@@ -1085,7 +1193,10 @@ impl Player {
     /// The pass that played when Loop Mode was turned on has ended: a repeating media plays from the start. Runs on the
     /// clock thread, because a libVLC callback must not call libVLC; the end's last picture stays until the new first one.
     fn loop_after_the_pass(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        // A command at work may start a new input by itself; the next wait looks again.
+        let Some(mut state) = self.state.try_lock() else {
+            return;
+        };
         if !state.looping || state.input_loops || state.released.is_some() || !self.has_ended() {
             return;
         }
@@ -1100,19 +1211,47 @@ impl Player {
     /// # Errors
     /// Never today; the result keeps the shape of the engine trait.
     pub fn set_stretch(&self, stretch: Stretch) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.stretch = stretch;
         self.apply_stretch(&state);
         Ok(())
     }
 
-    /// The surface changed size: the stretch arguments follow it (libVLC's own window follows its parent).
+    /// The view libVLC draws in changed size: the stretch arguments follow it (libVLC's own window follows its parent).
+    /// Never waits, for the thread that owns the surface calls it: while a command is at work the clock thread gives
+    /// libVLC the size once the command is done.
     pub fn set_size(&self, size: (u32, u32)) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.size != size {
-            state.size = size;
+        let size = packed(size);
+        if self.size.swap(size, Ordering::SeqCst) != size {
+            self.size_dirty.store(true, Ordering::SeqCst);
+            self.follow_size();
+        }
+    }
+
+    /// Gives libVLC a new size, when there is one and no command is at work.
+    fn follow_size(&self) {
+        if self.size_dirty.load(Ordering::SeqCst)
+            && let Some(state) = self.state.try_lock()
+            // Cleared before the size is read, so one that comes meanwhile is applied by the next call.
+            && self.size_dirty.swap(false, Ordering::SeqCst)
+        {
             self.apply_stretch(&state);
         }
+    }
+
+    /// Runs `during` as a command does, with the lock of the state held: what the surface's thread and the clock thread
+    /// call meanwhile must come back. For the crate's own tests.
+    #[cfg(feature = "test-support")]
+    pub fn while_a_command_works<T>(&self, during: impl FnOnce() -> T) -> T {
+        let _state = self.state.lock();
+        during()
+    }
+
+    /// Whether libVLC has the newest size. For the crate's own tests.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn has_taken_the_size(&self) -> bool {
+        !self.size_dirty.load(Ordering::SeqCst)
     }
 
     /// Whether a Loop Mode change during a pass still sets the repeat count of the input that plays, through libvlccore
@@ -1129,7 +1268,7 @@ impl Player {
     pub fn load_source(&self, source: &Path, settings: &PlaybackSettings) -> Result<(), EngineError> {
         let source = CString::new(source.to_string_lossy().as_bytes())
             .map_err(|_| start_failure("the wallpaper's file name holds a NUL character"))?;
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.source = source;
         state.looping = settings.looping;
         state.hardware_decoding = settings.hardware_decoding;
@@ -1139,9 +1278,12 @@ impl Player {
         self.begin(&mut state, None)
     }
 
-    /// The playback position in seconds, or `None` before the first frame.
+    /// The playback position in seconds, or `None` before the first frame and while a command is at work: libVLC answers
+    /// under the input lock that command can hold, and the clock thread must not wait for it. The clock thread is then
+    /// woken when the command is done.
     #[must_use]
     pub fn position_s(&self) -> Option<f64> {
+        let _state = self.state.try_lock()?;
         if !self.has_started() {
             return None;
         }
@@ -1169,7 +1311,7 @@ impl Player {
             return (frame_period(None), false);
         }
         // The lock is only tried: a command that holds it (a new source) must not stall a follower's reading.
-        let Ok(state) = self.state.try_lock() else {
+        let Some(state) = self.state.try_lock() else {
             return (frame_period(None), false);
         };
         match self.video_frame_rate(state.media.0) {
@@ -1243,7 +1385,7 @@ impl Player {
     /// # Errors
     /// Never today; the result keeps the shape of the engine trait.
     pub fn set_adjust(&self, adjust: Adjust, value: f32) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         // SAFETY: `player` is live for as long as `self`; the option is one of libVLC's adjust options.
         unsafe {
             if !state.adjust_enabled {
@@ -1274,7 +1416,7 @@ impl Player {
     /// # Errors
     /// When libVLC refuses the speed.
     pub fn set_set_speed(&self, speed: f64) -> Result<(), EngineError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock();
         state.set_speed = Some(speed);
         if state.released.is_some() {
             // The resume puts it on the input.
@@ -1341,8 +1483,10 @@ impl Player {
     }
 
     /// Waits up to `timeout` for something the clock cares about. Only the clock thread calls it; it also applies the
-    /// sound settings libVLC could not take before its tracks and audio output existed, and plays a repeating media from
-    /// the start once a pass ends that played when Loop Mode was turned on ([`Player::set_loop`]).
+    /// sound settings libVLC could not take before its tracks and audio output existed and a size that came while a command
+    /// was at work, and plays a repeating media from the start once a pass ends that played when Loop Mode was turned on
+    /// ([`Player::set_loop`]). It never waits for a command: what is due stays due and is done by the next call, which the
+    /// end of the command wakes.
     pub fn wait_event(&self, timeout: Duration) -> bool {
         let woken = {
             let guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1360,12 +1504,15 @@ impl Player {
                 }
             }
         };
+        self.follow_size();
         // A rebuilt input's audio switch waits for its video output (`Shared::audio_waits`), whose event wakes this wait.
-        if self.shared.audio_ready() && self.shared.audio_dirty.swap(false, Ordering::AcqRel) {
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if state.released.is_none() {
-                self.apply_sound(&state);
-            }
+        if self.shared.audio_ready()
+            && self.shared.audio_dirty.load(Ordering::Acquire)
+            && let Some(state) = self.state.try_lock()
+            && self.shared.audio_dirty.swap(false, Ordering::AcqRel)
+            && state.released.is_none()
+        {
+            self.apply_sound(&state);
         }
         if self.has_ended() {
             self.loop_after_the_pass();
@@ -1391,6 +1538,16 @@ fn own_volume(has_sessions: bool, audible: bool, level: u8) -> c_int {
     } else {
         0
     }
+}
+
+/// A size in pixels as one number, the width in the upper half, so that one atomic holds it.
+fn packed((width, height): (u32, u32)) -> u64 {
+    u64::from(width) << 32 | u64::from(height)
+}
+
+/// The size [`packed`] made.
+fn unpacked(size: u64) -> (u32, u32) {
+    ((size >> 32) as u32, size as u32)
 }
 
 /// Milliseconds as seconds.
@@ -1496,10 +1653,7 @@ impl Drop for Player {
                     .libvlc_event_detach(self.manager, event, Some(on_event), self.data.cast_mut().cast());
             }
         }
-        let media = std::mem::replace(
-            &mut self.state.get_mut().unwrap_or_else(PoisonError::into_inner).media,
-            MediaPtr(ptr::null_mut()),
-        );
+        let media = std::mem::replace(&mut self.state.get_mut().media, MediaPtr(ptr::null_mut()));
         let ended = end(Teardown {
             vlc: Arc::clone(&self.vlc),
             player: std::mem::replace(&mut self.player, ptr::null_mut()),
@@ -1534,6 +1688,63 @@ mod tests {
         assert!(shared.started.load(Ordering::Acquire));
         assert!(events.try_recv().is_ok());
         assert!(events.try_recv().is_err(), "the second call wakes nothing");
+    }
+
+    fn commands() -> (Commands<u32>, Receiver<()>) {
+        let (wake, woken) = mpsc::channel();
+        (Commands::new(0, wake), woken)
+    }
+
+    #[test]
+    fn a_try_never_waits_for_a_command_and_the_end_of_the_command_wakes_the_clock() {
+        let (commands, woken) = commands();
+        let mut command = commands.lock();
+        *command = 7;
+
+        // On the thread that holds the lock, a call that waited would never come back.
+        assert!(commands.try_lock().is_none(), "a command is at work");
+        assert!(commands.try_lock().is_none());
+        assert!(woken.try_recv().is_err(), "the command still works");
+        drop(command);
+
+        assert!(woken.try_recv().is_ok(), "what was left undone is due now");
+        assert!(woken.try_recv().is_err(), "one wake covers every refused try");
+        assert_eq!(commands.try_lock().as_deref(), Some(&7));
+    }
+
+    #[test]
+    fn a_lock_nobody_was_refused_wakes_nobody() {
+        // Else the clock thread's own tries would wake it for ever.
+        let (commands, woken) = commands();
+
+        drop(commands.lock());
+        drop(commands.try_lock().expect("free"));
+
+        assert!(woken.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_command_that_panicked_leaves_the_lock_usable() {
+        let (commands, _woken) = commands();
+        let commands = Arc::new(commands);
+        let panicking = Arc::clone(&commands);
+        let ended = thread::spawn(move || {
+            let _state = panicking.lock();
+            panic!("expected by the test");
+        })
+        .join();
+        assert!(ended.is_err());
+
+        assert!(commands.try_lock().is_some(), "as before for a command");
+        drop(commands.lock());
+    }
+
+    #[test]
+    fn a_size_survives_its_packing() {
+        for size in [(0, 0), (1920, 1080), (7680, 4320), (1, u32::MAX), (u32::MAX, 1)] {
+            assert_eq!(unpacked(packed(size)), size);
+        }
+        assert_ne!(packed((1920, 1080)), packed((1080, 1920)));
     }
 
     #[test]
