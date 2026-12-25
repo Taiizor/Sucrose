@@ -544,8 +544,7 @@ impl GifPump {
     }
 
     fn arm(&self, wait: Duration) {
-        let ms = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);
-        self.timers.set(GIF_TIMER, ms);
+        self.timers.set(GIF_TIMER, timer_ms(wait, cfg!(target_os = "macos")));
     }
 
     /// The Unix time at `now` by the pump's own clock.
@@ -907,6 +906,19 @@ impl SurfacePump for GifPump {
     }
 }
 
+/// The `wait` in the whole milliseconds a loop timer counts in, at least one. A timer that is `precise` (macOS's
+/// CFRunLoopTimer) gets the next whole one: rounded down it fires before the frame is due, and the rest of under a
+/// millisecond is then waited for with the shortest timer there is, 10 ms. Windows' timer comes late by more than that
+/// anyway and keeps the whole milliseconds of the wait.
+fn timer_ms(wait: Duration, precise: bool) -> u32 {
+    let ms = if precise {
+        wait.as_nanos().div_ceil(1_000_000)
+    } else {
+        wait.as_millis()
+    };
+    u32::try_from(ms).unwrap_or(u32::MAX).max(1)
+}
+
 /// The width and height of the surface rectangle (left, top, right, bottom), never below one pixel.
 #[must_use]
 pub fn surface_size(rect: [i32; 4]) -> (u32, u32) {
@@ -1190,6 +1202,48 @@ mod tests {
                 thread::sleep(Duration::from_millis(2));
             }
         }
+    }
+
+    #[test]
+    fn a_wait_is_given_to_a_precise_timer_in_the_next_whole_millisecond_and_to_windows_as_before() {
+        let micros = Duration::from_micros;
+        for (wait, precise, windows) in [
+            (micros(0), 1, 1),
+            (micros(400), 1, 1),
+            (micros(19_750), 20, 19),
+            (micros(20_000), 20, 20),
+            (Duration::from_nanos(20_000_001), 21, 20),
+            (Duration::MAX, u32::MAX, u32::MAX),
+        ] {
+            assert_eq!(timer_ms(wait, true), precise, "{wait:?}");
+            assert_eq!(timer_ms(wait, false), windows, "{wait:?}");
+        }
+    }
+
+    #[test]
+    fn the_frames_of_a_fast_animation_come_evenly_on_a_precise_timer() {
+        // The pump's own steps on a timer that fires 0.25 ms after its time and, as every loop timer of ours, takes 10 ms
+        // at least: a frame is shown when it is due, and the timer is armed again for what is left.
+        const DELAY: Duration = Duration::from_millis(20);
+        let furthest_off = |precise: bool| {
+            let (mut now, mut due) = (Duration::ZERO, DELAY);
+            let (mut shown, mut furthest) = (now, Duration::ZERO);
+            for _ in 0..500 {
+                let ms = timer_ms(due.saturating_sub(now), precise).max(10);
+                now += Duration::from_millis(u64::from(ms)) + Duration::from_micros(250);
+                if now >= due {
+                    furthest = furthest.max((now - shown).abs_diff(DELAY));
+                    shown = now;
+                    due += DELAY;
+                }
+            }
+            furthest
+        };
+
+        let off = furthest_off(true);
+        assert!(off <= Duration::from_millis(1), "an interval is {off:?} off");
+        // What the rounding is for: with the wait rounded down a frame waits for a second, 10 ms long timer.
+        assert!(furthest_off(false) > Duration::from_millis(5));
     }
 
     #[test]

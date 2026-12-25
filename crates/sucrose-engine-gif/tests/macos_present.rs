@@ -246,9 +246,10 @@ mod macos {
         pump.close();
     }
 
-    /// Twenty frames take their delays, and frames without a delay play at the 100 ms Windows uses.
+    /// Twenty frames take their delays, and frames without a delay play at the 100 ms Windows uses. The gaps between
+    /// neighbouring frames are only printed: a loaded runner makes a gap of its own.
     fn pace_checks(monitor: &MonitorInfo, scratch: &Scratch) {
-        for (name, delay, each) in [("pace", 50, 50), ("zero", 0, DEFAULT_DELAY_MS)] {
+        for (name, delay, each) in [("pace", 50, 50), ("fast", 20, 20), ("zero", 0, DEFAULT_DELAY_MS)] {
             let file = scratch.gif(name, (64, 36), &[delay; 20]);
             let mut rig = Rig::new(monitor, file);
             rig.wait_for_frames(21);
@@ -266,6 +267,18 @@ mod macos {
                  {} ms",
                 took.as_millis(),
                 delays.as_millis()
+            );
+            let gaps: Vec<f64> = shown[..21]
+                .windows(2)
+                .map(|pair| pair[1].at.duration_since(pair[0].at).as_secs_f64() * 1000.0)
+                .collect();
+            let uneven = gaps.iter().filter(|gap| (*gap - f64::from(each)).abs() > 5.0).count();
+            eprintln!(
+                "macos_present: pace {name}: the largest gap between two frames is {:.1} ms and the smallest {:.1} ms, \
+                 {uneven} of {} are more than 5 ms off {each} ms",
+                gaps.iter().copied().fold(f64::MIN, f64::max),
+                gaps.iter().copied().fold(f64::MAX, f64::min),
+                gaps.len()
             );
             // The first frame is noted a moment after the time its delay counts from.
             assert!(
