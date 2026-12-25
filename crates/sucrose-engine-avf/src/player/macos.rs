@@ -9,10 +9,7 @@
 use std::{
     path::Path,
     ptr::{self, NonNull},
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -38,13 +35,12 @@ use sucrose_core::settings::Stretch;
 use sucrose_engine::{PauseLevel, engine::EngineError, fit::layer_rect};
 use sucrose_ipc::protocol::PlaybackSettings;
 
-use super::{Command, FIRST_FRAME_LIMIT, LoopStep, Playback, Published, TimeSource, cannot_play, presented_size};
+use super::{
+    Command, END_GRACE, FIRST_FRAME_LIMIT, LoopStep, Playback, Published, QueueItem, TimeSource, cannot_play, near_end,
+    presented_size,
+};
 use crate::engine::Wake;
 
-/// The poll while a file starts: how late its first picture can be seen.
-const STARTING_MS: u32 = 20;
-/// The poll while it plays: how late an item the looper moved on to can be seen.
-const PLAYING_MS: u32 = 100;
 /// The timescale of a time made from seconds: fine enough for every common frame rate.
 const TIMESCALE: i32 = 90_000;
 
@@ -176,11 +172,12 @@ fn said(error: Option<Retained<NSError>>) -> String {
     )
 }
 
-/// The resume of a Heavy pause that goes on from the middle of a file: the item is sought before the layer shows it.
-struct Resume {
-    position: f64,
-    /// Set by the player once the seek it was given ended.
-    sought: Option<Arc<AtomicBool>>,
+/// What AVFoundation says at the end of a jump the player waits for: whether it got there. Empty until then.
+type Sought = Arc<OnceLock<bool>>;
+
+/// The address of an item, to know it again.
+fn address(item: &Retained<AVPlayerItem>) -> usize {
+    Retained::as_ptr(item) as usize
 }
 
 /// The player of one video in one view. It is not `Send`: it stays on the thread it was made on.
@@ -191,24 +188,32 @@ pub(crate) struct Player {
     host: Retained<CALayer>,
     layer: Retained<AVPlayerLayer>,
     queue: Retained<AVQueuePlayer>,
+    /// The looper of the file, also after it was told to stop: when it goes, it takes its copies out of the queue, the
+    /// one that plays or stands at its end among them.
     looper: Option<Retained<AVPlayerLooper>>,
     observers: Vec<Observer>,
     published: Arc<Published>,
+    /// Wakes the surface thread for the next look.
+    wake: Wake,
     /// The addresses of the items that reached their end, from the notification's thread.
     ended: Arc<Mutex<Vec<usize>>>,
     url: Retained<NSURL>,
-    /// The queue's current item as last seen: a looper plays copies of the item it was given.
+    /// The last item the queue was seen to play: a looper plays copies of the item it was given, and between two of them
+    /// the queue can be empty.
     item: Option<Retained<AVPlayerItem>>,
     /// Whether the tracks of the file were read.
     tracks_read: bool,
     /// The sides of the picture as it is shown, once the file told them.
     picture: Option<(u32, u32)>,
     stretch: Stretch,
-    /// Loop Mode and the Heavy pause.
+    /// The passes of the file: Loop Mode, its end, the Heavy pause.
     playback: Playback,
-    resume: Option<Resume>,
-    /// The item the looper plays ended and the queue has not moved on yet.
-    awaiting_advance: bool,
+    /// The jump the player waits for: to where a file goes on, or back to its start.
+    seeking: Option<Sought>,
+    /// Since when the item stands at its end without a word about it.
+    standing: Option<Instant>,
+    /// When the last frame was left standing.
+    held: Option<Instant>,
     paused: bool,
     speed: f64,
     volume: u8,
@@ -244,9 +249,9 @@ impl Player {
             let url = NSURL::fileURLWithPath(&NSString::from_str(path));
             // SAFETY: on the main thread, as for every call on the player and its layer below.
             let (queue, layer) = unsafe {
+                // The player waits by itself for an item and for data and then plays on, which AVFoundation promises only
+                // while `automaticallyWaitsToMinimizeStalling` keeps its default.
                 let queue = AVQueuePlayer::new(mtm);
-                // A local file needs no buffer before it plays, and a lost audio device must not hold the picture.
-                queue.setAutomaticallyWaitsToMinimizeStalling(false);
                 let layer = AVPlayerLayer::playerLayerWithPlayer(Some(&queue));
                 if let Some(gravity) = AVLayerVideoGravityResize {
                     layer.setVideoGravity(gravity);
@@ -268,6 +273,7 @@ impl Player {
                 looper: None,
                 observers: Vec::new(),
                 published,
+                wake,
                 ended: Arc::default(),
                 url,
                 item: None,
@@ -275,8 +281,9 @@ impl Player {
                 picture: None,
                 stretch: settings.stretch,
                 playback: Playback::new(settings.looping),
-                resume: None,
-                awaiting_advance: false,
+                seeking: None,
+                standing: None,
+                held: None,
                 paused: false,
                 speed: 1.0,
                 volume: settings.volume,
@@ -286,8 +293,8 @@ impl Player {
                 placed: None,
                 closed: false,
             };
-            player.follow_view(&wake);
-            player.follow_ends(&wake);
+            player.follow_view();
+            player.follow_ends();
             player.apply_sound();
             player.load();
             player.place();
@@ -297,26 +304,26 @@ impl Player {
 
     /// Wakes the surface thread when the view gets a new frame (a move of the surface, a Span) or its window a new
     /// backing scale.
-    fn follow_view(&mut self, wake: &Wake) {
+    fn follow_view(&mut self) {
         self.view.setPostsFrameChangedNotifications(true);
         // SAFETY: a constant of AppKit that is never written.
         let resized = unsafe { NSViewFrameDidChangeNotification };
-        let told = Arc::clone(wake);
+        let told = Arc::clone(&self.wake);
         self.observers.push(observe(resized, Some(&self.view), move |_| told()));
         if let Some(window) = self.view.window() {
             // SAFETY: a constant of AppKit that is never written.
             let rescaled = unsafe { NSWindowDidChangeBackingPropertiesNotification };
-            let told = Arc::clone(wake);
+            let told = Arc::clone(&self.wake);
             self.observers.push(observe(rescaled, Some(&window), move |_| told()));
         }
     }
 
     /// Keeps the items that reach their end for the next look, and wakes the surface thread for it.
-    fn follow_ends(&mut self, wake: &Wake) {
+    fn follow_ends(&mut self) {
         // SAFETY: a constant of AVFoundation that is never written.
         let end = unsafe { AVPlayerItemDidPlayToEndTimeNotification };
         let ended = Arc::clone(&self.ended);
-        let told = Arc::clone(wake);
+        let told = Arc::clone(&self.wake);
         self.observers.push(observe(end, None, move |notification| {
             if let Some(item) = notification.object() {
                 ended
@@ -328,38 +335,43 @@ impl Player {
         }));
     }
 
-    /// Gives the queue the file, through a looper in Loop Mode, and plays unless paused.
+    /// Gives the empty queue the file, through a looper in Loop Mode. The next look starts it once it is ready.
     fn load(&mut self) {
-        // SAFETY: on the main thread; the queue holds no item yet, so the item can go into it.
+        // SAFETY: on the main thread; the queue holds no item, so the item can go into it. The player stands still
+        // meanwhile: a looper puts the rate back that it found.
         unsafe {
+            self.queue.setRate(0.0);
             let item = AVPlayerItem::playerItemWithURL(&self.url, self.mtm);
+            // The last frame stays when no looper runs. A looper sets the queue to move on by itself, and puts this back
+            // when it was told to stop or goes.
+            self.queue.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause);
             if self.playback.looper() {
                 // The route of a wrap (06-PROBE.md c_avf_loop, run 51661443686): AVPlayerLooper, not a seek to the start
                 // at the item's end. The looper's longest gap over the four hosted images was 363 ms, the seek's 688 ms
                 // (141, 168, 236 and 363 ms against 170, 177, 235 and 688 ms). Both are over 100 ms there, on images
-                // that decode on the CPU: neither route is gapless.
-                // The looper moves the queue from one copy to the next, so the queue must advance at an item's end.
-                self.queue.setActionAtItemEnd(AVPlayerActionAtItemEnd::Advance);
+                // that decode on the CPU: neither route is gapless. A file that goes on without its looper wraps by the
+                // seek (LoopStep::Replay), which keeps the picture.
                 self.looper = Some(AVPlayerLooper::playerLooperWithPlayer_templateItem(&self.queue, &item));
             } else {
-                // The last frame stays.
-                self.queue.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause);
                 self.queue.insertItem_afterItem(&item, None);
             }
         }
-        self.item = None;
+        // Shown at once only when it plays from its start; else once it was sought.
+        let shown: Option<&AVPlayer> = if self.playback.resuming() {
+            None
+        } else {
+            Some(&self.queue)
+        };
+        // SAFETY: on the main thread.
+        unsafe { self.layer.setPlayer(shown) };
         self.tracks_read = false;
         self.loaded = Instant::now();
-        self.apply_rate();
     }
 
-    /// The rate the player runs at: the speed asked for, or none while paused, after the end and until a resumed file
-    /// was sought.
+    /// Gives the player the rate it should run at now.
     fn apply_rate(&self) {
-        let still = self.paused || self.playback.ended() || self.resume.is_some();
-        let rate = if still { 0.0 } else { self.speed };
         // SAFETY: on the main thread.
-        unsafe { self.queue.setRate(rate as f32) };
+        unsafe { self.queue.setRate(self.playback.rate(self.paused, self.speed) as f32) };
     }
 
     /// Volume and mute are the player's own; a follower plays no sound.
@@ -383,6 +395,8 @@ impl Player {
                 }
             }
             Command::Loop(looping) => {
+                // First a wrap the looper just made: it counts, and what is told to stop is the pass after it.
+                self.follow_queue();
                 if let Some(step) = self.playback.set_loop(looping) {
                     self.carry_out(step);
                 }
@@ -412,14 +426,9 @@ impl Player {
     /// The Heavy step of a pause (D-044): keeps the position and lets go of the items and with them the decoder. The
     /// surface holds the picture meanwhile. Does nothing when the file is released already.
     fn release(&mut self) {
-        let position = match &self.resume {
-            Some(resume) => resume.position,
-            None => self.published.clock_seconds().unwrap_or(0.0),
-        };
-        if !self.playback.release(position) {
+        let Some(position) = self.playback.release(self.published.clock_seconds()) else {
             return;
-        }
-        self.resume = None;
+        };
         self.remove_items();
         // SAFETY: on the main thread.
         unsafe { self.layer.setPlayer(None) };
@@ -433,12 +442,6 @@ impl Player {
             self.apply_rate();
             return;
         };
-        if position > 0.0 {
-            self.resume = Some(Resume { position, sought: None });
-        } else {
-            // SAFETY: on the main thread.
-            unsafe { self.layer.setPlayer(Some(&self.queue)) };
-        }
         self.load();
         tracing::info!(position, "heavy resume");
     }
@@ -448,7 +451,6 @@ impl Player {
         self.stretch = settings.stretch;
         self.volume = settings.volume;
         self.apply_sound();
-        self.resume = None;
         self.remove_items();
         self.playback.new_file(settings.looping);
         self.published.new_media();
@@ -458,50 +460,115 @@ impl Player {
         };
         self.url = NSURL::fileURLWithPath(&NSString::from_str(path));
         if !self.playback.released() {
-            // SAFETY: on the main thread.
-            unsafe { self.layer.setPlayer(Some(&self.queue)) };
             self.load();
         }
     }
 
-    /// Does what a change of Loop Mode or the end of a pass asks for.
+    /// Does what a change of Loop Mode, the end of a pass or a look at the queue asks for.
     fn carry_out(&mut self, step: LoopStep) {
         match step {
-            LoopStep::MakeLooper => {
+            LoopStep::Replay => {
+                if self.can_seek() {
+                    // The clock stands at the end until the item is back at its start.
+                    self.published.set_clock(None);
+                    self.seeking = Some(self.jump_to(0.0));
+                    self.apply_rate();
+                } else {
+                    let step = self.playback.restart();
+                    self.carry_out(step);
+                }
+            }
+            LoopStep::Restart => {
                 self.remove_items();
                 self.load();
                 self.published.wrapped();
             }
+            LoopStep::Reload => {
+                self.remove_items();
+                self.load();
+            }
             LoopStep::DisableLooper => {
-                // SAFETY: on the main thread. Without the looper the queue must stop at the end of the item it plays.
-                unsafe {
-                    if let Some(looper) = self.looper.take() {
+                // SAFETY: on the main thread. The looper lets the copy that plays go on to its end, where the queue must
+                // stop now.
+                let holds_item = unsafe {
+                    if let Some(looper) = &self.looper {
                         looper.disableLooping();
                     }
                     self.queue.setActionAtItemEnd(AVPlayerActionAtItemEnd::Pause);
+                    self.queue.currentItem().is_some()
+                };
+                if let Some(step) = self.playback.looper_disabled(holds_item) {
+                    self.carry_out(step);
                 }
             }
-            LoopStep::Hold => {
-                tracing::info!("the video ended, its last frame stays");
-                self.published.wake();
+            LoopStep::Hold => self.hold(),
+            LoopStep::Wrapped => {
+                self.seeking = None;
+                // The clock of the item before stands at its end.
+                self.published.set_clock(None);
+                if self.published.has_started() {
+                    self.published.wrapped();
+                    tracing::debug!("the video starts over");
+                }
             }
+            LoopStep::Show => {
+                // SAFETY: on the main thread.
+                unsafe { self.layer.setPlayer(Some(&self.queue)) };
+                self.apply_rate();
+            }
+            // The next look asks for it.
+            LoopStep::SeekAgain => self.seeking = None,
         }
     }
 
-    /// Jumps to `position`; a resume that is still on its way goes there instead.
+    /// Leaves the last frame standing. A looper that was told to stop puts the queue back as it was before it, and an
+    /// item it took away then comes back at its last frame.
+    fn hold(&mut self) {
+        // SAFETY: on the main thread.
+        if unsafe { self.queue.currentItem() }.is_some() {
+            tracing::info!("the video ended, its last frame stays");
+            self.held = Some(Instant::now());
+            self.apply_rate();
+            self.published.wake();
+        } else {
+            tracing::info!("the video ended and left the queue, its last frame is loaded again");
+            let step = self.playback.last_frame_lost();
+            self.carry_out(step);
+        }
+    }
+
+    /// Jumps to `position`; a file that is on its way to where it goes on, or back to its start, goes there instead.
     fn seek(&mut self, position: f64) {
-        if let Some(resume) = &mut self.resume {
-            resume.position = position;
-            resume.sought = None;
+        if let Some(step) = self.playback.jump(position) {
+            self.carry_out(step);
             return;
         }
         // A jump that cannot be taken now is dropped; a follower that is still off asks again.
         if !position.is_finite() || !self.can_seek() {
             return;
         }
+        if self.playback.replaying() {
+            self.seeking = Some(self.jump_to(position));
+            return;
+        }
         let published = Arc::clone(&self.published);
         let done = RcBlock::new(move |_finished: Bool| published.wake());
         core_media::seek(&self.queue, position, &done);
+    }
+
+    /// Starts a jump the player waits for; the surface thread is woken at its end. The item has to be ready
+    /// ([`Player::can_seek`]).
+    fn jump_to(&self, position: f64) -> Sought {
+        let sought = Sought::default();
+        let answer = Arc::clone(&sought);
+        let told = Arc::clone(&self.wake);
+        let done = RcBlock::new(move |finished: Bool| {
+            // Called once, so the cell is still empty.
+            let _ = answer.set(finished.as_bool());
+            told();
+        });
+        core_media::seek(&self.queue, position, &done);
+        sought
     }
 
     /// Whether the player takes a seek that reports its end: AVFoundation raises an exception, which ends the program,
@@ -517,32 +584,71 @@ impl Player {
         }
     }
 
-    /// Takes a resume one step on once the item is ready: the seek first, then the layer and the play.
-    fn go_on_resuming(&mut self) {
-        let can_seek = self.can_seek();
-        let Some(resume) = &mut self.resume else {
-            return;
-        };
-        match &resume.sought {
-            None if !can_seek => {}
-            None => {
-                let sought = Arc::new(AtomicBool::new(false));
-                let told = Arc::clone(&sought);
-                let published = Arc::clone(&self.published);
-                let done = RcBlock::new(move |_finished: Bool| {
-                    told.store(true, Ordering::SeqCst);
-                    published.wake();
-                });
-                core_media::seek(&self.queue, resume.position, &done);
-                resume.sought = Some(sought);
+    /// Takes the jump the player waits for one step on, once the item is ready.
+    fn follow_jump(&mut self) {
+        let answer = self.seeking.as_ref().and_then(|sought| sought.get().copied());
+        if let Some(finished) = answer {
+            self.seeking = None;
+            if let Some(step) = self.playback.sought(finished) {
+                self.carry_out(step);
             }
-            Some(sought) if sought.load(Ordering::SeqCst) => {
-                self.resume = None;
-                // SAFETY: on the main thread.
-                unsafe { self.layer.setPlayer(Some(&self.queue)) };
-                self.apply_rate();
+        }
+        let duration = self.published.duration().unwrap_or(0.0);
+        if self.seeking.is_none()
+            && let Some(position) = self.playback.resume_target(duration, self.published.frame_period().0)
+            && self.can_seek()
+        {
+            self.seeking = Some(self.jump_to(position));
+        }
+    }
+
+    /// Looks at the queue: whether it moved on to the looper's next copy, and whether an item ended.
+    fn follow_queue(&mut self) {
+        let ended = std::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner));
+        // SAFETY: on the main thread.
+        let current = unsafe { self.queue.currentItem() };
+        let (before, now) = (self.item.as_ref().map(address), current.as_ref().map(address));
+        let is_over = |item: Option<usize>| item.is_some_and(|item| ended.contains(&item));
+        let seen = QueueItem::of(before, now);
+        // Kept while the queue is empty: the looper's next copy is another one than this.
+        if current.is_some() {
+            self.item = current;
+        }
+        if let Some(step) = self.playback.queue_seen(seen, is_over(before)) {
+            self.carry_out(step);
+        }
+        // A short file can be over again by the time it is first seen.
+        if now != before
+            && is_over(now)
+            && let Some(step) = self.playback.queue_seen(QueueItem::Same, true)
+        {
+            self.carry_out(step);
+        }
+    }
+
+    /// Starts the player when it stands and should not, stops it when it runs and should not, and takes an item that
+    /// stands at its end for one that ended.
+    fn keep_running(&mut self) {
+        // SAFETY: on the main thread.
+        let rate = f64::from(unsafe { self.queue.rate() });
+        let published = &self.published;
+        let at_end = near_end(
+            published.clock_seconds(),
+            published.duration(),
+            published.frame_period().0,
+        );
+        if let Some(wanted) = self.playback.rate_to_set(rate, at_end, self.paused, self.speed) {
+            tracing::debug!(rate, wanted, "the player gets its rate");
+            // SAFETY: on the main thread.
+            unsafe { self.queue.setRate(wanted as f32) };
+        }
+        if !self.playback.stands_at_end(rate, at_end, self.paused, self.speed) {
+            self.standing = None;
+        } else if self.standing.get_or_insert_with(Instant::now).elapsed() >= END_GRACE {
+            self.standing = None;
+            if let Some(step) = self.playback.pass_ended() {
+                self.carry_out(step);
             }
-            Some(_) => {}
         }
     }
 
@@ -558,15 +664,11 @@ impl Player {
             }
             self.place();
         });
-        if self.published.failure().is_some() || self.playback.released() {
-            None
-        } else if !self.published.has_started() || self.awaiting_advance {
-            Some(STARTING_MS)
-        } else if self.paused || self.playback.ended() {
-            None
-        } else {
-            Some(PLAYING_MS)
+        if self.published.failure().is_some() {
+            return None;
         }
+        let held = self.held.map(|since| since.elapsed());
+        self.playback.poll(self.published.has_started(), self.paused, held)
     }
 
     fn fail(&self, reason: &str) {
@@ -581,36 +683,10 @@ impl Player {
     }
 
     fn look(&mut self) {
-        let ended = std::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner));
         if self.playback.released() {
             return;
         }
-        // SAFETY: on the main thread.
-        let current = unsafe { self.queue.currentItem() };
-        let same = self.item.as_deref().map(ptr::from_ref) == current.as_deref().map(ptr::from_ref);
-        if !same {
-            // The looper moved on to its next copy: the file wrapped to its start.
-            if self.playback.looper() && self.item.is_some() && current.is_some() && self.published.has_started() {
-                self.published.wrapped();
-                tracing::debug!("the video starts over");
-            }
-            self.item = current;
-            self.awaiting_advance = false;
-            // The clock of the item before stands at its end.
-            self.published.set_clock(None);
-        }
-        let current_ended = self
-            .item
-            .as_deref()
-            .is_some_and(|item| ended.contains(&(ptr::from_ref(item) as usize)));
-        if current_ended {
-            if self.playback.looper() {
-                self.awaiting_advance = true;
-            } else if let Some(step) = self.playback.pass_ended() {
-                self.carry_out(step);
-                return;
-            }
-        }
+        self.follow_queue();
         // SAFETY: on the main thread.
         let (player_failed, looper_failed) = unsafe {
             (
@@ -627,10 +703,11 @@ impl Player {
         }
         let ready = self.item.clone().is_some_and(|item| self.read(&item));
         if ready {
-            self.go_on_resuming();
+            self.follow_jump();
+            self.keep_running();
         }
         // SAFETY: on the main thread.
-        let shown = ready && self.resume.is_none() && unsafe { self.layer.isReadyForDisplay() };
+        let shown = ready && !self.playback.resuming() && unsafe { self.layer.isReadyForDisplay() };
         if !self.published.has_started() && shown {
             self.published.first_frame();
             tracing::info!(
@@ -671,6 +748,7 @@ impl Player {
             self.picture = Some(presented_size((shown.width, shown.height), [1.0, 0.0, 0.0, 1.0]));
         }
         if !self.published.has_clock()
+            && !self.playback.replaying()
             && let Some(timebase) = core_media::timebase_of(item)
         {
             self.published.set_clock(Some(Arc::new(Timebase(timebase))));
@@ -751,13 +829,19 @@ impl Player {
     fn remove_items(&mut self) {
         // SAFETY: on the main thread.
         unsafe {
-            if let Some(looper) = self.looper.take() {
+            if let Some(looper) = self.looper.take()
+                && looper.status() != AVPlayerLooperStatus::Cancelled
+            {
                 looper.disableLooping();
             }
             self.queue.removeAllItems();
         }
         self.item = None;
-        self.awaiting_advance = false;
+        self.seeking = None;
+        self.standing = None;
+        self.held = None;
+        // Their addresses may be given to new items.
+        self.ended.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.published.set_clock(None);
     }
 
@@ -771,7 +855,6 @@ impl Player {
                 // SAFETY: the token is the one `addObserverForName:object:queue:usingBlock:` gave.
                 unsafe { NSNotificationCenter::defaultCenter().removeObserver((*observer).as_ref()) };
             }
-            self.resume = None;
             self.remove_items();
             // SAFETY: on the main thread.
             unsafe { self.layer.setPlayer(None) };
