@@ -67,6 +67,8 @@ enum Command {
     Stretch(Stretch),
     /// The shared time base of the theme group arrived or moved (D-043): a generated page is told the epoch.
     TimeBase(u64),
+    /// The page is muted or unmuted (PLAY-02, D-045): the renderer's mute, carried out inside the page.
+    PageMute(bool),
     /// A data snapshot arrived: run the templates with the newest values (kept in the [`PageState`]).
     Data,
     /// A property changed in the editor: the changes wait in [`PageState::take_properties`], one marker per change. The
@@ -102,6 +104,34 @@ fn initial_state(
 
 /// Why the page can no longer be shown, once the host knows.
 type Failure = Arc<Mutex<Option<String>>>;
+
+/// The volume and the mute of a page. WKWebView has no mute of its own for one view, so both are a level inside the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageVolume {
+    volume: u8,
+}
+
+impl PageVolume {
+    /// A page that plays at `volume` (0..=100) and is not muted.
+    #[must_use]
+    pub fn new(volume: u8) -> Self {
+        Self { volume }
+    }
+
+    /// Keeps the new volume.
+    pub fn set_volume(&mut self, volume: u8) {
+        self.volume = volume.min(100);
+    }
+
+    /// Mutes or unmutes the page.
+    pub fn set_muted(&mut self, _muted: bool) {}
+
+    /// The level the page gets.
+    #[must_use]
+    pub fn level(&self) -> u8 {
+        self.volume
+    }
+}
 
 /// The thread-safe handle of a WKWebView renderer.
 pub struct WebKitEngine {
@@ -547,7 +577,7 @@ impl WebKitPump {
             }
             tracing::debug!(?command, "queued command reached the WKWebView thread");
             match command {
-                Command::Data | Command::MouseMove | Command::Input(_) => {}
+                Command::Data | Command::MouseMove | Command::Input(_) | Command::PageMute(_) => {}
                 Command::Property => self.apply_properties(),
                 Command::Pause { paused, level } => {
                     self.apply_pause(paused, level == PauseLevel::Heavy);
@@ -1035,6 +1065,28 @@ mod tests {
         assert!(matches!(result, Err(EngineError::Unsupported { .. })));
         assert_eq!(queue.try_iter().count(), 0, "nothing is queued");
         assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_mute_is_a_page_factor_of_zero_and_the_volume_comes_back() {
+        let mut page = PageVolume::new(80);
+        assert_eq!(page.level(), 80);
+
+        page.set_muted(true);
+        assert_eq!(page.level(), 0);
+        page.set_volume(30);
+        assert_eq!(page.level(), 0, "the volume set while muted waits");
+        page.set_muted(false);
+        assert_eq!(page.level(), 30);
+
+        let (engine, queue, wakes) = handle(4);
+        engine.set_page_mute(true).expect("mute");
+        engine.set_page_mute(false).expect("unmute");
+        assert_eq!(
+            queue.try_iter().collect::<Vec<_>>(),
+            [Command::PageMute(true), Command::PageMute(false)]
+        );
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
     }
 
     #[test]

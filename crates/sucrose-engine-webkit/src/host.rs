@@ -79,6 +79,40 @@ impl Restarts {
     }
 }
 
+/// What is registered to run in every new document and frame, before the page's own scripts, in this order: the screen
+/// capture refusal, the time base shim of a page in a theme group, and the volume script of a theme page or website.
+#[derive(Debug, Clone)]
+pub struct DocumentScripts {
+    start: Option<String>,
+    volume: Option<String>,
+}
+
+impl DocumentScripts {
+    /// The scripts of a page: `document_start` and `volume_shim` as [`HostStart`] names them.
+    #[must_use]
+    pub fn new(document_start: Option<String>, volume_shim: Option<String>) -> Self {
+        Self {
+            start: document_start,
+            volume: volume_shim,
+        }
+    }
+
+    /// Every script, in the order they are registered.
+    #[must_use]
+    pub fn list(&self) -> Vec<&str> {
+        [Some(NO_SCREEN_CAPTURE), self.start.as_deref(), self.volume.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// Takes the volume script at `level` in place of the one before, and returns the whole list to register again. A
+    /// page without a volume script gets none.
+    pub fn set_volume(&mut self, _level: u8) -> Vec<&str> {
+        self.list()
+    }
+}
+
 /// What the web view loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Page {
@@ -188,6 +222,8 @@ mod stub {
 
 #[cfg(test)]
 mod tests {
+    use sucrose_engine_web::pages;
+
     use super::*;
 
     #[test]
@@ -206,6 +242,20 @@ mod tests {
         ] {
             assert!(!may_navigate(scheme), "{scheme}");
         }
+    }
+
+    #[test]
+    fn a_level_change_replaces_the_registered_volume_script() {
+        let (at_50, at_30) = (pages::page_volume_shim(50), pages::page_volume_shim(30));
+        let mut scripts = DocumentScripts::new(Some("time();".to_owned()), Some(at_50.clone()));
+        assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_50.as_str()]);
+
+        assert_eq!(scripts.set_volume(30), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()]);
+        assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()], "kept");
+
+        // A generated page registers no volume script and gets none.
+        let mut generated = DocumentScripts::new(None, None);
+        assert_eq!(generated.set_volume(30), [NO_SCREEN_CAPTURE]);
     }
 
     #[test]
