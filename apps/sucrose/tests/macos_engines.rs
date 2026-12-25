@@ -2194,9 +2194,10 @@ fn the_app_opens_an_http_address_in_wkwebview() {
 }
 
 /// How far the Wallpaper page of the Portal is scrolled, in points, to show the engine rows, and the Web Engine Settings
-/// group below them. From the layout of the page at the Portal's first window size.
+/// group below them: its WKWebView row with the note and the disabled SmartScreen row under it. From the pictures of CI
+/// run 51744907037, where 2080 had passed the WKWebView row.
 const TO_ENGINE_ROWS: i32 = 1330;
-const TO_WEB_ENGINE_GROUP: i32 = 2080;
+const TO_WEB_ENGINE_GROUP: i32 = 1760;
 
 /// The pictures the maintainer looks at (evidence V5): the Wallpaper page of the Portal of this Mac, in the light theme.
 #[test]
