@@ -155,6 +155,12 @@ pub fn fresh_fallbacks(fallbacks: &[FallbackView], shown: &mut Vec<EngineType>) 
     fresh
 }
 
+/// Whether the codec toast of `fallback` offers to make mpv the video player.
+pub fn offers_mpv(fallback: &FallbackView) -> bool {
+    let _ = fallback;
+    false
+}
+
 fn show(kind: Kind, note: Notification, window: &mut Window, cx: &mut App) {
     let (id, evicted) = cx.default_global::<ToastStack>().push();
     if let Some(oldest) = evicted {
@@ -183,10 +189,10 @@ fn show(kind: Kind, note: Notification, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     // Not `use super::*`: the crate root glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
-    use super::{Kind, MAX_TOASTS, ToastStack, fresh_fallbacks};
+    use super::{Kind, MAX_TOASTS, ToastStack, fresh_fallbacks, offers_mpv};
     use std::time::Duration;
     use sucrose_core::{settings::EngineType, theme::WallpaperType};
-    use sucrose_ipc::portal::FallbackView;
+    use sucrose_ipc::portal::{FallbackCauseView, FallbackView};
 
     #[test]
     fn errors_last_eight_seconds_warnings_twelve_and_the_rest_five() {
@@ -201,7 +207,30 @@ mod tests {
             configured,
             playing: EngineType::CefSharpLive,
             notify,
+            cause: FallbackCauseView::Unavailable,
         }
+    }
+
+    #[test]
+    fn the_codec_toast_offers_mpv_only_when_mpv_plays() {
+        let codec = FallbackView {
+            playing: EngineType::MpvPlayerLive,
+            cause: FallbackCauseView::Codec,
+            ..fallback(WallpaperType::Video, EngineType::NebulaLive, true)
+        };
+        assert!(offers_mpv(&codec));
+        // mpv is not there: another engine stands in, and choosing mpv would change nothing.
+        for playing in [
+            EngineType::VlcPlayerLive,
+            EngineType::CefSharpLive,
+            EngineType::WebViewLive,
+        ] {
+            assert!(!offers_mpv(&FallbackView { playing, ..codec }), "{playing:?}");
+        }
+        assert!(!offers_mpv(&FallbackView {
+            cause: FallbackCauseView::Unavailable,
+            ..codec
+        }));
     }
 
     #[test]

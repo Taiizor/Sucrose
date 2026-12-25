@@ -1441,7 +1441,8 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DisplayView, EngineReportView, FallbackView, PortalRequest, RuleState, RuntimeState, SettingChange,
+        DisplayView, EngineReportView, FallbackCauseView, FallbackView, PortalRequest, RuleState, RuntimeState,
+        SettingChange,
     };
 
     use super::{
@@ -2284,6 +2285,7 @@ mod tests {
                     configured: EngineType::MpvPlayerLive,
                     playing: EngineType::XavierLive,
                     notify: false,
+                    cause: FallbackCauseView::Unavailable,
                 }]),
                 cx,
             );

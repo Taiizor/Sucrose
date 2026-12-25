@@ -1692,7 +1692,7 @@ mod tests {
         input_module_choices, input_type_choices, needs_refresh, refreshes_own_switches, restart_trigger, row_alert,
         row_install_action, screen_layout_choices, should_prompt, status_line, stretch_choices,
     };
-    use sucrose_ipc::portal::{FallbackView, HintView};
+    use sucrose_ipc::portal::{FallbackCauseView, FallbackView, HintView};
 
     fn state(engine: EngineType, state: EngineState) -> EngineStateView {
         EngineStateView { engine, state }
@@ -2235,6 +2235,7 @@ mod tests {
             configured: EngineType::VlcPlayerLive,
             playing: EngineType::XavierLive,
             notify: true,
+            cause: FallbackCauseView::Unavailable,
         }];
 
         let alert = row_alert(EngineRow::Gif, &settings, Some(&report), "windows");
@@ -2247,6 +2248,43 @@ mod tests {
             row_install_action(EngineRow::Gif, &settings, Some(&report)),
             None,
             "a build without libVLC has nothing to install"
+        );
+    }
+
+    /// Settings with the built-in video player, and what the service says where mpv and it are installed.
+    fn built_in_for_video(state_of_built_in: EngineState) -> (PortalSettings, EngineReportView) {
+        let mut settings = settings();
+        settings.video_engine = EngineType::NebulaLive;
+        let mut report = round_a();
+        report.engines.push(state(EngineType::NebulaLive, state_of_built_in));
+        (settings, report)
+    }
+
+    #[test]
+    fn wallpaper_a_codec_fallback_is_no_missing_engine() {
+        let running = |cause| {
+            vec![FallbackView {
+                kind: WallpaperType::Video,
+                configured: EngineType::NebulaLive,
+                playing: EngineType::MpvPlayerLive,
+                notify: true,
+                cause,
+            }]
+        };
+        let absent = EngineState::Unsupported { architecture: false };
+        for state_of_built_in in [ready(), absent.clone()] {
+            let (settings, mut report) = built_in_for_video(state_of_built_in);
+            report.fallbacks = running(FallbackCauseView::Codec);
+            for os in ["macos", "windows"] {
+                assert_eq!(row_alert(EngineRow::Video, &settings, Some(&report), os), None);
+            }
+        }
+        let (settings, mut report) = built_in_for_video(absent);
+        report.fallbacks = running(FallbackCauseView::Unavailable);
+
+        assert_eq!(
+            row_alert(EngineRow::Video, &settings, Some(&report), "macos").as_deref(),
+            Some("Built-in isn't available, so Video wallpapers play with mpv for now.")
         );
     }
 
@@ -2375,6 +2413,7 @@ mod tests {
             configured: EngineType::WebViewLive,
             playing: EngineType::CefSharpLive,
             notify: true,
+            cause: FallbackCauseView::Unavailable,
         }];
 
         let alert = row_alert(EngineRow::Web, &settings, Some(&report), "windows");
@@ -3456,5 +3495,74 @@ mod desktop_tests {
         assert!(!drawn.iter().any(|key| key == OFF), "{drawn:?}");
         click(window, "wallpaper-smartscreen");
         assert_eq!(sent(&queue), [change(SettingChange::WebViewSmartScreen(false))]);
+    }
+
+    #[gpui_kit::test]
+    fn wallpaper_the_built_in_player_of_macos_names_its_codecs(cx: &mut TestAppContext) {
+        const READY: &str = "Portal.WallpaperSettingPage.Engine.BuiltIn.Ready";
+        const NOTE: &str = "Portal.WallpaperSettingPage.Engine.Hint.CodecBuiltIn";
+        let built_in = EngineState::Ready {
+            version: Some("15.7.1".to_owned()),
+        };
+        assert_eq!(
+            status_line(EngineType::NebulaLive, Some(&built_in), "macos"),
+            StatusLine::Ready {
+                text: "Built-in is ready. Uses macOS's own player (AVFoundation).".to_owned(),
+                version: Some("Version 15.7.1".to_owned())
+            }
+        );
+        assert_eq!(
+            status_line(
+                EngineType::NebulaLive,
+                Some(&EngineState::Ready { version: None }),
+                "windows"
+            ),
+            StatusLine::Ready {
+                text: "Built-in is ready.".to_owned(),
+                version: None
+            }
+        );
+
+        let built_in_settings = PortalSettings {
+            video_engine: EngineType::NebulaLive,
+            ..PortalSettings::default()
+        };
+        let mut built_in_report = mac_report(cef_ready());
+        built_in_report.engines.push(EngineStateView {
+            engine: EngineType::NebulaLive,
+            state: built_in,
+        });
+        let (page, window, queue) = page_on("macos", cx);
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        let drawn_keys = |page: &Entity<WallpaperPage>, window: &mut VisualTestContext| {
+            frame_texts(page, window)
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        load(&page, window, built_in_settings.clone(), &queue);
+        report(&page, window, &built_in_report);
+        let drawn = drawn_keys(&page, window);
+        for key in [READY, NOTE] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        assert!(window.debug_bounds("wallpaper-codec-note").is_some());
+
+        // Another player: the row says nothing of the built-in one.
+        load(&page, window, PortalSettings::default(), &queue);
+        let drawn = drawn_keys(&page, window);
+        for key in [READY, NOTE] {
+            assert!(!drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        // Windows and Linux keep their row as it is.
+        load(&page, window, built_in_settings, &queue);
+        for os in ["windows", "linux"] {
+            page.update_in(window, |page, _, _| page.as_on(os));
+            let drawn = drawn_keys(&page, window);
+            for key in [READY, NOTE] {
+                assert!(!drawn.iter().any(|drawn| drawn == key), "{os} {key}: {drawn:?}");
+            }
+            assert!(window.debug_bounds("wallpaper-codec-note").is_none(), "{os}");
+        }
     }
 }

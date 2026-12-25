@@ -789,7 +789,9 @@ mod tests {
         theme::{SucroseInfo, WallpaperType},
         version::LegacyVersion,
     };
-    use sucrose_ipc::portal::{DisplayView, EngineReportView, FallbackView, RuleState, RuntimeState, SettingChange};
+    use sucrose_ipc::portal::{
+        DisplayView, EngineReportView, FallbackCauseView, FallbackView, RuleState, RuntimeState, SettingChange,
+    };
 
     use crate::{i18n::test_log, settings::performance::rule_keys};
 
@@ -882,6 +884,7 @@ mod tests {
                 configured,
                 playing,
                 notify: true,
+                cause: FallbackCauseView::Unavailable,
             }],
             ..ready()
         }

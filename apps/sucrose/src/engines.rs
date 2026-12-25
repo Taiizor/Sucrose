@@ -17,7 +17,9 @@ use sucrose_engine::{
     os_web_view_name, version_at_least, version_newer_than,
 };
 use sucrose_engine_avf::refusal::{self, Refusal};
-use sucrose_ipc::portal::{EngineReportView, EngineState, EngineStateView, FallbackView, HintView, OfferedView};
+use sucrose_ipc::portal::{
+    EngineReportView, EngineState, EngineStateView, FallbackCauseView, FallbackView, HintView, OfferedView,
+};
 use sucrose_platform::{Arch, Platform, VcRedist};
 
 use crate::install::Prerequisite;
@@ -179,6 +181,7 @@ impl EngineReport {
                     configured: note.configured.to_legacy(),
                     playing: note.playing.to_legacy(),
                     notify: !snoozed(warehouse, note.configured, now),
+                    cause: FallbackCauseView::Unavailable,
                 })
                 .collect(),
         }
@@ -1320,6 +1323,17 @@ mod tests {
             }),
         );
 
+        fallbacks.set(
+            WallpaperType::Video,
+            Some(FallbackNote {
+                kind: WallpaperType::Video,
+                configured: EngineId::BuiltInVideo,
+                playing: EngineId::Mpv,
+                reason: "x".to_owned(),
+                cause: FallbackCause::Codec,
+            }),
+        );
+
         let view = report.view(
             &[WallpaperType::Video, WallpaperType::Web],
             &fallbacks,
@@ -1349,12 +1363,22 @@ mod tests {
         assert_eq!(view.playable, [WallpaperType::Video]);
         assert_eq!(
             view.fallbacks,
-            [FallbackView {
-                kind: WallpaperType::Web,
-                configured: EngineType::WebViewLive,
-                playing: EngineType::CefSharpLive,
-                notify: true
-            }]
+            [
+                FallbackView {
+                    kind: WallpaperType::Web,
+                    configured: EngineType::WebViewLive,
+                    playing: EngineType::CefSharpLive,
+                    notify: true,
+                    cause: FallbackCauseView::Unavailable
+                },
+                FallbackView {
+                    kind: WallpaperType::Video,
+                    configured: EngineType::NebulaLive,
+                    playing: EngineType::MpvPlayerLive,
+                    notify: true,
+                    cause: FallbackCauseView::Codec
+                },
+            ]
         );
     }
 

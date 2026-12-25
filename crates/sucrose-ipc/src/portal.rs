@@ -1620,6 +1620,15 @@ pub struct EngineStateView {
     pub state: EngineState,
 }
 
+/// Why the configured engine does not play a wallpaper type (06-CONTEXT D-57 (2)).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackCauseView {
+    /// It cannot be used on this machine or in this build.
+    Unavailable,
+    /// It is here and cannot decode the file of the wallpaper.
+    Codec,
+}
+
 /// A wallpaper type that plays with another engine than the configured one, for this run only (D-11).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FallbackView {
@@ -1632,6 +1641,8 @@ pub struct FallbackView {
     /// Whether the Portal raises its warning toast for this fallback: false while the one-day snooze of the configured
     /// engine runs (D-16). The row alert ignores it, it is never snoozed.
     pub notify: bool,
+    /// Whether the engine or the file is the reason: it decides what the Portal says.
+    pub cause: FallbackCauseView,
 }
 
 /// The engines the Portal offers for one wallpaper type: the ones whose slice is part of this build, installed or not.
@@ -2617,6 +2628,7 @@ mod tests {
                 configured: EngineType::WebViewLive,
                 playing: EngineType::CefSharpLive,
                 notify: true,
+                cause: FallbackCauseView::Unavailable,
             }],
         }
     }
@@ -2635,8 +2647,19 @@ mod tests {
     }
 
     #[test]
-    fn protocol_version_is_19_for_round_f() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 19);
+    fn the_portal_protocol_version_is_20_because_a_fallback_names_its_cause() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 20);
+        for cause in [FallbackCauseView::Unavailable, FallbackCauseView::Codec] {
+            let view = FallbackView {
+                kind: WallpaperType::Video,
+                configured: EngineType::NebulaLive,
+                playing: EngineType::MpvPlayerLive,
+                notify: true,
+                cause,
+            };
+            let sent = postcard::to_stdvec(&view).expect("encode");
+            assert_eq!(postcard::from_bytes::<FallbackView>(&sent).expect("decode"), view);
+        }
     }
 
     #[test]

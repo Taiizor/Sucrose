@@ -1448,8 +1448,8 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DisplayView, EngineReportView, FallbackView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState,
-        RuntimeState, SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
+        DisplayView, EngineReportView, FallbackCauseView, FallbackView, PortalEvent, PortalPage, PortalRequest,
+        PortalSettings, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
     };
     use sucrose_platform::PlatformError;
 
@@ -1897,6 +1897,7 @@ mod tests {
                 configured: EngineType::WebViewLive,
                 playing: EngineType::CefSharpLive,
                 notify: true,
+                cause: FallbackCauseView::Unavailable,
             }],
         };
         let early = vec![
@@ -1908,6 +1909,63 @@ mod tests {
         let (_app, window, _events, _requests) = portal_started_with(early, cx);
 
         assert_eq!(toasts(window), 1, "the fallback is announced once");
+    }
+
+    /// The report of a video the built-in player cannot decode, which `playing` plays instead.
+    fn codec_report(playing: EngineType) -> EngineReportView {
+        EngineReportView {
+            engines: Vec::new(),
+            supported: Vec::new(),
+            playable: Vec::new(),
+            offered: Vec::new(),
+            fallbacks: vec![FallbackView {
+                kind: WallpaperType::Video,
+                configured: EngineType::NebulaLive,
+                playing,
+                notify: true,
+                cause: FallbackCauseView::Codec,
+            }],
+        }
+    }
+
+    /// The codec toast says that the file is the reason and offers mpv for videos (06-CONTEXT D-57 (2) and (8)).
+    #[gpui_kit::test]
+    fn a_codec_fallback_raises_the_codec_toast_with_its_mpv_button(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", Vec::new()),
+            LinkEvent::Event(PortalEvent::Engines(codec_report(EngineType::MpvPlayerLive))),
+        ];
+        crate::i18n::test_log::start();
+
+        let (_app, window, _events, requests) = portal_started_with(early, cx);
+
+        assert_eq!(toasts(window), 1);
+        let drawn: Vec<String> = crate::i18n::test_log::take().into_iter().map(|(key, _)| key).collect();
+        let has = |key: &str| drawn.iter().any(|drawn| drawn == key);
+        for part in ["Title", "Body", "UseMpv"] {
+            assert!(has(&format!("Portal.FallbackToast.Codec.{part}")), "{part}: {drawn:?}");
+        }
+        assert!(has("Portal.FallbackToast.Snooze"), "{drawn:?}");
+        assert!(
+            !has("Portal.FallbackToast.Title"),
+            "the engine is not called unavailable"
+        );
+        let _ = requests.try_iter().count();
+        // The toast slides in before its button can be pressed.
+        window.executor().advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let button = window.debug_bounds("toast-action-0").expect("the mpv button");
+        window.simulate_click(button.center(), gpui_kit::Modifiers::none());
+        window.run_until_parked();
+
+        assert_eq!(
+            requests.try_iter().collect::<Vec<_>>(),
+            [PortalRequest::Change(SettingChange::VideoEngine(
+                EngineType::MpvPlayerLive
+            ))]
+        );
     }
 
     /// An answer of the service about the desktop icons, as it sends it.
