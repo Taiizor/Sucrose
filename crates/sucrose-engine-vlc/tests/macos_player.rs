@@ -301,9 +301,12 @@ mod macos {
             "neither a picture nor a start failure within {PICTURE_LIMIT:?}"
         );
         let after = playing.opened.elapsed().as_millis();
-        // Without accelerated OpenGL the failure names the missing video output, unless libVLC reported an error itself.
         match player.start_failure() {
-            Some(failure) => eprintln!("vlc_player: as this Mac is, a start failure after {after} ms: {failure}"),
+            Some(failure) => {
+                eprintln!("vlc_player: as this Mac is, a start failure after {after} ms: {failure}");
+                // The one failure this run may see: not a file that cannot be opened or decoded.
+                assert!(failure.contains("video output"), "another start failure: {failure}");
+            }
             None => eprintln!("vlc_player: this Mac draws by itself, first picture after {after} ms"),
         }
         ends_in_time(playing, "a player as this Mac is");
@@ -459,6 +462,44 @@ mod macos {
         position.expect("a position")
     }
 
+    /// How much of the surface the picture of the 6 s video covers in each stretch mode. The picture has 1280x720 pixels and
+    /// no black one, and what it leaves free is black, so the share that is not black says how it is fitted: Fill and
+    /// UniformToFill cover the surface, Uniform keeps the picture's shape, None puts a pixel on a pixel.
+    fn stretch_modes(stage: &Stage, player: &Player) {
+        const NEAR: f64 = 0.02;
+        let (width, height) = (f64::from(stage.size.0), f64::from(stage.size.1));
+        let covers = |scale: f64| (1280.0 * scale).min(width) * (720.0 * scale).min(height) / (width * height);
+        let expected = [
+            (Stretch::Fill, 1.0),
+            (Stretch::Uniform, covers((width / 1280.0).min(height / 720.0))),
+            (Stretch::UniformToFill, 1.0),
+            (Stretch::None, covers(1.0)),
+        ];
+        assert!(
+            covers(1.0) < 1.0 - 2.0 * NEAR,
+            "a display of {width}x{height} cannot show the difference between None and Fill"
+        );
+
+        for (stretch, expected) in expected {
+            off_main(|| player.set_stretch(stretch).expect("a stretch mode"));
+            let mut share = 0.0;
+            let fits = wait_until(Duration::from_secs(5), || {
+                share = f64::from(
+                    stage
+                        .surface
+                        .hold_frame()
+                        .unwrap_or_else(|error| panic!("the surface cannot be copied: {error}")),
+                );
+                stage.surface.release_frame();
+                (share - expected).abs() < NEAR
+            });
+            eprintln!("vlc_player: {stretch:?} covers {share:.3} of the surface, {expected:.3} expected");
+            assert!(fits, "{stretch:?} covers {share}, not {expected}, of {width}x{height}");
+        }
+        off_main(|| player.set_stretch(Stretch::Fill).expect("a stretch mode"));
+        assert!(player.start_failure().is_none() && player.has_started());
+    }
+
     /// The controls the Windows player has, on one player of the 6 s video.
     fn controls(stage: &Stage) {
         let video = tone_mp4();
@@ -497,12 +538,7 @@ mod macos {
         off_main(|| player.set_loop(true).expect("loop on after the end"));
         playing.first_picture();
 
-        for stretch in [Stretch::Fill, Stretch::Uniform, Stretch::UniformToFill, Stretch::None] {
-            off_main(|| player.set_stretch(stretch).expect("a stretch mode"));
-            turn(Duration::from_millis(300));
-            assert!(player.start_failure().is_none() && player.has_started(), "{stretch:?}");
-        }
-        off_main(|| player.set_stretch(Stretch::Fill).expect("a stretch mode"));
+        stretch_modes(stage, &player);
 
         off_main(|| player.set_adjust(Adjust::Brightness, 1.2).expect("a brightness"));
         let brightness = player.adjust(Adjust::Brightness);
@@ -514,7 +550,11 @@ mod macos {
             "speed {}",
             player.speed()
         );
-        eprintln!("vlc_player: brightness {brightness}, speed {:.3}", player.speed());
+        // Both are what the player holds, not what is seen: the surface's copy tells black from not black only.
+        eprintln!(
+            "vlc_player: the player's variables read back brightness {brightness}, speed {:.3}",
+            player.speed()
+        );
 
         // A Light pause holds the clock.
         off_main(|| player.set_paused(true, false).expect("a Light pause"));
