@@ -1233,6 +1233,55 @@ mod tests {
             "prepared for the new surface"
         );
         assert!(rig.timers.armed.lock().expect("lock").is_empty());
+
+        // A display that changes its scale: the presenter's size changes, and a wake sees it.
+        *rig.recorder.size.lock().expect("lock") = Some((32, 18));
+        rig.run_until(|rig| rig.numbers().len() >= 3);
+        rig.settle();
+        assert_eq!(rig.numbers().len(), 3, "one more draw for the new scale and no more");
+        assert_eq!(rig.recorder.shown.lock().expect("lock")[2].1, 32);
+        assert!(rig.timers.armed.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn a_new_scale_reopens_the_decoder_at_the_frame_on_screen() {
+        // A 400 x 240 animation in a view of 100 x 60 pixels.
+        let mut rig = Rig::new(4, (400, 240), (100, 60), true);
+        *rig.recorder.size.lock().expect("lock") = Some((100, 60));
+        rig.run_until(|rig| rig.numbers().len() >= 3);
+        let generation = rig.pump.generation();
+        let before = rig.recorder.shown.lock().expect("lock").len();
+
+        // The display changes to 2x: at the next wake the view has twice the pixels. No rectangle changed.
+        *rig.recorder.size.lock().expect("lock") = Some((200, 120));
+        rig.pump.drain_at(rig.clock);
+        assert_eq!(rig.pump.generation(), generation + 1);
+        rig.run_until(|rig| rig.recorder.shown.lock().expect("lock").len() >= before + 2);
+
+        let shown = rig.recorder.shown.lock().expect("lock").clone();
+        assert_eq!(
+            shown[before],
+            (2, 200, 120),
+            "the frame on screen comes again at the new size"
+        );
+        assert_eq!(shown[before + 1], (3, 200, 120), "and the next frame follows");
+    }
+
+    #[test]
+    fn a_wake_without_a_new_size_changes_nothing() {
+        let mut rig = Rig::new(4, (400, 240), (100, 60), true);
+        *rig.recorder.size.lock().expect("lock") = Some((100, 60));
+        rig.run_until(|rig| rig.numbers().len() >= 2);
+        let (generation, numbers) = (rig.pump.generation(), rig.numbers());
+
+        for _ in 0..5 {
+            rig.pump.drain_at(rig.clock);
+        }
+        // The clock stands, so no frame is due either.
+        rig.pump.tick_at(rig.clock);
+
+        assert_eq!(rig.pump.generation(), generation, "no decoder is reopened");
+        assert_eq!(rig.numbers(), numbers, "and no frame is presented");
     }
 
     #[test]
