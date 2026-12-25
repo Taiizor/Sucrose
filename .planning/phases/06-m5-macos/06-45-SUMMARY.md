@@ -168,6 +168,7 @@ The tracer gate after Task 1 (interactive, end-of-phase, automated verify only):
 ## Issues Encountered
 
 - The plan's truth "no held window is needed" holds for the engine: the layer keeps the last frame by itself. The renderer (`apps/sucrose/src/render/heavy.rs`) still captures and holds a copy in its two-step Heavy pause for every engine, this one included, so on macOS that copy (about 4 bytes a pixel of the display) exists during a Heavy pause. Not changed: the file is outside this plan. D-086 says it this way.
+- Note (2026-12-25, review of this plan): the plan's truth "a pause before the first frame waits for it" is not what the pump does. While it is paused it shows nothing, also when no frame was shown yet: the first frame comes, and is reported, with the resume, which plays from the start. A Heavy step after such a pause ends the decode thread as after any other. The pump is shared with Windows and was not changed.
 
 ## Findings outside this plan
 
