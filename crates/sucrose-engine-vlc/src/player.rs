@@ -21,6 +21,8 @@
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
+    fs::File,
+    io::Read as _,
     ops::{Deref, DerefMut},
     path::Path,
     ptr,
@@ -41,7 +43,7 @@ use sucrose_ipc::protocol::PlaybackSettings;
 
 use crate::{
     loader::Vlc,
-    options::{REPEAT, instance_args, media_options, start_option, stretch_args, wrapped},
+    options::{REPEAT, instance_args, is_gif, media_options, start_option, stretch_args, wrapped},
     properties::{Adjust, SPEED_MAX},
     sys,
     vlccore::ChildrenWrite,
@@ -325,6 +327,14 @@ pub const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(8);
 
 /// How long ending a player waits on macOS for libVLC's stop and releases before the renderer goes on without them.
 pub const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+/// Whether the file at `source` starts as a GIF. A source that cannot be read is left to libVLC, which says why.
+fn starts_as_gif(source: &CStr) -> bool {
+    let mut head = [0; 6];
+    source
+        .to_str()
+        .is_ok_and(|path| File::open(path).is_ok_and(|mut file| file.read_exact(&mut head).is_ok() && is_gif(&head)))
+}
 
 fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -821,7 +831,8 @@ impl Player {
             )));
         }
         let start = start_ms.filter(|_| !state.looping).map(start_option);
-        for option in media_options(state.looping, state.hardware_decoding)
+        let gif = starts_as_gif(&state.source);
+        for option in media_options(state.looping, state.hardware_decoding, gif)
             .into_iter()
             .chain(start)
         {

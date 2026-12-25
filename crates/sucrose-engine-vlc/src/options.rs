@@ -52,19 +52,29 @@ pub fn instance_args_for(macos: bool, extra: &[&str]) -> Vec<CString> {
 }
 
 /// The options of one media (the legacy `BuildMedia`): the repeat count while the wallpaper loops, and whether it may
-/// decode on the GPU.
+/// decode on the GPU. An animated GIF (`gif`, see [`is_gif`]) is read by the FFmpeg demuxer and decoded in software, as the
+/// legacy player did: libVLC's own image demuxer ranks above it and shows the first frame only, as a still picture.
 #[must_use]
-pub fn media_options(looping: bool, hardware_decoding: bool) -> Vec<String> {
+pub fn media_options(looping: bool, hardware_decoding: bool, gif: bool) -> Vec<String> {
     let mut options = Vec::new();
+    if gif {
+        options.push(":demux=avformat".to_owned());
+    }
     if looping {
         options.push(format!(":input-repeat={REPEAT}"));
     }
-    options.push(if hardware_decoding {
+    options.push(if hardware_decoding && !gif {
         ":avcodec-hw=any".to_owned()
     } else {
         ":avcodec-hw=none".to_owned()
     });
     options
+}
+
+/// Whether `head`, the first bytes of a file, are those of a GIF.
+#[must_use]
+pub fn is_gif(head: &[u8]) -> bool {
+    head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")
 }
 
 /// The media option that makes a new input start at `position_ms` (libVLC's `:start-time`, in seconds): the input opens
@@ -189,10 +199,27 @@ mod tests {
 
     #[test]
     fn a_looping_wallpaper_repeats_the_input_and_the_gpu_setting_picks_the_decoder() {
-        assert_eq!(media_options(true, true), [":input-repeat=65535", ":avcodec-hw=any"]);
-        assert_eq!(media_options(false, false), [":avcodec-hw=none"]);
-        assert_eq!(media_options(false, true), [":avcodec-hw=any"]);
-        assert_eq!(media_options(true, false), [":input-repeat=65535", ":avcodec-hw=none"]);
+        assert_eq!(
+            media_options(true, true, false),
+            [":input-repeat=65535", ":avcodec-hw=any"]
+        );
+        assert_eq!(media_options(false, false, false), [":avcodec-hw=none"]);
+        assert_eq!(media_options(false, true, false), [":avcodec-hw=any"]);
+        assert_eq!(
+            media_options(true, false, false),
+            [":input-repeat=65535", ":avcodec-hw=none"]
+        );
+        // A GIF is never decoded on the GPU.
+        assert_eq!(
+            media_options(true, true, true),
+            [":demux=avformat", ":input-repeat=65535", ":avcodec-hw=none"]
+        );
+        assert_eq!(
+            media_options(false, false, true),
+            [":demux=avformat", ":avcodec-hw=none"]
+        );
+        assert!(is_gif(b"GIF89a\x80") && is_gif(b"GIF87a"));
+        assert!(!is_gif(b"GIF8") && !is_gif(b"\x89PNG\r\n") && !is_gif(b""));
     }
 
     #[test]
