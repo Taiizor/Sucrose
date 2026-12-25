@@ -42,7 +42,7 @@ mod macos {
     use objc2::{
         ClassType, MainThreadMarker, Message, msg_send,
         rc::{Retained, autoreleasepool},
-        runtime::{AnyObject, AnyProtocol, Imp, NSObject, Sel},
+        runtime::{AnyClass, AnyObject, AnyProtocol, Imp, NSObject, NSObjectProtocol as _, Sel},
         sel,
     };
     use objc2_app_kit::{
@@ -1755,7 +1755,10 @@ mod macos {
     fn application_checks() {
         let mtm = MainThreadMarker::new().expect("the main thread");
         let app = NSApplication::sharedApplication(mtm);
+        // By kind, not by name: an object that something observes has a class of the runtime's own in between
+        // (NSKVONotifying_SucroseApplication).
         let class = app.class().name().to_string_lossy().into_owned();
+        let ours = AnyClass::get(c"SucroseApplication").is_some_and(|sucrose| app.isKindOfClass(sucrose));
         let conforms = [c"CrAppProtocol", c"CrAppControlProtocol", c"CefAppProtocol"].map(|name| {
             let conforms = AnyProtocol::get(name).is_some_and(|protocol| {
                 // SAFETY: -[NSObject conformsToProtocol:] takes a protocol and answers a BOOL.
@@ -1763,8 +1766,10 @@ mod macos {
             });
             (name, conforms)
         });
-        eprintln!("macos_main_thread: the application is a {class}, conforms {conforms:?}");
-        assert_eq!(class, "SucroseApplication");
+        eprintln!(
+            "macos_main_thread: the application is a {class}, a SucroseApplication {ours}, conforms {conforms:?}"
+        );
+        assert!(ours, "the application is a {class}");
         assert!(conforms.iter().all(|(_, conforms)| *conforms), "{conforms:?}");
 
         let outside = is_handling(&app);
