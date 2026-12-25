@@ -1,6 +1,11 @@
 //! The built-in GIF renderer on macOS: its Core Animation presenter and its pump in a desktop surface. AppKit lives on the
 //! process main thread, which the default harness never gives a test, so this binary has its own `main`
 //! (`harness = false`). It runs only on a Mac and only with `--ignored`: it puts windows on the desktop.
+//!
+//! The 2x part of the fit checks needs a second display at 2x, which has to be there before this program starts. The
+//! `macos_fixture` example of sucrose-platform makes one and keeps it for as long as its input stays open:
+//! `(echo 'display add 1280 800 2'; sleep 600) | target/debug/examples/macos_fixture &`, which answers
+//! `display added <id>`. The line `fit checks passed` says whether that part ran.
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::print_stderr, reason = "the run has to show that it skipped")]
@@ -152,8 +157,55 @@ mod macos {
             let between = ("between", (width / 2 + 101, height / 2 + 57));
             fit_on(retina, scratch, &[small, between]);
         }
+        if let Some(retina) = retina {
+            follows_to_a_sharper_display(primary, retina, scratch);
+        }
         still_follows_its_view(primary, scratch);
-        eprintln!("macos_present: fit checks passed");
+        eprintln!(
+            "macos_present: fit checks passed, {}",
+            if retina.is_some() {
+                "the 2x part ran"
+            } else {
+                "the 2x part did NOT run: no second display at 2x"
+            }
+        );
+    }
+
+    /// A GIF larger than both views starts on the primary display, and its surface moves to the 2x one: the frames are
+    /// prepared for the backing pixels of the view there. Nothing here tells the pump.
+    fn follows_to_a_sharper_display(primary: &MonitorInfo, retina: &MonitorInfo, scratch: &Scratch) {
+        let (from, to) = (pixels_of(primary), pixels_of(retina));
+        let source = (from.0.max(to.0) + 64, from.1.max(to.1) + 36);
+        let file = scratch.gif("sharper", source, &[100, 100]);
+        let surface = attach(primary.rect);
+        let (_engine, mut pump) = start(&surface, &file, primary.rect, Arc::default());
+        let stretch = PlaybackSettings::default().stretch;
+        let before = scaled_size(source.0, source.1, from, scaling(stretch));
+        pump.on_wake();
+        wait_for_fit(
+            &mut *pump,
+            &surface,
+            stretch,
+            before,
+            "a large GIF on the primary display",
+        );
+
+        surface
+            .set_rect(retina.rect)
+            .unwrap_or_else(|error| panic!("cannot move the surface to the 2x display: {error}"));
+        let after = scaled_size(source.0, source.1, to, scaling(stretch));
+        assert_ne!(
+            before, after,
+            "both displays want the same frames, so this run proves nothing"
+        );
+        wait_for_fit(
+            &mut *pump,
+            &surface,
+            stretch,
+            after,
+            "the same GIF after its surface moved to the 2x display",
+        );
+        pump.close();
     }
 
     fn fit_on(monitor: &MonitorInfo, scratch: &Scratch, sources: &[(&str, (u32, u32))]) {
