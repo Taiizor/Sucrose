@@ -83,13 +83,21 @@ Rules:
 | RM-71 | An ordinary web theme from the store plays with CEF | 06-37 | Download a web theme that needs no special feature from the store and use it with CEF as the web engine | The theme draws and moves as on Windows | open |
 | RM-72 | The sound of a CEF page follows the wallpaper volume (set inside the page) | 06-37, 06-36 | Use a web theme with sound on CEF, set the volume to 100, then to 30, then mute | The sound is clearly quieter at 30, silent when muted; note any sound of the theme that the volume does not reach | open |
 | RM-73 | Memory and CPU of a CEF web theme with the release build | 06-37 | With a release build, play an ordinary web theme with CEF and read Activity Monitor for every Sucrose process, the helpers included, after a minute | Numbers recorded in `docs/MEASUREMENTS.md` | open |
+| RM-74 | An ordinary web theme from the store draws and moves in WKWebView on a real GPU, and its Heavy pause and resume leave the picture right | 06-41, D-084 | With WKWebView as the web engine use a web theme of the store, cover the desktop with a fullscreen application for a minute and leave it again | The theme draws and moves as on Windows, the desktop shows its picture while paused and moves again after the resume | open |
+| RM-75 | Safari's Develop menu lists a running WKWebView wallpaper with Default Developer Tools on | 06-41, 06-39, D-084 | Turn Default Developer Tools on, start a WKWebView web theme, open Safari's Develop menu | The wallpaper's page is listed under the Mac and its inspector opens; with the setting off it is not listed | open |
+| RM-76 | An http panel of a device in the local network shows in WKWebView, and macOS asks its Local Network question in Sucrose's name | 06-41, D-084, 06-CONTEXT D-18 | Use a Url theme with the http address of a device at home (for example a Home Assistant panel) with WKWebView, on a Mac that never answered the question for Sucrose | macOS asks about devices on local networks in the name of Sucrose; after Allow the panel shows | open |
+| RM-77 | A YouTube theme in WKWebView plays, and what of YouTube's own controls and title stays over the video | 06-41, D-084 | Signed out of YouTube in every browser, use a YouTube theme with WKWebView, first a video, then a playlist | The video plays with no error; note every control, title or panel of YouTube that stays visible (the page cannot hide them there) | open |
+| RM-78 | The sound of a WKWebView page follows the wallpaper volume (set inside the page) | 06-41, 06-39 | Use a web theme with sound with WKWebView, set the volume to 100, then to 30, then mute | The sound is clearly quieter at 30, silent when muted; note any sound of the theme that the volume does not reach | open |
+| RM-79 | With Allow invalid certificates on, a page with an expired certificate is shown by WKWebView | 06-41, 06-39, 06-CONTEXT D-57 (8) | Use a Url theme whose server has an expired certificate, with WKWebView, with the setting off and then on | Closed with the setting off; with it on the page shows, or stays closed (the runners showed it) | open |
+| RM-80 | Memory and CPU of a WKWebView web theme with the release build | 06-41 | With a release build, play an ordinary web theme with WKWebView and read Activity Monitor for Sucrose's renderer and the WebKit processes, after a minute | Numbers recorded in `docs/MEASUREMENTS.md` | open |
+| RM-81 | A wallpaper with sound and the media keys: the menu bar's play item and what the Play key does | 06-41 (the play item is in the pictures of run 51744907037) | Play a Video theme with sound with WKWebView (and the same with CEF), look at the menu bar, press the Play/Pause key and the Now Playing item | Recorded: whether the wallpaper appears as Now Playing and whether the keys pause it; a wallpaper should not take the keys from a music player | open |
 
 ## Order of one sitting
 
 One person can go through the rows in this order. The ids stay as they are; a row that needs a machine or a display that is not at hand is `not checked`.
 
 1. Before installing: RM-07 (note the macOS version).
-2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65, RM-70, RM-71, RM-72.
+2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65, RM-70, RM-71, RM-72, RM-74, RM-77, RM-78, RM-81, RM-75, RM-76, RM-79.
 3. Menu bar, Portal and dialogs: RM-47, RM-48, RM-49, RM-50, RM-51, RM-52, RM-33, RM-30, RM-32, RM-54, RM-55, RM-56, RM-57.
 4. Desktop features and Spaces: RM-46, RM-59, RM-44, RM-45, RM-43, RM-42, RM-40, RM-41.
 5. Performance rules: RM-18, RM-19, RM-23, RM-24, RM-25, RM-26, RM-53, RM-14, RM-13, RM-16, RM-29.
@@ -97,5 +105,5 @@ One person can go through the rows in this order. The ids stay as they are; a ro
 7. Sleep, lock, user switch and log out: RM-20, RM-21, RM-22, RM-15.
 8. A second user account: RM-12.
 9. Start at login (several log outs): RM-62, RM-37, RM-38, RM-31, RM-35, RM-36, RM-39.
-10. Release package: RM-11, RM-69, RM-73.
+10. Release package: RM-11, RM-69, RM-73, RM-80.
 11. After the session: RM-58 (after a week of use), RM-34 (after four days).

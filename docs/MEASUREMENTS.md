@@ -131,3 +131,13 @@ These are numbers of virtual machines with a paravirtual display, not of a user'
 | macos-26-intel (short set) | 319 | 3.8 | 40.0 | 2.0 | 120 → 117 |
 
 These are virtual machines with a paravirtual display (the Intel images have no WebGL), so they say nothing about a user's Mac, a moving page or WebGL. The CEF wrapper of the native builds came from the Rust cache; the only build of it in the job logs is the x86_64 one of the arm64 leg's `cargo check`, about 77 s. No Intel leg went above 90 minutes, so no leg changes its engine set. Not measured: a release build (06-REAL-MAC.md), an ordinary theme of the store, the other wallpaper types. Nothing was tuned.
+
+**macOS engines: WKWebView (06-41), beside the CEF row of 06-37.** CI runner, debug build, run 51744907037 (commit 4e32954c), one run per leg: the same still Web theme of flat colours played from the build folder, first with CEF and then with WKWebView, resident memory and processor time read with `ps` as the mean of 30 s. For CEF the processes are the renderer and its helpers, for WKWebView the renderer and the WebKit processes that were not there before its service started (launchd starts them, so they are nobody's children). No release build was measured.
+
+| Leg | CEF: RSS (MiB), CPU (% of one core), processes | WKWebView: RSS (MiB), CPU (% of one core), processes | Job (min) | Page / app / engine test step (min) | Free disk (GiB) |
+|---|---|---|---|---|---|
+| macos-latest (arm64) | 506, 2.9, 5 | 138, 0.4, 3 | 32.5 | 1.0 / 2.4 / 4.6 | 86 → 81 |
+| macos-15-intel | 308, 4.8, 5 | 85, 0.4, 4 | 46.2 | 0.9 / 4.3 / 5.5 | 95 → 91 |
+| macos-26-intel (short set) | 310, 2.7, 5 | 79, 0.4, 4 | 51.3 | 0.9 / 3.1 / 3.3 | 123 → 120 |
+
+RSS counts shared pages once per process, so the sums are above what the engines take from a Mac, more so for CEF. These are virtual machines with a paravirtual display (the Intel images have no WebGL), so they say nothing about a user's Mac, a moving page or WebGL. No Intel leg went above 90 minutes, so no leg changes its engine set; with a cold Rust cache macos-26-intel took 84 minutes (run 51733164595). Nothing was tuned.
