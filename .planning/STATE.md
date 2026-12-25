@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-36-PLAN.md
-last_updated: "2026-12-25T00:12:33.082Z"
+stopped_at: Completed 06-37-PLAN.md
+last_updated: "2026-12-25T02:34:41.440Z"
 last_activity: 2026-12-25
 last_activity_desc: Phase 06 execution started
-state_head: 23d12d3a0b8821a76fec04cc7d663373ab602ac9
+state_head: 5cb9042d4e65d0d00ed800e162c6ddf0de2f6ba7
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 328
+  completed_plans: 329
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 37 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Plan: 38 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute
-Last activity: 2026-12-25 - 06-36 executed: one CEF host for Windows and macOS with the browser as a child view of the surface, the macOS switch rules (mock keychain, no local network discovery), every media request refused and the volume set in the page (macOS code linted only; not run before push 2)
-Next step: `/gsd-execute-phase 6` for Round C, next 06-37 (push 2) (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to f2e2572e are on origin (push 1). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-25 - 06-37 executed: CEF is offered by the macOS service and carried by Sucrose.app; push 2 (CI run 51703266066, all ten jobs green at the first try, after a two-review fix pass) played Web, Gif, Video and Url on the three hosted Macs and a Web theme from Sucrose.app; YouTube loads and is refused by YouTube (error 150, real Mac only); no local network question (supports AsyncDns as the cause)
+Next step: `/gsd-execute-phase 6` for Round C, next 06-38 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to 24dbf69e are on origin (push 2). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -385,6 +385,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P34 | 8 min | 2 tasks | 3 files |
 | Phase 06 P35 | 28 min | 2 tasks | 14 files |
 | Phase 06 P36 | 22 min | 2 tasks | 12 files |
+| Phase 06 P37 | 2h 9min | 3 tasks | 26 files |
 
 ## Accumulated Context
 
@@ -890,6 +891,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-36: on macOS Sucrose turns MediaRouter and AsyncDns off and sets alternate_error_pages.enabled to false, so CEF itself raises no local network question (most probable cause, not proven)
 - [Phase 06]: 06-36: a user switch Sucrose sets or drops for CEF on macOS is left out however it is written (case, leading dashes, =value)
 - [Phase 06]: 06-36: the macOS start waits up to 30 s, pumping, for CEF's context before it makes the browser; the external message pump is entered through PumpGuard only
+- [Phase 06]: D-083: CEF on macOS is a child view of the surface with one helper app and the mock keychain; Sucrose.app carries the framework versioned, a helper without an execute bit counts as missing (06-37)
+- [Phase 06]: 06-37 push 2 (CI run 51703266066): CEF plays Web, Gif, Video and Url on the three hosted Macs and a Web theme from Sucrose.app; YouTube is real Mac only (error 150, bot check); no local network question, which supports AsyncDns as the cause
 
 ### Pending Todos
 
@@ -1013,6 +1016,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T00:11:41.003Z
-Stopped at: Completed 06-36-PLAN.md
+Last session: 2026-12-25T02:33:38.799Z
+Stopped at: Completed 06-37-PLAN.md
 Resume file: None
