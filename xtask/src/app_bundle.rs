@@ -80,6 +80,7 @@ fn plan(
     profile_dir: &Path,
     icon: &Path,
     dylibs: &[String],
+    vlc: &[String],
     cef: &CefParts,
     licenses: &[(PathBuf, String)],
     version: LegacyVersion,
@@ -94,6 +95,7 @@ fn plan(
             format!("Contents/Frameworks/mpv/{name}"),
         )
     }));
+    let _ = vlc;
     let helper = format!("Contents/Frameworks/{HELPER_APP}");
     // A copy, never a link: CEF resolves the path it is given, so a link would start the program outside the helper app.
     files.push((
@@ -364,10 +366,12 @@ fn build(options: &Options) -> Result<(), String> {
         .join("macos")
         .join("sucrose.icns");
     let version = LegacyVersion::from_cargo(env!("CARGO_PKG_VERSION")).map_err(|error| error.to_string())?;
+    let vlc = vlc_parts(&profile_dir.join("vlc"))?;
     let plan = plan(
         &profile_dir,
         &icon,
         &dylibs,
+        &vlc,
         &cef,
         &license_files(&root, &cef_dist),
         version,
@@ -531,6 +535,11 @@ fn codesign_says(args: &[&str], path: &Path, identity: &str) -> (bool, String) {
         }
         Err(error) => (false, format!("cannot run {CODESIGN}: {error}")),
     }
+}
+
+/// The dylibs of the `vlc` folder `fetch-engines` placed beside the programs, by their path in that folder.
+fn vlc_parts(_folder: &Path) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
 }
 
 /// The dylibs of the `mpv` folder `fetch-engines` placed beside the programs, by name.
@@ -781,6 +790,7 @@ mod tests {
             Path::new("build"),
             Path::new("icon.icns"),
             &["libass.9.dylib".to_owned(), LIBMPV.to_owned()],
+            &[],
             &flat_cef(),
             &license_files(Path::new("root"), Path::new("dist")),
             LegacyVersion::new(26, 11, 22, 1),
@@ -960,6 +970,7 @@ mod tests {
             &build,
             &scratch.0.join("icon.icns"),
             &[LIBMPV.to_owned()],
+            &[],
             &cef,
             &license_files(&scratch.0, &dist),
             LegacyVersion::new(26, 11, 22, 1),
@@ -1032,6 +1043,7 @@ mod tests {
             &build,
             Path::new("icon.icns"),
             &[],
+            &[],
             &versioned,
             &[],
             LegacyVersion::new(26, 11, 22, 1),
@@ -1039,6 +1051,98 @@ mod tests {
         assert_eq!(plan.trees[0].1, FRAMEWORK_IN);
         assert!(plan.links.is_empty());
         assert_eq!(plan.nested[0], format!("{FRAMEWORK_IN}/Libraries/libEGL.dylib"));
+    }
+
+    #[test]
+    fn the_bundle_holds_libvlc_with_every_plugin() {
+        let scratch = Scratch::new("vlc");
+        let build = scratch.0.join("build");
+        let folder = build.join("vlc");
+        let fetch = "cargo xtask fetch-engines --engine libvlc";
+        let message = vlc_parts(&folder).expect_err("nothing placed");
+        assert!(message.contains(fetch), "{message}");
+        assert!(message.contains(&folder.display().to_string()), "{message}");
+
+        for name in [
+            "libvlc.dylib",
+            "libvlccore.dylib",
+            "plugins/libaccess_plugin.dylib",
+            "plugins/libvout_plugin.dylib",
+            "plugins/plugins.dat",
+        ] {
+            put(&folder, name, name);
+        }
+        let vlc = vlc_parts(&folder).expect("libVLC");
+        assert_eq!(
+            vlc,
+            [
+                "libvlc.dylib",
+                "libvlccore.dylib",
+                "plugins/libaccess_plugin.dylib",
+                "plugins/libvout_plugin.dylib",
+            ],
+            "both libraries and every plugin, and nothing else"
+        );
+
+        let root = scratch.0.join("root");
+        let plan = plan(
+            &build,
+            Path::new("icon.icns"),
+            &[LIBMPV.to_owned()],
+            &vlc,
+            &flat_cef(),
+            &license_files(&root, Path::new("dist")),
+            LegacyVersion::new(26, 11, 22, 1),
+        );
+        let order = sign_order(&plan);
+        let at = |name: &str| {
+            let path = format!("{BUNDLE_NAME}/{name}");
+            order
+                .iter()
+                .position(|code| *code == path)
+                .unwrap_or_else(|| panic!("{path} is not signed"))
+        };
+        for name in &vlc {
+            let to = format!("Contents/Frameworks/vlc/{name}");
+            let copied: Vec<&Path> = plan
+                .files
+                .iter()
+                .filter(|(_, planned)| *planned == to)
+                .map(|(from, _)| from.as_path())
+                .collect();
+            assert_eq!(copied, [folder.join(name)], "{to} once");
+            assert!(
+                at(&to) < at("Contents/MacOS/sucrose"),
+                "{to} is signed before the programs"
+            );
+            assert!(at(&to) < order.len() - 1, "{to} is signed before the app");
+            assert_eq!(
+                order.iter().filter(|code| code.ends_with(&to)).count(),
+                1,
+                "{to} is signed once"
+            );
+        }
+        let placed = plan
+            .files
+            .iter()
+            .filter(|(_, to)| to.starts_with("Contents/Frameworks/vlc/"))
+            .count();
+        assert_eq!(placed, vlc.len());
+        for name in ["libVLC-COPYING.txt", "libvlc-macos-source-offer.txt"] {
+            let to = format!("Contents/Resources/licenses/{name}");
+            assert!(
+                plan.files
+                    .iter()
+                    .any(|(from, planned)| *planned == to && from.starts_with(root.join("xtask").join("licenses"))),
+                "{to}"
+            );
+        }
+
+        fs::remove_dir_all(folder.join("plugins")).expect("remove the plugins");
+        assert!(vlc_parts(&folder).expect_err("no plugin").contains(fetch));
+        put(&folder, "plugins/libaccess_plugin.dylib", "x");
+        fs::remove_file(folder.join("libvlccore.dylib")).expect("remove the core");
+        assert!(vlc_parts(&folder).expect_err("no core").contains(fetch));
     }
 
     #[test]

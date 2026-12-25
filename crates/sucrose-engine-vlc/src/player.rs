@@ -1526,6 +1526,28 @@ mod tests {
     }
 
     #[test]
+    fn a_volume_reaches_the_player_where_no_session_carries_it() {
+        // Without a session the player's own volume carries the level. libVLC cubes it, so it gets the cube root.
+        for (level, volume) in [(100, 100), (50, 79), (30, 67), (1, 22), (0, 0)] {
+            assert_eq!(own_volume(false, true, level), volume, "level {level}");
+        }
+        for level in 0..=100_u8 {
+            let heard = (f64::from(own_volume(false, true, level)) / 100.0).powi(3);
+            let wanted = f64::from(level) / 100.0;
+            assert!((heard - wanted).abs() <= 0.015, "level {level} is heard as {heard}");
+            assert_eq!(own_volume(false, false, level), 0, "a follower or a muted player");
+            for audible in [false, true] {
+                assert_eq!(
+                    own_volume(true, audible, level),
+                    FULL_VOLUME,
+                    "a session carries the level"
+                );
+            }
+        }
+        assert_eq!(own_volume(false, true, 255), 100);
+    }
+
+    #[test]
     fn where_a_picture_needs_the_video_output_the_running_time_alone_announces_nothing() {
         let (mut shared, events) = shared();
         shared.needs_video_out = true;
