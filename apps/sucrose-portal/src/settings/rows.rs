@@ -631,13 +631,13 @@ pub const SETTING_ROWS: &[SettingRowSpec] = &[
         Page::Wallpaper,
         "Portal.Enum.EngineType.WebView2",
         Owner::Phase4,
-        "Rust addition, not a row of the legacy page: the WebView2 row of the Web Engine Settings group, its status line and its Arguments editor.",
+        "Rust addition, not a row of the legacy page: the WebView2 row of the Web Engine Settings group, its status line and its Arguments editor. On macOS the row is titled WKWebView and says in place of the editor that it has no command-line switches.",
     ),
     row(
         Page::Wallpaper,
         "Portal.WallpaperSettingPage.SmartScreen",
         Owner::Phase4,
-        "Rust addition, not a row of the legacy page: the WebView2 SmartScreen switch (D-041).",
+        "Rust addition, not a row of the legacy page: the WebView2 SmartScreen switch (D-041). On macOS it is disabled and says Not available on macOS. in place of the Microsoft hint.",
     ),
     row(
         Page::Wallpaper,

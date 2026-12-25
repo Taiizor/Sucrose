@@ -31,7 +31,9 @@ use crate::{
         background_image::BackgroundImageDialog,
         desktop_icons::DesktopIconsDialog,
         install::open_install_dialog,
+        open_link,
         restart::{RestartSetting, affected_engines, open_restart_prompt, should_prompt},
+        urls,
     },
     i18n::{composed_line, tr, tr_with},
     ipc::ServiceLink,
@@ -351,11 +353,13 @@ pub fn input_module_choices() -> Vec<Choice<InputModuleType>> {
     )]
 }
 
-/// The key of an engine's label.
-pub fn engine_label_key(engine: EngineType, _os: &str) -> &'static str {
+/// The key of an engine's label on the OS `os` (a value of `std::env::consts::OS`): the web view of the OS is WKWebView on
+/// macOS and WebView2 elsewhere (D-21). The stored value is `WebViewLive` on every OS.
+pub fn engine_label_key(engine: EngineType, os: &str) -> &'static str {
     match engine {
         EngineType::VexanaLive | EngineType::XavierLive => "Portal.Enum.EngineType.BuiltInGif",
         EngineType::NebulaLive => "Portal.Enum.EngineType.BuiltInVideo",
+        EngineType::WebViewLive if os == "macos" => "Portal.Enum.EngineType.WebKit",
         EngineType::WebViewLive => "Portal.Enum.EngineType.WebView2",
         EngineType::CefSharpLive => "Portal.Enum.EngineType.Cef",
         EngineType::MpvPlayerLive => "Portal.Enum.EngineType.MpvPlayer",
@@ -412,9 +416,18 @@ pub fn type_label_key(kind: WallpaperType) -> &'static str {
     }
 }
 
+/// Whether the OS `os` says of `state` that the package has the engine's files without code for this processor: macOS
+/// does, whose packages come per processor (D-05). Windows and Linux treat it as any engine this build does not include.
+fn lacks_a_build(state: &EngineState, os: &str) -> bool {
+    os == "macos" && matches!(state, EngineState::Unsupported { architecture: true })
+}
+
 /// What the user can do about an engine that cannot be used (UI-SPEC Copywriting: Hints). An engine this build does not
-/// include has no hint.
+/// include has no hint, except on macOS one without a build for this Mac ([`architecture_hint`]).
 pub fn hint_text(engine: EngineType, state: &EngineState, os: &str) -> Option<SharedString> {
+    if lacks_a_build(state, os) {
+        return Some(architecture_hint(engine, std::env::consts::ARCH));
+    }
     let hint = match state {
         EngineState::Missing { hint, .. } | EngineState::NotLoadable { hint, .. } => hint,
         EngineState::Ready { .. } | EngineState::Unsupported { .. } => return None,
@@ -437,10 +450,21 @@ pub fn hint_text(engine: EngineType, state: &EngineState, os: &str) -> Option<Sh
     })
 }
 
-/// What an engine says whose files are there without code for the processor `arch` (a value of
-/// `std::env::consts::ARCH`): a package that has it is on the release page.
-pub fn architecture_hint(_engine: EngineType, _arch: &str) -> SharedString {
-    SharedString::default()
+/// What an engine of a Mac says whose files are there without code for the processor `arch` (a value of
+/// `std::env::consts::ARCH`: "aarch64" or "x86_64"): a package that has it is on the release page.
+pub fn architecture_hint(engine: EngineType, arch: &str) -> SharedString {
+    let processor = tr(if arch == "aarch64" {
+        "Portal.WallpaperSettingPage.Engine.Architecture.AppleSilicon"
+    } else {
+        "Portal.WallpaperSettingPage.Engine.Architecture.Intel"
+    });
+    tr_with(
+        "Portal.WallpaperSettingPage.Engine.Hint.Architecture",
+        &[
+            ("engine", &tr(engine_label_key(engine, "macos"))),
+            ("architecture", &processor),
+        ],
+    )
 }
 
 /// The persistent warning under the row of a type whose chosen engine cannot be used (UI-SPEC E1, E3): which engine,
@@ -1131,12 +1155,17 @@ impl WallpaperPage {
                 rows.push(self.windows_slideshow_row(state, cx));
                 rows.push(self.background_image_row(state, cx));
             }
-            rows.push(
-                SettingRow::new(tr(title), Some(tr(description)))
-                    .control(self.switch(flag, on, cx), 40.)
-                    .state(state)
-                    .build(cx),
-            );
+            let mut row = SettingRow::new(tr(title), Some(tr(description)))
+                .control(self.switch(flag, on, cx), 40.)
+                .state(state);
+            if flag == Flag::HardwareAcceleration && self.web_view_manages_acceleration() {
+                row = row.footer(muted_line(
+                    "wallpaper-webkit-acceleration",
+                    tr("Portal.WallpaperSettingPage.HardwareAcceleration.WebKit"),
+                    cx,
+                ));
+            }
+            rows.push(row.build(cx));
         }
         super::group(tr("Portal.SettingsPage.GroupWallpaper"), rows)
     }
@@ -1315,18 +1344,36 @@ impl WallpaperPage {
             .as_ref()
             .and_then(|settings| row_alert(row, settings, self.engines.as_ref(), self.os));
         if let Some(text) = alert {
-            let action = self
-                .settings
-                .as_ref()
-                .and_then(|settings| row_install_action(row, settings, self.engines.as_ref()));
-            built = built.footer(warning_alert(
-                row,
-                text,
-                action.map(|action| (action, self.link.clone())),
-                cx,
-            ));
+            built = built.footer(warning_alert(row, text, self.alert_button(row), cx));
         }
         built.build(cx)
+    }
+
+    /// The button the alert of `row` ends in: Open Release Page for an engine without a build for this Mac, else Install or
+    /// Repair when the service can install the missing part (UI-SPEC E3).
+    fn alert_button(&self, row: EngineRow) -> Option<AnyElement> {
+        let settings = self.settings.as_ref()?;
+        let state = state_of(self.engines.as_ref(), row.value(settings))?;
+        if lacks_a_build(state, self.os) {
+            return Some(release_page_button(row));
+        }
+        let action = row_install_action(row, settings, self.engines.as_ref())?;
+        let link = self.link.clone();
+        let button = Button::new(match row {
+            EngineRow::Gif => "engine-install-gif",
+            EngineRow::Video => "engine-install-video",
+            EngineRow::Url => "engine-install-url",
+            EngineRow::Web => "engine-install-web",
+            EngineRow::YouTube => "engine-install-youtube",
+            EngineRow::Application => "engine-install-application",
+        })
+        .small()
+        .outline()
+        .label(install_label(action))
+        .on_click(move |_, window, cx| {
+            open_install_dialog(action.prerequisite, link.clone(), window, cx);
+        });
+        Some(button.into_any_element())
     }
 
     /// The Allow invalid certificates row: one global switch for both web engines, off by default, with the info hint
@@ -1354,35 +1401,73 @@ impl WallpaperPage {
 
     /// The WebView2 SmartScreen row (D-041): a switch under the WebView2 row, off by default, with the info hint that on
     /// sends the wallpaper's address to Microsoft and can make a quick switch slow. The service saves it; the restart
-    /// prompt follows the broadcast.
+    /// prompt follows the broadcast. SmartScreen is a part of Windows: on macOS the switch is off limits, shows the stored
+    /// value and the row says so in place of the hint (D-22).
     fn smartscreen_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
+        let mac = self.os == "macos";
         let on = self.settings.as_ref().is_some_and(|s| s.webview_smartscreen);
         let switch = Switch::new("web-smartscreen")
             .checked(on)
-            .disabled(state.disabled())
+            .disabled(state.disabled() || mac)
             .accessibility_label(tr("Portal.WallpaperSettingPage.SmartScreen"))
             .on_click(cx.listener(|this, value: &bool, _, _| {
                 this.send(SettingChange::WebViewSmartScreen(*value));
             }));
+        let footer = if mac {
+            muted_line("wallpaper-smartscreen-unsupported", self.unsupported_text(), cx)
+        } else {
+            info_alert(tr("Portal.WallpaperSettingPage.SmartScreen.Hint"), cx)
+        };
         SettingRow::new(
             tr("Portal.WallpaperSettingPage.SmartScreen"),
             Some(tr("Portal.WallpaperSettingPage.SmartScreen.Description")),
         )
-        .control(switch, 40.)
-        .footer(info_alert(tr("Portal.WallpaperSettingPage.SmartScreen.Hint"), cx))
+        .control(marked("wallpaper-smartscreen", switch), 40.)
+        .footer(footer)
         .state(state)
         .build(cx)
     }
 
-    /// The row of one web engine: its title, its status line and its Arguments editor (UI-SPEC E2, E4).
+    /// The row of one web engine: its title, its status line and its Arguments editor (UI-SPEC E2, E4). WKWebView takes no
+    /// switches (D-22): its row says what it is and that there is nothing to edit, in place of the editor. The stored list
+    /// of the WebView2 switches is left as it is.
     fn web_engine_row(&self, engine: EngineType, editor: &Entity<ArgumentsEditor>, cx: &App) -> AnyElement {
         let line = status_line(engine, state_of(self.engines.as_ref(), engine), self.os);
-        SettingRow::new(tr(engine_label_key(engine, self.os)), None)
+        let row = SettingRow::new(tr(engine_label_key(engine, self.os)), None)
             .status(status_view(&line, cx))
-            .footer(editor.clone())
-            .state(self.state())
-            .build(cx)
+            .state(self.state());
+        let row = if engine == EngineType::WebViewLive && self.os == "macos" {
+            row.footer(muted_line(
+                "wallpaper-webkit-note",
+                tr("Portal.WallpaperSettingPage.Engine.WebKit.Note"),
+                cx,
+            ))
+            .footer(muted_line(
+                "wallpaper-webkit-no-arguments",
+                tr("Portal.WallpaperSettingPage.Engine.WebKit.NoArguments"),
+                cx,
+            ))
+        } else {
+            row.footer(editor.clone())
+        };
+        row.build(cx)
+    }
+
+    /// Whether a WKWebView wallpaper can run on a Mac: a type whose engine setting is WKWebView, which the report offers for
+    /// it. WKWebView has no switch for hardware acceleration.
+    fn web_view_manages_acceleration(&self) -> bool {
+        let (Some(settings), Some(report)) = (&self.settings, &self.engines) else {
+            return false;
+        };
+        self.os == "macos"
+            && EngineRow::ALL.into_iter().any(|row| {
+                row.value(settings) == EngineType::WebViewLive
+                    && report
+                        .offered
+                        .iter()
+                        .any(|offered| offered.kind == row.kind() && offered.engines.contains(&EngineType::WebViewLive))
+            })
     }
 
     /// The Web Engine Settings group: the certificate switch, then the WebView2 row, the WebView2 SmartScreen switch
@@ -1399,14 +1484,28 @@ impl WallpaperPage {
     }
 }
 
+/// The button of an alert about an engine without a build for this Mac: it opens the release page in the browser. The
+/// address is a constant of the Portal, never a text of the report.
+fn release_page_button(row: EngineRow) -> AnyElement {
+    let id = match row {
+        EngineRow::Gif => "wallpaper-release-page-gif",
+        EngineRow::Video => "wallpaper-release-page-video",
+        EngineRow::Url => "wallpaper-release-page-url",
+        EngineRow::Web => "wallpaper-release-page-web",
+        EngineRow::YouTube => "wallpaper-release-page-youtube",
+        EngineRow::Application => "wallpaper-release-page-application",
+    };
+    let button = Button::new(id)
+        .small()
+        .outline()
+        .label(tr("Portal.WallpaperSettingPage.Engine.Hint.OpenRelease"))
+        .on_click(|_, _, cx| open_link(urls::RELEASES, cx));
+    marked(id, button)
+}
+
 /// The Warning alert of an engine row: the warning icon and the text on the warning fill (UI-SPEC E1).
-/// With an install `action` it ends in the Install or Repair button, which opens the install dialog.
-fn warning_alert(
-    row: EngineRow,
-    text: SharedString,
-    action: Option<(InstallAction, ServiceLink)>,
-    cx: &App,
-) -> AnyElement {
+/// It ends in `button` when there is something the user can do there ([`WallpaperPage::alert_button`]).
+fn warning_alert(row: EngineRow, text: SharedString, button: Option<AnyElement>, cx: &App) -> AnyElement {
     let colors = theme::warning_colors(cx);
     let id = match row {
         EngineRow::Gif => "engine-alert-gif",
@@ -1442,27 +1541,21 @@ fn warning_alert(
                 .text_color(cx.theme().foreground)
                 .child(text),
         )
-        .when_some(action, |alert, (action, link)| {
-            alert.child(
-                div().flex_none().child(
-                    Button::new(match row {
-                        EngineRow::Gif => "engine-install-gif",
-                        EngineRow::Video => "engine-install-video",
-                        EngineRow::Url => "engine-install-url",
-                        EngineRow::Web => "engine-install-web",
-                        EngineRow::YouTube => "engine-install-youtube",
-                        EngineRow::Application => "engine-install-application",
-                    })
-                    .small()
-                    .outline()
-                    .label(install_label(action))
-                    .on_click(move |_, window, cx| {
-                        open_install_dialog(action.prerequisite, link.clone(), window, cx);
-                    }),
-                ),
-            )
-        })
+        .when_some(button, |alert, button| alert.child(div().flex_none().child(button)))
         .into_any_element()
+}
+
+/// A muted line of a row that says what the engine or the OS does not let the user change. `selector` finds it in a view
+/// test.
+fn muted_line(selector: &'static str, text: SharedString, cx: &App) -> AnyElement {
+    marked(
+        selector,
+        div()
+            .w_full()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(text),
+    )
 }
 
 /// An info alert: the info icon and the text on a quiet fill (UI-SPEC "alert style, info").
