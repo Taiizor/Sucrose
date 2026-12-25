@@ -96,8 +96,9 @@ const WEBKIT_PROGRAMS: [&str; 3] = [
     "com.apple.WebKit.Networking",
 ];
 
-/// The host name the app step of rust.yml points at the runner: App Transport Security applies to an address with a
-/// domain name, and not to `127.0.0.1`.
+/// The host name the app step of rust.yml points at the runner. App Transport Security blocks http to a domain name, and
+/// from macOS 14 to an IP address too. A program without an `Info.plist`, as that of a build folder, is not under it, so
+/// `127.0.0.1` does for the other tests; a run has yet to confirm that (NSURLErrorDomain -1022 in a log would deny it).
 const HTTP_HOST: &str = "needle.sucrose.test";
 
 /// The program of CEF's helper app.

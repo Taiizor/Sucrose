@@ -505,8 +505,9 @@ jobs:
           status=0
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file || status=1
           # The engine tests that need the installed app (06-37 on), by their exact names, whatever became of the tests
-          # above. Each one has to say that it passed. One of them opens an http address with a domain name, to which App
-          # Transport Security applies (it exempts IP addresses): the name points at this runner.
+          # above. Each one has to say that it passed. One of them opens an http address with a domain name, which App
+          # Transport Security blocks unless the app's Info.plist allows it (from macOS 14 it blocks http to IP addresses
+          # too): the name points at this runner.
           echo "127.0.0.1 needle.sucrose.test" | sudo tee -a /etc/hosts > /dev/null || status=1
           engine_app_tests=(
             the_app_plays_a_web_theme_with_cef
