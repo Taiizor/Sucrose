@@ -877,6 +877,9 @@ jobs:
           fi
           test -d target/macos-app || mkdir target/macos-app
           log=target/macos-app/service-tests-round-c.log
+          # What the service logs of this step are newer than: "Test" has left logs of its own in the same folder.
+          begun=target/macos-app/round-c.start
+          touch "$begun"
           cargo test --workspace --no-fail-fast --test portal --test themes --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee target/macos-app/service-tests-round-c.log
           passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
           if [ "$passed" -ne "${#tests[@]}" ]; then
@@ -887,7 +890,22 @@ jobs:
             echo "::error::macos service tests (Round C): a test skipped itself"
             exit 1
           fi
-          echo "macos service tests (Round C): $passed of ${#tests[@]} passed, none skipped"
+          # The service starts a new renderer at once, so a test can pass over a crash that only the service's log shows:
+          # as the class of the end, or as the signal where the service had asked the renderer to close. No test of this
+          # step kills a renderer.
+          logs=$(find target/tmp/portal -name 'Service.*' -newer "$begun" || true)
+          if [ -z "$logs" ]; then
+            echo "::error::macos service tests (Round C): no service log to look for a crashed renderer in"
+            exit 1
+          fi
+          crashed=$(find target/tmp/portal -name 'Service.*' -newer "$begun" \
+            -exec grep -HF -e 'class=Crashed(' -e 'status=signal: ' {} + || true)
+          if [ -n "$crashed" ]; then
+            printf '%s\n' "$crashed"
+            echo "::error::macos service tests (Round C): a renderer crashed"
+            exit 1
+          fi
+          echo "macos service tests (Round C): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop
