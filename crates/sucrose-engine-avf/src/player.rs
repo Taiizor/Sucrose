@@ -43,6 +43,66 @@ pub enum Command {
     Audio(bool),
 }
 
+/// What a change of Loop Mode or the end of a pass asks the player to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopStep {
+    /// Give the queue the file through a new looper, from its start.
+    MakeLooper,
+    /// Tell the looper to stop: the pass under way is its last.
+    DisableLooper,
+    /// The pass ended with Loop Mode off: the last frame stays.
+    Hold,
+}
+
+/// The rules of Loop Mode and of a Heavy pause: whether a looper drives the queue, whether the file ended, and where a
+/// released file goes on.
+#[derive(Debug, Clone, Copy)]
+pub struct Playback {
+    looping: bool,
+    looper: bool,
+}
+
+impl Playback {
+    /// A file about to be loaded.
+    #[must_use]
+    pub fn new(looping: bool) -> Self {
+        Self {
+            looping,
+            looper: looping,
+        }
+    }
+
+    /// Whether a looper drives the queue.
+    #[must_use]
+    pub fn looper(&self) -> bool {
+        self.looper
+    }
+
+    /// Takes a change of Loop Mode.
+    pub fn set_loop(&mut self, looping: bool) -> Option<LoopStep> {
+        self.looping = looping;
+        None
+    }
+
+    /// Takes the end of the pass under way.
+    pub fn pass_ended(&mut self) -> Option<LoopStep> {
+        None
+    }
+
+    /// Takes a Heavy pause at `position`; `false` when the file is released already.
+    pub fn release(&mut self, _position: f64) -> bool {
+        false
+    }
+
+    /// Takes the resume of a Heavy pause: the position to load the file again at.
+    pub fn resume(&mut self) -> Option<f64> {
+        None
+    }
+
+    /// Takes another file, with its Loop Mode.
+    pub fn new_file(&mut self, _looping: bool) {}
+}
+
 /// Where the playing video is, readable from any thread.
 pub trait TimeSource: Send + Sync {
     /// The position in the file in seconds.
@@ -428,6 +488,79 @@ mod tests {
             let got = rect(stretch);
             assert!(close(got, want), "{stretch:?}: {got:?}, not {want:?}");
         }
+    }
+
+    #[test]
+    fn a_loop_change_during_a_pass_counts_from_its_end() {
+        let mut playback = Playback::new(true);
+        assert_eq!(playback.set_loop(false), Some(LoopStep::DisableLooper));
+        // On again while the pass runs: the pass goes on, and the looper is made when it ends.
+        assert_eq!(playback.set_loop(true), None);
+        assert!(!playback.looper());
+        assert_eq!(playback.pass_ended(), Some(LoopStep::MakeLooper));
+        assert!(playback.looper());
+        // The looper wraps by itself from here on.
+        assert_eq!(playback.pass_ended(), None);
+
+        let mut playback = Playback::new(false);
+        assert_eq!(playback.set_loop(true), None);
+        assert_eq!(playback.set_loop(false), None);
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
+    }
+
+    #[test]
+    fn a_loop_turned_on_after_the_end_plays_again() {
+        let mut playback = Playback::new(false);
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
+        assert_eq!(playback.pass_ended(), None, "the end is reported once");
+
+        assert_eq!(playback.set_loop(true), Some(LoopStep::MakeLooper));
+        assert_eq!(playback.set_loop(true), None);
+        assert_eq!(playback.set_loop(false), Some(LoopStep::DisableLooper));
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
+    }
+
+    #[test]
+    fn a_second_heavy_pause_changes_nothing() {
+        let mut playback = Playback::new(true);
+        assert!(playback.release(2.5));
+        assert!(!playback.release(0.0));
+        // Nothing plays while the file is released.
+        assert_eq!(playback.pass_ended(), None);
+        assert_eq!(playback.resume(), Some(2.5));
+        assert!(playback.looper());
+        assert_eq!(playback.resume(), None, "one reload for two pauses");
+    }
+
+    #[test]
+    fn loop_mode_changed_while_released_counts_at_the_resume() {
+        let mut playback = Playback::new(true);
+        assert!(playback.release(1.0));
+        assert_eq!(playback.set_loop(false), None);
+        assert_eq!(playback.resume(), Some(1.0));
+        assert!(!playback.looper());
+
+        // Released after the end, with Loop Mode turned on meanwhile: the file plays from the start.
+        let mut playback = Playback::new(false);
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
+        assert!(playback.release(6.0));
+        assert_eq!(playback.set_loop(true), None);
+        assert_eq!(playback.resume(), Some(0.0));
+        assert!(playback.looper());
+    }
+
+    #[test]
+    fn a_new_file_starts_over_also_while_released() {
+        let mut playback = Playback::new(false);
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
+        playback.new_file(true);
+        assert!(playback.looper());
+        assert_eq!(playback.pass_ended(), None);
+
+        assert!(playback.release(3.0));
+        playback.new_file(false);
+        assert_eq!(playback.resume(), Some(0.0), "the new file starts at its start");
+        assert_eq!(playback.pass_ended(), Some(LoopStep::Hold));
     }
 
     #[test]

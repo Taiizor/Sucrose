@@ -13,6 +13,7 @@
 
 pub mod engine;
 pub mod player;
+pub mod refusal;
 
 /// Whether this build contains the built-in video player of macOS (D-002).
 pub const BUILT: bool = cfg!(target_os = "macos");
