@@ -208,10 +208,10 @@ last_updated: 2026-12-25T03:50:55.676Z
     "file": "CLAUDE.md",
     "line": null,
     "description": "06-39: the crate list of CLAUDE.md does not name sucrose-engine-webkit; an executor does not edit CLAUDE.md on an agent plan, it needs the maintainer",
-    "status": "open",
-    "reason": "",
+    "status": "fixed",
+    "reason": "the orchestrator added -engine-webkit to the crate list, as plan 06-39 asks",
     "recorded_at": "2026-12-25T03:50:55.676Z",
-    "resolved_at": null,
+    "resolved_at": "2026-12-25T03:59:07.342Z",
     "milestone": null
   }
 ]
