@@ -7834,14 +7834,17 @@ name = "sucrose-engine-vlc"
 version = "26.11.22+1"
 dependencies = [
  "libloading 0.9.1",
+ "objc2-core-foundation",
  "serde_json",
  "sucrose-core",
  "sucrose-engine",
  "sucrose-engine-vlc",
  "sucrose-engine-web",
  "sucrose-ipc",
+ "sucrose-platform",
  "thiserror 2.0.21",
  "tracing",
+ "tracing-subscriber",
  "windows 0.62.2",
 ]
 

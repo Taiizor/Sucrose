@@ -5,6 +5,12 @@
 //! (T-04-159), so a callback only sets flags and wakes the clock thread through a channel; every libVLC call is made from
 //! the renderer's own threads. The commands (pause, loop, stretch, a new source) go through one lock, the clock reads
 //! do not take it.
+//!
+//! On macOS libVLC draws into the surface's view and its video output talks to the main thread while it opens and
+//! closes. A player that is dropped on the main thread therefore stops on a helper thread while the main run loop turns,
+//! for at most [`STOP_LIMIT`]. A Mac whose OpenGL is not accelerated gets no video output at all, so there the first
+//! frame is announced only with a video output, and an input that stays without one for [`FIRST_FRAME_LIMIT`] is a
+//! failed start.
 
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
@@ -69,6 +75,12 @@ struct Shared {
     base: Instant,
     /// When the player began opening the current media, in milliseconds since `base`.
     opened_ms: AtomicU64,
+    /// Whether a picture needs libVLC's video output to count (macOS): without accelerated OpenGL the input plays, its
+    /// time runs and nothing is drawn.
+    needs_video_out: bool,
+    /// Since when the current input has been playing towards its video output, in milliseconds since `base`: from its
+    /// opening, and again from a resume.
+    waiting_since_ms: AtomicU64,
     /// Wakes the clock thread; the only thing a callback may do besides setting a flag.
     wake: Sender<()>,
 }
@@ -90,6 +102,8 @@ impl Shared {
             fps_bits: AtomicU64::new(0),
             base: Instant::now(),
             opened_ms: AtomicU64::new(0),
+            needs_video_out: false,
+            waiting_since_ms: AtomicU64::new(0),
             wake,
         }
     }
@@ -112,6 +126,21 @@ impl Shared {
         self.length_ms.store(0, Ordering::Release);
         self.fps_bits.store(0, Ordering::Release);
         self.opened_ms.store(elapsed_ms(self.base), Ordering::Release);
+        self.waits_from(elapsed_ms(self.base));
+    }
+
+    /// The input plays from `at_ms` since `base` on: the wait for its video output is counted from there.
+    fn waits_from(&self, at_ms: u64) {
+        self.waiting_since_ms.store(at_ms, Ordering::Release);
+    }
+
+    /// Whether the input has played longer than [`FIRST_FRAME_LIMIT`] by `at_ms` without the video output it needs.
+    fn lacks_video_output(&self, at_ms: u64) -> bool {
+        let waited = at_ms.saturating_sub(self.waiting_since_ms.load(Ordering::Acquire));
+        self.needs_video_out
+            && !self.video_out.load(Ordering::Acquire)
+            && !self.started.load(Ordering::Acquire)
+            && u128::from(waited) > FIRST_FRAME_LIMIT.as_millis()
     }
 
     /// The input has its video output (libVLC's vout event): a pending audio switch can be applied now.
@@ -163,6 +192,9 @@ impl Shared {
     /// The first picture is shown: log it once and wake the clock thread.
     fn first_frame(&self) {
         if self.hold_ms.load(Ordering::Acquire) >= 0 {
+            return;
+        }
+        if self.needs_video_out && !self.video_out.load(Ordering::Acquire) {
             return;
         }
         if !self.started.swap(true, Ordering::AcqRel) {
@@ -250,6 +282,13 @@ impl Shared {
 
 /// [`Shared::video_out_ms`] before the input has its video output.
 const NOT_YET: u64 = u64::MAX;
+
+/// How long an input that needs a video output (macOS) may play without one before the start counts as failed: the limit
+/// of the built-in video player and GIF renderer.
+pub const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(8);
+
+/// How long ending a player waits on macOS for libVLC's stop and releases before the renderer goes on without them.
+pub const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
@@ -404,6 +443,8 @@ struct State {
     /// Whether the page mute is on (the audio controller's mute: a follower, a wallpaper volume of 0). It switches the
     /// audio track off, so nothing stays muted when the renderer ends (D-045).
     page_muted: bool,
+    /// The wallpaper's level, 0 to 100, which the player's own volume carries where no audio session does (macOS).
+    level: u8,
     /// Where a Heavy pause stopped the file; `Some` while the decoder and the video output are released (D-044).
     released: Option<Released>,
     /// Whether libVLC's adjust filter was switched on (the first picture control does it).
@@ -415,7 +456,8 @@ struct State {
 
 /// A libVLC player embedded in the desktop surface, playing a video.
 pub struct Player {
-    vlc: Vlc,
+    /// Shared with the thread that ends a player on macOS, so the library stays loaded as long as it runs.
+    vlc: Arc<Vlc>,
     instance: *mut sys::libvlc_instance_t,
     player: *mut sys::libvlc_media_player_t,
     /// The player's event manager and the events attached to it, detached before anything is released.
@@ -444,7 +486,8 @@ fn start_failure(reason: impl Into<String>) -> EngineError {
 }
 
 impl Player {
-    /// Builds the instance, media and player, attaches the events and starts playing in the window `wid`. The sound is
+    /// Builds the instance, media and player, attaches the events and starts playing in the window `wid` (on macOS the
+    /// surface's `NSView`, and then this runs on the main thread, after [`crate::loader::set_plugin_folder`]). The sound is
     /// off until [`Player::set_audio`] turns it on. Whatever was built before a failure is released by `Drop`.
     ///
     /// # Errors
@@ -458,12 +501,15 @@ impl Player {
         extra: &[&str],
     ) -> Result<Self, EngineError> {
         let (wake, events) = mpsc::channel();
-        let shared = Arc::new(Shared::new(wake));
+        let mut shared = Shared::new(wake);
+        // A player without a window (the crate's tests) has dummy outputs, which answer like real ones.
+        shared.needs_video_out = cfg!(target_os = "macos");
+        let shared = Arc::new(shared);
         let source =
             CString::new(source).map_err(|_| start_failure("the wallpaper's file name holds a NUL character"))?;
         let loop_control = LoopControl::new(vlc.core.is_some());
         let mut player = Self {
-            vlc,
+            vlc: Arc::new(vlc),
             instance: ptr::null_mut(),
             player: ptr::null_mut(),
             manager: ptr::null_mut(),
@@ -483,6 +529,7 @@ impl Player {
                 size,
                 audio_on: false,
                 page_muted: false,
+                level: settings.volume.min(100),
                 released: None,
                 adjust_enabled: false,
                 set_speed: None,
@@ -526,13 +573,7 @@ impl Player {
             player.attached.push(event);
         }
         if let Some(wid) = wid {
-            // SAFETY: `player` is live; the window handle is the surface's, which outlives the player.
-            unsafe {
-                player
-                    .vlc
-                    .api
-                    .libvlc_media_player_set_hwnd(player.player, wid as usize as *mut c_void);
-            }
+            player.set_output(wid);
         }
         // SAFETY: `player` is live. The wallpaper takes no input: the desktop's own windows do.
         unsafe {
@@ -547,6 +588,30 @@ impl Player {
         // warning ([`LoopControl::record`]).
         tracing::info!(available = player.loop_control.usable(), "libvlccore loop control");
         Ok(player)
+    }
+
+    /// Gives libVLC the window it draws in: on Windows a window handle, on macOS the surface's `NSView`, whose address
+    /// the surface exposed. libVLC exports both setters on every system, and each is called on its own system only.
+    /// Linux has no desktop surface yet, so there is nothing to give.
+    fn set_output(&self, wid: u64) {
+        #[cfg(windows)]
+        // SAFETY: `player` is live; the window handle is the surface's, which outlives the player.
+        unsafe {
+            self.vlc
+                .api
+                .libvlc_media_player_set_hwnd(self.player, wid as usize as *mut c_void);
+        }
+        #[cfg(target_os = "macos")]
+        // SAFETY: `player` is live; `wid` is the exposed address of the view the desktop surface owns, which the
+        // renderer drops after the player, and libVLC's video output retains the view while it uses it.
+        unsafe {
+            self.vlc.api.libvlc_media_player_set_nsobject(
+                self.player,
+                ptr::with_exposed_provenance_mut::<c_void>(wid as usize),
+            );
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = wid;
     }
 
     /// A player on dummy video and audio outputs, in no window: the crate's own tests play real files without a desktop
@@ -724,9 +789,10 @@ impl Player {
     }
 
     /// Applies the audio switch the state asks for. A player that is not the master, or is muted, keeps its audio track
-    /// off, so it opens no audio stream (D-02, D-045). libVLC's own volume stays at 100: on Windows it is the volume of
-    /// the process's audio session (measured in plan 04-74: libVLC volume 30 gave a session level of 0.027), which the
-    /// renderer's audio controller sets for the whole process tree; the level is never a session mute (D-045).
+    /// off, so it opens no audio stream (D-02, D-045). libVLC's own volume is [`own_volume`]: on Windows it stays at 100,
+    /// because there it is the volume of the process's audio session (measured in plan 04-74: libVLC volume 30 gave a
+    /// session level of 0.027), which the renderer's audio controller sets for the whole process tree; the level is never a
+    /// session mute (D-045). On macOS it carries the level.
     fn apply_sound(&self, state: &State) {
         let audible = state.audio_on && !state.page_muted;
         // SAFETY: `player` is live for as long as `self`.
@@ -741,7 +807,10 @@ impl Player {
             } else if track >= 0 {
                 self.vlc.api.libvlc_audio_set_track(self.player, -1);
             }
-            self.vlc.api.libvlc_audio_set_volume(self.player, FULL_VOLUME);
+            let has_sessions = !cfg!(target_os = "macos");
+            self.vlc
+                .api
+                .libvlc_audio_set_volume(self.player, own_volume(has_sessions, audible, state.level));
         }
     }
 
@@ -792,6 +861,8 @@ impl Player {
             self.shared.wake();
             return Ok(());
         }
+        // A pause that held before the first picture does not count against the wait for the video output.
+        self.shared.waits_from(elapsed_ms(self.shared.base));
         if let Some(released) = state.released.take() {
             self.paused.store(false, Ordering::Release);
             // The loop, the stretch, the volume and the audio role are the state's: they are set again here. The first
@@ -900,6 +971,28 @@ impl Player {
         // Applied again (or first) by the clock thread once the input has its tracks and its video output.
         self.shared.audio_dirty.store(true, Ordering::Release);
         Ok(())
+    }
+
+    /// Sets the wallpaper's level (0 to 100) that the player's own volume carries where no audio session does (macOS).
+    /// libVLC forgets a volume set before its audio output exists, so it is applied again with every new input.
+    ///
+    /// # Errors
+    /// Never today; the result keeps the shape of the engine trait.
+    pub fn set_volume(&self, level: u8) -> Result<(), EngineError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.level = level.min(100);
+        if state.released.is_none() && self.shared.audio_ready() {
+            self.apply_sound(&state);
+        }
+        self.shared.audio_dirty.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// The volume libVLC's audio output reports, 100 being full, or -1 without an audio output.
+    #[must_use]
+    pub fn volume(&self) -> i32 {
+        // SAFETY: `player` is live for as long as `self`.
+        unsafe { self.vlc.api.libvlc_audio_get_volume(self.player) }
     }
 
     /// The id of the audio track that plays, or -1 when none does.
@@ -1215,13 +1308,23 @@ impl Player {
         self.shared.ended.load(Ordering::Acquire)
     }
 
-    /// Why the file could not be played, once libVLC reported an error before the first frame.
+    /// Why the file could not be played, once libVLC reported an error before the first frame, or once it played for
+    /// [`FIRST_FRAME_LIMIT`] without the video output it needs.
     #[must_use]
     pub fn start_failure(&self) -> Option<String> {
-        if self.shared.started.load(Ordering::Acquire) || !self.shared.failed.load(Ordering::Acquire) {
+        if self.shared.started.load(Ordering::Acquire) {
             return None;
         }
-        Some(format!("libVLC could not play the file: {}", self.last_error()))
+        if self.shared.failed.load(Ordering::Acquire) {
+            return Some(format!("libVLC could not play the file: {}", self.last_error()));
+        }
+        (!self.is_paused() && self.shared.lacks_video_output(elapsed_ms(self.shared.base))).then(|| {
+            format!(
+                "libVLC opened no video output within {} s; a Mac without accelerated OpenGL, such as a virtual \
+                 machine, cannot show its picture",
+                FIRST_FRAME_LIMIT.as_secs()
+            )
+        })
     }
 
     /// How many times the position wrapped back to the start so far.
@@ -1264,12 +1367,111 @@ impl Player {
     }
 }
 
-/// libVLC's own volume, always: the audio session's level carries the wallpaper volume.
+/// libVLC's own volume where the audio session's level carries the wallpaper volume.
 const FULL_VOLUME: c_int = 100;
+
+/// libVLC's own volume (0 to 100) for a wallpaper at `level`. Where an audio session carries the level (`has_sessions`,
+/// Windows) it is always [`FULL_VOLUME`]. Where none does (macOS) it carries the level while the player is `audible`.
+fn own_volume(has_sessions: bool, audible: bool, level: u8) -> c_int {
+    if has_sessions {
+        FULL_VOLUME
+    } else if audible {
+        c_int::from(level.min(100))
+    } else {
+        0
+    }
+}
 
 /// Milliseconds as seconds.
 fn seconds(ms: i64) -> f64 {
     ms as f64 / 1000.0
+}
+
+/// The libVLC objects of a player, to be stopped and released in the order libVLC wants.
+struct Teardown {
+    /// Keeps the library loaded while its functions run.
+    vlc: Arc<Vlc>,
+    player: *mut sys::libvlc_media_player_t,
+    media: *mut sys::libvlc_media_t,
+    instance: *mut sys::libvlc_instance_t,
+}
+
+// SAFETY: the pointers are owned by this value alone (the player let go of them), and libVLC's API may be called from
+// any thread.
+unsafe impl Send for Teardown {}
+
+impl Teardown {
+    fn run(self) {
+        if !self.player.is_null() {
+            // SAFETY: `player` is live and released once, below.
+            unsafe { self.vlc.api.libvlc_media_player_stop(self.player) };
+            // SAFETY: as above; nothing uses the player afterwards.
+            unsafe { self.vlc.api.libvlc_media_player_release(self.player) };
+        }
+        if !self.media.is_null() {
+            // SAFETY: `media` is live and released once.
+            unsafe { self.vlc.api.libvlc_media_release(self.media) };
+        }
+        if !self.instance.is_null() {
+            // SAFETY: `instance` is live and released once, after the player and media that belong to it.
+            unsafe { self.vlc.api.libvlc_release(self.instance) };
+        }
+    }
+}
+
+/// Ends a player's libVLC objects on the calling thread. `true` once it is done.
+#[cfg(not(target_os = "macos"))]
+fn end(teardown: Teardown) -> bool {
+    teardown.run();
+    true
+}
+
+/// Ends a player's libVLC objects. On the main thread they end on a helper thread while the main run loop turns, because
+/// libVLC's video output dispatches to the main thread as it closes (and, while it keeps failing to open, without end):
+/// a stop on the main thread can then never return. `false` when that thread is not done after [`STOP_LIMIT`]; it is left
+/// behind and the process goes on ending. Any other thread ends them itself.
+#[cfg(target_os = "macos")]
+fn end(teardown: Teardown) -> bool {
+    use objc2_core_foundation::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
+
+    let on_main = CFRunLoop::current()
+        .zip(CFRunLoop::main())
+        .is_some_and(|(current, main)| ptr::eq::<CFRunLoop>(&*current, &*main));
+    if !on_main {
+        teardown.run();
+        return true;
+    }
+    let done = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&done);
+    let spawned = thread::Builder::new().name("vlc-stop".to_owned()).spawn(move || {
+        teardown.run();
+        told.store(true, Ordering::Release);
+    });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "cannot start the thread that stops libVLC, the player is left to the end of the process");
+        return false;
+    }
+    let started = Instant::now();
+    while !done.load(Ordering::Acquire) {
+        if started.elapsed() >= STOP_LIMIT {
+            tracing::warn!(
+                limit_s = STOP_LIMIT.as_secs(),
+                "libVLC did not stop in time, the player is left to the end of the process"
+            );
+            return false;
+        }
+        // SAFETY: a constant of CoreFoundation, set before any code of the process runs and never written again.
+        let mode = unsafe { kCFRunLoopDefaultMode };
+        // A run loop with nothing to wait for returns at once; the wait is made up so this does not spin.
+        if CFRunLoop::run_in_mode(mode, 0.01, false) == CFRunLoopRunResult::Finished {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    tracing::debug!(
+        elapsed_ms = elapsed_ms(started),
+        "libVLC stopped while the main run loop turned"
+    );
+    true
 }
 
 impl Drop for Player {
@@ -1283,25 +1485,19 @@ impl Drop for Player {
                     .libvlc_event_detach(self.manager, event, Some(on_event), self.data.cast_mut().cast());
             }
         }
-        if !self.player.is_null() {
-            // SAFETY: `player` is live and released once, below.
-            unsafe { self.vlc.api.libvlc_media_player_stop(self.player) };
-            // SAFETY: as above; nothing uses the player afterwards.
-            unsafe { self.vlc.api.libvlc_media_player_release(self.player) };
-            self.player = ptr::null_mut();
-        }
         let media = std::mem::replace(
             &mut self.state.get_mut().unwrap_or_else(PoisonError::into_inner).media,
             MediaPtr(ptr::null_mut()),
         );
-        if !media.0.is_null() {
-            // SAFETY: `media` is live and released once.
-            unsafe { self.vlc.api.libvlc_media_release(media.0) };
-        }
-        if !self.instance.is_null() {
-            // SAFETY: `instance` is live and released once, after the player and media that belong to it.
-            unsafe { self.vlc.api.libvlc_release(self.instance) };
-            self.instance = ptr::null_mut();
+        let ended = end(Teardown {
+            vlc: Arc::clone(&self.vlc),
+            player: std::mem::replace(&mut self.player, ptr::null_mut()),
+            media: media.0,
+            instance: std::mem::replace(&mut self.instance, ptr::null_mut()),
+        });
+        if !ended {
+            // libVLC may still run in the thread left behind: the library is never unloaded then.
+            std::mem::forget(Arc::clone(&self.vlc));
         }
         // SAFETY: `data` came from `Arc::into_raw` in `open` and is given back exactly once, after the last detach.
         drop(unsafe { Arc::from_raw(self.data) });
@@ -1327,6 +1523,49 @@ mod tests {
         assert!(shared.started.load(Ordering::Acquire));
         assert!(events.try_recv().is_ok());
         assert!(events.try_recv().is_err(), "the second call wakes nothing");
+    }
+
+    #[test]
+    fn where_a_picture_needs_the_video_output_the_running_time_alone_announces_nothing() {
+        let (mut shared, events) = shared();
+        shared.needs_video_out = true;
+
+        shared.time_changed(300);
+        shared.time_changed(600);
+        assert!(
+            !shared.started.load(Ordering::Acquire),
+            "the input plays, nothing is drawn"
+        );
+        assert!(events.try_recv().is_err());
+
+        shared.video_out_at(700);
+        shared.time_changed(900);
+
+        assert!(shared.started.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn an_input_that_stays_without_its_video_output_fails_after_the_limit() {
+        let limit = u64::try_from(FIRST_FRAME_LIMIT.as_millis()).expect("fits");
+        let (mut needs, _events) = shared();
+        needs.needs_video_out = true;
+        needs.waits_from(1000);
+
+        assert!(!needs.lacks_video_output(1000 + limit));
+        assert!(needs.lacks_video_output(1001 + limit));
+
+        // A resume starts the wait again, and a video output ends it.
+        needs.waits_from(20_000);
+        assert!(!needs.lacks_video_output(20_000 + limit));
+        needs.video_out_at(20_100);
+        assert!(!needs.lacks_video_output(60_000));
+
+        let (elsewhere, _events) = shared();
+        elsewhere.waits_from(0);
+        assert!(
+            !elsewhere.lacks_video_output(60_000),
+            "only where the picture needs the output"
+        );
     }
 
     #[test]

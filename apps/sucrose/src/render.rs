@@ -182,6 +182,12 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let picture = assignment.picture.map(rect_px);
     tracing::info!(slot = assignment.slot, monitor = %assignment.monitor, ?rect, "assignment received");
 
+    // Before the message loop and the surface, while nothing else of this process reads its environment: macOS's libVLC
+    // is told where its plugins are through a variable.
+    if EngineId::from_legacy(assignment.engine) == EngineId::Vlc {
+        sucrose_engine_vlc::engine::prepare_process();
+    }
+
     let event_loop = EventLoop::new().context("cannot prepare the message loop")?;
     let surface = match sucrose_platform::attach_surface(rect, picture) {
         Ok(surface) => surface,

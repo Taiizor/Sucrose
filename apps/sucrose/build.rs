@@ -1,6 +1,6 @@
 //! Delay-loads libcef.dll into the sucrose binary and its test executable (D-32), embeds the Windows application manifest
 //! and the version resource (product name, version, icon) of the sucrose binary, gives the macOS binary the run paths of
-//! the bundled libmpv, and rebuilds the crate when a locale file changes.
+//! the bundled libmpv and libVLC, and rebuilds the crate when a locale file changes.
 
 use std::path::PathBuf;
 
@@ -25,6 +25,10 @@ fn main() {
         // of sucrose-engine-mpv's loader). The vendor files are never edited (06-RESEARCH Pitfall 4).
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/mpv");
         println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks/mpv");
+        // VideoLAN's libVLC the same way: `libvlc.dylib` names `libvlccore.dylib` through `@rpath` and carries no run path
+        // (the folders of sucrose-engine-vlc's loader).
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/vlc");
+        println!("cargo::rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks/vlc");
     }
     // Same targets as the `cef` dependency in Cargo.toml.
     if os == "windows" && matches!(arch.as_str(), "x86" | "x86_64" | "aarch64") {

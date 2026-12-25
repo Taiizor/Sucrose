@@ -25,6 +25,10 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The main run loop turns while libVLC stops (src/player.rs); already in Cargo.lock.
+objc2-core-foundation = { workspace = true, features = ["std", "CFDate", "CFRunLoop", "CFString"] }
+
 [features]
 # Exposes Player::open_for_tests (dummy video and audio outputs, no window) to the crate's own tests only.
 test-support = []
@@ -37,6 +41,16 @@ sucrose-engine-web = { workspace = true }
 [target.'cfg(windows)'.dev-dependencies]
 # The window test reads its own window back with PrintWindow (tests/window.rs).
 windows = { workspace = true, features = ["Win32_Graphics_Gdi", "Win32_Storage_Xps"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The player test's desktop surface and its log (tests/macos_player.rs).
+sucrose-platform = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# The player must be opened on the process main thread, which the default harness never gives a test.
+[[test]]
+name = "macos_player"
+harness = false
 
 [lints]
 workspace = true

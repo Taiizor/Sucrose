@@ -27,7 +27,19 @@ pub struct VlcEngine {
     applier: VlcApplier,
 }
 
-/// Loads the bundled libVLC (only the renderer does) and starts the player in the surface window `wid`: on Windows in a
+/// Prepares the renderer process for libVLC. The renderer calls it on its main thread at its start, after its log is
+/// open and before it attaches its surface: on macOS it names libVLC's plugins to it
+/// ([`loader::set_plugin_folder`]). A missing libVLC is left to [`start`], which reports it.
+pub fn prepare_process() {
+    if cfg!(target_os = "macos")
+        && let Some(library) = loader::exe_folder().and_then(|folder| loader::locate(&folder, None))
+    {
+        loader::set_plugin_folder(&library);
+    }
+}
+
+/// Loads the bundled libVLC (only the renderer does) and starts the player in the surface window `wid` (on macOS the
+/// surface's view, after [`prepare_process`]): on Windows in a
 /// child window of the surface ([`VideoWindow`]) that keeps libVLC's own windows below the frame the surface holds
 /// during a Heavy pause. libVLC follows its parent window by itself; the returned [`SurfacePump`] gives that window and
 /// the player the surface's new size, which the stretch mode needs (DESK-05). The calling thread must own the surface.

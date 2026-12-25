@@ -6,9 +6,11 @@
 //! folder and relative, empty or network `PATH` entries are never searched (T-04-156). Only a libVLC whose major
 //! version is 3 is accepted: the bindings are generated for the 3.x ABI.
 //!
-//! On macOS no folder is searched yet: `fetch-engines` already places libVLC beside the development programs (D-082),
-//! but the player that draws there is plan 06-44's. Until then the service reports libVLC as missing on macOS and no
-//! renderer loads it; 06-44 replaces that answer of `files_for` by the macOS folders.
+//! On macOS two folders are searched and nothing else: `<exe folder>/vlc`, where `fetch-engines` places the files of
+//! VideoLAN's dmg in a development build (D-082), and `<exe folder>/../Frameworks/vlc`, the layout of `Sucrose.app`.
+//! Never `PATH`, and never an installed VLC.app. The dylibs name each other through `@rpath`, so the executable carries
+//! a run path to each of the two folders (`apps/sucrose/build.rs`), and the plugins are found through
+//! [`set_plugin_folder`].
 
 use std::ffi::{CStr, OsStr};
 use std::fmt;
@@ -73,7 +75,7 @@ pub enum LoadError {
     /// No candidate file exists.
     #[error("libVLC was not found{}", looked_for(.searched))]
     NotFound {
-        /// Every file that was checked, in search order; none on an OS Sucrose has no libVLC player for.
+        /// Every file that was checked, in search order; none when no folder could be searched.
         searched: Vec<PathBuf>,
     },
     /// A relative path was passed; libraries are only loaded by absolute path.
@@ -108,6 +110,34 @@ impl LoadError {
     /// A sentence telling the user how to repair the problem.
     #[must_use]
     pub fn hint(&self) -> &'static str {
+        self.hint_for(cfg!(target_os = "macos"))
+    }
+
+    /// [`LoadError::hint`] for macOS (`macos`), whose folders and programs have other names, or for any other OS.
+    fn hint_for(&self, macos: bool) -> &'static str {
+        if macos {
+            return match self {
+                Self::NotFound { .. } => {
+                    "libVLC was not found in the vlc folder next to the sucrose program or in the vlc folder of \
+                     Sucrose.app (Contents/Frameworks/vlc). In a development build run \
+                     `cargo xtask fetch-engines --engine libvlc`; otherwise reinstall Sucrose."
+                }
+                Self::NotAbsolute { .. } => "This is a bug in Sucrose: libVLC must be loaded by an absolute path.",
+                Self::WrongArchitecture { .. } => {
+                    "The libVLC file holds no code for this Mac's processor or is damaged. Reinstall Sucrose with the \
+                     package for this Mac, or run `cargo xtask fetch-engines --engine libvlc` in a development build."
+                }
+                Self::LoadFailed { .. } => {
+                    "libVLC or a library it needs could not be loaded from the vlc folder of Sucrose.app or of the \
+                     development build. Reinstall Sucrose, or run `cargo xtask fetch-engines --engine libvlc`; check \
+                     that the files can be read, and the log for the macOS error."
+                }
+                Self::UnsupportedVersion { .. } => {
+                    "Sucrose plays with libVLC 3.x only. Reinstall Sucrose to restore the vlc folder of Sucrose.app, or \
+                     run `cargo xtask fetch-engines --engine libvlc` in a development build."
+                }
+            };
+        }
         match self {
             Self::NotFound { .. } => {
                 "libVLC was not found in the vlc folder next to sucrose.exe or in a PATH folder. In a development build \
@@ -134,7 +164,7 @@ impl LoadError {
 /// The rest of the "not found" message: the files that were looked for, or why there are none.
 fn looked_for(paths: &[PathBuf]) -> String {
     if paths.is_empty() {
-        return ": Sucrose has no libVLC player for macOS yet".to_owned();
+        return ": no folder could be searched".to_owned();
     }
     let list = paths
         .iter()
@@ -222,17 +252,36 @@ fn files_in(folders: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The one answer to which files are searched for libVLC: none on macOS, which has no libVLC player yet, else the
-/// [`files_in`] the [`folders`].
+/// The macOS folders that may hold libVLC, in search order: `<exe_dir>/vlc`, where `cargo xtask fetch-engines` places it
+/// in a development build, then `<exe_dir>/../Frameworks/vlc`, the layout of `Sucrose.app`. A relative `exe_dir` gives
+/// none. These are the folders of the run paths the executable carries.
+fn macos_folders(exe_dir: &Path) -> Vec<PathBuf> {
+    if !exe_dir.is_absolute() {
+        return Vec::new();
+    }
+    vec![
+        exe_dir.join(BUNDLE_FOLDER),
+        exe_dir.join("..").join("Frameworks").join(BUNDLE_FOLDER),
+    ]
+}
+
+/// The one answer to which files are searched for libVLC: on macOS the library in each of the [`macos_folders`], with
+/// `path_var` left alone, else the [`files_in`] the [`folders`].
 fn files_for(macos: bool, exe_dir: Option<&Path>, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     if macos {
-        return Vec::new();
+        return exe_dir
+            .map(macos_folders)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|folder| LIBRARY_NAMES.iter().map(move |name| folder.join(name)))
+            .collect();
     }
     files_in(&folders(exe_dir, path_var))
 }
 
 /// Every file that may hold libVLC: the `vlc` folder next to the executable, the executable folder, then the same
-/// two places in each absolute `PATH` folder.
+/// two places in each absolute `PATH` folder. On macOS the `vlc` folder next to the executable and the one of
+/// `Sucrose.app`'s `Frameworks`, nothing else.
 pub fn candidates(exe_dir: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf> {
     files_for(cfg!(target_os = "macos"), Some(exe_dir), path_var)
 }
@@ -267,24 +316,59 @@ fn first_complete(searched: Vec<PathBuf>) -> Result<PathBuf, LoadError> {
     }
 }
 
-/// Finds libVLC in the `vlc` folder next to the running executable, next to it, or on `PATH`, and loads it.
-pub fn load_default() -> Result<Vlc, LoadError> {
-    let exe_dir = std::env::current_exe()
+/// The folder of the running program, which the search starts from.
+pub(crate) fn exe_folder() -> Option<PathBuf> {
+    std::env::current_exe()
         .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+/// Finds libVLC in the folders of [`candidates`] (of the running program and, not on macOS, of `PATH`) and loads it.
+pub fn load_default() -> Result<Vlc, LoadError> {
+    let exe_dir = exe_folder();
     if exe_dir.is_none() {
-        tracing::warn!("cannot tell where sucrose.exe lives; searching PATH only for libVLC");
+        tracing::warn!("cannot tell where the sucrose program lives to search for libVLC beside it");
     }
     let path_var = std::env::var_os("PATH");
     let path = resolve(exe_dir.as_deref(), path_var.as_deref())?;
     let beside_exe = exe_dir.as_deref().zip(path.parent()).is_some_and(|(exe_dir, folder)| {
         same_folder(exe_dir, folder) || same_folder(&exe_dir.join(BUNDLE_FOLDER), folder)
     });
-    if !beside_exe {
+    // On macOS both folders that are searched belong to the program itself.
+    if !beside_exe && !cfg!(target_os = "macos") {
         // The order is D-028's, but a library from a `PATH` folder is code from wherever that folder points: say so.
         tracing::warn!(path = %path.display(), "libVLC is loaded from a PATH folder, not from next to sucrose.exe");
     }
     load(&path)
+}
+
+/// Names the plugins beside `library` to libVLC in `VLC_PLUGIN_PATH`. libVLC reads it when an instance is made and, on
+/// macOS, does not find the `plugins` folder of this layout without it; on other systems it does, and nothing happens.
+/// The renderer calls this at its start, on the main thread, before it attaches its surface
+/// ([`crate::engine::prepare_process`]). Only the first call of a process counts, and a value from outside never does.
+pub fn set_plugin_folder(library: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        static NAMED: std::sync::Once = std::sync::Once::new();
+        NAMED.call_once(|| {
+            let Some(folder) = library.parent() else {
+                return;
+            };
+            // SAFETY: writing the environment is sound only while no other thread reads it without the standard
+            // library's lock, as C's `getenv` does. The caller runs this once, on the main thread, after the log is
+            // open and before the desktop surface, the engine and their threads exist: the only other thread then is the
+            // log's writer, which reads no environment variable.
+            unsafe { std::env::set_var("VLC_PLUGIN_PATH", folder.join(PLUGINS_FOLDER)) };
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = library;
+}
+
+/// Whether a `dlopen` message says the file has no code for this processor (dyld's "incompatible architecture").
+#[cfg(any(target_os = "macos", test))]
+fn is_wrong_architecture(message: &str) -> bool {
+    message.contains("incompatible architecture")
 }
 
 /// Loads libVLC from an absolute path and checks that it is a 3.x release.
@@ -387,9 +471,17 @@ fn open(path: &Path) -> Result<libloading::Library, LoadError> {
 fn open(path: &Path) -> Result<libloading::Library, LoadError> {
     // SAFETY: loading a library runs its initializers, which is the point of loading libVLC. The path is
     // absolute and was resolved by this crate.
-    unsafe { libloading::Library::new(path) }.map_err(|source| LoadError::LoadFailed {
-        path: path.to_path_buf(),
-        source,
+    unsafe { libloading::Library::new(path) }.map_err(|source| {
+        #[cfg(target_os = "macos")]
+        if is_wrong_architecture(&describe(&source)) {
+            return LoadError::WrongArchitecture {
+                path: path.to_path_buf(),
+            };
+        }
+        LoadError::LoadFailed {
+            path: path.to_path_buf(),
+            source,
+        }
     })
 }
 
@@ -432,7 +524,7 @@ mod tests {
         std::env::join_paths(folders).expect("join the PATH")
     }
 
-    // The searching functions as an OS with a libVLC player answers them: the tests of the search run on macOS too.
+    // The searching functions as Windows and Linux answer them: the tests of their search run on macOS too.
 
     fn candidates(exe_dir: &Path, path_var: Option<&OsStr>) -> Vec<PathBuf> {
         files_for(false, Some(exe_dir), path_var)
@@ -447,25 +539,78 @@ mod tests {
     }
 
     #[test]
-    fn on_macos_no_folder_is_searched_while_there_is_no_player() {
+    fn the_macos_search_is_the_vlc_folder_and_the_bundle_frameworks_never_path() {
         let scratch = Scratch::new("mac");
         let exe = scratch.0.join("exe");
-        let elsewhere = scratch.package("elsewhere");
-        scratch.package("exe/vlc");
-        let path_var = path_of(&[&elsewhere]);
+        // A complete libVLC on PATH, one loose beside the program and a VLC.app of the person's own.
+        let on_path = scratch.package("elsewhere");
+        let loose = scratch.package("exe");
+        let vlc_app = scratch.package("Applications/VLC.app/Contents/MacOS/lib");
+        let path_var = path_of(&[&on_path, &vlc_app]);
+        let name = LIBRARY_NAMES[0];
 
-        // A complete libVLC beside the program and another on PATH: neither is looked at.
         let searched = files_for(true, Some(&exe), Some(&path_var));
-        assert_eq!(searched, Vec::<PathBuf>::new());
-        let error = first_complete(searched).expect_err("nothing is searched");
         assert_eq!(
-            error.to_string(),
-            "libVLC was not found: Sucrose has no libVLC player for macOS yet"
+            searched,
+            [
+                exe.join("vlc").join(name),
+                exe.join("..").join("Frameworks").join("vlc").join(name),
+            ]
         );
+        assert!(!searched.contains(&loose.join(name)), "{searched:?}");
+        let error = first_complete(searched).expect_err("neither folder holds libVLC yet");
+        assert!(matches!(error, LoadError::NotFound { .. }), "{error:?}");
 
-        // Any other OS searches both.
-        let found = first_complete(files_for(false, Some(&exe), Some(&path_var)));
-        assert_eq!(found.ok(), Some(exe.join("vlc").join(LIBRARY_NAMES[0])));
+        // The bundle's folder, then the one beside the program, which comes first.
+        let bundle = scratch.package("Frameworks/vlc");
+        let found = first_complete(files_for(true, Some(&exe), Some(&path_var))).expect("the bundle's libVLC");
+        assert_eq!(
+            fs::canonicalize(&found).expect("it is there"),
+            fs::canonicalize(bundle.join(name)).expect("it is there")
+        );
+        let beside = scratch.package("exe/vlc");
+        let found = first_complete(files_for(true, Some(&exe), Some(&path_var)));
+        assert_eq!(found.ok(), Some(beside.join(name)));
+
+        assert!(files_for(true, Some(Path::new("target/debug")), Some(&path_var)).is_empty());
+        let none = files_for(true, None, Some(&path_var));
+        assert!(none.is_empty(), "no program folder, no search: {none:?}");
+        assert_eq!(
+            first_complete(none).expect_err("nothing").to_string(),
+            "libVLC was not found: no folder could be searched"
+        );
+    }
+
+    #[test]
+    fn the_hints_of_macos_name_its_folders_and_the_others_stay() {
+        let missing = LoadError::NotFound { searched: Vec::new() };
+
+        assert!(missing.hint_for(true).contains("vlc folder of Sucrose.app"));
+        assert!(
+            missing
+                .hint_for(false)
+                .contains("next to sucrose.exe or in a PATH folder")
+        );
+        for error in [
+            missing,
+            LoadError::WrongArchitecture { path: PathBuf::new() },
+            LoadError::UnsupportedVersion { found: String::new() },
+        ] {
+            let hint = error.hint_for(true);
+            assert!(hint.contains("fetch-engines --engine libvlc"), "{hint}");
+            assert!(!hint.contains(".exe") && !hint.contains("DLL"), "{hint}");
+        }
+    }
+
+    #[test]
+    fn a_file_without_code_for_this_processor_is_told_from_another_failure() {
+        assert!(is_wrong_architecture(
+            "dlopen(/x/vlc/libvlc.dylib, 0x0005): tried: '/x/vlc/libvlc.dylib' (mach-o file, but is an incompatible \
+             architecture (have 'x86_64', need 'arm64'))"
+        ));
+        assert!(!is_wrong_architecture(
+            "dlopen(/x/vlc/libvlc.dylib, 0x0005): Library not loaded: @rpath/libvlccore.dylib"
+        ));
     }
 
     #[test]

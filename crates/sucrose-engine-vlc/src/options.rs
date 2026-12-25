@@ -12,7 +12,7 @@ pub const REPEAT: u32 = 65_535;
 
 /// The options of the libVLC instance. The first five keep the user's own VLC configuration, Lua scripts, network
 /// metadata lookups and the title overlay out of a wallpaper (T-04-157); the rest are the legacy VlcPlayer's (engines.md
-/// section 9), with the screen saver left to the Windows rule.
+/// section 9), with the screen saver left to the Windows rule. macOS leaves [`NOT_ON_MACOS`] out.
 pub const INSTANCE_OPTIONS: [&str; 13] = [
     "--ignore-config",
     "--no-lua",
@@ -29,11 +29,23 @@ pub const INSTANCE_OPTIONS: [&str; 13] = [
     "--quiet",
 ];
 
-/// The options of the libVLC instance as C strings, followed by `extra` (crate tests add the dummy outputs there).
+/// The option of [`INSTANCE_OPTIONS`] that does nothing in libVLC on macOS: there the screen saver is held off by VLC's
+/// own interface (modules/gui/macosx), which libVLC never loads, so no module of libVLC reads the option.
+pub const NOT_ON_MACOS: &str = "--no-disable-screensaver";
+
+/// The options of the libVLC instance of this OS as C strings, followed by `extra` (crate tests add the dummy outputs
+/// there).
 #[must_use]
 pub fn instance_args(extra: &[&str]) -> Vec<CString> {
+    instance_args_for(cfg!(target_os = "macos"), extra)
+}
+
+/// [`instance_args`] of macOS (`macos`) or of any other OS.
+#[must_use]
+pub fn instance_args_for(macos: bool, extra: &[&str]) -> Vec<CString> {
     INSTANCE_OPTIONS
         .iter()
+        .filter(|option| !(macos && **option == NOT_ON_MACOS))
         .chain(extra)
         .filter_map(|option| CString::new(*option).ok())
         .collect()
@@ -124,23 +136,35 @@ mod tests {
 
     #[test]
     fn the_instance_never_reads_the_users_vlc_configuration_or_runs_scripts() {
-        let options = text(&instance_args(&[]));
+        for macos in [false, true] {
+            let options = text(&instance_args_for(macos, &[]));
 
-        assert_eq!(options.len(), INSTANCE_OPTIONS.len());
-        for required in [
-            "--ignore-config",
-            "--no-lua",
-            "--no-metadata-network-access",
-            "--no-sub-autodetect-file",
-        ] {
-            assert!(options.iter().any(|option| option == required), "{required}");
+            for required in [
+                "--ignore-config",
+                "--no-lua",
+                "--no-metadata-network-access",
+                "--no-sub-autodetect-file",
+            ] {
+                assert!(options.iter().any(|option| option == required), "{required}");
+            }
+            assert!(options.iter().all(|option| option.starts_with("--")), "{options:?}");
         }
-        assert!(options.iter().all(|option| option.starts_with("--")), "{options:?}");
+    }
+
+    #[test]
+    fn macos_leaves_out_only_the_screen_saver_option() {
+        let elsewhere = text(&instance_args_for(false, &["--vout=dummy"]));
+        let macos = text(&instance_args_for(true, &["--vout=dummy"]));
+
+        assert_eq!(elsewhere.len(), INSTANCE_OPTIONS.len() + 1);
+        let expected: Vec<String> = elsewhere.into_iter().filter(|option| option != NOT_ON_MACOS).collect();
+        assert_eq!(macos, expected);
+        assert_eq!(macos.len(), INSTANCE_OPTIONS.len());
     }
 
     #[test]
     fn the_instance_carries_the_legacy_vlc_options() {
-        let options = text(&instance_args(&[]));
+        let options = text(&instance_args_for(false, &[]));
 
         for legacy in [
             "--no-osd",
@@ -157,7 +181,7 @@ mod tests {
 
     #[test]
     fn extra_instance_options_follow_the_fixed_ones() {
-        let options = text(&instance_args(&["--vout=dummy", "--aout=dummy"]));
+        let options = text(&instance_args_for(false, &["--vout=dummy", "--aout=dummy"]));
 
         assert_eq!(options.len(), INSTANCE_OPTIONS.len() + 2);
         assert_eq!(options[INSTANCE_OPTIONS.len()..], ["--vout=dummy", "--aout=dummy"]);
