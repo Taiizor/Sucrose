@@ -1090,25 +1090,32 @@ fn write_gif_theme_of<'a>(library: &Path, name: &str, frames: impl Iterator<Item
 
 /// Waits until captures of `display` have shown the block of [`moving_gif`] in both of its colours.
 fn sees_it_move(display: &FixtureDisplay, tolerance: u8, path: &Path) {
-    let mut seen = [false; 2];
+    let mut seen = [0_u32; 2];
+    let mut captures = 0_u32;
+    let since = Instant::now();
     wait_until("both colours of the moving block", PICTURE_LIMIT, || {
         if let Some(problem) = screenshot_problem("macos engines", 1, path) {
             return Err(problem);
         }
+        captures += 1;
         for (seen, rgb) in seen.iter_mut().zip([ARRIVED, WRONG]) {
             let block = Block {
                 x: MOVING.0,
                 y: MOVING.1,
                 rgb,
             };
-            *seen |= wrong_blocks(path, display, &[block], tolerance)?.is_empty();
+            *seen += u32::from(wrong_blocks(path, display, &[block], tolerance)?.is_empty());
         }
-        if seen == [true, true] {
+        if seen.iter().all(|seen| *seen > 0) {
             Ok(())
         } else {
-            Err(format!("seen {seen:?}"))
+            Err(format!("seen {seen:?} times in {captures} captures"))
         }
     });
+    println!(
+        "macos engines: the moving block was seen in its colours {seen:?} times in {captures} captures, {} ms",
+        since.elapsed().as_millis()
+    );
 }
 
 /// The pixels of `path` within the shares `[left, top, right, bottom]` of the picture.
