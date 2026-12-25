@@ -22,6 +22,7 @@ sucrose-engine-gif = { workspace = true }
 sucrose-engine-mf = { workspace = true }
 sucrose-engine-mpv = { workspace = true }
 sucrose-engine-vlc = { workspace = true }
+sucrose-engine-webkit = { workspace = true }
 sucrose-engine-webview2 = { workspace = true }
 sucrose-engine-web = { workspace = true }
 sucrose-http = { workspace = true }

@@ -7656,6 +7656,7 @@ dependencies = [
  "sucrose-engine-mpv",
  "sucrose-engine-vlc",
  "sucrose-engine-web",
+ "sucrose-engine-webkit",
  "sucrose-engine-webview2",
  "sucrose-http",
  "sucrose-ipc",

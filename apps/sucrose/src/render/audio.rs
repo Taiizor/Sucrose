@@ -14,7 +14,7 @@
 //! A WebView2 theme page takes its level from Sucrose's page script instead ([`VolumeAt::PageScript`], FLAG-04-51): the
 //! sessions belong to the `msedgewebview2.exe` that other WebView2 applications share, so they stay at full level and a
 //! renderer killed with its service leaves no lowered level behind. A CEF theme page does the same where the OS has no
-//! volume per process (macOS).
+//! volume per process (macOS). Where there is none, a controller whose page applies its level itself starts no worker.
 
 use std::{
     sync::{
@@ -141,6 +141,13 @@ pub fn application_level(global: u8, follower: bool, paused: bool) -> f32 {
     (f32::from(global.min(100)) / 100.0).clamp(0.0, FULL)
 }
 
+/// Whether no audio session has to be touched: the OS has no volume per process and the level is applied by the page or
+/// the player itself ([`VolumeAt::sessions_at_full_level`]), so there is nothing to keep at full volume and nothing to
+/// report. A level that needs a session is still tried once, and its failure is logged.
+fn no_session_is_needed(platform: &dyn Platform, at: VolumeAt) -> bool {
+    at.sessions_at_full_level() && !platform.capabilities().audio_session_volume
+}
+
 /// The wait before the next try to set sessions that do not have the level yet: after a change (`waited` is `None`) a
 /// fraction of the period, then twice the last wait, up to the period for a level below full volume and up to the full
 /// volume cap otherwise.
@@ -217,7 +224,8 @@ pub struct AudioController {
     /// What the engine was last told; held for a whole update, so quick changes apply in the order they arrived.
     applied: Mutex<Applied>,
     worker: Mutex<Option<Worker>>,
-    /// Set by the worker when the OS cannot set a session volume: no session is tried again, the page mute still works.
+    /// Set when no session volume is to be tried (again): by the worker when the OS cannot set one, and from the start for
+    /// a page that applies its level itself on an OS without volumes per process. The page mute still works.
     unsupported: Arc<AtomicBool>,
     stopped: AtomicBool,
 }
@@ -236,6 +244,7 @@ impl AudioController {
         set: Option<SucroseLevels>,
         at: VolumeAt,
     ) -> Self {
+        let unsupported = no_session_is_needed(platform.as_ref(), at);
         let controller = Self {
             platform,
             engine: Mutex::new(Some(engine)),
@@ -256,7 +265,7 @@ impl AudioController {
                 volume: global.min(100),
             }),
             worker: Mutex::new(None),
-            unsupported: Arc::new(AtomicBool::new(false)),
+            unsupported: Arc::new(AtomicBool::new(unsupported)),
             stopped: AtomicBool::new(false),
         };
         controller.update();
@@ -269,6 +278,7 @@ impl AudioController {
     /// renderer plays the sound once the service names it the master.
     #[must_use]
     pub fn for_player(platform: Arc<dyn Platform>, root: u32, period: Duration) -> Self {
+        let unsupported = no_session_is_needed(platform.as_ref(), VolumeAt::GeneratedPage);
         Self {
             platform,
             engine: Mutex::new(None),
@@ -289,7 +299,7 @@ impl AudioController {
                 volume: 100,
             }),
             worker: Mutex::new(None),
-            unsupported: Arc::new(AtomicBool::new(false)),
+            unsupported: Arc::new(AtomicBool::new(unsupported)),
             stopped: AtomicBool::new(false),
         }
     }
@@ -758,7 +768,10 @@ mod tests {
         }
 
         fn capabilities(&self) -> sucrose_platform::Capabilities {
-            sucrose_platform::Capabilities::default()
+            sucrose_platform::Capabilities {
+                audio_session_volume: !self.unsupported,
+                ..sucrose_platform::Capabilities::default()
+            }
         }
 
         fn set_process_tree_volume(&self, root_pid: u32, level: f32, muted: bool) -> Result<usize, PlatformError> {
@@ -1251,6 +1264,80 @@ mod tests {
 
         assert!(calls.len() >= 3, "the controller keeps trying: {calls:?}");
         audio.stop();
+    }
+
+    /// Collects the messages logged on the capturing thread.
+    struct Messages(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message" {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(format!("{value:?}"));
+                }
+            });
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn without_session_volumes_a_page_that_applies_its_level_starts_no_worker() {
+        for (at, volumes) in [
+            // A theme page's script takes the level the user hears: the global volume times the set's.
+            (VolumeAt::PageScript, &[50, 15, 0][..]),
+            // A generated page applies the set's volume itself and is told the global one.
+            (VolumeAt::GeneratedPage, &[30][..]),
+        ] {
+            let recorder = Recorder::new(0, true);
+            let page = Arc::new(Page::default());
+            let lines = Arc::new(Mutex::new(Vec::new()));
+
+            let started = crate::test_log::with_subscriber(Messages(Arc::clone(&lines)), || {
+                let audio = controller_for(&recorder, &page, 100, levels(50.0, false), at);
+                audio.set_global(30);
+                audio.set_follower(true);
+                settle();
+                let started = audio.worker.lock().unwrap_or_else(PoisonError::into_inner).is_some();
+                audio.stop();
+                started
+            });
+
+            assert!(!started, "{at:?}: no level worker");
+            assert!(recorder.calls().is_empty(), "{at:?}: {:?}", recorder.calls());
+            assert_eq!(page.volumes(), volumes, "{at:?}: the page still gets its level");
+            assert_eq!(page.mutes(), [true], "{at:?}: and its mute");
+            let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(
+                !lines.iter().any(|line| line.contains("volume of web pages")),
+                "{at:?}: {lines:?}"
+            );
+        }
+
+        // The players' controller (mpv) keeps no session either.
+        let recorder = Recorder::new(0, true);
+        let audio = AudioController::for_player(Arc::clone(&recorder) as Arc<dyn Platform>, 4242, PERIOD);
+        audio.set_follower(false);
+        settle();
+        assert!(recorder.calls().is_empty(), "{:?}", recorder.calls());
+        assert!(audio.worker.lock().unwrap_or_else(PoisonError::into_inner).is_none());
     }
 
     #[test]

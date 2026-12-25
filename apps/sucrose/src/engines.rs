@@ -368,20 +368,26 @@ fn state_view(availability: &Availability) -> EngineState {
 /// Builds the report for this machine from files and the registry, without loading anything (D-028): libmpv and libVLC
 /// where their loaders look (on macOS a library without code for this processor, read from its header, counts as no
 /// build for it), CEF with its files next to the executable (on macOS its framework with its data and its helper app,
-/// in Sucrose.app or the side bundle of a build folder), WebView2 from the version of the installed runtime, and the
-/// built-in engines by what this build holds.
+/// in Sucrose.app or the side bundle of a build folder), the OS web view from the system (WKWebView is part of macOS and
+/// carries its version; WebView2 is the installed runtime's) and the built-in engines by what this build holds.
 pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     let found = platform.vc_redist(Arch::current());
     // The loader reads the installed runtime's version; no WebView is created in the service (D-008, D-028).
     let webview2 = sucrose_engine_webview2::runtime_version();
     log_windows_prerequisites(found.as_ref(), sucrose_engine_webview2::BUILT, webview2.as_deref());
+    // WKWebView has no version of its own that a person knows: it is the system's.
+    let os_web_view = if sucrose_engine_webkit::BUILT {
+        sysinfo::System::os_version().ok()
+    } else {
+        webview2
+    };
     let report = detect_with(
         exe_dir,
         std::env::var_os("PATH").as_deref(),
         &|path| present(path),
         &|path| sucrose_engine::mach_o::lacks_code_for(path, Arch::current()),
         vc_missing(found.as_ref()),
-        webview2.as_deref(),
+        os_web_view.as_deref(),
     );
     tracing::info!(
         mpv = ?report.availability(EngineId::Mpv),
@@ -441,14 +447,15 @@ pub fn webview2_is_fine(version: Option<&str>) -> bool {
 
 /// [`detect`] with the machine's answers given: `exists` says whether a file or folder is there, `lacks_code` whether a
 /// library has no code for the processor this process runs as, `vc_missing` is the repair hint when the Visual C++
-/// Redistributable CEF needs is missing or too old, and `webview2_version` is the version of the installed WebView2 Runtime, `None` when there is none.
+/// Redistributable CEF needs is missing or too old, and `os_web_view_version` is the version of the OS web view: that of
+/// macOS where WKWebView is built, else that of the installed WebView2 Runtime, `None` when there is none.
 fn detect_with(
     exe_dir: &Path,
     path_var: Option<&OsStr>,
     exists: &dyn Fn(&Path) -> bool,
     lacks_code: &dyn Fn(&Path) -> bool,
     vc_missing: Option<Hint>,
-    webview2_version: Option<&str>,
+    os_web_view_version: Option<&str>,
 ) -> EngineReport {
     EngineReport::from_fn(|engine| match engine {
         EngineId::Mpv => library_state(
@@ -462,7 +469,7 @@ fn detect_with(
             lacks_code,
         ),
         EngineId::Cef => cef_state(exe_dir, exists, lacks_code, vc_missing.clone()),
-        EngineId::OsWebView => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
+        EngineId::OsWebView => os_web_view_state(sucrose_engine_webkit::BUILT, os_web_view_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
         EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
         EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
@@ -556,6 +563,17 @@ fn cef_files_state(
     }
     let present = |name: &&str| exists(&exe_dir.join(name));
     (!CEF_FILES.iter().all(present) || !CEF_DIRS.iter().all(present)).then_some(missing)
+}
+
+/// The OS web view (D-21). WKWebView (`webkit`) is part of macOS, so it is always there, with the system's version;
+/// elsewhere it is WebView2, and `version` is its runtime's ([`webview2_state`]).
+fn os_web_view_state(webkit: bool, version: Option<&str>) -> Availability {
+    if webkit {
+        return Availability::Installed {
+            version: version.map(str::to_owned),
+        };
+    }
+    webview2_state(sucrose_engine_webview2::BUILT, version)
 }
 
 /// WebView2: built for this system and a runtime installed that is newer than the legacy floor (D-15, ENG-06). The
@@ -1555,6 +1573,24 @@ mod tests {
     }
 
     #[test]
+    fn the_os_web_view_of_macos_is_ready_with_the_system_version() {
+        assert_eq!(
+            os_web_view_state(true, Some("15.7.1")),
+            Availability::Installed {
+                version: Some("15.7.1".to_owned())
+            }
+        );
+        assert_eq!(os_web_view_state(true, None), Availability::Installed { version: None });
+        for version in [Some("158.0.4370.33"), None] {
+            assert_eq!(
+                os_web_view_state(false, version),
+                webview2_state(sucrose_engine_webview2::BUILT, version),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[test]
     fn detect_asks_the_runtime_version_through_the_webview2_state() {
         let report = detect_with(
             Path::new("."),
@@ -1567,7 +1603,7 @@ mod tests {
 
         let state = report.availability(EngineId::OsWebView);
 
-        if sucrose_engine_webview2::BUILT {
+        if sucrose_engine_webview2::BUILT || sucrose_engine_webkit::BUILT {
             assert_eq!(
                 state,
                 Availability::Installed {

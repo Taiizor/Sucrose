@@ -174,7 +174,8 @@ fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
 
 /// `Info.plist` of the bundle: `version` is `YY.M.D`, `build` the same with the revision, both plain numbers. The process is
 /// an agent with no Dock icon of its own (D-31). There is no `NSSupportsAutomaticGraphicsSwitching` (D-16), and no
-/// permission text before the features that ask for a permission exist.
+/// permission text before the features that ask for a permission exist. A wallpaper page may load http addresses, as
+/// URL wallpapers do on Windows; App Transport Security stays on for everything that is not web content (D-57 (5)).
 fn info_plist(version: &str, build: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -207,6 +208,11 @@ fn info_plist(version: &str, build: &str) -> String {
 \t<true/>\n\
 \t<key>NSHighResolutionCapable</key>\n\
 \t<true/>\n\
+\t<key>NSAppTransportSecurity</key>\n\
+\t<dict>\n\
+\t\t<key>NSAllowsArbitraryLoadsInWebContent</key>\n\
+\t\t<true/>\n\
+\t</dict>\n\
 </dict>\n\
 </plist>\n"
     )
@@ -686,6 +692,28 @@ mod tests {
         assert!(!plist.contains("NSSupportsAutomaticGraphicsSwitching"), "D-16");
         assert!(!plist.contains("UsageDescription"), "no permission is asked yet");
         assert!(carries_identifier(plist));
+    }
+
+    #[test]
+    fn only_web_content_may_load_http() {
+        let plist = info_plist("1.2.3", "1.2.3.4");
+        let dictionary = plist
+            .split_once("<key>NSAppTransportSecurity</key>")
+            .and_then(|(_, rest)| rest.split_once("<dict>"))
+            .and_then(|(_, rest)| rest.split_once("</dict>"))
+            .map(|(inside, _)| inside)
+            .expect("an App Transport Security dictionary");
+        let words: Vec<&str> = dictionary.split_whitespace().collect();
+        assert_eq!(
+            words,
+            ["<key>NSAllowsArbitraryLoadsInWebContent</key>", "<true/>"],
+            "this one key and no other"
+        );
+        assert_eq!(plist.matches("<key>NSAppTransportSecurity</key>").count(), 1);
+        assert!(
+            !plist.contains("<key>NSAllowsArbitraryLoads</key>"),
+            "http for web pages only, never for every load"
+        );
     }
 
     #[test]

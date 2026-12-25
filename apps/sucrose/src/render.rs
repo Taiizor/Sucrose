@@ -745,6 +745,10 @@ fn start_engine(
         EngineId::Mpv => sucrose_engine_mpv::engine::start(wid, assignment),
         EngineId::Vlc => sucrose_engine_vlc::engine::start(wid, assignment),
         EngineId::Cef => sucrose_engine_cef::engine::start(wid, assignment, hooks()),
+        // WKWebView where this build has it; else WebView2, whose own answer covers a system with neither.
+        EngineId::OsWebView if sucrose_engine_webkit::BUILT => {
+            sucrose_engine_webkit::engine::start(wid, assignment, hooks())
+        }
         EngineId::OsWebView => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInVideo => sucrose_engine_mf::engine::start(wid, assignment),
