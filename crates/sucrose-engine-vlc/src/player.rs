@@ -1252,17 +1252,20 @@ impl Player {
         self.shared.hold_target()
     }
 
-    /// The pass that played when Loop Mode was turned on has ended: a repeating media plays from the start. Runs on the
-    /// clock thread, because a libVLC callback must not call libVLC; the end's last picture stays until the new first one.
+    /// The input ended with Loop Mode on: the mode was turned on during a pass whose repeat could not be set, or the input
+    /// used up its [`REPEAT`] repeats, which a file of one second does in 18 hours. A repeating media plays from the start,
+    /// as the legacy app does at every `EndReached`. An input that ended without a picture is not played again and again.
+    /// Runs on the clock thread, because a libVLC callback must not call libVLC; the end's last picture stays until the new
+    /// first one.
     fn loop_after_the_pass(&self) {
         // A command at work may start a new input by itself; the next wait looks again.
         let Some(mut state) = self.state.try_lock() else {
             return;
         };
-        if !state.looping || state.input_loops || state.released.is_some() || !self.has_ended() {
+        if !state.looping || state.released.is_some() || !self.has_ended() || !self.has_started() {
             return;
         }
-        tracing::info!("the pass ended with Loop Mode on, playing the video again from its start");
+        tracing::info!("the input ended with Loop Mode on, playing the video again from its start");
         if let Err(error) = self.begin(&mut state, None) {
             tracing::warn!(%error, "the video cannot be played again from its start");
         }
@@ -1307,6 +1310,14 @@ impl Player {
     pub fn while_a_command_works<T>(&self, during: impl FnOnce() -> T) -> T {
         let _state = self.state.lock();
         during()
+    }
+
+    /// Leaves the input that plays without a repeat, as after the last of its [`REPEAT`], and says whether it took that.
+    /// For the crate's own tests: a file takes hours to get there.
+    #[cfg(feature = "test-support")]
+    pub fn use_up_the_repeats(&self) -> bool {
+        let _state = self.state.lock();
+        self.set_input_repeat(false)
     }
 
     /// Whether libVLC has the newest size. For the crate's own tests.
@@ -1546,9 +1557,9 @@ impl Player {
 
     /// Waits up to `timeout` for something the clock cares about. Only the clock thread calls it; it also applies the
     /// sound settings libVLC could not take before its tracks and audio output existed and a size that came while a command
-    /// was at work, and plays a repeating media from the start once a pass ends that played when Loop Mode was turned on
-    /// ([`Player::set_loop`]). It never waits for a command: what is due stays due and is done by the next call, which the
-    /// end of the command wakes.
+    /// was at work, and plays a repeating media from the start once an input ends with Loop Mode on (a pass that played
+    /// when it was turned on, see [`Player::set_loop`], or the last repeat). It never waits for a command: what is due
+    /// stays due and is done by the next call, which the end of the command wakes.
     pub fn wait_event(&self, timeout: Duration) -> bool {
         let woken = {
             let guard = self.events.lock().unwrap_or_else(PoisonError::into_inner);

@@ -220,6 +220,33 @@ fn without_the_core_functions_a_loop_turned_on_during_the_pass_lets_it_play_out_
     assert!(!player.has_ended(), "a looping video does not end");
 }
 
+/// libVLC repeats an input at most 65535 times, and then the input ends although Loop Mode is on (review of plan 06-46): a
+/// GIF of one second stood still after 18 hours. The legacy app plays the media again at every `EndReached`.
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
+fn a_looping_video_that_used_up_its_repeats_plays_again_from_its_start() {
+    let player = open(true);
+    wait_until(12, "position past 1 s", || {
+        player.position_s().is_some_and(|p| p >= 1.0)
+    });
+    assert!(player.use_up_the_repeats(), "the input took the count");
+
+    // The renderer's clock thread waits on the player.
+    let mut ended = false;
+    wait_until(20, "the video from its start after its last repeat", || {
+        player.wait_event(Duration::from_millis(50));
+        ended |= player.has_ended() || !player.has_started();
+        ended && player.position_s().is_some_and(|p| p < 2.0)
+    });
+    assert!(!player.has_ended(), "a looping video does not end");
+    let wraps = player.loop_gen();
+    wait_until(12, "a wrap of the new input", || {
+        player.wait_event(Duration::from_millis(50));
+        player.loop_gen() > wraps
+    });
+    eprintln!("played again from its start, loop_gen {}", player.loop_gen());
+}
+
 #[test]
 #[ignore = "needs cargo xtask fetch-engines --engine libvlc and the tone-video fixture"]
 fn a_heavy_pause_stops_the_player_and_the_resume_goes_on_from_its_position() {

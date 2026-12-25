@@ -7,7 +7,8 @@ use sucrose_core::settings::Stretch;
 
 /// How many times the media repeats when the wallpaper loops (the legacy `BuildMedia`): libVLC restarts the input itself,
 /// which avoids the blank window a restart after `EndReached` leaves. 65535 is libVLC's maximum. A Loop Mode change during
-/// a pass sets the same count (or 0) on the input that plays (`Player::set_loop`).
+/// a pass sets the same count (or 0) on the input that plays (`Player::set_loop`). After the last repeat the input ends,
+/// and the clock thread plays the file again from its start (`Player::wait_event`).
 pub const REPEAT: u32 = 65_535;
 
 /// The options of the libVLC instance. The first five keep the user's own VLC configuration, Lua scripts, network

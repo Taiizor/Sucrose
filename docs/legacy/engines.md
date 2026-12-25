@@ -196,7 +196,7 @@ Audio-session volume uses Skylark.Wing `AudioController`/`VideoPlayerController.
 - YouTube: `setLoop(b)`.
 - Gif page: `SucroseLoopMode(b)`.
 - mpv: `Loop`; reload if `Remaining ≤ 0`.
-- VLC: rebuilds the media with `:input-repeat=65535` (detailed comment in `SE.VlcPlayer/Helper/Video.cs`: avoids a blank HWND on a cold restart), plus an `EndReached` fallback.
+- VLC: rebuilds the media with `:input-repeat=65535` (detailed comment in `SE.VlcPlayer/Helper/Video.cs`: avoids a blank HWND on a cold restart), plus an `EndReached` fallback that plays the media again while Loop is on (after the last of the 65535 repeats).
 - Nebula: seek to 0 on `MediaEnded`.
 - Xavier: `RepeatBehavior.Forever` vs `1` (reloads the source).
 - Vexana: `ImageLoop`.
