@@ -69,6 +69,10 @@ struct Shared {
     /// for the new one (es_out's "clean up vout after user action"), and a new output's window is black until its first
     /// picture (debug libvlc-loop-and-resume-black). A first start and a Heavy resume have no such output to lose.
     audio_waits: AtomicBool,
+    /// Set while the audio unit of libVLC's output is gone or about to go (macOS): the track was switched, the input ended or
+    /// another one takes over. auhal.c frees the unit in `Stop` and keeps its address, and `VolumeSet` uses that address,
+    /// so no volume is set until a new unit reports itself. An output that never had a unit has none to misuse.
+    audio_unit_gone: AtomicBool,
     /// Set once the current input has its video output (libVLC's vout event).
     video_out: AtomicBool,
     /// When the current input got its video output, in milliseconds since `base`; [`NOT_YET`] before.
@@ -104,6 +108,7 @@ impl Shared {
             hold_ms: AtomicI64::new(-1),
             audio_dirty: AtomicBool::new(false),
             audio_waits: AtomicBool::new(false),
+            audio_unit_gone: AtomicBool::new(false),
             video_out: AtomicBool::new(false),
             video_out_ms: AtomicU64::new(NOT_YET),
             last_ms: AtomicI64::new(-1),
@@ -175,6 +180,26 @@ impl Shared {
             || self.started.load(Ordering::Acquire)
             || self.ended.load(Ordering::Acquire)
             || self.failed.load(Ordering::Acquire)
+    }
+
+    /// The audio unit of libVLC's output goes: no volume until [`Shared::audio_unit_reported`].
+    fn audio_unit_goes(&self) {
+        self.audio_unit_gone.store(true, Ordering::Release);
+    }
+
+    /// libVLC's output reported its volume, which on macOS a new audio unit does once it runs (`StartAnalog` in auhal.c),
+    /// and every volume that is set: the volume can be set now, and the clock thread looks whether it has to be.
+    fn audio_unit_reported(&self) {
+        self.audio_unit_gone.store(false, Ordering::Release);
+        self.audio_dirty.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    /// libVLC reported an error: the input ends.
+    fn error(&self) {
+        self.failed.store(true, Ordering::Release);
+        self.audio_unit_goes();
+        self.wake();
     }
 
     /// The new input is on its way to `position_ms`: its first picture is announced once a time past it is reported.
@@ -281,6 +306,7 @@ impl Shared {
     /// The media ran to its end: a held position is reached as far as it can be (the last picture is shown).
     fn end_reached(&self) {
         self.ended.store(true, Ordering::Release);
+        self.audio_unit_goes();
         let held = self.hold_ms.load(Ordering::Acquire);
         if held >= 0 {
             tracing::info!(target = seconds(held), "vlc ended at the held position");
@@ -304,8 +330,9 @@ fn elapsed_ms(since: Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The libVLC event types the player listens to.
-const EVENTS: [c_int; 8] = [
+/// The libVLC event types the player listens to. The volume only on macOS (`Shared::audio_unit_reported`): elsewhere the
+/// player sets it whether or not it differs, so an event that asks for that would come back for ever.
+const EVENTS: &[c_int] = &[
     sys::libvlc_event_e_libvlc_MediaPlayerPlaying,
     sys::libvlc_event_e_libvlc_MediaPlayerVout,
     sys::libvlc_event_e_libvlc_MediaPlayerTimeChanged,
@@ -314,6 +341,8 @@ const EVENTS: [c_int; 8] = [
     sys::libvlc_event_e_libvlc_MediaPlayerPaused,
     sys::libvlc_event_e_libvlc_MediaPlayerEndReached,
     sys::libvlc_event_e_libvlc_MediaPlayerEncounteredError,
+    #[cfg(target_os = "macos")]
+    sys::libvlc_event_e_libvlc_MediaPlayerAudioVolume,
 ];
 
 /// The libVLC event callback. It runs on a libVLC thread and calls nothing of libVLC.
@@ -355,10 +384,8 @@ unsafe extern "C" fn on_event(event: *const sys::libvlc_event_t, data: *mut c_vo
         }
         sys::libvlc_event_e_libvlc_MediaPlayerPaused => shared.wake(),
         sys::libvlc_event_e_libvlc_MediaPlayerEndReached => shared.end_reached(),
-        sys::libvlc_event_e_libvlc_MediaPlayerEncounteredError => {
-            shared.failed.store(true, Ordering::Release);
-            shared.wake();
-        }
+        sys::libvlc_event_e_libvlc_MediaPlayerEncounteredError => shared.error(),
+        sys::libvlc_event_e_libvlc_MediaPlayerAudioVolume => shared.audio_unit_reported(),
         _ => {}
     }
 }
@@ -678,7 +705,7 @@ impl Player {
         }
         // SAFETY: `player` is live.
         player.manager = unsafe { player.vlc.api.libvlc_media_player_event_manager(player.player) };
-        for event in EVENTS {
+        for &event in EVENTS {
             // SAFETY: `manager` belongs to the live player; `on_event` has the callback signature; `data` stays valid
             // until `Drop` detaches every event.
             let attached = unsafe {
@@ -820,6 +847,10 @@ impl Player {
         let start_ms = position_ms.filter(|_| !state.looping);
         let follows_an_input = !state.media.0.is_null();
         self.replace_media(state, start_ms)?;
+        if follows_an_input {
+            // The old input ended in `set_media`, its audio unit with it.
+            self.shared.audio_unit_goes();
+        }
         state.input_loops = state.looping;
         self.shared.reset();
         self.shared.audio_waits.store(follows_an_input, Ordering::Release);
@@ -913,22 +944,30 @@ impl Player {
     /// session mute (D-045). On macOS it carries the level.
     fn apply_sound(&self, state: &State) {
         let audible = state.audio_on && !state.page_muted;
-        // SAFETY: `player` is live for as long as `self`.
-        unsafe {
-            let track = self.vlc.api.libvlc_audio_get_track(self.player);
-            if audible {
-                if track < 0
-                    && let Some(first) = self.first_audio_track()
-                {
-                    self.vlc.api.libvlc_audio_set_track(self.player, first);
+        let track = self.audio_track();
+        let first = if audible && track < 0 {
+            self.first_audio_track()
+        } else {
+            None
+        };
+        // What a session carries is set every time, as before; only the player's own level looks at what is there.
+        let own = cfg!(target_os = "macos").then(|| OwnVolume {
+            now: self.volume(),
+            unit_gone: self.shared.audio_unit_gone.load(Ordering::Acquire),
+        });
+        for call in sound_calls(audible, state.level, track, first, own) {
+            match call {
+                SoundCall::Track(id) => {
+                    // The unit that is there goes with its track, and a track that is turned on gets a new one.
+                    self.shared.audio_unit_goes();
+                    // SAFETY: `player` is live for as long as `self`.
+                    unsafe { self.vlc.api.libvlc_audio_set_track(self.player, id) };
                 }
-            } else if track >= 0 {
-                self.vlc.api.libvlc_audio_set_track(self.player, -1);
+                SoundCall::Volume(volume) => {
+                    // SAFETY: as above.
+                    unsafe { self.vlc.api.libvlc_audio_set_volume(self.player, volume) };
+                }
             }
-            let has_sessions = !cfg!(target_os = "macos");
-            self.vlc
-                .api
-                .libvlc_audio_set_volume(self.player, own_volume(has_sessions, audible, state.level));
         }
     }
 
@@ -973,6 +1012,8 @@ impl Player {
                 // SAFETY: `player` is live.
                 unsafe { self.vlc.api.libvlc_media_player_stop(self.player) };
                 self.shared.reset();
+                // The stop ended the audio output itself, and the next one starts without a unit.
+                self.shared.audio_unit_gone.store(false, Ordering::Release);
                 state.released = Some(Released { position_ms });
                 tracing::info!(position = seconds(position_ms.unwrap_or(0)), "heavy pause");
             }
@@ -1550,6 +1591,47 @@ fn own_volume(has_sessions: bool, audible: bool, level: u8) -> c_int {
     }
 }
 
+/// One libVLC call of [`Player::apply_sound`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SoundCall {
+    /// Selects this audio track, -1 for none.
+    Track(c_int),
+    /// Sets the player's volume.
+    Volume(c_int),
+}
+
+/// The player's own volume where it carries the level (macOS).
+#[derive(Debug, Clone, Copy)]
+struct OwnVolume {
+    /// What libVLC's output reports now, -1 without one.
+    now: c_int,
+    /// [`Shared::audio_unit_gone`].
+    unit_gone: bool,
+}
+
+/// The calls that bring the sound of the input to what is wanted, in their order: `track` is the audio track that is
+/// selected, `first` the one to turn on when none is, and `own` the player's own volume, `None` where an audio session
+/// carries the level. The own volume is set only where it differs and only on an audio unit that is there: before the track
+/// goes, and for a track that is turned on once its new unit has reported itself.
+fn sound_calls(
+    audible: bool,
+    level: u8,
+    track: c_int,
+    first: Option<c_int>,
+    own: Option<OwnVolume>,
+) -> impl Iterator<Item = SoundCall> {
+    let switch = if audible {
+        first.filter(|_| track < 0)
+    } else {
+        (track >= 0).then_some(-1)
+    };
+    let wanted = own_volume(own.is_none(), audible, level);
+    let due = own.is_none_or(|own| own.now != wanted && !own.unit_gone && !(audible && switch.is_some()));
+    let volume = due.then_some(SoundCall::Volume(wanted));
+    let (before, after) = if own.is_some() { (volume, None) } else { (None, volume) };
+    before.into_iter().chain(switch.map(SoundCall::Track)).chain(after)
+}
+
 /// A size in pixels as one number, the width in the upper half, so that one atomic holds it.
 fn packed((width, height): (u32, u32)) -> u64 {
     u64::from(width) << 32 | u64::from(height)
@@ -1782,6 +1864,71 @@ mod tests {
             }
         }
         assert_eq!(own_volume(false, true, 255), 100);
+    }
+
+    fn calls(audible: bool, track: c_int, first: Option<c_int>, own: Option<OwnVolume>) -> Vec<SoundCall> {
+        sound_calls(audible, 30, track, first, own).collect()
+    }
+
+    #[test]
+    fn where_a_session_carries_the_level_the_track_is_switched_and_the_full_volume_set_every_time() {
+        let full = SoundCall::Volume(FULL_VOLUME);
+
+        assert_eq!(calls(true, -1, Some(2), None), [SoundCall::Track(2), full]);
+        assert_eq!(calls(true, -1, None, None), [full], "no track is known yet");
+        assert_eq!(calls(true, 2, None, None), [full]);
+        assert_eq!(calls(false, 2, None, None), [SoundCall::Track(-1), full]);
+        assert_eq!(calls(false, -1, None, None), [full]);
+    }
+
+    #[test]
+    fn the_players_own_volume_is_set_only_where_it_differs_and_on_an_audio_unit_that_is_there() {
+        // A level of 30 is 67 on libVLC's scale.
+        let there = |now| Some(OwnVolume { now, unit_gone: false });
+        let gone = |now| Some(OwnVolume { now, unit_gone: true });
+
+        // A follower's start: silent before its first unit, then the track goes, and nothing is set again after that.
+        assert_eq!(calls(false, -1, None, there(100)), [SoundCall::Volume(0)]);
+        assert_eq!(calls(false, 1, None, there(0)), [SoundCall::Track(-1)]);
+        assert_eq!(calls(false, -1, None, gone(0)), []);
+
+        // Muted while it sounds: the volume while the unit is there, then the track.
+        assert_eq!(
+            calls(false, 1, None, there(67)),
+            [SoundCall::Volume(0), SoundCall::Track(-1)]
+        );
+
+        // Turned on again: the old unit is gone, so the volume waits for the new one.
+        assert_eq!(calls(true, -1, Some(1), gone(0)), [SoundCall::Track(1)]);
+        assert_eq!(calls(true, -1, Some(1), there(0)), [SoundCall::Track(1)]);
+        assert_eq!(calls(true, 1, None, gone(0)), []);
+        assert_eq!(calls(true, 1, None, there(0)), [SoundCall::Volume(67)]);
+        assert_eq!(calls(true, 1, None, there(67)), []);
+    }
+
+    #[test]
+    fn an_audio_unit_is_gone_from_the_end_of_its_input_until_a_new_one_reports_its_volume() {
+        let (shared, events) = shared();
+        let gone = |shared: &Shared| shared.audio_unit_gone.load(Ordering::Acquire);
+        assert!(!gone(&shared), "an output that never had one");
+
+        shared.end_reached();
+        assert!(gone(&shared));
+        while events.try_recv().is_ok() {}
+
+        shared.audio_unit_reported();
+        assert!(!gone(&shared));
+        assert!(
+            shared.audio_dirty.load(Ordering::Acquire),
+            "the clock thread looks at the volume again"
+        );
+        assert!(events.try_recv().is_ok(), "at once");
+
+        shared.error();
+        assert!(gone(&shared));
+        assert!(shared.failed.load(Ordering::Acquire));
+        shared.reset();
+        assert!(gone(&shared), "a new media is no new audio unit");
     }
 
     #[test]
