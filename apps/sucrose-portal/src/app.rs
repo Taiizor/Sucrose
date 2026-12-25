@@ -1266,7 +1266,7 @@ impl PortalApp {
                     for fallback in toast::fresh_fallbacks(&report.fallbacks, &mut self.announced_fallbacks) {
                         let engine = fallback.configured;
                         let link = self.link.clone();
-                        let engine_name = tr(engine_label_key(engine));
+                        let engine_name = tr(engine_label_key(engine, std::env::consts::OS));
                         let mut actions = Vec::new();
                         // Install or Repair only when the service can install the missing part itself (UI-SPEC E3).
                         if let Some(action) = engine_install_action(Some(&report), engine) {
@@ -1290,7 +1290,10 @@ impl PortalApp {
                         let title = tr_with("Portal.FallbackToast.Title", &[("engine", &engine_name)]);
                         let body = tr_with(
                             "Portal.FallbackToast.Body",
-                            &[("fallback", &tr(engine_label_key(fallback.playing)))],
+                            &[(
+                                "fallback",
+                                &tr(engine_label_key(fallback.playing, std::env::consts::OS)),
+                            )],
                         );
                         // The report follows the Welcome in the same pass of the service, so it can be among the events
                         // applied inside the constructor, where the window has no Root for the toast yet: it is raised

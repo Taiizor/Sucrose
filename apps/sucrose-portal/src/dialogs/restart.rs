@@ -93,7 +93,7 @@ pub fn should_prompt<T: PartialEq>(setting: RestartSetting, committed: &T, store
 pub fn engines_text(engines: &[EngineType]) -> String {
     let mut names: Vec<String> = Vec::new();
     for engine in engines {
-        let name = tr(engine_label_key(*engine)).to_string();
+        let name = tr(engine_label_key(*engine, std::env::consts::OS)).to_string();
         if !names.contains(&name) {
             names.push(name);
         }

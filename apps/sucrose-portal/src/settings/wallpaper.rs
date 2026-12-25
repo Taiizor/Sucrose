@@ -352,7 +352,7 @@ pub fn input_module_choices() -> Vec<Choice<InputModuleType>> {
 }
 
 /// The key of an engine's label.
-pub fn engine_label_key(engine: EngineType) -> &'static str {
+pub fn engine_label_key(engine: EngineType, _os: &str) -> &'static str {
     match engine {
         EngineType::VexanaLive | EngineType::XavierLive => "Portal.Enum.EngineType.BuiltInGif",
         EngineType::NebulaLive => "Portal.Enum.EngineType.BuiltInVideo",
@@ -371,6 +371,7 @@ pub fn engine_choices(
     row: EngineRow,
     report: Option<&EngineReportView>,
     stored: EngineType,
+    os: &str,
 ) -> Vec<Choice<EngineType>> {
     let offered: &[EngineType] = report
         .and_then(|report| report.offered.iter().find(|offered| offered.kind == row.kind()))
@@ -382,7 +383,7 @@ pub fn engine_choices(
         .filter(|engine| *engine != EngineType::VexanaLive)
         .filter(|engine| offered.contains(engine) || *engine == stored)
         .map(|engine| {
-            let choice = Choice::new(engine, tr(engine_label_key(engine)));
+            let choice = Choice::new(engine, tr(engine_label_key(engine, os)));
             // Without a report nothing is known to be missing.
             let installed = report.is_none_or(|report| {
                 report
@@ -413,12 +414,12 @@ pub fn type_label_key(kind: WallpaperType) -> &'static str {
 
 /// What the user can do about an engine that cannot be used (UI-SPEC Copywriting: Hints). An engine this build does not
 /// include has no hint.
-pub fn hint_text(engine: EngineType, state: &EngineState) -> Option<SharedString> {
+pub fn hint_text(engine: EngineType, state: &EngineState, os: &str) -> Option<SharedString> {
     let hint = match state {
         EngineState::Missing { hint, .. } | EngineState::NotLoadable { hint, .. } => hint,
         EngineState::Ready { .. } | EngineState::Unsupported { .. } => return None,
     };
-    let name = tr(engine_label_key(engine));
+    let name = tr(engine_label_key(engine, os));
     Some(match hint {
         HintView::FilesMissing => tr_with(
             "Portal.WallpaperSettingPage.Engine.Hint.FilesMissing",
@@ -436,6 +437,12 @@ pub fn hint_text(engine: EngineType, state: &EngineState) -> Option<SharedString
     })
 }
 
+/// What an engine says whose files are there without code for the processor `arch` (a value of
+/// `std::env::consts::ARCH`): a package that has it is on the release page.
+pub fn architecture_hint(_engine: EngineType, _arch: &str) -> SharedString {
+    SharedString::default()
+}
+
 /// The persistent warning under the row of a type whose chosen engine cannot be used (UI-SPEC E1, E3): which engine,
 /// what plays instead (when something can) and the hint.
 pub fn alert_text(
@@ -443,8 +450,9 @@ pub fn alert_text(
     engine: EngineType,
     fallback: Option<EngineType>,
     state: &EngineState,
+    os: &str,
 ) -> SharedString {
-    let engine_name = tr(engine_label_key(engine));
+    let engine_name = tr(engine_label_key(engine, os));
     let type_name = tr(type_label_key(kind));
     let sentence = match fallback {
         Some(fallback) => tr_with(
@@ -452,7 +460,7 @@ pub fn alert_text(
             &[
                 ("engine", &engine_name),
                 ("type", &type_name),
-                ("fallback", &tr(engine_label_key(fallback))),
+                ("fallback", &tr(engine_label_key(fallback, os))),
             ],
         ),
         None => tr_with(
@@ -460,7 +468,7 @@ pub fn alert_text(
             &[("engine", &engine_name), ("type", &type_name)],
         ),
     };
-    match hint_text(engine, state) {
+    match hint_text(engine, state, os) {
         // The sentence and the hint are texts of their own: put together they are one right-to-left run in Arabic and
         // Hebrew, or the hint would stand at the left of the sentence it follows.
         Some(hint) => SharedString::from(composed_line(&format!("{sentence} {hint}"))),
@@ -488,8 +496,8 @@ pub enum StatusLine {
 }
 
 /// The status line of `engine` from its state in the report (`None` until the first report).
-pub fn status_line(engine: EngineType, state: Option<&EngineState>) -> StatusLine {
-    let name = tr(engine_label_key(engine));
+pub fn status_line(engine: EngineType, state: Option<&EngineState>, os: &str) -> StatusLine {
+    let name = tr(engine_label_key(engine, os));
     match state {
         None => StatusLine::Checking,
         Some(EngineState::Ready { version }) => StatusLine::Ready {
@@ -499,7 +507,7 @@ pub fn status_line(engine: EngineType, state: Option<&EngineState>) -> StatusLin
             }),
         },
         Some(state) => StatusLine::Warning {
-            text: hint_text(engine, state)
+            text: hint_text(engine, state, os)
                 .unwrap_or_else(|| tr_with("Portal.FallbackToast.Title", &[("engine", &name)]))
                 .to_string(),
         },
@@ -534,14 +542,19 @@ fn fallback_engine(report: &EngineReportView, kind: WallpaperType, chosen: Engin
 /// The alert under the row of `row`, when the engine the settings chose for its type cannot be used. It has no snooze:
 /// it stays until the engine is available (D-16). Nothing shows before the report arrives or for an engine it does not
 /// list.
-pub fn row_alert(row: EngineRow, settings: &PortalSettings, report: Option<&EngineReportView>) -> Option<SharedString> {
+pub fn row_alert(
+    row: EngineRow,
+    settings: &PortalSettings,
+    report: Option<&EngineReportView>,
+    os: &str,
+) -> Option<SharedString> {
     let chosen = row.value(settings);
     let state = state_of(report, chosen)?;
     if matches!(state, EngineState::Ready { .. }) {
         return None;
     }
     let fallback = report.and_then(|report| fallback_engine(report, row.kind(), chosen));
-    Some(alert_text(row.kind(), chosen, fallback, state))
+    Some(alert_text(row.kind(), chosen, fallback, state, os))
 }
 
 /// What the Install or Repair button of an engine alert or fallback toast does (UI-SPEC E3).
@@ -991,7 +1004,7 @@ impl WallpaperPage {
         let Some(settings) = &self.settings else { return };
         for row in EngineRow::ALL {
             let stored = row.value(settings);
-            let items = engine_choices(row, self.engines.as_ref(), stored);
+            let items = engine_choices(row, self.engines.as_ref(), stored, self.os);
             let select = &self.selects[row.index()];
             set_choices(select, items, window, cx);
             show_choice(select, &stored, window, cx);
@@ -1300,7 +1313,7 @@ impl WallpaperPage {
         let alert = self
             .settings
             .as_ref()
-            .and_then(|settings| row_alert(row, settings, self.engines.as_ref()));
+            .and_then(|settings| row_alert(row, settings, self.engines.as_ref(), self.os));
         if let Some(text) = alert {
             let action = self
                 .settings
@@ -1364,8 +1377,8 @@ impl WallpaperPage {
 
     /// The row of one web engine: its title, its status line and its Arguments editor (UI-SPEC E2, E4).
     fn web_engine_row(&self, engine: EngineType, editor: &Entity<ArgumentsEditor>, cx: &App) -> AnyElement {
-        let line = status_line(engine, state_of(self.engines.as_ref(), engine));
-        SettingRow::new(tr(engine_label_key(engine)), None)
+        let line = status_line(engine, state_of(self.engines.as_ref(), engine), self.os);
+        SettingRow::new(tr(engine_label_key(engine, self.os)), None)
             .status(status_view(&line, cx))
             .footer(editor.clone())
             .state(self.state())
@@ -1981,7 +1994,7 @@ mod tests {
 
     #[test]
     fn wallpaper_the_gif_player_lists_built_in_webview2_cef_and_mpv_without_a_suffix() {
-        let choices = engine_choices(EngineRow::Gif, Some(&round_b()), EngineType::MpvPlayerLive);
+        let choices = engine_choices(EngineRow::Gif, Some(&round_b()), EngineType::MpvPlayerLive, "windows");
 
         assert_eq!(
             shown(&choices),
@@ -1997,7 +2010,7 @@ mod tests {
 
     #[test]
     fn wallpaper_the_gif_player_adds_a_stored_libvlc_with_the_not_installed_suffix() {
-        let choices = engine_choices(EngineRow::Gif, Some(&round_b()), EngineType::VlcPlayerLive);
+        let choices = engine_choices(EngineRow::Gif, Some(&round_b()), EngineType::VlcPlayerLive, "windows");
 
         assert_eq!(
             shown(&choices).last(),
@@ -2014,7 +2027,12 @@ mod tests {
         settings.gif_engine = EngineType::VexanaLive;
         assert_eq!(EngineRow::Gif.value(&settings), EngineType::XavierLive);
 
-        let choices = engine_choices(EngineRow::Gif, Some(&round_b()), EngineRow::Gif.value(&settings));
+        let choices = engine_choices(
+            EngineRow::Gif,
+            Some(&round_b()),
+            EngineRow::Gif.value(&settings),
+            "windows",
+        );
         assert_eq!(
             shown(&choices)[0],
             (EngineType::XavierLive, "Built-in".to_owned(), false)
@@ -2026,7 +2044,7 @@ mod tests {
                 .count(),
             1
         );
-        assert_eq!(row_alert(EngineRow::Gif, &settings, Some(&round_b())), None);
+        assert_eq!(row_alert(EngineRow::Gif, &settings, Some(&round_b()), "windows"), None);
     }
 
     #[test]
@@ -2062,7 +2080,12 @@ mod tests {
     #[test]
     fn wallpaper_the_application_row_lists_the_application_embedder_as_its_only_choice() {
         // E1 zero-one-many: a type with a single choice still renders its select.
-        let without_report = shown(&engine_choices(EngineRow::Application, None, EngineType::AuroraLive));
+        let without_report = shown(&engine_choices(
+            EngineRow::Application,
+            None,
+            EngineType::AuroraLive,
+            "windows",
+        ));
         assert_eq!(
             without_report,
             [(EngineType::AuroraLive, "Application embedder".to_owned(), false)]
@@ -2073,7 +2096,7 @@ mod tests {
             kind: WallpaperType::Application,
             engines: vec![EngineType::AuroraLive],
         });
-        let choices = engine_choices(EngineRow::Application, Some(&report), EngineType::AuroraLive);
+        let choices = engine_choices(EngineRow::Application, Some(&report), EngineType::AuroraLive, "windows");
         assert_eq!(
             shown(&choices),
             [(EngineType::AuroraLive, "Application embedder".to_owned(), false)],
@@ -2088,7 +2111,8 @@ mod tests {
             shown(&engine_choices(
                 EngineRow::Video,
                 Some(&report),
-                EngineType::MpvPlayerLive
+                EngineType::MpvPlayerLive,
+                "windows"
             )),
             [
                 (EngineType::WebViewLive, "WebView2".to_owned(), false),
@@ -2098,7 +2122,7 @@ mod tests {
         );
         for row in [EngineRow::Url, EngineRow::Web, EngineRow::YouTube] {
             assert_eq!(
-                shown(&engine_choices(row, Some(&report), EngineType::CefSharpLive)),
+                shown(&engine_choices(row, Some(&report), EngineType::CefSharpLive, "windows")),
                 [
                     (EngineType::WebViewLive, "WebView2".to_owned(), false),
                     (EngineType::CefSharpLive, "CEF".to_owned(), false),
@@ -2120,7 +2144,7 @@ mod tests {
             notify: true,
         }];
 
-        let alert = row_alert(EngineRow::Gif, &settings, Some(&report));
+        let alert = row_alert(EngineRow::Gif, &settings, Some(&report), "windows");
 
         assert_eq!(
             alert.as_deref(),
@@ -2151,14 +2175,14 @@ mod tests {
 
     #[test]
     fn wallpaper_a_type_with_one_installed_engine_still_lists_it() {
-        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::CefSharpLive);
+        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::CefSharpLive, "windows");
 
         assert_eq!(shown(&choices), [(EngineType::CefSharpLive, "CEF".to_owned(), false)]);
     }
 
     #[test]
     fn wallpaper_the_stored_engine_is_listed_with_the_not_installed_suffix_when_the_build_has_no_such_engine() {
-        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::WebViewLive);
+        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::WebViewLive, "windows");
 
         assert_eq!(
             shown(&choices),
@@ -2178,7 +2202,7 @@ mod tests {
         report.offered[1].engines = vec![EngineType::WebViewLive, EngineType::CefSharpLive];
         report.engines[2].state = ready();
 
-        let choices = engine_choices(EngineRow::Web, Some(&report), EngineType::WebViewLive);
+        let choices = engine_choices(EngineRow::Web, Some(&report), EngineType::WebViewLive, "windows");
 
         assert_eq!(
             shown(&choices),
@@ -2199,7 +2223,7 @@ mod tests {
         report.offered[0].engines = vec![EngineType::MpvPlayerLive, EngineType::NebulaLive];
         report.engines.push(state(EngineType::NebulaLive, ready()));
 
-        let choices = engine_choices(EngineRow::Video, Some(&report), EngineType::MpvPlayerLive);
+        let choices = engine_choices(EngineRow::Video, Some(&report), EngineType::MpvPlayerLive, "windows");
 
         assert_eq!(
             shown(&choices),
@@ -2212,14 +2236,14 @@ mod tests {
 
     #[test]
     fn wallpaper_before_the_report_only_the_stored_engine_is_listed_without_a_suffix() {
-        let choices = engine_choices(EngineRow::Video, None, EngineType::MpvPlayerLive);
+        let choices = engine_choices(EngineRow::Video, None, EngineType::MpvPlayerLive, "windows");
 
         assert_eq!(shown(&choices), [(EngineType::MpvPlayerLive, "mpv".to_owned(), false)]);
     }
 
     #[test]
     fn wallpaper_an_engine_the_type_never_allowed_is_not_listed_even_when_stored() {
-        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::MpvPlayerLive);
+        let choices = engine_choices(EngineRow::Web, Some(&round_a()), EngineType::MpvPlayerLive, "windows");
 
         assert_eq!(shown(&choices), [(EngineType::CefSharpLive, "CEF".to_owned(), false)]);
     }
@@ -2238,7 +2262,7 @@ mod tests {
         let mut settings = settings();
         settings.web_engine = EngineType::WebViewLive;
 
-        let alert = row_alert(EngineRow::Web, &settings, Some(&round_a()));
+        let alert = row_alert(EngineRow::Web, &settings, Some(&round_a()), "windows");
 
         assert_eq!(
             alert.as_deref(),
@@ -2260,7 +2284,7 @@ mod tests {
             notify: true,
         }];
 
-        let alert = row_alert(EngineRow::Web, &settings, Some(&report));
+        let alert = row_alert(EngineRow::Web, &settings, Some(&report), "windows");
 
         assert_eq!(
             alert.as_deref(),
@@ -2274,7 +2298,7 @@ mod tests {
         report.engines[1].state = vc_missing();
         let settings = settings();
 
-        let alert = row_alert(EngineRow::Web, &settings, Some(&report));
+        let alert = row_alert(EngineRow::Web, &settings, Some(&report), "windows");
 
         assert_eq!(
             alert.as_deref(),
@@ -2291,7 +2315,7 @@ mod tests {
             hint: HintView::FilesMissing,
         };
         assert_eq!(
-            hint_text(EngineType::MpvPlayerLive, &files).as_deref(),
+            hint_text(EngineType::MpvPlayerLive, &files, "windows").as_deref(),
             Some("The mpv files are missing or can't be loaded. Reinstall Sucrose to repair them.")
         );
         let outdated = EngineState::Missing {
@@ -2302,14 +2326,15 @@ mod tests {
             installable: true,
         };
         assert_eq!(
-            hint_text(EngineType::WebViewLive, &outdated).as_deref(),
+            hint_text(EngineType::WebViewLive, &outdated, "windows").as_deref(),
             Some("The WebView2 Runtime 100.0 is older than the required 120.0. Update it to use WebView2.")
         );
-        assert_eq!(hint_text(EngineType::CefSharpLive, &ready()), None);
+        assert_eq!(hint_text(EngineType::CefSharpLive, &ready(), "windows"), None);
         assert_eq!(
             hint_text(
                 EngineType::WebViewLive,
-                &EngineState::Unsupported { architecture: false }
+                &EngineState::Unsupported { architecture: false },
+                "windows"
             ),
             None
         );
@@ -2318,7 +2343,8 @@ mod tests {
                 WallpaperType::Video,
                 EngineType::MpvPlayerLive,
                 Some(EngineType::VlcPlayerLive),
-                &files
+                &files,
+                "windows"
             ),
             "mpv isn't available, so Video wallpapers play with libVLC for now. The mpv files are missing or can't be loaded. Reinstall Sucrose to repair them."
         );
@@ -2342,16 +2368,16 @@ mod tests {
             let sentence = tr_with(
                 "Portal.WallpaperSettingPage.Engine.Fallback",
                 &[
-                    ("engine", &tr(engine_label_key(engine))),
+                    ("engine", &tr(engine_label_key(engine, "windows"))),
                     ("type", &tr(type_label_key(kind))),
-                    ("fallback", &tr(engine_label_key(fallback))),
+                    ("fallback", &tr(engine_label_key(fallback, "windows"))),
                 ],
             );
-            let hint = hint_text(engine, &files).expect("missing files have a hint");
+            let hint = hint_text(engine, &files, "windows").expect("missing files have a hint");
             // The sentence and the hint are each a run of their own; the line around them is one right-to-left run, so
             // the hint follows the sentence from the right.
             assert_eq!(
-                alert_text(kind, engine, Some(fallback), &files).as_ref(),
+                alert_text(kind, engine, Some(fallback), &files, "windows").as_ref(),
                 format!("\u{202B}{sentence} {hint}\u{202C}"),
                 "{locale}"
             );
@@ -2361,7 +2387,8 @@ mod tests {
                     kind,
                     engine,
                     Some(fallback),
-                    &EngineState::Unsupported { architecture: false }
+                    &EngineState::Unsupported { architecture: false },
+                    "windows"
                 ),
                 sentence,
                 "{locale}"
@@ -2481,12 +2508,12 @@ mod tests {
     fn wallpaper_alert_is_gone_when_the_engine_is_ready_and_absent_before_the_report() {
         let settings = settings();
 
-        assert_eq!(row_alert(EngineRow::Web, &settings, Some(&round_a())), None);
-        assert_eq!(row_alert(EngineRow::Web, &settings, None), None);
+        assert_eq!(row_alert(EngineRow::Web, &settings, Some(&round_a()), "windows"), None);
+        assert_eq!(row_alert(EngineRow::Web, &settings, None, "windows"), None);
         let mut other = settings.clone();
         other.web_engine = EngineType::VlcPlayerLive;
         assert_eq!(
-            row_alert(EngineRow::Web, &other, Some(&round_a())),
+            row_alert(EngineRow::Web, &other, Some(&round_a()), "windows"),
             None,
             "an engine the report does not list is not claimed missing"
         );
@@ -2496,13 +2523,14 @@ mod tests {
     fn wallpaper_webview2_status_line_names_the_runtime_version_or_the_hint() {
         let web = EngineType::WebViewLive;
 
-        assert_eq!(status_line(web, None), StatusLine::Checking);
+        assert_eq!(status_line(web, None, "windows"), StatusLine::Checking);
         assert_eq!(
             status_line(
                 web,
                 Some(&EngineState::Ready {
                     version: Some("158.0.4370.33".to_owned())
-                })
+                }),
+                "windows"
             ),
             StatusLine::Ready {
                 text: "WebView2 is ready.".to_owned(),
@@ -2515,7 +2543,8 @@ mod tests {
                 Some(&EngineState::Missing {
                     hint: HintView::RuntimeMissing,
                     installable: false
-                })
+                }),
+                "windows"
             ),
             StatusLine::Warning {
                 text: "Install the WebView2 Runtime to use WebView2.".to_owned()
@@ -2530,6 +2559,7 @@ mod tests {
                 },
                 installable: true,
             }),
+            "windows",
         ) else {
             panic!("an outdated runtime is a warning");
         };
@@ -2540,13 +2570,14 @@ mod tests {
     fn wallpaper_status_line_is_checking_until_the_report_then_ready_with_the_version_or_the_hint() {
         let cef = EngineType::CefSharpLive;
 
-        assert_eq!(status_line(cef, None), StatusLine::Checking);
+        assert_eq!(status_line(cef, None, "windows"), StatusLine::Checking);
         assert_eq!(
             status_line(
                 cef,
                 Some(&EngineState::Ready {
                     version: Some("156.0".to_owned())
-                })
+                }),
+                "windows"
             ),
             StatusLine::Ready {
                 text: "CEF is ready.".to_owned(),
@@ -2554,14 +2585,14 @@ mod tests {
             }
         );
         assert_eq!(
-            status_line(cef, Some(&ready())),
+            status_line(cef, Some(&ready()), "windows"),
             StatusLine::Ready {
                 text: "CEF is ready.".to_owned(),
                 version: None
             }
         );
         assert_eq!(
-            status_line(cef, Some(&vc_missing())),
+            status_line(cef, Some(&vc_missing()), "windows"),
             StatusLine::Warning {
                 text:
                     "CEF needs the Microsoft Visual C++ Redistributable 14.40.33816.0 or newer. Install it to use CEF."
@@ -2569,7 +2600,7 @@ mod tests {
             }
         );
         assert_eq!(
-            status_line(cef, Some(&EngineState::Unsupported { architecture: true })),
+            status_line(cef, Some(&EngineState::Unsupported { architecture: true }), "windows"),
             StatusLine::Warning {
                 text: "CEF isn't available.".to_owned()
             }
@@ -2577,8 +2608,9 @@ mod tests {
     }
 }
 
-/// The desktop features of the page per OS (06-20): the view tests of Hide desktop icons and Background Image. The page is
-/// put on an OS with `as_on`, so the macOS questions are tested on every machine; no test touches a real desktop.
+/// What the page does per OS: the view tests of Hide desktop icons and Background Image (06-20) and of the web engines of a
+/// Mac (06-40). The page is put on an OS with `as_on`, so macOS is tested on every machine; no test touches a real desktop
+/// or opens a browser.
 #[cfg(test)]
 mod desktop_tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -2587,10 +2619,23 @@ mod desktop_tests {
     use gpui_kit::{
         AppContext as _, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size,
     };
-    use sucrose_ipc::portal::{PortalRequest, PortalSettings, SettingChange};
+    use sucrose_core::{
+        language::{Language, Source},
+        settings::EngineType,
+        theme::WallpaperType,
+    };
+    use sucrose_ipc::portal::{
+        EngineReportView, EngineState, EngineStateView, OfferedView, PortalRequest, PortalSettings, SettingChange,
+    };
 
-    use super::{WallpaperPage, icons_hint_key};
-    use crate::{i18n::test_log, ipc::ServiceLink};
+    use super::{
+        EngineRow, StatusLine, WallpaperPage, architecture_hint, engine_choices, engine_label_key, icons_hint_key,
+        row_alert, status_line,
+    };
+    use crate::{
+        i18n::{self, test_log},
+        ipc::ServiceLink,
+    };
 
     const CONFIRM: &str = "Portal.WallpaperSettingPage.DesktopIcons.Confirm.";
 
@@ -2922,11 +2967,13 @@ mod desktop_tests {
         ] {
             assert!(!drawn.iter().any(|drawn| drawn == key), "no Windows wording: {key}");
         }
-        // One line under the slideshow row and one under the checkbox, for each time the slideshow row was drawn.
+        // One line under the slideshow row and one under the checkbox, for each time the slideshow row was drawn, and one
+        // under the SmartScreen row, which is a Windows setting.
         let count = |wanted: &str| drawn.iter().filter(|key| *key == wanted).count();
         assert_eq!(
             count("Portal.WallpaperSettingPage.NotSupported"),
-            2 * count("Portal.WallpaperSettingPage.Slideshow.Os.Description"),
+            2 * count("Portal.WallpaperSettingPage.Slideshow.Os.Description")
+                + count("Portal.WallpaperSettingPage.SmartScreen.Description"),
             "{drawn:?}"
         );
 
@@ -3014,5 +3061,307 @@ mod desktop_tests {
             windows.iter().any(|key| key == HINT) && !windows.iter().any(|key| key == HINT_MAC),
             "{windows:?}"
         );
+    }
+
+    /// What a Mac reports: mpv, CEF and WKWebView, the last two for every page type.
+    fn mac_report(cef: EngineState) -> EngineReportView {
+        let ready = |engine, version: Option<&str>| EngineStateView {
+            engine,
+            state: EngineState::Ready {
+                version: version.map(str::to_owned),
+            },
+        };
+        let both_web = vec![EngineType::WebViewLive, EngineType::CefSharpLive];
+        let offered = |kind, engines| OfferedView { kind, engines };
+        EngineReportView {
+            engines: vec![
+                ready(EngineType::MpvPlayerLive, None),
+                ready(EngineType::WebViewLive, Some("15.5")),
+                EngineStateView {
+                    engine: EngineType::CefSharpLive,
+                    state: cef,
+                },
+            ],
+            supported: vec![WallpaperType::Video, WallpaperType::Url, WallpaperType::Web],
+            playable: vec![WallpaperType::Video, WallpaperType::Url, WallpaperType::Web],
+            offered: vec![
+                offered(WallpaperType::Video, vec![EngineType::MpvPlayerLive]),
+                offered(WallpaperType::Url, both_web.clone()),
+                offered(WallpaperType::Web, both_web.clone()),
+                offered(WallpaperType::YouTube, both_web),
+            ],
+            fallbacks: Vec::new(),
+        }
+    }
+
+    fn cef_ready() -> EngineState {
+        EngineState::Ready { version: None }
+    }
+
+    /// The default settings with WKWebView chosen for Web wallpapers.
+    fn web_view_for_web() -> PortalSettings {
+        PortalSettings {
+            web_engine: EngineType::WebViewLive,
+            ..PortalSettings::default()
+        }
+    }
+
+    /// The (key, text) pairs of one frame of the page, drawn again.
+    fn frame_texts(page: &Entity<WallpaperPage>, window: &mut VisualTestContext) -> Vec<(String, String)> {
+        test_log::start();
+        page.update_in(window, |_, _, cx| cx.notify());
+        frame(window);
+        test_log::take()
+    }
+
+    /// The titles of the rows among the texts of a frame.
+    fn titles(drawn: &[(String, String)]) -> Vec<&str> {
+        drawn
+            .iter()
+            .filter(|(note, _)| note == crate::settings::row::SHOWN_NOTE)
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
+    fn report(page: &Entity<WallpaperPage>, window: &mut VisualTestContext, report: &EngineReportView) {
+        page.update_in(window, |page, window, cx| page.set_engines(report, window, cx));
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn wallpaper_the_os_web_view_is_named_by_its_os(cx: &mut TestAppContext) {
+        let web_view = EngineType::WebViewLive;
+        assert_eq!(engine_label_key(web_view, "macos"), "Portal.Enum.EngineType.WebKit");
+        for os in ["windows", "linux"] {
+            assert_eq!(
+                engine_label_key(web_view, os),
+                "Portal.Enum.EngineType.WebView2",
+                "{os}"
+            );
+        }
+        for os in ["macos", "windows"] {
+            assert_eq!(
+                engine_label_key(EngineType::CefSharpLive, os),
+                "Portal.Enum.EngineType.Cef"
+            );
+        }
+
+        let ready = EngineState::Ready {
+            version: Some("15.5".to_owned()),
+        };
+        let mut without_web_view = mac_report(cef_ready());
+        without_web_view.engines[1].state = EngineState::Unsupported { architecture: false };
+        for (os, name) in [("macos", "WKWebView"), ("windows", "WebView2")] {
+            assert_eq!(
+                status_line(web_view, Some(&ready), os),
+                StatusLine::Ready {
+                    text: format!("{name} is ready."),
+                    version: Some("Version 15.5".to_owned())
+                }
+            );
+            assert_eq!(
+                row_alert(EngineRow::Web, &web_view_for_web(), Some(&without_web_view), os).as_deref(),
+                Some(format!("{name} isn't available, so Web wallpapers play with CEF for now.").as_str())
+            );
+            let choices = engine_choices(EngineRow::Web, Some(&mac_report(cef_ready())), web_view, os);
+            assert_eq!(
+                choices
+                    .iter()
+                    .map(|choice| choice.title.to_string())
+                    .collect::<Vec<_>>(),
+                [name, "CEF"]
+            );
+        }
+
+        // The row of the Web Engine Settings group is titled with the same name.
+        let (page, window, queue) = page_on("macos", cx);
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        load(&page, window, web_view_for_web(), &queue);
+        report(&page, window, &mac_report(cef_ready()));
+        let drawn = frame_texts(&page, window);
+        assert!(titles(&drawn).contains(&"WKWebView"), "{drawn:?}");
+        assert!(!titles(&drawn).contains(&"WebView2"), "{drawn:?}");
+        assert!(
+            !drawn.iter().any(|(key, _)| key == "Portal.Enum.EngineType.WebView2"),
+            "{drawn:?}"
+        );
+        page.update_in(window, |page, _, _| page.as_on("windows"));
+        let drawn = frame_texts(&page, window);
+        assert!(titles(&drawn).contains(&"WebView2"), "{drawn:?}");
+        assert!(!titles(&drawn).contains(&"WKWebView"), "{drawn:?}");
+    }
+
+    #[gpui_kit::test]
+    fn wallpaper_an_engine_without_a_build_for_this_mac_offers_the_release_page(cx: &mut TestAppContext) {
+        const HINT: &str = "Portal.WallpaperSettingPage.Engine.Hint.Architecture";
+        const OPEN: &str = "Portal.WallpaperSettingPage.Engine.Hint.OpenRelease";
+        for (arch, processor) in [("aarch64", "Apple silicon"), ("x86_64", "Intel")] {
+            assert_eq!(
+                architecture_hint(EngineType::CefSharpLive, arch).as_ref(),
+                format!(
+                    "This Sucrose package has no CEF for {processor}. Download the universal Sucrose, or the \
+                     {processor} one, from the release page."
+                )
+            );
+        }
+        let without_a_build = EngineState::Unsupported { architecture: true };
+
+        let (page, window, queue) = page_on("macos", cx);
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        load(&page, window, PortalSettings::default(), &queue);
+        report(&page, window, &mac_report(without_a_build.clone()));
+        let drawn = frame_texts(&page, window);
+        for key in [HINT, OPEN] {
+            assert!(drawn.iter().any(|(drawn, _)| drawn == key), "{key}: {drawn:?}");
+        }
+        // The choice stays: it is listed with its suffix and nothing is changed.
+        let choices = engine_choices(
+            EngineRow::Web,
+            Some(&mac_report(without_a_build.clone())),
+            EngineType::CefSharpLive,
+            "macos",
+        );
+        let cef = choices
+            .iter()
+            .find(|choice| choice.value == EngineType::CefSharpLive)
+            .expect("CEF stays in the select");
+        assert!(cef.suffix.is_some());
+
+        assert_eq!(window.opened_url(), None);
+        click(window, "wallpaper-release-page-web");
+        assert_eq!(window.opened_url().as_deref(), Some(crate::dialogs::urls::RELEASES));
+        assert!(sent(&queue).is_empty(), "the button changes no setting");
+
+        // Windows and Linux keep their words for such an engine.
+        for os in ["windows", "linux"] {
+            assert_eq!(
+                status_line(EngineType::CefSharpLive, Some(&without_a_build), os),
+                StatusLine::Warning {
+                    text: "CEF isn't available.".to_owned()
+                }
+            );
+            page.update_in(window, |page, _, _| page.as_on(os));
+            let drawn = frame_texts(&page, window);
+            for key in [HINT, OPEN] {
+                assert!(!drawn.iter().any(|(drawn, _)| drawn == key), "{os} {key}: {drawn:?}");
+            }
+            assert!(window.debug_bounds("wallpaper-release-page-web").is_none(), "{os}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn wallpaper_the_wkwebview_row_explains_that_it_has_no_switches(cx: &mut TestAppContext) {
+        const NOTES: [(&str, &str); 3] = [
+            (
+                "Portal.WallpaperSettingPage.Engine.WebKit.Note",
+                "wallpaper-webkit-note",
+            ),
+            (
+                "Portal.WallpaperSettingPage.Engine.WebKit.NoArguments",
+                "wallpaper-webkit-no-arguments",
+            ),
+            (
+                "Portal.WallpaperSettingPage.HardwareAcceleration.WebKit",
+                "wallpaper-webkit-acceleration",
+            ),
+        ];
+        const EDITOR: &str = "Portal.WallpaperSettingPage.Arguments.Description";
+        let editors = |drawn: &[(String, String)]| {
+            let mut texts: Vec<&str> = drawn
+                .iter()
+                .filter(|(key, _)| key == EDITOR)
+                .map(|(_, text)| text.as_str())
+                .collect();
+            texts.sort_unstable();
+            texts.dedup();
+            texts.len()
+        };
+
+        let (page, window, queue) = page_on("macos", cx);
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        load(&page, window, web_view_for_web(), &queue);
+        report(&page, window, &mac_report(cef_ready()));
+        let drawn = frame_texts(&page, window);
+        for (key, selector) in NOTES {
+            assert!(drawn.iter().any(|(drawn, _)| drawn == key), "{key}: {drawn:?}");
+            assert!(window.debug_bounds(selector).is_some(), "{selector}");
+        }
+        assert_eq!(editors(&drawn), 1, "only CEF has an editor: {drawn:?}");
+
+        // No type is set to WKWebView: it manages nothing that runs.
+        load(&page, window, PortalSettings::default(), &queue);
+        let drawn = frame_texts(&page, window);
+        assert!(!drawn.iter().any(|(key, _)| key == NOTES[2].0), "{drawn:?}");
+        load(&page, window, web_view_for_web(), &queue);
+
+        // The long notes wrap inside the page, in a narrow window and from right to left.
+        window.simulate_resize(size(px(520.), px(9000.)));
+        for code in ["DE", "AR"] {
+            window.update(|_, cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            page.update_in(window, |page, window, cx| page.rebuild_labels(window, cx));
+            frame(window);
+            for (_, selector) in NOTES {
+                let bounds = window.debug_bounds(selector).expect(selector);
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(520.),
+                    "{code}: {selector} {bounds:?}"
+                );
+            }
+            let short = window.debug_bounds(NOTES[2].1).expect("the short line").size.height;
+            for (_, selector) in &NOTES[..2] {
+                let height = window.debug_bounds(selector).expect(selector).size.height;
+                assert!(height > short, "{code}: {selector} wraps: {height:?} <= {short:?}");
+            }
+        }
+        window.update(|_, cx| {
+            let english = Language::from_code("EN").expect("English");
+            i18n::apply_language(english, Source::Settings, cx);
+        });
+        page.update_in(window, |page, window, cx| page.rebuild_labels(window, cx));
+
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        page.update_in(window, |page, _, _| page.as_on("windows"));
+        let drawn = frame_texts(&page, window);
+        for (key, selector) in NOTES {
+            assert!(!drawn.iter().any(|(drawn, _)| drawn == key), "{key}: {drawn:?}");
+            assert!(window.debug_bounds(selector).is_none(), "{selector}");
+        }
+        assert_eq!(editors(&drawn), 2, "both engines have an editor: {drawn:?}");
+    }
+
+    #[gpui_kit::test]
+    fn wallpaper_smartscreen_is_shown_disabled_on_macos(cx: &mut TestAppContext) {
+        const HINT: &str = "Portal.WallpaperSettingPage.SmartScreen.Hint";
+        const ROW: &str = "Portal.WallpaperSettingPage.SmartScreen";
+        const OFF: &str = "Portal.WallpaperSettingPage.NotSupported";
+        let (page, window, queue) = page_on("macos", cx);
+        window.simulate_resize(size(px(1200.), px(6000.)));
+        // Settings brought over from Windows, with the switch on.
+        let stored = PortalSettings {
+            webview_smartscreen: true,
+            ..PortalSettings::default()
+        };
+        load(&page, window, stored.clone(), &queue);
+        let drawn = frame_keys(&page, window);
+        assert!(drawn.iter().any(|key| key == ROW), "{drawn:?}");
+        assert!(drawn.iter().any(|key| key == OFF), "{drawn:?}");
+        assert!(!drawn.iter().any(|key| key == HINT), "{drawn:?}");
+        click(window, "wallpaper-smartscreen");
+        assert!(sent(&queue).is_empty(), "the switch is off limits");
+        assert_eq!(
+            page.read_with(window, |page, _| page.settings.as_ref().map(|s| s.webview_smartscreen)),
+            Some(true),
+            "the value stays"
+        );
+
+        page.update_in(window, |page, _, _| page.as_on("windows"));
+        let drawn = frame_keys(&page, window);
+        assert!(drawn.iter().any(|key| key == HINT), "{drawn:?}");
+        assert!(!drawn.iter().any(|key| key == OFF), "{drawn:?}");
+        click(window, "wallpaper-smartscreen");
+        assert_eq!(sent(&queue), [change(SettingChange::WebViewSmartScreen(false))]);
     }
 }

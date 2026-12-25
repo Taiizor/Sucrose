@@ -474,7 +474,7 @@ impl ArgumentsEditor {
     }
 
     fn engine_name(&self) -> String {
-        tr(engine_label_key(self.engine)).to_string()
+        tr(engine_label_key(self.engine, std::env::consts::OS)).to_string()
     }
 
     /// Whether the controls can be used.
