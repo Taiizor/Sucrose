@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-45-PLAN.md
-last_updated: "2026-12-25T11:33:46.750Z"
+stopped_at: Completed 06-46-PLAN.md
+last_updated: "2026-12-25T17:56:45.345Z"
 last_activity: 2026-12-25
 last_activity_desc: Phase 06 execution started
-state_head: 00e062e56e1969f3b232bc1f42287920b9cec9ee
+state_head: 96e257518e41ac93f4a8aa1f5cb4f0220f0a255d
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 337
+  completed_plans: 338
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 46 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Plan: 47 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute
-Last activity: 2026-12-25 - 06-45 executed: the built-in GIF renderer on macOS (Core Animation presenter over the shared decoder and pump, frames follow the view in backing pixels, reported ready with the macOS version; D-086); tested on Windows, macOS code linted only, not run before push 4
-Next step: `/gsd-execute-phase 6` for Round C, next 06-46 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to 24dbf69e are on origin (push 2). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-25 - 06-46 executed: libVLC, mpv, the built-in player and the GIF renderer proven through the service and Sucrose.app on the three hosted Macs (push 4, run 51815984029, all ten jobs green); libVLC draws there only with Apple's software renderer that test code inserts; docs and RM-82..RM-90 written
+Next step: `/gsd-execute-phase 6` for Round C, next 06-47 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to 6d298542 are on origin (push 4). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -394,6 +394,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P43 | 22 min | 2 tasks | 15 files |
 | Phase 06 P44 | 26 min | 2 tasks | 16 files |
 | Phase 06 P45 | 25 min | 2 tasks | 10 files |
+| Phase 06 P46 | 5h 23m | 2 tasks | 26 files |
 
 ## Accumulated Context
 
@@ -918,6 +919,8 @@ Recent decisions affecting current work:
 - [Phase 06]: The Video Player row of macOS shows the built-in status line while Built-in is chosen and ready, so that text is seen
 - [Phase 06]: 06-44: on macOS libVLC's own volume gets the cube root of the level (libVLC cubes it; D-047 amended), a picture counts only with a video output (8 s, then a failed start), and app-bundle keeps VideoLAN's signatures where they verify
 - [Phase 06]: 06-45: the built-in GIF renderer on macOS is a Core Animation layer over the shared decoder and pump (D-086); frames follow the view in backing pixels
+- [Phase 06]: 06-46: a GIF on libVLC gets the FFmpeg demuxer, software decoding and :no-avcodec-dr on every OS (maintainer, 2026-12-25; differs from the C# app, whose options have the direct-rendering fault)
+- [Phase 06]: 06-46: libVLC draws on the hosted Macs only with Apple's software renderer that test code inserts; a normal start there fails after 8 s, so libVLC on accelerated OpenGL stays a real-Mac row (RM-68)
 
 ### Pending Todos
 
@@ -1041,6 +1044,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T11:32:59.266Z
-Stopped at: Completed 06-45-PLAN.md
+Last session: 2026-12-25T17:55:50.564Z
+Stopped at: Completed 06-46-PLAN.md
 Resume file: None
