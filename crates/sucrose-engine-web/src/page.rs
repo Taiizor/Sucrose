@@ -1,6 +1,6 @@
-//! The page logic both web engines share: what a page is told after its main frame loaded (the property calls, the
-//! compatible calls, the in-page pause) and with every system data push, built from plain values so CEF and WebView2 call
-//! the same functions and send the same scripts in the same order (WAPI-01, WAPI-02, WAPI-03, WAPI-04, FMT-07). No OS
+//! The page logic the web engines share: what a page is told after its main frame loaded (the property calls, the
+//! compatible calls, the in-page pause) and with every system data push, built from plain values so CEF, WebView2 and
+//! WKWebView call the same functions and send the same scripts in the same order (WAPI-01, WAPI-02, WAPI-03, WAPI-04, FMT-07). No OS
 //! code and no IPC type: each engine builds [`PageState`] from its own assignment (`sucrose-ipc` depends on this crate).
 
 use std::{

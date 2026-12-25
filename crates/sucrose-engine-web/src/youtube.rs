@@ -1,5 +1,5 @@
 //! The Referer rule of the YouTube hosts (D-14, research Findings 12). The generated YouTube page is a real document on the
-//! virtual origin, so the browser sends that origin as the Referer of the player's requests by itself; both web engines
+//! virtual origin, so the browser sends that origin as the Referer of the player's requests by itself; CEF and WebView2
 //! still keep a small hook as a safety net that fills a Referer a request lacks, and this is the one rule they share. It
 //! fills only a missing Referer, only for the player's own hosts, and only with the virtual origin (T-04-75). No OS code
 //! and no unsafe.

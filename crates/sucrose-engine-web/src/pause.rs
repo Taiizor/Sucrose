@@ -1,4 +1,4 @@
-//! What a Heavy pause does to a web wallpaper's page, in the order both web engines carry it out (D-044, PERF-01,
+//! What a Heavy pause does to a web wallpaper's page, in the order the web engines carry it out (D-044, PERF-01,
 //! PLAY-05): the page pauses first (Light), the engine then holds the page (CEF hides its window and freezes the page
 //! lifecycle, WebView2 sets the view invisible and suspends it) once the surface has kept the picture, and a resume
 //! releases the page before it plays again. While a page is paused nothing from the system reaches it (legacy: nothing is

@@ -1,9 +1,10 @@
 //! The engine-neutral reply planner of the virtual origin (D-14): which file a request for
-//! `https://sucrose.wallpaper.engine/` gets, with which status and headers, and what is logged.
+//! `https://sucrose.wallpaper.engine/` (in WKWebView `sucrose-wallpaper://sucrose.wallpaper.engine/`) gets, with which
+//! status and headers, and what is logged.
 //!
-//! The decisions live in [`plan`], which is plain Rust over [`origin::resolve`]. Each web engine's adapter (CEF's scheme
-//! handler, WebView2's WebResourceRequested handler) only streams what the plan says and decides nothing itself, so the
-//! containment rules of SEC-02 exist once.
+//! The decisions live in [`plan_on`], which is plain Rust over [`origin::resolve`]. Each web engine's adapter (CEF's
+//! scheme handler, WebView2's WebResourceRequested handler, WKWebView's scheme handler) only streams what the plan says
+//! and decides nothing itself, so the containment rules of SEC-02 exist once.
 
 use std::{
     fs::File,
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::origin::{self, ByteRange};
+use crate::origin::{self, ByteRange, Origin};
 
 /// The legacy CORS headers of the Watson server, kept for parity (every page is on the same origin, so they add nothing).
 const CORS: [(&str, &str); 3] = [
@@ -80,13 +81,19 @@ fn shown(path: &str) -> String {
     path.chars().take(LOGGED_PATH_CHARS).collect()
 }
 
-/// Decides the answer to a request for `url` (with its `Range` header, if any) over the `roots` (the theme folder,
-/// then the generated-content folder), and logs it: a served file at debug, a traversal-class refusal at info, a file
+/// [`plan_on`] for an https address, as CEF and WebView2 ask it.
+#[must_use]
+pub fn plan(url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
+    plan_on(Origin::Https, url, range, roots)
+}
+
+/// Decides the answer to a request for `url`, an address of `origin` (with its `Range` header, if any), over the `roots`
+/// (the theme folder, then the generated-content folder), and logs it: a served file at debug, a traversal-class refusal at info, a file
 /// that is just not there at debug. A single range is answered with 206, a range past the end with 416, anything else
 /// with the whole file.
 #[must_use]
-pub fn plan(url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
-    let Some(path) = origin::url_path(url) else {
+pub fn plan_on(origin: Origin, url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
+    let Some(path) = origin::url_path_on(origin, url) else {
         tracing::info!(url = %shown(url), "origin request rejected: not an address of the virtual host");
         return Reply::not_found();
     };
@@ -145,12 +152,6 @@ pub fn plan(url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
             Reply::not_found()
         }
     }
-}
-
-/// [`plan`] on `origin`.
-#[must_use]
-pub fn plan_on(_origin: origin::Origin, url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
-    plan(url, range, roots)
 }
 
 /// The most bytes of one partial reply an adapter that has to hold the body in memory (WebView2) sends: 4 MiB. A

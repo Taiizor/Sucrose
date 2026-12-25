@@ -1,6 +1,7 @@
 //! The virtual origin of web wallpapers (D-14) and the one function that maps a request path to a file (SEC-02).
 //!
-//! Every theme page is served from [`ORIGIN`]. A request is answered from the theme folder first and the
+//! Every theme page is served from [`ORIGIN`], in WKWebView from [`WEBKIT_ORIGIN`] (06-CONTEXT D-41, see [`Origin`]):
+//! one host and one set of rules under two schemes, and each engine reads the addresses of its own only. A request is answered from the theme folder first and the
 //! generated-content folder second (the legacy lookup order). [`resolve`] is pure in the sense that matters for
 //! security: it holds no state and opens no file, so parallel requests resolve independently.
 
@@ -16,16 +17,18 @@ use crate::mime;
 /// What a path segment keeps unescaped: the unreserved characters.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
-/// The one origin every web wallpaper is served from; its storage (localStorage, IndexedDB, cookies) is bound to it.
+/// The origin CEF and WebView2 serve every web wallpaper from; its storage (localStorage, IndexedDB, cookies) is bound
+/// to it.
 pub const ORIGIN: &str = "https://sucrose.wallpaper.engine/";
-/// The host of [`ORIGIN`]: the only host Sucrose handles; every other address keeps the engine's own networking.
+/// The host of both origins: the only host Sucrose handles; every other address keeps the engine's own networking.
 pub const HOST: &str = "sucrose.wallpaper.engine";
 /// The longest URL path (bytes, before decoding) the resolver looks at; a longer one is refused.
 pub const MAX_PATH_BYTES: usize = 2048;
 
 /// The custom scheme of [`WEBKIT_ORIGIN`].
 pub const WEBKIT_SCHEME: &str = "sucrose-wallpaper";
-/// The origin of the pages in WKWebView (06-CONTEXT D-41).
+/// The origin of the pages in WKWebView, which takes no handler of its own for https (06-CONTEXT D-41); the storage of
+/// those pages is bound to it.
 pub const WEBKIT_ORIGIN: &str = "sucrose-wallpaper://sucrose.wallpaper.engine/";
 
 /// The origin a web engine serves theme pages from.
@@ -55,18 +58,6 @@ impl Origin {
             Self::WebKit => WEBKIT_SCHEME,
         }
     }
-}
-
-/// [`url_path`] on `origin`.
-#[must_use]
-pub fn url_path_on(_origin: Origin, url: &str) -> Option<&str> {
-    url_path(url)
-}
-
-/// [`page_url`] on `origin`.
-#[must_use]
-pub fn page_url_on(_origin: Origin, theme_dir: &Path, source: &str) -> String {
-    page_url(theme_dir, source)
 }
 
 /// Why a request path was refused.
@@ -237,11 +228,18 @@ fn is_dots_segment(segment: &str) -> bool {
     segment == ".." || (segment.len() >= 2 && segment.chars().all(|c| c == '.' || c == ' '))
 }
 
-/// The path (with query and fragment) of an address on the virtual host, or `None` for any other address.
+/// The path (with query and fragment) of an https address on the virtual host, or `None` for any other address.
 #[must_use]
 pub fn url_path(url: &str) -> Option<&str> {
+    url_path_on(Origin::Https, url)
+}
+
+/// The path (with query and fragment) of an address of `origin` (its scheme and the virtual host, without a port or a
+/// user name), or `None` for any other address, the other origin's included.
+#[must_use]
+pub fn url_path_on(origin: Origin, url: &str) -> Option<&str> {
     let (scheme, rest) = url.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case("https") {
+    if !scheme.eq_ignore_ascii_case(origin.scheme()) {
         return None;
     }
     let host = rest.get(..HOST.len())?;
@@ -256,10 +254,16 @@ pub fn url_path(url: &str) -> Option<&str> {
     }
 }
 
-/// The address of a theme's page: the origin plus the path of `source` (absolute under `theme_dir`, or already
+/// The https address of a theme's page: the origin plus the path of `source` (absolute under `theme_dir`, or already
 /// relative) with every segment percent-encoded.
 #[must_use]
 pub fn page_url(theme_dir: &Path, source: &str) -> String {
+    page_url_on(Origin::Https, theme_dir, source)
+}
+
+/// [`page_url`] on `origin`.
+#[must_use]
+pub fn page_url_on(origin: Origin, theme_dir: &Path, source: &str) -> String {
     let source = slashes(source);
     let theme = slashes(&theme_dir.to_string_lossy());
     let relative = match source.get(..theme.len()) {
@@ -270,7 +274,8 @@ pub fn page_url(theme_dir: &Path, source: &str) -> String {
         }
         _ => &source,
     };
-    let mut url = String::from(ORIGIN.trim_end_matches('/'));
+    let origin = origin.as_str();
+    let mut url = String::from(origin.trim_end_matches('/'));
     for segment in relative
         .split('/')
         .filter(|segment| !segment.is_empty() && *segment != ".")
@@ -278,7 +283,7 @@ pub fn page_url(theme_dir: &Path, source: &str) -> String {
         url.push('/');
         url.extend(utf8_percent_encode(segment, SEGMENT));
     }
-    if url.len() == ORIGIN.len() - 1 {
+    if url.len() == origin.len() - 1 {
         url.push('/');
     }
     url

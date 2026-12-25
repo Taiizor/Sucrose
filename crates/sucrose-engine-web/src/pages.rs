@@ -2,10 +2,10 @@
 //! `YouTubeContent.html` that play a Video, a Gif or a YouTube theme inside a web engine. The pages are embedded in the
 //! binary, written into `<cache_dir>/Content` when they are missing or differ (the folder the virtual origin serves
 //! after the theme folder), and loaded as `https://sucrose.wallpaper.engine/<Name>Content.html?src=<media path relative
-//! to the theme folder>`. The page reads the path from `location.search` and requests the media from the same origin,
+//! to the theme folder>` (in WKWebView from `sucrose-wallpaper://`, see [`Origin`]). The page reads the path from `location.search` and requests the media from the same origin,
 //! so a video seeks through `Range` like any other theme file. The YouTube page takes the ids of the video and the
-//! playlist instead (`?v=<id>&list=<id>`) and loads only the public IFrame API. No OS code and no unsafe: both web
-//! engines call these functions.
+//! playlist instead (`?v=<id>&list=<id>`) and loads only the public IFrame API. No OS code and no unsafe: every web
+//! engine calls these functions.
 
 use std::{
     fs, io,
@@ -20,7 +20,7 @@ use sucrose_core::{
     theme::{WallpaperType, youtube_ids},
 };
 
-use crate::{args::WebEngine, origin::ORIGIN};
+use crate::{args::WebEngine, origin::Origin};
 
 /// Everything but the unreserved characters is escaped, so the `/` of a relative path travels as `%2F` inside the query.
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
@@ -146,7 +146,7 @@ fn relative_source(theme_dir: &Path, source: &str) -> Result<String, PageError> 
 /// The address of the YouTube page for the YouTube `address` of a theme: the origin, the page and the `v` and `list` ids
 /// the address carries (`?v=<id>&list=<id>`, either one alone too). The ids are limited to `[A-Za-z0-9_-]` and 64
 /// characters by [`youtube_ids`], so they need no escaping (T-04-74).
-fn youtube_url(address: &str) -> Result<String, PageError> {
+fn youtube_url(origin: Origin, address: &str) -> Result<String, PageError> {
     let ids = youtube_ids(address).ok_or(PageError::NoYouTubeId)?;
     let mut parameters = Vec::new();
     if let Some(video) = ids.video {
@@ -156,27 +156,22 @@ fn youtube_url(address: &str) -> Result<String, PageError> {
         parameters.push(format!("list={list}"));
     }
     Ok(format!(
-        "{ORIGIN}{}?{}",
+        "{}{}?{}",
+        origin.as_str(),
         GeneratedPage::YouTube.file_name(),
         parameters.join("&")
     ))
 }
 
-/// The address a web engine loads for `page` to play `source`: the origin, the page and the media path relative to the
-/// theme folder, percent-encoded as one query value; for the YouTube page the `source` is the theme's YouTube address
-/// and the query carries its ids.
+/// The https address CEF and WebView2 load for `page` to play `source`: the origin, the page and the media path relative
+/// to the theme folder, percent-encoded as one query value; for the YouTube page the `source` is the theme's YouTube
+/// address and the query carries its ids.
 ///
 /// # Errors
 /// [`PageError::OutsideTheme`] for a source outside `theme_dir` (or with a `..` segment), [`PageError::Empty`] for
 /// a source with no file in it and [`PageError::NoYouTubeId`] for a YouTube address without a usable id.
 pub fn generated_url(page: GeneratedPage, theme_dir: &Path, source: &str) -> Result<String, PageError> {
-    if page == GeneratedPage::YouTube {
-        return youtube_url(source);
-    }
-    let relative = relative_source(theme_dir, source)?;
-    let mut url = format!("{ORIGIN}{}?src=", page.file_name());
-    url.extend(utf8_percent_encode(&relative, QUERY));
-    Ok(url)
+    generated_url_on(Origin::Https, page, theme_dir, source)
 }
 
 /// [`generated_url`] on `origin`.
@@ -184,12 +179,18 @@ pub fn generated_url(page: GeneratedPage, theme_dir: &Path, source: &str) -> Res
 /// # Errors
 /// See [`generated_url`].
 pub fn generated_url_on(
-    _origin: crate::origin::Origin,
+    origin: Origin,
     page: GeneratedPage,
     theme_dir: &Path,
     source: &str,
 ) -> Result<String, PageError> {
-    generated_url(page, theme_dir, source)
+    if page == GeneratedPage::YouTube {
+        return youtube_url(origin, source);
+    }
+    let relative = relative_source(theme_dir, source)?;
+    let mut url = format!("{}{}?src=", origin.as_str(), page.file_name());
+    url.extend(utf8_percent_encode(&relative, QUERY));
+    Ok(url)
 }
 
 /// Makes sure `path` holds exactly `bytes`, with `rename` as the way a finished temporary file replaces it. An identical
@@ -266,10 +267,21 @@ pub fn prepare_in(
     theme_dir: &Path,
     source: &str,
 ) -> Result<Option<String>, PageError> {
+    prepare_in_on(Origin::Https, content_dir, kind, theme_dir, source)
+}
+
+/// [`prepare_in`] with the address of `origin`.
+fn prepare_in_on(
+    origin: Origin,
+    content_dir: &Path,
+    kind: WallpaperType,
+    theme_dir: &Path,
+    source: &str,
+) -> Result<Option<String>, PageError> {
     let Some(page) = GeneratedPage::for_kind(kind) else {
         return Ok(None);
     };
-    let url = generated_url(page, theme_dir, source)?;
+    let url = generated_url_on(origin, page, theme_dir, source)?;
     ensure_written(content_dir)?;
     Ok(Some(url))
 }
@@ -279,13 +291,26 @@ pub fn prepare_in(
 /// # Errors
 /// [`PageError::NoCacheFolder`] when there is no cache folder, otherwise see [`prepare_in`].
 pub fn prepare(kind: WallpaperType, theme_dir: &Path, source: &str) -> Result<Option<String>, PageError> {
+    prepare_on(Origin::Https, kind, theme_dir, source)
+}
+
+/// [`prepare`] with the address of `origin`.
+///
+/// # Errors
+/// See [`prepare`].
+pub fn prepare_on(
+    origin: Origin,
+    kind: WallpaperType,
+    theme_dir: &Path,
+    source: &str,
+) -> Result<Option<String>, PageError> {
     if GeneratedPage::for_kind(kind).is_none() {
         return Ok(None);
     }
     let content = sucrose_core::paths::cache_dir()
         .ok_or(PageError::NoCacheFolder)?
         .join("Content");
-    prepare_in(&content, kind, theme_dir, source)
+    prepare_in_on(origin, &content, kind, theme_dir, source)
 }
 
 /// The built-in property set the generated pages of `engine` use (PROP-05): the legacy CEF or WebView set decoded from
