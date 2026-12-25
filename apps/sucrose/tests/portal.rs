@@ -6,9 +6,9 @@ mod common;
 use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
-    ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_ENGINE, PortalClient, TestService,
-    copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs, service_runs, skipped,
-    start_for_libvlc, use_theme, wait_for_engines, write_gif_theme,
+    ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_CLOSED, OS_WEB_VIEW_ENGINE, PortalClient,
+    TestService, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs, service_runs,
+    skipped, start_for_libvlc, use_theme, wait_for_engines, write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -1355,7 +1355,7 @@ fn an_engine_choice_is_saved_and_broadcast_and_one_outside_the_list_of_the_type_
 /// What a test of the web engine `engine_name` (as the renderer logs name it) needs.
 fn web_engine_need(engine_name: &str) -> Need {
     if engine_name == "WebView2" {
-        Need::WebView2
+        Need::OsWebView
     } else {
         Need::Cef
     }
@@ -2089,15 +2089,19 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
     assert_eq!(service.settings_file()["Engine"]["DisplayScreenType"], "PerDisplay");
 }
 
-/// Two theme switches in a row on WebView2 (the Round A CEF close lesson): the renderer of each theme closes its
+/// Two theme switches in a row on the OS web view, WebView2 (the Round A CEF close lesson): the renderer of each theme closes its
 /// controller before the surface goes, the service starts the next one, and the logs show the close and nothing that
 /// went wrong ([`webview2_switch_problems`]: no WARN but D-040's late browser exit, every renderer on the profile kind
 /// it wanted). It plays real wallpapers, so it skips where CEF or WebView2 is not available. With several monitors every
-/// monitor's renderer is checked.
+/// monitor's renderer is checked. On macOS it is WKWebView, whose renderer says that it stopped.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "plays on the runner's desktop; the step macOS service tests on the new engines runs it"
+)]
 fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
     const NAME: &str = "switching_web_themes_on_webview2_closes_each_renderer_cleanly";
-    if !service_runs(NAME) || !needs(NAME, Need::WebView2) {
+    if !service_runs(NAME) || !needs(NAME, Need::OsWebView) {
         return;
     }
     let service = TestService::start("webview2-switch", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2121,14 +2125,16 @@ fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
     let by_slot = wait_for_engine_starts_on_every_slot(&service, 3);
 
     for (slot, logs) in &by_slot {
-        let closed = logs.matches("webview2 closed").count();
+        let closed = logs.matches(OS_WEB_VIEW_CLOSED).count();
         assert!(
             closed >= 2,
             "the first two renderers of slot {slot} logged their close ({closed}): {logs}"
         );
         assert!(
-            starts(logs).iter().all(|line| line.contains("engine=\"WebView2\"")),
-            "every renderer of slot {slot} plays on WebView2: {logs}"
+            starts(logs)
+                .iter()
+                .all(|line| line.contains(&format!("engine=\"{OS_WEB_VIEW_ENGINE}\""))),
+            "every renderer of slot {slot} plays on {OS_WEB_VIEW_ENGINE}: {logs}"
         );
         let problems = webview2_switch_problems(logs);
         assert!(
@@ -2143,6 +2149,11 @@ fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
 const LATE_BROWSER_EXIT: &str =
     "the WebView2 browser process did not exit in time; its profile folder may still be in use";
 
+/// The WARN a WKWebView renderer logs for every web wallpaper: macOS forwards no mouse or keyboard input yet (Round D,
+/// MAC-03). A Windows renderer never says it, and there it would be a problem.
+const NO_RAW_INPUT: &str =
+    "cannot register raw input, the page gets no mouse or keyboard error=raw input is not supported on this OS";
+
 /// What one slot's WebView2 renderer logs show went wrong across theme switches, one entry per problem; empty when
 /// nothing did. D-040 bounds how long a closing renderer waits for its browser process and logs [`LATE_BROWSER_EXIT`]
 /// when the browser outlasts the bound. A busy machine causes that: the browser's shutdown makes no progress while every
@@ -2156,6 +2167,7 @@ fn webview2_switch_problems(log: &str) -> Vec<String> {
     let mut problems: Vec<String> = log
         .lines()
         .filter(|line| line.contains(" WARN ") && !line.contains(LATE_BROWSER_EXIT))
+        .filter(|line| !(cfg!(target_os = "macos") && line.contains(NO_RAW_INPUT)))
         .map(|line| format!("a WARN: {line}"))
         .collect();
     let profiles: Vec<&str> = log.lines().filter(|line| line.contains(" web profile kind=")).collect();
@@ -2283,15 +2295,23 @@ fn the_webview2_switch_check_allows_the_late_browser_exit_and_nothing_else() {
 /// folder is emptied at every start), and the GIF theme that follows starts no browser on them. "At once" is within the
 /// exit-wait bound (`BROWSER_EXIT_WAIT`, 1.5 s): while the whole test suite runs, such a close nearly always takes the
 /// Runtime's own slower shutdown path, which ended 0.82-1.25 s after the close (debug session
-/// webview2-browser-exit-can-exce). It plays real wallpapers, so it skips where WebView2 is not available.
+/// webview2-browser-exit-can-exce). It plays real wallpapers, so it skips where WebView2 is not available. On macOS no
+/// browser process reports its exit: there the closed renderer has ended and none of its WebKit processes is left after
+/// 10 s (06-39).
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "plays on the runner's desktop; the step macOS service tests on the new engines runs it"
+)]
+#[allow(clippy::print_stderr)]
 fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once() {
-    // The renderer's `BROWSER_EXIT_WAIT` (crates/sucrose-engine-webview2/src/host.rs), in milliseconds.
-    const BROWSER_EXIT_WAIT_MS: u64 = 1500;
     const TEST: &str = "a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once";
-    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
+    if !service_runs(TEST) || !needs(TEST, Need::OsWebView) {
         return;
     }
+    // WebKit's processes are started by launchd, so those of the renderer are the ones that were not there before.
+    #[cfg(target_os = "macos")]
+    let before = common::macos::webkit_processes();
     let service = TestService::start("webview2-early-close", &json!({ "Engine": { "Web": "WebViewLive" } }));
     copy_web_fixture(&service, "hello");
     write_gif_theme(&service, "gif");
@@ -2306,11 +2326,35 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
     if first
         .values()
         .filter_map(|log| starts(log).first().copied())
-        .any(|line| !line.contains("engine=\"WebView2\""))
+        .any(|line| !line.contains(&format!("engine=\"{OS_WEB_VIEW_ENGINE}\"")))
     {
-        skipped(TEST, "WebView2 did not start the wallpaper here");
+        skipped(TEST, "the OS web view did not start the wallpaper here");
         return;
     }
+    // The processes to see end, noted while their renderers run: at least one WebContent process has to be among them.
+    #[cfg(target_os = "macos")]
+    let (renderers, processes) = {
+        let renderers: Vec<u32> = service_log(&service)
+            .lines()
+            .filter(|line| line.contains("renderer connected"))
+            .filter_map(common::macos::pid_of)
+            .collect();
+        assert!(
+            !renderers.is_empty(),
+            "no renderer connected: {}",
+            service_log(&service)
+        );
+        let processes = common::macos::wait_seen("a WebContent process of the renderer", 10, || {
+            let new = common::macos::new_webkit_processes(&before);
+            if new.values().any(|name| name == common::macos::WEBKIT_PROGRAMS[0]) {
+                Ok(new)
+            } else {
+                Err(format!("new WebKit processes: {new:?}"))
+            }
+        })
+        .unwrap_or_else(|problem| panic!("{problem}"));
+        (renderers, processes)
+    };
     // Every monitor's renderer started (the wait is per slot and polls fast): they are closed just after their own start,
     // while the first navigation is under way.
     assert_eq!(use_theme(&mut portal, "gif"), UseOutcome::Applied);
@@ -2320,18 +2364,21 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
         let by_slot = renderer_logs_by_slot(&service);
         if first
             .keys()
-            .all(|slot| by_slot.get(slot).is_some_and(|log| log.contains("webview2 closed")))
+            .all(|slot| by_slot.get(slot).is_some_and(|log| log.contains(OS_WEB_VIEW_CLOSED)))
         {
             break by_slot;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the WebView2 renderer of every slot did not close: {by_slot:?}"
+            "the OS web view renderer of every slot did not close: {by_slot:?}"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
 
+    #[cfg(not(target_os = "macos"))]
     for slot in first.keys() {
+        // The renderer's `BROWSER_EXIT_WAIT` (crates/sucrose-engine-webview2/src/host.rs), in milliseconds.
+        const BROWSER_EXIT_WAIT_MS: u64 = 1500;
         let logs = &by_slot[slot];
         let exits: Vec<u64> = logs
             .lines()
@@ -2351,6 +2398,44 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
         assert!(!logs.contains("did not exit in time"), "slot {slot}: {logs}");
         assert!(!logs.contains("no web profile folder"), "slot {slot}: {logs}");
     }
+    #[cfg(target_os = "macos")]
+    {
+        for &renderer in &renderers {
+            assert!(
+                common::wait_until_gone(renderer, 10.0).is_some(),
+                "the closed renderer {renderer} still runs"
+            );
+        }
+        let closed = std::time::Instant::now();
+        let left = loop {
+            let alive: Vec<u32> = processes
+                .keys()
+                .copied()
+                .filter(|pid| common::process_alive(*pid))
+                .collect();
+            if alive.is_empty() || closed.elapsed() > std::time::Duration::from_secs(10) {
+                break alive;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        eprintln!(
+            "{TEST}: {} of {} WebKit processes left after {:.2} s",
+            left.len(),
+            processes.len(),
+            closed.elapsed().as_secs_f64()
+        );
+        for &pid in &left {
+            common::kill_process(pid);
+        }
+        assert!(
+            left.is_empty(),
+            "WebKit processes {left:?} outlived their renderer by 10 s"
+        );
+        for slot in first.keys() {
+            let logs = &by_slot[slot];
+            assert!(!logs.contains("no web profile folder"), "slot {slot}: {logs}");
+        }
+    }
 }
 
 /// The WebView2 SmartScreen setting is read from the file at the start (D-041): with `Engine.WebViewSmartScreen` true a
@@ -2360,7 +2445,7 @@ fn a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_on
 #[test]
 fn the_webview2_smartscreen_setting_leaves_the_smartscreen_switch_out_of_the_renderer() {
     const TEST: &str = "the_webview2_smartscreen_setting_leaves_the_smartscreen_switch_out_of_the_renderer";
-    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
+    if !service_runs(TEST) || !needs(TEST, Need::Windows("SmartScreen is WebView2's")) {
         return;
     }
     let service = TestService::start(
@@ -2493,7 +2578,12 @@ fn restart_now_restarts_only_the_affected_wallpapers() {
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 26 runs it"]
 fn saved_webview2_arguments_reach_the_restarted_renderer() {
     const TEST: &str = "saved_webview2_arguments_reach_the_restarted_renderer";
-    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
+    if !service_runs(TEST)
+        || !needs(
+            TEST,
+            Need::Windows("WKWebView has no browser arguments, 06-CONTEXT D-22"),
+        )
+    {
         return;
     }
     let service = TestService::start("webview2-arguments", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2600,7 +2690,7 @@ fn saved_webview2_arguments_reach_the_restarted_renderer() {
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; quick 261128-0du runs it"]
 fn webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpapers() {
     const TEST: &str = "webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpapers";
-    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
+    if !service_runs(TEST) || !needs(TEST, Need::Windows("SmartScreen is WebView2's")) {
         return;
     }
     let service = TestService::start("webview2-smartscreen", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -2704,6 +2794,10 @@ fn open_devtools_reaches_the_web_renderer() {
 #[test]
 #[ignore = "plays a Web wallpaper and opens DevTools on the desktop from a scratch data folder; plan 25 runs it"]
 fn open_devtools_reaches_the_webview2_renderer() {
+    let macos = Need::Windows("WKWebView's tools open in Safari, 06-CONTEXT D-22");
+    if !needs("open_devtools_reaches_the_webview2_renderer", macos) {
+        return;
+    }
     open_devtools_roundtrip(
         "open_devtools_reaches_the_webview2_renderer",
         "open-devtools-webview2",
@@ -2804,14 +2898,49 @@ fn wait_for_fallback(portal: &PortalClient, wanted: impl Fn(&FallbackView) -> bo
 
 /// "Don't remind me for a day" (D-16): a Web wallpaper whose configured engine is WebView2 plays with CEF, the Portal is
 /// told to notify; after SnoozeFallback the Warehouse field holds a quiet time and the report says notify false, also
-/// after a restart. It plays a real wallpaper, so it runs on purpose and skips where CEF is not installed.
+/// after a restart. It plays a real wallpaper, so it runs on purpose and skips where CEF is not installed. WKWebView is
+/// never missing on macOS, so there the pair is the other way round: CEF is configured and missing from a copy of the
+/// program folder, and WKWebView plays.
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 15 runs it"]
 fn a_snoozed_fallback_is_not_announced_again() {
     const NAME: &str = "a_snoozed_fallback_is_not_announced_again";
-    if !service_runs(NAME) || !needs(NAME, Need::WebView2) {
+    // The engine of the setting, the one that plays instead, and the field of each in the Warehouse section.
+    let (configured, playing, snoozed, untouched) = if cfg!(target_os = "macos") {
+        (
+            EngineType::CefSharpLive,
+            EngineType::WebViewLive,
+            "CefSharpTime",
+            "WebViewTime",
+        )
+    } else {
+        (
+            EngineType::WebViewLive,
+            EngineType::CefSharpLive,
+            "WebViewTime",
+            "CefSharpTime",
+        )
+    };
+    if !service_runs(NAME) || !needs(NAME, Need::OsWebView) {
         return;
     }
+    // Declared before the service, so that the program folder outlives it.
+    #[cfg(target_os = "macos")]
+    let copy = {
+        // The copy is made of a program folder that has CEF.
+        if !needs(NAME, Need::Cef) {
+            return;
+        }
+        common::macos::ProgramCopy::without_cef("snooze")
+    };
+    #[cfg(target_os = "macos")]
+    let service = TestService::start_program(
+        &copy.program(),
+        "snooze",
+        &json!({ "Engine": { "Web": "CefSharpLive" } }),
+        "info",
+    );
+    #[cfg(not(target_os = "macos"))]
     let service = TestService::start("snooze", &json!({ "Engine": { "Web": "WebViewLive" } }));
     copy_web_fixture(&service, "hello");
     let (mut portal, _) = PortalClient::hello(&service, None);
@@ -2827,16 +2956,14 @@ fn a_snoozed_fallback_is_not_announced_again() {
     // `use_theme` skips the engine reports that came with the Use, so ask for the current one.
     portal.request(&PortalRequest::DetectEngines);
     let fallback = wait_for_fallback(&portal, |_| true);
-    assert_eq!(fallback.configured, EngineType::WebViewLive);
+    assert_eq!(fallback.configured, configured);
     assert!(fallback.notify, "nothing was snoozed yet");
 
-    portal.request(&PortalRequest::SnoozeFallback {
-        engine: EngineType::WebViewLive,
-    });
+    portal.request(&PortalRequest::SnoozeFallback { engine: configured });
 
     let fallback = wait_for_fallback(&portal, |fallback| !fallback.notify);
-    assert_eq!(fallback.playing, EngineType::CefSharpLive, "the fallback itself stays");
-    let stored = service.settings_file()["Warehouse"]["WebViewTime"]
+    assert_eq!(fallback.playing, playing, "the fallback itself stays");
+    let stored = service.settings_file()["Warehouse"][snoozed]
         .as_str()
         .unwrap_or_default()
         .to_owned();
@@ -2845,7 +2972,7 @@ fn a_snoozed_fallback_is_not_announced_again() {
         "the quiet time is stored: {stored:?}"
     );
     assert_eq!(
-        service.settings_file()["Warehouse"]["CefSharpTime"],
+        service.settings_file()["Warehouse"][untouched],
         "0001-01-01T00:00:00",
         "the other engine's field is untouched"
     );
@@ -2856,7 +2983,7 @@ fn a_snoozed_fallback_is_not_announced_again() {
     assert_eq!(use_theme(&mut portal, "hello"), UseOutcome::Applied);
     portal.request(&PortalRequest::DetectEngines);
     let fallback = wait_for_fallback(&portal, |_| true);
-    assert_eq!(fallback.configured, EngineType::WebViewLive);
+    assert_eq!(fallback.configured, configured);
     assert!(!fallback.notify, "the snooze survives a restart");
 }
 
@@ -3544,12 +3671,12 @@ fn wait_for_renderer_log(service: &TestService, needle: &str, seconds: u64) {
 /// fixture is applied to the running page and saved in `Properties/callsBase`; the first renderer started without a copy
 /// (it logs no `properties from working copy`); after `RestartWallpapers` the new renderer's assignment names the copy
 /// and says so in its log; the fixture's own file stays byte for byte as it was. It plays a real wallpaper on the desktop,
-/// so it runs on purpose and skips where WebView2 cannot play Web here.
+/// so it runs on purpose and skips where WebView2 cannot play Web here. On macOS the same steps run on WKWebView.
 #[test]
 #[ignore = "plays a Web wallpaper on WebView2 from a scratch data folder; plan 49 runs it"]
 fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
     const TEST: &str = "a_web_theme_on_webview2_applies_a_change_and_restarts_with_it";
-    if !service_runs(TEST) || !needs(TEST, Need::WebView2) {
+    if !service_runs(TEST) || !needs(TEST, Need::OsWebView) {
         return;
     }
     let service = TestService::start("webview2-property", &json!({ "Engine": { "Web": "WebViewLive" } }));
@@ -3567,9 +3694,9 @@ fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
     if first
         .values()
         .filter_map(|log| starts(log).first().copied())
-        .any(|line| !line.contains("engine=\"WebView2\""))
+        .any(|line| !line.contains(&format!("engine=\"{OS_WEB_VIEW_ENGINE}\"")))
     {
-        skipped(TEST, "another engine than WebView2 played the wallpaper here");
+        skipped(TEST, "another engine than the OS web view played the wallpaper here");
         return;
     }
     assert!(
@@ -3589,15 +3716,15 @@ fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
         control: json!({"type": "slider", "text": "Amount", "min": -5, "max": 5, "step": 0.5, "value": 2.5})
             .to_string(),
     });
-    wait_for_renderer_log(&service, "property applied", 5);
+    wait_for_renderer_log(&service, "property applied", os_secs(5, 20));
     let copy = service.dir.join("Properties").join("callsBase");
-    wait_for_copy(&copy, "\"value\": 2.5", 3);
+    wait_for_copy(&copy, "\"value\": 2.5", os_secs(3, 10));
 
     portal.request(&PortalRequest::RestartWallpapers {
         engines: vec![EngineType::WebViewLive],
     });
     let after = wait_for_engine_starts_on_every_slot(&service, 2);
-    wait_for_renderer_log(&service, "properties from working copy", 10);
+    wait_for_renderer_log(&service, "properties from working copy", os_secs(10, 30));
     for (slot, log) in &after {
         assert!(
             log.contains("properties from working copy") && log.contains("callsBase"),
@@ -6257,17 +6384,171 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_cef() {
     );
 }
 
-/// Loop Mode turned on after the end plays a Video theme again on WebView2.
+/// Loop Mode turned on after the end plays a Video theme again on WebView2. WKWebView has no developer port (06-CONTEXT
+/// D-22), so on macOS the clip is the steps once and the screen says what the page does.
 #[test]
 #[ignore = "plays a video on WebView2 from a scratch data folder; debug web-video-loop-on-after-end runs it"]
 fn a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2() {
+    const NAME: &str = "a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2";
+    #[cfg(target_os = "macos")]
+    a_loop_turned_on_after_the_end_on_wkwebview(NAME);
+    #[cfg(not(target_os = "macos"))]
     a_loop_turned_on_after_the_end_plays_the_web_video_again(
-        "a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2",
+        NAME,
         "web-video-loop-webview2",
         "WebViewLive",
         "WebView2",
         9370,
     );
+}
+
+/// The loop test on WKWebView, read from captures of the screen with `steps-once.mp4`: with Loop Mode off the last step
+/// stands still; after Loop Mode on new steps follow; Loop Mode off and on in the middle of a pass goes on with the next
+/// step and not with the first; and Loop Mode turned on after the end during a Light pause keeps the last step until the
+/// resume.
+#[cfg(target_os = "macos")]
+#[allow(clippy::print_stderr)]
+fn a_loop_turned_on_after_the_end_on_wkwebview(test: &str) {
+    use std::time::{Duration, Instant};
+
+    use common::{
+        macos::{
+            Fixture, STEPS, evidence_dir, main_display, screenshot_problem, sees_steps, step_now, step_seen,
+            steps_once_video, wait_seen,
+        },
+        readings::LOOKS_APART,
+    };
+
+    // The step in the middle of a pass at which the loop is turned off and on: a clip that started again shows one of the
+    // first three steps for the next 3 s, one that went on none of them for as long.
+    const MIDDLE: usize = 4;
+    const QUICK: Duration = Duration::from_secs(3);
+
+    if !service_runs(test) || !needs(test, Need::OsWebView) {
+        return;
+    }
+    let video = steps_once_video();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let service = TestService::start_logging(
+        "web-video-loop-webkit",
+        &json!({
+            "Engine": { "Video": "WebViewLive", "WallpaperLoop": false },
+            "Backgroundog": rules_resume_except(&[("LockPerformance", json!("Pause"))]),
+        }),
+        "info",
+    );
+    write_video_theme(&service, "web-video-loop", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(report.playable.contains(&WallpaperType::Video), "{report:?}");
+    assert_eq!(use_theme(&mut portal, "web-video-loop"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{test}: slot {slot}: {line}");
+        assert!(
+            line.contains("engine=\"WebKit\""),
+            "WKWebView plays on slot {slot}: {log}"
+        );
+    }
+
+    let picture = evidence_dir()
+        .unwrap_or_else(|| service.dir.join("shots"))
+        .join("wkwebview-loop.png");
+    let last = STEPS.len() - 1;
+    let lines = |needle: &str| renderer_logs(&service).matches(needle).count();
+    // Waits for one more line with `needle` than the `before` there were.
+    let wait_for_line = |needle: &str, before: usize| {
+        wait_seen(&format!("another line {needle:?} of the renderer"), 30, || {
+            (lines(needle) > before)
+                .then_some(())
+                .ok_or_else(|| renderer_logs(&service))
+        })
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    };
+    // Waits until the screen shows `wanted`; the moment before the capture that showed it.
+    let wait_for_step = |wanted: usize| {
+        wait_seen(&format!("step {wanted} on the screen"), 60, || {
+            let taken = Instant::now();
+            if let Some(problem) = screenshot_problem("macos engines", 1, &picture) {
+                return Err(problem);
+            }
+            match step_seen(&picture, &display) {
+                Some(step) if step == wanted => Ok(taken),
+                other => Err(format!("step {other:?}")),
+            }
+        })
+        .unwrap_or_else(|problem| panic!("{problem}"))
+    };
+    // A step is 1 s long, so a picture that shows the last one twice more, 1.5 s apart, has stopped there.
+    let ends_on_the_last_step = |what: &str| {
+        wait_for_step(last);
+        for look in 1..=2 {
+            std::thread::sleep(LOOKS_APART);
+            let step = step_now(&display, &picture, what);
+            assert_eq!(step, last, "{what}: look {look} after the end shows another step");
+        }
+    };
+    let loop_mode = |portal: &mut PortalClient, looping: bool| {
+        let needle = format!("loop changed looping={looping}");
+        let before = lines(&needle);
+        portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(looping)));
+        wait_for_line(&needle, before);
+    };
+
+    ends_on_the_last_step("Loop Mode off");
+
+    loop_mode(&mut portal, true);
+    sees_steps(&display, 3, 15, &picture);
+
+    let mut slow = 0;
+    loop {
+        let seen = wait_for_step(MIDDLE);
+        loop_mode(&mut portal, false);
+        loop_mode(&mut portal, true);
+        if let Some(problem) = screenshot_problem("macos engines", 1, &picture) {
+            panic!("{problem}");
+        }
+        let took = seen.elapsed();
+        let step = step_seen(&picture, &display).expect("a step on the screen");
+        if took < QUICK {
+            assert!(
+                step >= MIDDLE,
+                "a loop change while the clip plays started it again: step {step} after {took:?}"
+            );
+            break;
+        }
+        // Too long after the middle step to tell a pass that went on from one that reached its end.
+        slow += 1;
+        eprintln!("{test}: step {step} came {took:?} after step {MIDDLE}, once more");
+        assert!(slow < 5, "no capture within {QUICK:?} of step {MIDDLE} in {slow} tries");
+    }
+
+    loop_mode(&mut portal, false);
+    ends_on_the_last_step("Loop Mode off again");
+    let paused = "pause changed paused=true";
+    let before = lines(paused);
+    fixture.expect("post lock", "posted ");
+    wait_for_line(paused, before);
+    loop_mode(&mut portal, true);
+    std::thread::sleep(Duration::from_secs(2));
+    keeps_the_step(&display, &picture, last);
+    let resumed = "pause changed paused=false";
+    let before = lines(resumed);
+    fixture.expect("post unlock", "posted ");
+    wait_for_line(resumed, before);
+    sees_steps(&display, 3, 15, &picture);
+    eprintln!("{test}: the loop followed every change");
+}
+
+/// Fails unless the screen shows `step` now and 1.5 s later.
+#[cfg(target_os = "macos")]
+fn keeps_the_step(display: &common::macos::FixtureDisplay, picture: &std::path::Path, step: usize) {
+    for wait in [std::time::Duration::ZERO, common::readings::LOOKS_APART] {
+        std::thread::sleep(wait);
+        let seen = common::macos::step_now(display, picture, "a Light pause");
+        assert_eq!(seen, step, "Loop Mode turned on during a Light pause moved the picture");
+    }
 }
 
 /// A level a killed web renderer left does not lower the next start (PLAY-02, debug first-start-volume-quieter): Windows

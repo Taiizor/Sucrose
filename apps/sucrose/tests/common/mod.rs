@@ -111,8 +111,8 @@ pub enum Need {
     Windows(&'static str),
     /// The CEF web engine, which macOS has once `cargo xtask fetch-engines` placed it.
     Cef,
-    /// The WebView2 web engine.
-    WebView2,
+    /// The OS web view: WebView2, and WKWebView on macOS, which is part of the system.
+    OsWebView,
     /// The libVLC video engine, which macOS has once `cargo xtask fetch-engines` placed it (06-CONTEXT D-54).
     Vlc,
     /// The audio sessions of other programs and of the wallpaper.
@@ -154,14 +154,11 @@ pub fn needs(test: &str, need: Need) -> bool {
             let found = sucrose_engine_vlc::loader::locate(folder, None).is_some();
             return placed(found, "libVLC", "cargo xtask fetch-engines --engine libvlc");
         }
+        Need::OsWebView => return true,
         Need::Windows(reason) => {
             say(format_args!("{test}: skipped on macOS, Windows only: {reason}"));
             return false;
         }
-        Need::WebView2 => (
-            "WKWebView runs in macos_engines.rs; the tests of this file follow in 06-48",
-            "C",
-        ),
         Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
         Need::SystemData => ("process, load and network readings are not read on macOS yet", "D"),
     };

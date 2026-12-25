@@ -856,10 +856,21 @@ jobs:
             a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer
             a_clear_cache_stops_the_wallpaper_and_starts_it_again
             themes_delete_of_the_playing_theme_is_refused
+            # WKWebView; "webview2" in a name is the OS web view (06-CONTEXT D-21)
+            switching_web_themes_on_webview2_closes_each_renderer_cleanly
+            a_webview2_renderer_closed_right_after_its_start_on_a_new_profile_exits_at_once
+            a_snoozed_fallback_is_not_announced_again
+            a_web_theme_on_webview2_applies_a_change_and_restarts_with_it
+            a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2
+            # libVLC
+            loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays
+            a_brightness_change_reaches_the_running_libvlc_video
+            a_use_between_two_vlc_themes_applies_the_second_themes_set
           )
           two_displays=(
             the_target_monitor_gets_the_use_and_remove_frees_it
             a_display_mode_change_moves_the_wallpaper_to_the_union_and_back
+            a_video_on_libvlc_plays_in_step_on_two_monitors
           )
           if [ "${{ matrix.engine_tests }}" = full ]; then
             tests+=("${two_displays[@]}")

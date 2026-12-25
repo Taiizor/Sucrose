@@ -32,6 +32,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** seen in the desktop logs of CI run 51236971579 (06-13): 15 times `playback ended with an error error=video output initialization failed`, each just before `the renderer stopped` (after the service asked it to close or closed the connection). The renderers ended as expected; the cause was not investigated.
   **Again (06-29):** still in the job logs of CI run 51462151886.
   **Again (push 5):** still in the job logs of CI run 51606664000.
+  **Fixed in code (06-48, `f40731b9`):** the error came with the close. The render context was freed with a file open; a closing player now stops the file first, and an end that comes after the close began is no error. Resolved once push 5 of Round C shows no such line.
 
 - The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
   status: open
@@ -159,3 +160,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   status: resolved in code (2026-12-25, the maintainer chose to change Windows too)
   **Resolved:** `media_options` gives a GIF `:no-avcodec-dr` on every OS; docs/FEATURES.md names the difference from the C# app (its options have the fault; the C# app itself was not looked at).
   **What:** found in 06-46 from CI run 51793481297, where a GIF on libVLC looked still on the Intel images. With libVLC's direct rendering (`avcodec-dr`, on by default) FFmpeg's GIF decoder draws each frame into the picture that is already queued for the frames before. Measured on Windows with libVLC 3.0.24 and its memory output: of a GIF of ten green and ten red frames of 100 ms the green ones showed for at most 0.25 s of their second, with `:no-avcodec-dr` for all of it. macOS gets that option since 06-46; Windows keeps the legacy player's options, which have the same fault. Not looked at in a window on Windows.
+
+- Two ignored tests of `portal.rs` expect the fallback of an engine that a full Windows development build has
+  status: open
+  **What:** read from the code for plan 06-48, not run. `a_snoozed_fallback_is_not_announced_again` configures WebView2 and expects CEF to play instead, and the last step of `a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer` chooses libVLC and expects the built-in renderer with a fallback. Both engines are in a full development build since Phase 4 (WebView2 is built, libVLC is placed by `fetch-engines`), so both tests would fail there. 06-48 left their Windows expectations as they were; on macOS each has its own (CEF missing from a copy of the program folder; libVLC plays the GIF).

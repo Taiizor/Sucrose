@@ -7,10 +7,10 @@ mod common;
 use common::{
     Need, PortalClient, TestService, app_log_path, app_processes, app_wallpaper_exe, embedded_windows, engine_ready,
     field_number, h264_video_file, kill_process, last_start, log_instant, log_span, monitor_rect, monitor_slots,
-    monitors_union, needs, open_properties, renderer_logs, renderer_logs_by_slot, rules_resume_except, service_log,
-    service_runs, skipped, starts, tone_video_file, use_theme, wait_for_copy, wait_for_embedded,
-    wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log, wait_for_service_log,
-    wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
+    monitors_union, needs, open_properties, os_secs, renderer_logs, renderer_logs_by_slot, rules_resume_except,
+    service_log, service_runs, skipped, start_for_libvlc, starts, tone_video_file, use_theme, wait_for_copy,
+    wait_for_embedded, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log,
+    wait_for_service_log, wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
 };
 use serde_json::json;
 use sucrose_core::{
@@ -160,14 +160,21 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
     if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    let _second = common::macos::second_display();
     if common::monitor_slots() < 2 {
         skipped(NAME, "only one monitor is attached (DISPLAY9 is needed)");
         return;
     }
+    // On macOS a video of the same kind that does not come to its end in the minute measured: libVLC stands at the end of
+    // a file for up to 3 s on a hosted Mac, each player for its own length.
+    #[cfg(target_os = "macos")]
+    let video = common::macos::steps_long_video();
+    #[cfg(not(target_os = "macos"))]
     let Some(video) = tone_video_or_skip(NAME) else {
         return;
     };
-    let service = TestService::start(
+    let (_draws, service) = start_for_libvlc(
         "vlc-duplicate",
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
@@ -193,7 +200,9 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
     assert!(started.len() >= 2, "two renderers play: {started:?}");
 
     // The follower logs a drift summary every 30 ticks: two of them take a little over a minute.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(100);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(100, 150));
+    // A hosted Mac that draws in software needs longer to settle (SETTLING of macos_engines.rs, 06-47).
+    let settling = if cfg!(target_os = "macos") { 10.0 } else { 5.0 };
     let follower_log = loop {
         let by_slot = renderer_logs_by_slot(&service);
         let follower = by_slot.values().find(|log| {
@@ -239,8 +248,8 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
     {
         let at = log_instant(line).expect("a timestamp");
         assert!(
-            log_span(first_start, at) <= 5.0,
-            "no seek for drift after the first 5 s: {line}"
+            log_span(first_start, at) <= settling,
+            "no seek for drift after the first {settling} s: {line}"
         );
     }
 }
@@ -397,7 +406,7 @@ fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
     let Some(video) = tone_video_or_skip(NAME) else {
         return;
     };
-    let service = TestService::start(
+    let (_draws, service) = start_for_libvlc(
         "vlc-loop",
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
@@ -416,7 +425,7 @@ fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
     assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
     let slots = wait_for_engine_starts_on_every_slot(&service, 1).len();
     let first_frames = |logs: &str| logs.lines().filter(|line| line.contains("vlc first frame")).count();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(20, 40));
     while first_frames(&renderer_logs(&service)) < slots {
         assert!(
             std::time::Instant::now() < deadline,
@@ -430,8 +439,9 @@ fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     portal.request(&PortalRequest::Change(SettingChange::WallpaperLoop(false)));
     wait_for_renderer_log(&service, "loop changed on the playing input", 10);
-    // The pass plays out and ends; nothing builds a new media.
-    std::thread::sleep(std::time::Duration::from_secs(6));
+    // The pass plays out and ends; nothing builds a new media. On a hosted Mac libVLC stands at the end of a file for up
+    // to 3 s before it is over (run 51815984029), on top of the 3.5 s the pass has left.
+    std::thread::sleep(std::time::Duration::from_secs(os_secs(6, 10)));
     let logs = renderer_logs(&service);
     assert_eq!(
         first_frames(&logs),
@@ -481,7 +491,7 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
     let Some(video) = tone_video_or_skip(NAME) else {
         return;
     };
-    let service = TestService::start(
+    let (_draws, service) = start_for_libvlc(
         "vlc-properties",
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
@@ -503,7 +513,7 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
         eprintln!("{NAME}: slot {slot}: {line}");
         assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
     }
-    wait_for_renderer_log(&service, "vlc properties applied", 10);
+    wait_for_renderer_log(&service, "vlc properties applied", os_secs(10, 30));
 
     portal.request(&PortalRequest::OpenProperties {
         folder: "tone-video".to_owned(),
@@ -524,8 +534,8 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
         control: json!({"type": "slider", "text": "Brightness", "min": -100, "max": 100, "step": 1, "value": 20})
             .to_string(),
     });
-    wait_for_renderer_log(&service, "property applied key=brightness", 10);
-    let saved = wait_for_copy(&copy, "\"value\": 20", 5);
+    wait_for_renderer_log(&service, "property applied key=brightness", os_secs(10, 30));
+    let saved = wait_for_copy(&copy, "\"value\": 20", os_secs(5, 15));
     assert!(saved.contains("\"volume\""), "the whole built-in set is kept");
     assert!(
         !service
@@ -542,25 +552,32 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
         key: "volume".to_owned(),
         control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
     });
-    wait_for_renderer_log(&service, "property applied key=volume", 10);
-    wait_for_copy(&copy, "\"value\": 30", 5);
-    // The master's sessions get the wallpaper volume (100) times the set's volume over 100.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let applied = loop {
-        let logs = renderer_logs(&service);
-        if let Some(line) = logs
-            .lines()
-            .find(|line| line.contains("audio level applied") && line.contains("level=0.30"))
-        {
-            break line.to_owned();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no session was given the level 0.30: {logs}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    };
-    eprintln!("{NAME}: {applied}");
+    wait_for_renderer_log(&service, "property applied key=volume", os_secs(10, 30));
+    wait_for_copy(&copy, "\"value\": 30", os_secs(5, 15));
+    // macOS has no volume per process: libVLC's player takes the level as its own volume, and reading what a program
+    // puts out is Round D's (MAC-03).
+    #[cfg(target_os = "macos")]
+    eprintln!("{NAME}: the level of the audio sessions is left out on macOS (MAC-03, Round D)");
+    #[cfg(not(target_os = "macos"))]
+    {
+        // The master's sessions get the wallpaper volume (100) times the set's volume over 100.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let applied = loop {
+            let logs = renderer_logs(&service);
+            if let Some(line) = logs
+                .lines()
+                .find(|line| line.contains("audio level applied") && line.contains("level=0.30"))
+            {
+                break line.to_owned();
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no session was given the level 0.30: {logs}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        };
+        eprintln!("{NAME}: {applied}");
+    }
     let logs = renderer_logs(&service);
     assert!(
         !logs.contains("property not applied") && !logs.contains("libVLC refused"),
@@ -1867,7 +1884,7 @@ fn a_use_between_two_vlc_themes_applies_the_second_themes_set() {
         );
         return;
     };
-    let service = TestService::start(
+    let (_draws, service) = start_for_libvlc(
         "vlc-use-set",
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
@@ -1937,7 +1954,7 @@ fn a_use_between_two_vlc_themes_applies_the_second_themes_set() {
 
 /// Waits until every renderer slot logged `count` `theme set applied` lines.
 fn wait_for_theme_sets(service: &TestService, count: usize) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(20, 40));
     while !{
         let logs = renderer_logs_by_slot(service);
         !logs.is_empty() && logs.values().all(|log| theme_set_sources(log).len() >= count)
