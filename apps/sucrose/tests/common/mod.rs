@@ -127,8 +127,14 @@ pub fn needs(test: &str, need: Need) -> bool {
             "WKWebView runs in macos_engines.rs; the tests of this file follow in 06-48",
             "C",
         ),
-        Need::Vlc => ("libVLC is not in the macOS build yet", "C"),
-        Need::BuiltInGif => ("the built-in GIF renderer is not built for macOS yet", "C"),
+        Need::Vlc => (
+            "libVLC runs in macos_engines.rs; the tests of this file follow in 06-48",
+            "C",
+        ),
+        Need::BuiltInGif => (
+            "the built-in GIF renderer runs in macos_engines.rs; the tests of this file follow in 06-48",
+            "C",
+        ),
         Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
         Need::SystemData => ("process, load and network readings are not read on macOS yet", "D"),
     };
@@ -163,6 +169,17 @@ pub struct TestService {
     program: PathBuf,
     /// The `SUCROSE_LOG` filter the service was started with, kept for a restart; `None` keeps the default (info).
     log_filter: Option<String>,
+    /// What else it was started with, kept for a restart.
+    extras: Extras,
+}
+
+/// What a test starts a service with besides its settings and its log filter; its renderers inherit both.
+#[derive(Debug, Clone, Default)]
+pub struct Extras {
+    /// Variables of the service's environment.
+    pub envs: Vec<(String, PathBuf)>,
+    /// The file standard error is appended to instead of being dropped.
+    pub stderr: Option<PathBuf>,
 }
 
 impl TestService {
@@ -183,22 +200,39 @@ impl TestService {
     /// [`TestService::start`] on the data folder `dir` instead of one under the target tmp folder (the measurement drivers of
     /// Round C keep theirs under `target/measure-drivers`).
     pub fn start_at(dir: PathBuf, overrides: &Value) -> Self {
-        Self::start_in(Path::new(env!("CARGO_BIN_EXE_sucrose")), dir, overrides, None)
+        Self::start_in(
+            Path::new(env!("CARGO_BIN_EXE_sucrose")),
+            dir,
+            overrides,
+            None,
+            Extras::default(),
+        )
     }
 
     /// [`TestService::start_logging`] with another `program` than the built one: a copy of the program folder that a test
     /// changed.
     pub fn start_program(program: &Path, name: &str, overrides: &Value, filter: &str) -> Self {
+        Self::start_program_with(program, name, overrides, filter, Extras::default())
+    }
+
+    /// [`TestService::start_program`] with `extras`.
+    pub fn start_program_with(program: &Path, name: &str, overrides: &Value, filter: &str, extras: Extras) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
-        Self::start_in(program, dir, overrides, Some(filter.to_owned()))
+        Self::start_in(program, dir, overrides, Some(filter.to_owned()), extras)
     }
 
     fn start_filtered(name: &str, overrides: &Value, log_filter: Option<String>) -> Self {
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("portal").join(name);
-        Self::start_in(Path::new(env!("CARGO_BIN_EXE_sucrose")), dir, overrides, log_filter)
+        Self::start_in(
+            Path::new(env!("CARGO_BIN_EXE_sucrose")),
+            dir,
+            overrides,
+            log_filter,
+            Extras::default(),
+        )
     }
 
-    fn start_in(program: &Path, dir: PathBuf, overrides: &Value, log_filter: Option<String>) -> Self {
+    fn start_in(program: &Path, dir: PathBuf, overrides: &Value, log_filter: Option<String>, extras: Extras) -> Self {
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }
@@ -225,7 +259,7 @@ impl TestService {
         )
         .expect("the scratch settings can be written");
 
-        Self::spawn_on(program.to_path_buf(), dir, log_filter)
+        Self::spawn_on(program.to_path_buf(), dir, log_filter, extras)
     }
 
     /// Starts the service on `<target tmp>/portal/<name>` with the settings of this machine's classic (C#) install, read
@@ -246,7 +280,8 @@ impl TestService {
         }
         fs::create_dir_all(&dir).expect("the scratch folder can be created");
         write_migrated_settings(&dir, legacy_root, overrides);
-        Self::spawn_on(PathBuf::from(env!("CARGO_BIN_EXE_sucrose")), dir, None)
+        let program = PathBuf::from(env!("CARGO_BIN_EXE_sucrose"));
+        Self::spawn_on(program, dir, None, Extras::default())
     }
 
     /// The process id of the service, the root of the process tree a measurement reads (its renderers and their web
@@ -260,22 +295,30 @@ impl TestService {
         let program = self.program.clone();
         let dir = self.dir.clone();
         let log_filter = self.log_filter.clone();
+        let extras = self.extras.clone();
         // Dropping kills the process and waits for it, so its endpoint is gone before the next one opens.
         drop(self);
-        Self::spawn_on(program, dir, log_filter)
+        Self::spawn_on(program, dir, log_filter, extras)
     }
 
-    fn spawn_on(program: PathBuf, dir: PathBuf, log_filter: Option<String>) -> Self {
+    fn spawn_on(program: PathBuf, dir: PathBuf, log_filter: Option<String>, extras: Extras) -> Self {
         // `--no-portal`: the start rule opens a Portal otherwise, and no test may open a window.
         let mut command = Command::new(&program);
         command.arg("--no-portal").env("SUCROSE_DATA_DIR", &dir);
         if let Some(filter) = &log_filter {
             command.env("SUCROSE_LOG", filter);
         }
+        command.envs(extras.envs.iter().map(|(name, value)| (name, value)));
+        let stderr = extras.stderr.as_deref().map_or_else(Stdio::null, |path| {
+            let folder = path.parent().expect("the file lies in a folder");
+            fs::create_dir_all(folder).expect("the folder of the standard error can be created");
+            let file = fs::File::options().create(true).append(true).open(path);
+            Stdio::from(file.expect("the file of the standard error can be opened"))
+        });
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(stderr)
             .spawn()
             .expect("the sucrose binary starts");
         let mut service = Self {
@@ -283,6 +326,7 @@ impl TestService {
             child,
             program,
             log_filter,
+            extras,
         };
         service.wait_for_endpoint();
         service

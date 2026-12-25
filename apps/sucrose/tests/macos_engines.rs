@@ -1,17 +1,22 @@
-//! Every engine of Round C end to end on a macOS runner, CEF first (06-37) and WKWebView (06-41): the real service and
-//! its renderers play theme types on the runner's desktop, and each proof is a picture whose flat colours are checked and
-//! a page state that must have arrived. Later plans add their engines as [`Engine`] values and tests; the helpers here and
+//! Every engine of Round C end to end on a macOS runner, CEF first (06-37), then WKWebView (06-41), libVLC, mpv, the
+//! built-in player and the built-in GIF renderer (06-46): the real service and its renderers play theme types on the
+//! runner's desktop, and each proof is a picture whose flat colours are checked, with a page state that must have arrived
+//! or a picture that must have moved. Later plans add their engines as [`Engine`] values and tests; the helpers here and
 //! in `common/macos.rs` do not know which engine plays.
 //!
 //! WKWebView has no developer port (06-CONTEXT D-22), so its tests learn what a page did from what the page draws, from
 //! what it posts to the test's own server and from the renderer's log.
 //!
+//! libVLC draws only with accelerated OpenGL, which GitHub's hosted Macs do not have (06-PROBE.md, `c_vlc_draws`). Its
+//! tests insert the library of test code [`SoftGl`] into the service, whose renderers inherit it, and say which renderer
+//! drew. No product code knows of it.
+//!
 //! The tests play real wallpapers, so they are ignored, and rust.yml runs them on the macOS legs in "macOS engine tests
 //! (Round C)": `cargo test --workspace --test macos_engines -- --ignored --test-threads=1 --nocapture --skip the_app_`.
 //! The ones that need the installed `Sucrose.app` are named `the_app_…` and run by exact name in the app step. They need
-//! the engines beside the program (`cargo xtask fetch-engines`), the tone fixture and the `macos_fixture` example, which
-//! `cargo test --workspace --no-run` builds. `SUCROSE_TEST_VIRTUAL_DISPLAY` is 1 on the images that make a second display,
-//! `SUCROSE_ENGINE_TESTS=short` leaves the two-display variants out, and `SUCROSE_DESKTOP_EVIDENCE` is the folder of the
+//! the engines beside the program (`cargo xtask fetch-engines`), the tone fixtures, `clang` and the `macos_fixture`
+//! example, which `cargo test --workspace --no-run` builds. `SUCROSE_TEST_VIRTUAL_DISPLAY` is 1 on the images that make
+//! a second display, `SUCROSE_ENGINE_TESTS=short` leaves the two-display variants out, and `SUCROSE_DESKTOP_EVIDENCE` is the folder of the
 //! pictures. The test process reads these, the app never does.
 //!
 //! The CI step counts the tests by name, so every test ends with one of three lines: `macos engines: <test> passed`,
@@ -29,32 +34,36 @@ use std::{
     net::ToSocketAddrs as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
-    process,
+    process::{self, Child, Command, Stdio},
     sync::{Once, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 use common::{
-    ANSWER_TIMEOUT, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
+    ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
+    log_instant, log_span,
     macos::{
-        ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, WRONG, WebServer,
-        blocks_problem, connected_renderer, crashes, end_problem, evidence_dir, free_developer_port, helpers_of,
-        last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value, pid_of, process_table, program_name,
-        quadrant_blocks, run_tool, screenshot_problem, send_signal, stop_service, virtual_displays, wait_seen,
-        webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme,
-        wrong_blocks,
+        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, TOLERANCE, WRONG,
+        WebServer, blocks_problem, connected_renderer, crashes, end_problem, evidence_dir, free_developer_port,
+        helpers_of, last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value, pid_of, process_table,
+        program_name, quadrant_blocks, run_tool, screenshot_problem, send_signal, stop_service, virtual_displays,
+        wait_seen, webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme,
+        write_needle_web_theme, wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
     wait_for_engines, write_video_theme,
 };
 use serde_json::{Value, json};
-use sucrose_core::{settings::EngineType, theme::WallpaperType};
+use sucrose_core::{
+    settings::{EngineType, Stretch},
+    theme::WallpaperType,
+};
 use sucrose_ipc::{
     connect,
     portal::{
-        EngineReportView, EngineState, Launch, LaunchReply, PortalEvent, PortalPage, PortalRequest, UseOutcome,
-        UseRefusal,
+        EngineReportView, EngineState, FallbackCauseView, FallbackView, Launch, LaunchReply, PortalEvent, PortalPage,
+        PortalRequest, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -70,7 +79,23 @@ struct Engine {
     short: &'static str,
     /// Whether its renderer answers on a developer port.
     developer_port: bool,
+    /// The settings keys of the wallpaper types it is set for.
+    types: &'static [&'static str],
+    /// Whether it loads a page, which its renderer logs; another engine's first picture is told to the service only.
+    page: bool,
+    /// How far each channel of a colour in its picture may be from the wanted one.
+    tolerance: u8,
+    /// Whether it draws on a hosted Mac only with [`SoftGl`].
+    soft_gl: bool,
 }
+
+const WEB_TYPES: &[&str] = &["Web", "Url", "Video", "Gif", "YouTube"];
+
+/// How far a channel may be off in a picture of libVLC or mpv: their videos are encoded as luma and colour differences
+/// and converted back by a matrix and range of the player's own choice, and libVLC with the software renderer showed pure
+/// red as (236, 6, 6) and pure blue as (2, 2, 232) (06-PROBE.md run 51661443686), 23 off. The needle colours differ from
+/// each other and from black by 100 or more in a channel, so 40 still tells them apart.
+const VIDEO_TOLERANCE: u8 = 40;
 
 const CEF: Engine = Engine {
     setting: "CefSharpLive",
@@ -78,6 +103,10 @@ const CEF: Engine = Engine {
     log_name: "Cef",
     short: "cef",
     developer_port: true,
+    types: WEB_TYPES,
+    page: true,
+    tolerance: TOLERANCE,
+    soft_gl: false,
 };
 
 /// The OS web view, which on macOS is WKWebView (06-CONTEXT D-21).
@@ -87,6 +116,67 @@ const WEBKIT: Engine = Engine {
     log_name: "WebKit",
     short: "wkwebview",
     developer_port: false,
+    types: WEB_TYPES,
+    page: true,
+    tolerance: TOLERANCE,
+    soft_gl: false,
+};
+
+const VLC: Engine = Engine {
+    setting: "VlcPlayerLive",
+    engine_type: EngineType::VlcPlayerLive,
+    log_name: "Vlc",
+    short: "libvlc",
+    developer_port: false,
+    types: &["Video", "Gif"],
+    page: false,
+    tolerance: VIDEO_TOLERANCE,
+    soft_gl: true,
+};
+
+const MPV: Engine = Engine {
+    setting: "MpvPlayerLive",
+    engine_type: EngineType::MpvPlayerLive,
+    log_name: "Mpv",
+    short: "mpv",
+    developer_port: false,
+    types: &["Video", "Gif"],
+    page: false,
+    tolerance: VIDEO_TOLERANCE,
+    soft_gl: false,
+};
+
+/// macOS's own player, AVFoundation.
+const BUILT_IN_PLAYER: Engine = Engine {
+    setting: "NebulaLive",
+    engine_type: EngineType::NebulaLive,
+    log_name: "AVFoundation",
+    short: "built-in-player",
+    developer_port: false,
+    types: &["Video"],
+    page: false,
+    tolerance: TOLERANCE,
+    soft_gl: false,
+};
+
+/// The built-in GIF renderer under the name the Portal writes.
+const BUILT_IN_GIF: Engine = Engine {
+    setting: "XavierLive",
+    engine_type: EngineType::XavierLive,
+    log_name: "BuiltInGif",
+    short: "built-in-gif",
+    developer_port: false,
+    types: &["Gif"],
+    page: false,
+    tolerance: TOLERANCE,
+    soft_gl: false,
+};
+
+/// The same renderer under its other legacy name; the report has one entry for it, that of the first.
+const BUILT_IN_GIF_VEXANA: Engine = Engine {
+    setting: "VexanaLive",
+    short: "built-in-gif-vexana",
+    ..BUILT_IN_GIF
 };
 
 /// The programs of WebKit's processes.
@@ -109,6 +199,9 @@ const CEF_HELPER: &str = "Sucrose Helper";
 const QUESTION_OWNERS: [&str; 3] = ["SecurityAgent", "CoreAuthUI", "UserNotificationCenter"];
 
 const LOG_FILTER: &str = "info,sucrose=debug,sucrose_engine_cef=debug";
+
+/// How long memory and processor use of a video engine are watched.
+const PLAYER_MEASURE: Duration = Duration::from_secs(10);
 
 /// How long a new renderer may take to start its engine and load its page. Wide: the first CEF start of a runner reads a
 /// 300 MB framework.
@@ -238,6 +331,65 @@ fn bundle_facts(frameworks: &Path) {
     }
 }
 
+/// The library of test code that lets libVLC draw on a hosted Mac (`xtask/data/macos-probe/RoundCSoftGl.c`): when the
+/// accelerated pixel format is refused, it asks for Apple's software renderer. Built with `clang` into a folder of this
+/// process, removed on drop, and inserted with `DYLD_INSERT_LIBRARIES` into a program the test starts itself.
+struct SoftGl {
+    folder: PathBuf,
+}
+
+impl SoftGl {
+    fn build(name: &str) -> Self {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-soft-gl-{}", process::id()));
+        fs::create_dir_all(&folder).expect("the scratch folder can be created");
+        let library = Self { folder };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/data/macos-probe/RoundCSoftGl.c");
+        let (built, said) = run_tool(
+            "/usr/bin/clang",
+            &[
+                "-dynamiclib",
+                "-framework",
+                "OpenGL",
+                "-o",
+                &library.path().to_string_lossy(),
+                &source.to_string_lossy(),
+            ],
+        );
+        assert!(built, "clang cannot build {}: {said}", source.display());
+        library
+    }
+
+    fn path(&self) -> PathBuf {
+        self.folder.join("soft-gl.dylib")
+    }
+
+    /// The variable that inserts the library.
+    fn variable(&self) -> (String, PathBuf) {
+        ("DYLD_INSERT_LIBRARIES".to_owned(), self.path())
+    }
+}
+
+impl Drop for SoftGl {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.folder) {
+            println!("macos engines: cannot remove {}: {error}", self.folder.display());
+        }
+    }
+}
+
+/// Which renderer drew, by the standard error in `file`: [`SoftGl`] says when it asked for the software one.
+fn drawn_by(file: &Path) -> &'static str {
+    let said = fs::read(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    let said = String::from_utf8_lossy(&said);
+    let asked = said.lines().filter(|line| line.contains("soft-gl:")).count();
+    println!("macos engines: the inserted library asked for the software renderer {asked} times");
+    if asked > 0 {
+        "Apple's software renderer, asked for by the library this test inserts"
+    } else {
+        "this Mac's accelerated renderer"
+    }
+}
+
 /// A connected renderer: its process id and its slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Renderer {
@@ -256,6 +408,8 @@ struct Stage {
     port: u16,
     /// How many renderers the test killed.
     killed: usize,
+    /// For an engine that needs it: the inserted library and the file of the service's standard error. Dropped last.
+    soft_gl: Option<(SoftGl, PathBuf)>,
 }
 
 impl Stage {
@@ -272,16 +426,12 @@ impl Stage {
         let port = free_developer_port();
         let setting = engine.setting;
         let mut settings = json!({
-            "Engine": {
-                "Web": setting,
-                "Url": setting,
-                "Video": setting,
-                "Gif": setting,
-                "YouTube": setting,
-                "DeveloperPort": port,
-            },
+            "Engine": { "DeveloperPort": port },
             "Backgroundog": rules_resume_except(&[]),
         });
+        for kind in engine.types {
+            settings["Engine"][kind] = json!(setting);
+        }
         for (section, value) in extra.as_object().into_iter().flatten() {
             match (settings[section].as_object_mut(), value.as_object()) {
                 (Some(target), Some(keys)) => target.extend(keys.iter().map(|(k, v)| (k.clone(), v.clone()))),
@@ -295,7 +445,16 @@ impl Stage {
                 .join("Log"),
             who: "macos engines",
         };
-        let service = TestService::start_program(program, &name, &settings, LOG_FILTER);
+        let soft_gl = engine
+            .soft_gl
+            .then(|| (SoftGl::build(&name), logs.folder.join("stderr.txt")));
+        let extras = soft_gl
+            .as_ref()
+            .map_or_else(Extras::default, |(library, stderr)| Extras {
+                envs: vec![library.variable()],
+                stderr: Some(stderr.clone()),
+            });
+        let service = TestService::start_program_with(program, &name, &settings, LOG_FILTER, extras);
         let (portal, _) = PortalClient::hello(&service, None);
         let report = wait_for_engines(&portal);
         Self {
@@ -305,7 +464,14 @@ impl Stage {
             report,
             port,
             killed: 0,
+            soft_gl,
         }
+    }
+
+    /// Which renderer drew, for an engine with [`SoftGl`].
+    fn drawn_by(&self) -> &'static str {
+        let (_, stderr) = self.soft_gl.as_ref().expect("an engine with the inserted library");
+        drawn_by(stderr)
     }
 
     fn library(&self) -> PathBuf {
@@ -345,11 +511,12 @@ impl Stage {
         renderers
     }
 
-    /// Waits until `count` renderers started `engine` and loaded their page.
+    /// Waits until `count` renderers started `engine` and loaded their page, or, for an engine without one, showed their
+    /// first picture to the service.
     fn playing(&self, count: usize, engine: &Engine) -> Vec<Renderer> {
         let started = format!("engine=\"{}\"", engine.log_name);
         let renderers = wait_until(
-            &format!("a page of {} on {count} renderer(s)", engine.log_name),
+            &format!("a wallpaper of {} on {count} renderer(s)", engine.log_name),
             PLAY_LIMIT,
             || {
                 let playing: Vec<Renderer> = self
@@ -358,9 +525,15 @@ impl Stage {
                     .filter(|renderer| {
                         let log = self.slot_log(renderer.slot);
                         let run = last_run(&log);
+                        let shows = if engine.page {
+                            run.contains("page loaded")
+                        } else {
+                            let first = format!("a renderer shows its first frame slot={}", renderer.slot);
+                            service_log(&self.service).lines().any(|line| line.ends_with(&first))
+                        };
                         run.lines()
                             .any(|line| line.contains("engine started") && line.contains(&started))
-                            && run.contains("page loaded")
+                            && shows
                     })
                     .collect();
                 if playing.len() >= count {
@@ -372,6 +545,53 @@ impl Stage {
         );
         println!("macos engines: playing: {renderers:?}");
         renderers
+    }
+
+    /// Waits until the renderer that runs for `slot` now started `engine`, and returns it.
+    fn runs(&self, slot: u32, engine: &Engine) -> Renderer {
+        let started = format!("engine=\"{}\"", engine.log_name);
+        wait_until(
+            &format!("{} on the renderer of slot {slot}", engine.log_name),
+            PLAY_LIMIT,
+            || {
+                let log = self.slot_log(slot);
+                let run = last_run(&log);
+                let renderer = self.renderers().into_iter().find(|renderer| renderer.slot == slot);
+                match renderer {
+                    Some(renderer)
+                        if run
+                            .lines()
+                            .any(|line| line.contains("engine started") && line.contains(&started)) =>
+                    {
+                        Ok(renderer)
+                    }
+                    _ => Err(format!("{run}; service log: {}", service_log(&self.service))),
+                }
+            },
+        )
+    }
+
+    /// Asks for the engine report until its fallbacks are as `wanted` says, and returns them.
+    fn fallbacks(&mut self, what: &str, wanted: impl Fn(&[FallbackView]) -> bool) -> Vec<FallbackView> {
+        let portal = &mut self.portal;
+        wait_until(what, PAGE_LIMIT, || {
+            // A report that came before the question may be older than what is asked about.
+            while portal
+                .next_event_before(Instant::now() + Duration::from_millis(200))
+                .is_some()
+            {}
+            portal.request(&PortalRequest::DetectEngines);
+            let fallbacks = portal.wait_for("an engine report", ANSWER_TIMEOUT, |event| match event {
+                PortalEvent::Engines(report) => Some(report.fallbacks),
+                _ => None,
+            });
+            if wanted(&fallbacks) {
+                Ok(fallbacks)
+            } else {
+                thread::sleep(Duration::from_millis(500));
+                Err(format!("{fallbacks:?}"))
+            }
+        })
     }
 
     /// The monitor (`CGDisplay<id>`) the renderer of `slot` was assigned.
@@ -447,16 +667,29 @@ fn behind(block: &Block, display: [f64; 4], window: [f64; 4]) -> bool {
         && (window[1] - SHADOW..window[1] + window[3] + SHADOW).contains(&y)
 }
 
-/// Waits until `display` (number `number` of `screencapture`) shows `blocks` on the wallpaper of `renderer`, and keeps
-/// the picture in `path`. The screenshot is what a person sees. A runner may show a question of macOS over the wallpaper:
-/// when every point with another colour lies behind one or in its shadow, the window server's copy of the wallpaper window
-/// counts instead, and that is said. `fixture` tells the size the display has by then.
+/// [`shows_within`] with the tolerance of a picture that is drawn as it was made.
 fn shows(fixture: &mut Fixture, renderer: u32, display: &FixtureDisplay, number: u32, blocks: &[Block], path: &Path) {
+    shows_within(fixture, renderer, display, number, blocks, path, TOLERANCE);
+}
+
+/// Waits until `display` (number `number` of `screencapture`) shows `blocks`, within `tolerance` in each channel, on the
+/// wallpaper of `renderer`, and keeps the picture in `path`. The screenshot is what a person sees. A runner may show a
+/// question of macOS over the wallpaper: when every point with another colour lies behind one or in its shadow, the window server's copy of the wallpaper window
+/// counts instead, and that is said. `fixture` tells the size the display has by then.
+fn shows_within(
+    fixture: &mut Fixture,
+    renderer: u32,
+    display: &FixtureDisplay,
+    number: u32,
+    blocks: &[Block],
+    path: &Path,
+    tolerance: u8,
+) {
     let deadline = Instant::now() + Duration::from_secs(PICTURE_LIMIT);
     let wrong = loop {
         let wrong = match screenshot_problem("macos engines", number, path) {
             Some(problem) => Err(problem),
-            None => wrong_blocks(path, display, blocks),
+            None => wrong_blocks(path, display, blocks, tolerance),
         };
         match wrong {
             Ok(wrong) if wrong.is_empty() => return,
@@ -478,7 +711,7 @@ fn shows(fixture: &mut Fixture, renderer: u32, display: &FixtureDisplay, number:
     });
     let copy = path.with_extension("window.png");
     let copy_problem = match copy_of_surface(renderer, display, &copy) {
-        Ok(()) => blocks_problem(&copy, display, blocks),
+        Ok(()) => blocks_problem(&copy, display, blocks, tolerance),
         Err(problem) => Some(problem),
     };
     match copy_problem {
@@ -814,24 +1047,39 @@ const MOVING: (f64, f64) = (0.5, 0.07);
 /// other. The square of the needle GIF lies in a corner that a 4:3 display crops away, and without a developer port the
 /// screen is where a test sees that the picture moves.
 fn write_moving_gif_theme(library: &Path, name: &str) {
+    write_blinking_gif_theme(library, name, 1, 1300);
+}
+
+/// The GIF of [`write_moving_gif_theme`] with `frames` frames of `ms` each for both colours. libVLC does not show the
+/// last frames of a pass (about the 300 ms it buffers), so of two long frames it shows the first only; many short ones
+/// show both colours on every engine.
+fn write_blinking_gif_theme(library: &Path, name: &str, frames: usize, ms: u32) {
+    let pictures = [ARRIVED, WRONG].map(|block| {
+        image::RgbaImage::from_fn(640, 360, |x, y| {
+            let quadrant = usize::from(x >= 320) + 2 * usize::from(y >= 180);
+            let [red, green, blue] = if (270..370).contains(&x) && y < 60 {
+                block
+            } else {
+                QUADRANTS[quadrant]
+            };
+            image::Rgba([red, green, blue, 255])
+        })
+    });
+    let order = pictures.iter().flat_map(|picture| std::iter::repeat_n(picture, frames));
+    write_gif_theme_of(library, name, order, ms);
+}
+
+/// A Gif theme of `frames` that repeat, each shown for `ms`.
+fn write_gif_theme_of<'a>(library: &Path, name: &str, frames: impl Iterator<Item = &'a image::RgbaImage>, ms: u32) {
     use image::codecs::gif::{GifEncoder, Repeat};
     let mut bytes = Vec::new();
     {
         let mut encoder = GifEncoder::new(&mut bytes);
         encoder.set_repeat(Repeat::Infinite).expect("a repeating GIF");
-        let delay = image::Delay::from_numer_denom_ms(1300, 1);
-        for block in [ARRIVED, WRONG] {
-            let frame = image::RgbaImage::from_fn(640, 360, |x, y| {
-                let quadrant = usize::from(x >= 320) + 2 * usize::from(y >= 180);
-                let [red, green, blue] = if (270..370).contains(&x) && y < 60 {
-                    block
-                } else {
-                    QUADRANTS[quadrant]
-                };
-                image::Rgba([red, green, blue, 255])
-            });
+        let delay = image::Delay::from_numer_denom_ms(ms, 1);
+        for picture in frames {
             encoder
-                .encode_frame(image::Frame::from_parts(frame, 0, 0, delay))
+                .encode_frame(image::Frame::from_parts(picture.clone(), 0, 0, delay))
                 .expect("a GIF frame");
         }
     }
@@ -840,7 +1088,7 @@ fn write_moving_gif_theme(library: &Path, name: &str) {
 }
 
 /// Waits until captures of `display` have shown the block of [`moving_gif`] in both of its colours.
-fn sees_it_move(display: &FixtureDisplay, path: &Path) {
+fn sees_it_move(display: &FixtureDisplay, tolerance: u8, path: &Path) {
     let mut seen = [false; 2];
     wait_until("both colours of the moving block", PICTURE_LIMIT, || {
         if let Some(problem) = screenshot_problem("macos engines", 1, path) {
@@ -852,7 +1100,7 @@ fn sees_it_move(display: &FixtureDisplay, path: &Path) {
                 y: MOVING.1,
                 rgb,
             };
-            *seen |= wrong_blocks(path, display, &[block])?.is_empty();
+            *seen |= wrong_blocks(path, display, &[block], tolerance)?.is_empty();
         }
         if seen == [true, true] {
             Ok(())
@@ -1059,7 +1307,7 @@ fn wkwebview_plays_every_type_it_supports() {
         &quadrant_blocks(None),
         &folder.join("wkwebview-gif.png"),
     );
-    sees_it_move(&display, &folder.join("wkwebview-gif-moving.png"));
+    sees_it_move(&display, TOLERANCE, &folder.join("wkwebview-gif-moving.png"));
     println!("macos engines: {NAME}: the Gif theme shows and moves");
     stage.stop();
 
@@ -1927,14 +2175,14 @@ fn cef_asks_the_person_nothing() {
 struct ProgramCopy(PathBuf);
 
 impl ProgramCopy {
-    /// Copies the built program with the libmpv and CEF folders beside it, cloning the files where the disk can.
+    /// Copies the built program with the libmpv, CEF and libVLC folders beside it, cloning the files where the disk can.
     fn new(name: &str) -> Self {
         let built = Path::new(env!("CARGO_BIN_EXE_sucrose"));
         let folder =
             PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-{name}-program-{}", process::id()));
         fs::create_dir_all(&folder).expect("the scratch folder can be created");
         let copy = Self(folder);
-        for name in ["sucrose", "mpv", "cef"] {
+        for name in ["sucrose", "mpv", "cef", "vlc"] {
             let from = built.with_file_name(name);
             let (copied, said) = run_tool("/bin/cp", &["-Rc", &from.to_string_lossy(), &copy.0.to_string_lossy()]);
             assert!(copied, "cannot copy {}: {said}", from.display());
@@ -2038,6 +2286,593 @@ fn a_damaged_cef_is_reported_and_not_a_crash() {
     fs::set_permissions(&helper, fs::Permissions::from_mode(mode & !0o111)).expect("the mode can be set");
     damaged(&program, "damaged-helper", &tone);
     passed(NAME);
+}
+
+/// How long the first renderer a service started took from its start to its first picture, in milliseconds, by the
+/// service log.
+fn first_picture_after_ms(log: &str) -> f64 {
+    let at = |needle: &str| {
+        log.lines()
+            .find(|line| line.contains(needle))
+            .and_then(log_instant)
+            .unwrap_or_else(|| panic!("no '{needle}' in the service log: {log}"))
+    };
+    log_span(at("renderer spawned"), at("a renderer shows its first frame")) * 1000.0
+}
+
+/// Prints the mean memory and processor use of the renderer `pid`, which is the whole of a video or GIF engine here,
+/// over [`PLAYER_MEASURE`].
+fn measure_player(engine: &Engine, pid: u32) {
+    let (before, _) = usage(&[pid]);
+    let started = Instant::now();
+    let mut memory = Vec::new();
+    while started.elapsed() < PLAYER_MEASURE {
+        thread::sleep(Duration::from_secs(2));
+        memory.push(usage(&[pid]).1);
+    }
+    let (after, _) = usage(&[pid]);
+    let cpu = (after - before) / started.elapsed().as_secs_f64() * 100.0;
+    let memory = memory.iter().sum::<f64>() / memory.len() as f64;
+    println!(
+        "macos engines measurement {} rss {memory:.0} MB cpu {cpu:.1} % (1 process, mean of {} s)",
+        engine.short,
+        PLAYER_MEASURE.as_secs()
+    );
+}
+
+/// The report has `engine` as ready.
+fn require_ready(name: &str, stage: &Stage, engine: &Engine) {
+    let state = engine_state(&stage.report, engine).cloned();
+    println!("macos engines: {name}: {} is reported {state:?}", engine.log_name);
+    assert!(matches!(state, Some(EngineState::Ready { .. })), "{state:?}");
+}
+
+/// Sees the H.264 tone video of the theme just used on the main display, and its bar move.
+fn shows_the_tone_video(
+    fixture: &mut Fixture,
+    display: &FixtureDisplay,
+    renderer: u32,
+    engine: &Engine,
+    folder: &Path,
+    name: &str,
+) {
+    shows_within(
+        fixture,
+        renderer,
+        display,
+        1,
+        &tone_blocks(),
+        &folder.join(format!("{name}.png")),
+        engine.tolerance,
+    );
+    sees_the_bar_move(&folder.join(format!("{name}-moving.png")));
+}
+
+/// A Gif and a Video theme on `engine`, each on a service of its own: the report, the Video theme first (with libVLC it
+/// is that engine's first start in a service on this leg), then the GIF. Returns the line's ending: which renderer drew,
+/// for an engine with [`SoftGl`].
+fn plays_gif_and_video(engine: &Engine, name: &str) -> String {
+    let video = h264_tone();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let mut drawn = String::new();
+
+    let mut stage = Stage::start(&format!("{}-video", engine.short), engine, &json!({}));
+    require_ready(name, &stage, engine);
+    let folder = shot_folder(&stage.service.dir);
+    write_video_theme(&stage.service, "needle-h264", &video);
+    stage.apply("needle-h264");
+    let renderer = stage.playing(1, engine)[0];
+    if engine.soft_gl {
+        println!(
+            "macos engines measurement {} first start {:.0} ms",
+            engine.short,
+            first_picture_after_ms(&service_log(&stage.service))
+        );
+    }
+    measure_player(engine, renderer.pid);
+    shows_the_tone_video(
+        &mut fixture,
+        &display,
+        renderer.pid,
+        engine,
+        &folder,
+        &format!("{}-video", engine.short),
+    );
+    if engine.soft_gl {
+        drawn = format!(" (drawn by {})", stage.drawn_by());
+    }
+    println!("macos engines: {name}: the Video theme shows and moves");
+    stage.stop();
+
+    let mut stage = Stage::start(&format!("{}-gif", engine.short), engine, &json!({}));
+    let folder = shot_folder(&stage.service.dir);
+    write_blinking_gif_theme(&stage.library(), "needle-gif", 10, 100);
+    stage.apply("needle-gif");
+    let renderer = stage.playing(1, engine)[0];
+    shows_within(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(None),
+        &folder.join(format!("{}-gif.png", engine.short)),
+        engine.tolerance,
+    );
+    sees_it_move(
+        &display,
+        engine.tolerance,
+        &folder.join(format!("{}-gif-moving.png", engine.short)),
+    );
+    println!("macos engines: {name}: the Gif theme shows and moves");
+    stage.stop();
+    drawn
+}
+
+#[test]
+#[ignore = "plays a Gif and a Video theme with libVLC on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn libvlc_is_reported_ready_and_plays_gif_and_video() {
+    const NAME: &str = "libvlc_is_reported_ready_and_plays_gif_and_video";
+    let drawn = plays_gif_and_video(&VLC, NAME);
+    println!("macos engines: {NAME} passed{drawn}");
+}
+
+#[test]
+#[ignore = "plays a Gif and a Video theme with mpv on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn mpv_plays_gif_and_video() {
+    const NAME: &str = "mpv_plays_gif_and_video";
+    plays_gif_and_video(&MPV, NAME);
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "plays H.264 and WebM videos with the built-in player set; rust.yml runs it on the macOS legs"]
+fn the_built_in_player_plays_a_video_and_hands_a_webm_to_mpv() {
+    const NAME: &str = "the_built_in_player_plays_a_video_and_hands_a_webm_to_mpv";
+    // The recording starts CEF.
+    earlier_questions();
+    let webm = webm_fixture();
+    let video = h264_tone();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let mut stage = Stage::start("built-in-player", &BUILT_IN_PLAYER, &json!({}));
+    require_ready(NAME, &stage, &BUILT_IN_PLAYER);
+    let folder = shot_folder(&stage.service.dir);
+    write_video_theme(&stage.service, "needle-h264", &video);
+    write_needle_video_theme(&stage.library(), "needle-webm", &webm);
+
+    stage.apply("needle-h264");
+    let renderer = stage.playing(1, &BUILT_IN_PLAYER)[0];
+    measure_player(&BUILT_IN_PLAYER, renderer.pid);
+    shows_the_tone_video(
+        &mut fixture,
+        &display,
+        renderer.pid,
+        &BUILT_IN_PLAYER,
+        &folder,
+        "built-in-player-video",
+    );
+    let none = stage.fallbacks("a report without a fallback", |fallbacks| fallbacks.is_empty());
+    println!("macos engines: {NAME}: H.264 plays with AVFoundation, fallbacks {none:?}");
+
+    // A WebM: mpv for this run, the setting stays, and the Portal is told that the codec is why.
+    stage.apply("needle-webm");
+    let renderer = stage.runs(renderer.slot, &MPV);
+    shows_within(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(None),
+        &folder.join("built-in-player-webm-on-mpv.png"),
+        MPV.tolerance,
+    );
+    let stored = stage.service.settings_file()["Engine"]["Video"].clone();
+    assert_eq!(stored, BUILT_IN_PLAYER.setting, "the stored engine");
+    let told = stage.fallbacks("the fallback of the WebM", |fallbacks| {
+        fallbacks.iter().any(|fallback| fallback.kind == WallpaperType::Video)
+    });
+    println!("macos engines: {NAME}: the Portal was told {told:?}");
+    let told = told
+        .iter()
+        .find(|fallback| fallback.kind == WallpaperType::Video)
+        .expect("waited for");
+    assert_eq!(
+        (told.configured, told.playing, told.cause),
+        (
+            EngineType::NebulaLive,
+            EngineType::MpvPlayerLive,
+            FallbackCauseView::Codec
+        )
+    );
+    let log = service_log(&stage.service);
+    let why: Vec<&str> = log.lines().filter(|line| line.contains("engine fallback")).collect();
+    println!("macos engines: {NAME}: {why:#?}");
+
+    // The next H.264 theme plays with the built-in player again, and no fallback is left.
+    stage.apply("needle-h264");
+    let renderer = stage.runs(renderer.slot, &BUILT_IN_PLAYER);
+    shows_the_tone_video(
+        &mut fixture,
+        &display,
+        renderer.pid,
+        &BUILT_IN_PLAYER,
+        &folder,
+        "built-in-player-video-again",
+    );
+    stage.fallbacks("a report without a fallback", |fallbacks| fallbacks.is_empty());
+    stage.stop();
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "plays a Gif theme with the built-in renderer under both legacy names; rust.yml runs it on the macOS legs"]
+fn the_built_in_gif_renderer_plays_under_both_legacy_names() {
+    const NAME: &str = "the_built_in_gif_renderer_plays_under_both_legacy_names";
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    for (at, engine) in [BUILT_IN_GIF, BUILT_IN_GIF_VEXANA].iter().enumerate() {
+        let mut stage = Stage::start(engine.short, engine, &json!({}));
+        require_ready(NAME, &stage, engine);
+        let folder = shot_folder(&stage.service.dir);
+        write_blinking_gif_theme(&stage.library(), "needle-gif", 10, 100);
+        stage.apply("needle-gif");
+        let renderer = stage.playing(1, engine)[0];
+        if at == 0 {
+            measure_player(engine, renderer.pid);
+        }
+        shows(
+            &mut fixture,
+            renderer.pid,
+            &display,
+            1,
+            &quadrant_blocks(None),
+            &folder.join(format!("{}.png", engine.short)),
+        );
+        sees_it_move(
+            &display,
+            engine.tolerance,
+            &folder.join(format!("{}-moving.png", engine.short)),
+        );
+        let stored = stage.service.settings_file()["Engine"]["Gif"].clone();
+        assert_eq!(stored, engine.setting, "the stored engine");
+        println!(
+            "macos engines: {NAME}: a Gif theme set to {} shows and moves",
+            engine.setting
+        );
+        stage.stop();
+    }
+    passed(NAME);
+}
+
+/// With a damaged libVLC in `program`'s folder: the report does not call it ready, a Video theme set to it plays with mpv
+/// for this run, the Portal is told, and no renderer starts libVLC or crashes.
+fn damaged_vlc(program: &Path, name: &str, video: &Path) {
+    let mut stage = Stage::launch(program, name, &VLC, &json!({}));
+    let state = engine_state(&stage.report, &VLC).cloned();
+    println!("macos engines: {name}: libVLC is reported {state:?}");
+    assert!(
+        matches!(
+            state,
+            Some(EngineState::Missing { .. } | EngineState::NotLoadable { .. })
+        ),
+        "{name}: a damaged libVLC is reported usable: {state:?}"
+    );
+    write_video_theme(&stage.service, "needle-h264", video);
+    stage.apply("needle-h264");
+    let renderer = stage.runs(0, &MPV);
+    let told = stage.fallbacks("the fallback of libVLC", |fallbacks| {
+        fallbacks.iter().any(|fallback| {
+            (fallback.kind, fallback.configured, fallback.playing, fallback.cause)
+                == (
+                    WallpaperType::Video,
+                    EngineType::VlcPlayerLive,
+                    EngineType::MpvPlayerLive,
+                    FallbackCauseView::Unavailable,
+                )
+        })
+    });
+    let log = service_log(&stage.service);
+    let why: Vec<&str> = log.lines().filter(|line| line.contains("engine fallback")).collect();
+    println!("macos engines: {name}: renderer {renderer:?} plays with mpv, told {told:?}, {why:#?}");
+    assert!(!why.is_empty(), "no line says why: {log}");
+    let renderer_log = stage.slot_log(0);
+    assert!(
+        !renderer_log.contains("engine=\"Vlc\""),
+        "libVLC was started although it is damaged: {renderer_log}"
+    );
+    assert!(
+        !stage.service.exits_within(Duration::from_secs(1)),
+        "the service ended: {}",
+        service_log(&stage.service)
+    );
+    stage.stop();
+}
+
+#[test]
+#[ignore = "plays a video from a copy of the program folder with a damaged libVLC; rust.yml runs it on the macOS legs"]
+fn a_damaged_libvlc_falls_back_and_says_why() {
+    const NAME: &str = "a_damaged_libvlc_falls_back_and_says_why";
+    let video = h264_tone();
+    let copy = ProgramCopy::new("damaged-vlc");
+    let program = copy.0.join("sucrose");
+    let vlc = copy.0.join("vlc");
+
+    let core = vlc.join("libvlccore.dylib");
+    let renamed = vlc.join("core.renamed");
+    fs::rename(&core, &renamed).expect("the core library can be renamed");
+    damaged_vlc(&program, "vlc-without-core", &video);
+    fs::rename(&renamed, &core).expect("the core library can be renamed back");
+
+    let plugins = vlc.join("plugins");
+    let renamed = vlc.join("plugins.renamed");
+    fs::rename(&plugins, &renamed).expect("the plugins can be renamed");
+    fs::create_dir(&plugins).expect("an empty plugins folder can be made");
+    damaged_vlc(&program, "vlc-without-plugins", &video);
+    fs::remove_dir(&plugins).expect("the empty plugins folder can be removed");
+    fs::rename(&renamed, &plugins).expect("the plugins can be renamed back");
+
+    let library = vlc.join("libvlc.dylib");
+    let mode = fs::metadata(&library).expect("the library").permissions().mode();
+    fs::set_permissions(&library, fs::Permissions::from_mode(0o000)).expect("the mode can be set");
+    assert!(
+        fs::File::open(&library).is_err(),
+        "the library can still be read, so this form proves nothing"
+    );
+    damaged_vlc(&program, "vlc-unreadable", &video);
+    fs::set_permissions(&library, fs::Permissions::from_mode(mode)).expect("the mode can be set back");
+    passed(NAME);
+}
+
+/// The points of `display` (bounds) and their colours when the tone video, 1280 x 720, is placed over `union` as
+/// `stretch` says: red left of its middle and blue right of it. Points near the middle and near the moving bar at its
+/// bottom are left out. The outer points tell a black bar at a side of the union.
+fn tone_span_blocks(display: [f64; 4], union: [f64; 4], stretch: Stretch) -> Vec<Block> {
+    let (width, height) = (union[2] / 1280.0, union[3] / 720.0);
+    let (width, height) = match stretch {
+        Stretch::Fill => (width, height),
+        _ => (width.max(height), width.max(height)),
+    };
+    let (width, height) = (1280.0 * width, 720.0 * height);
+    let (left, top) = ((union[2] - width) / 2.0, (union[3] - height) / 2.0);
+    let mut blocks = Vec::new();
+    for x in [0.03, 0.25, 0.5, 0.75, 0.97] {
+        for y in [0.2, 0.35, 0.5, 0.65, 0.75] {
+            let u = (display[0] + x * display[2] - union[0] - left) / width;
+            let v = (display[1] + y * display[3] - union[1] - top) / height;
+            if (u - 0.5).abs() < 0.03 || v > 0.85 {
+                continue;
+            }
+            let rgb = if u < 0.5 { [255, 0, 0] } else { [0, 0, 255] };
+            blocks.push(Block { x, y, rgb });
+        }
+    }
+    blocks
+}
+
+/// Waits until a renderer of `engine` runs on each of the two displays, and returns each with its display and the number
+/// `screencapture` counts it as.
+fn on_both_displays(fixture: &mut Fixture, stage: &Stage, engine: &Engine) -> Vec<(u32, FixtureDisplay, Renderer)> {
+    let renderers = stage.playing(2, engine);
+    let displays = ordered(fixture);
+    assert_eq!(displays.len(), 2, "{displays:?}");
+    (1..)
+        .zip(&displays)
+        .map(|(number, display)| {
+            let monitor = format!("CGDisplay{}", display.id);
+            let renderer = renderers
+                .iter()
+                .copied()
+                .find(|renderer| stage.monitor_of(renderer.slot) == monitor)
+                .unwrap_or_else(|| panic!("no renderer for {monitor} among {renderers:?}"));
+            (number, *display, renderer)
+        })
+        .collect()
+}
+
+/// One picture across both displays on `engine`, with the theme `write` makes: each display has to show its own part, as
+/// `blocks` says from its bounds and the union's.
+fn spans(
+    fixture: &mut Fixture,
+    engine: &Engine,
+    stretch: Stretch,
+    write: impl FnOnce(&Stage) -> &'static str,
+    blocks: impl Fn([f64; 4], [f64; 4]) -> Vec<Block>,
+) {
+    let name = format!("{}-span-{}", engine.short, stretch.legacy_name());
+    let mut stage = Stage::start(
+        &name,
+        engine,
+        &json!({ "Engine": { "DisplayScreenType": "SpanAcross", "StretchType": stretch.legacy_name() } }),
+    );
+    let theme = write(&stage);
+    stage.apply(theme);
+    let shown = on_both_displays(fixture, &stage, engine);
+    let union = union_bounds(&shown.iter().map(|(_, display, _)| *display).collect::<Vec<_>>());
+    let folder = shot_folder(&stage.service.dir);
+    for (number, display, renderer) in &shown {
+        let blocks = blocks(display.bounds, union);
+        assert!(
+            blocks.len() >= 6,
+            "too few points to tell the part of CGDisplay{}: {blocks:?}",
+            display.id
+        );
+        let path = folder.join(format!("{name}-{number}.png"));
+        shows_within(
+            fixture,
+            renderer.pid,
+            display,
+            *number,
+            &blocks,
+            &path,
+            engine.tolerance,
+        );
+    }
+    assert_ne!(
+        blocks(shown[0].1.bounds, union),
+        blocks(shown[1].1.bounds, union),
+        "the two parts of the picture do not differ"
+    );
+    println!(
+        "macos engines: {name}: each of the two displays shows its part of {union:?} with {}",
+        stretch.legacy_name()
+    );
+    stage.stop();
+}
+
+/// The size of the striped pictures: the pixels of the virtual 2x display.
+const STRIPES: (u32, u32) = (3840, 2160);
+
+/// A Gif theme of `frames` equal pictures of upright black and white stripes, each one pixel wide. Drawn with one pixel of
+/// the file on each pixel of the 2x display they stay black and white; drawn at one pixel per point and enlarged they
+/// turn grey.
+fn write_striped_gif_theme(library: &Path, name: &str, frames: usize) {
+    let picture = image::RgbaImage::from_fn(STRIPES.0, STRIPES.1, |x, _| {
+        let level = if x % 2 == 0 { 0 } else { 255 };
+        image::Rgba([level, level, level, 255])
+    });
+    write_gif_theme_of(library, name, std::iter::repeat_n(&picture, frames), 250);
+}
+
+/// The share of neighbouring pixels that differ by more than 128, in the middle half of the width and fifth of the height
+/// of the picture at `path`.
+fn stripe_share(path: &Path) -> Result<f64, String> {
+    let picture = image::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .to_luma8();
+    let (width, height) = picture.dimensions();
+    let at = |share: f64, size: u32| (share * f64::from(size)) as u32;
+    let (mut sharp, mut pairs) = (0_u64, 0_u64);
+    for y in at(0.4, height)..at(0.6, height) {
+        for x in at(0.25, width)..at(0.75, width) {
+            let (here, next) = (picture.get_pixel(x, y).0[0], picture.get_pixel(x + 1, y).0[0]);
+            sharp += u64::from(here.abs_diff(next) > 128);
+            pairs += 1;
+        }
+    }
+    if pairs == 0 {
+        return Err(format!("no pixel in {}", path.display()));
+    }
+    Ok(sharp as f64 / pairs as f64)
+}
+
+/// The striped picture on `engine`: the 2x display has to show its stripes, which it can only with one pixel drawn for
+/// each of its own, twice the points in each direction.
+fn draws_every_pixel(fixture: &mut Fixture, engine: &Engine, frames: usize) {
+    let name = format!("{}-sharp", engine.short);
+    let mut stage = Stage::start(&name, engine, &json!({ "Engine": { "StretchType": "Fill" } }));
+    write_striped_gif_theme(&stage.library(), "needle-stripes", frames);
+    stage.apply("needle-stripes");
+    let shown = on_both_displays(fixture, &stage, engine);
+    let (number, display, renderer) = *shown
+        .iter()
+        .find(|(_, display, _)| display.scale == 2.0)
+        .unwrap_or_else(|| panic!("no 2x display among {shown:?}"));
+    let folder = shot_folder(&stage.service.dir);
+    let path = folder.join(format!("{name}.png"));
+    let share = wait_until(
+        &format!("the stripes of {} on the 2x display", engine.log_name),
+        PICTURE_LIMIT,
+        || {
+            if let Some(problem) = screenshot_problem("macos engines", number, &path) {
+                return Err(problem);
+            }
+            let share = stripe_share(&path)?;
+            if share > 0.9 {
+                Ok(share)
+            } else {
+                Err(format!(
+                    "{share:.3} of the neighbouring pixels differ; renderer {} questions {:?}: {}",
+                    renderer.pid,
+                    question_windows(),
+                    stage.slot_log(renderer.slot)
+                ))
+            }
+        },
+    );
+    let size = image::image_dimensions(&path).expect("the screenshot's size");
+    println!(
+        "macos engines: {name}: screenshot {size:?} pixels of {:?} points at {}x, {share:.3} of the neighbouring pixels \
+         differ",
+        display.bounds, display.scale
+    );
+    assert_eq!(size, STRIPES, "the screenshot of the 2x display");
+    stage.stop();
+}
+
+#[test]
+#[ignore = "plays libVLC, the built-in player and the GIF renderer over two displays, one of them a virtual 2x one"]
+fn the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span() {
+    const NAME: &str = "the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span";
+    if !full_set(NAME) {
+        return;
+    }
+    let video = h264_tone();
+    let mut fixture = Fixture::start();
+    add_display(&mut fixture, 2);
+    let tone = |stage: &Stage| {
+        write_video_theme(&stage.service, "needle-h264", &video);
+        "needle-h264"
+    };
+
+    // libVLC sizes its picture from the whole picture of a Span, or Fill and UniformToFill would leave black bars.
+    for stretch in [Stretch::Fill, Stretch::UniformToFill] {
+        spans(&mut fixture, &VLC, stretch, tone, |display, union| {
+            tone_span_blocks(display, union, stretch)
+        });
+    }
+    spans(
+        &mut fixture,
+        &BUILT_IN_PLAYER,
+        Stretch::UniformToFill,
+        tone,
+        |display, union| tone_span_blocks(display, union, Stretch::UniformToFill),
+    );
+    spans(
+        &mut fixture,
+        &BUILT_IN_GIF,
+        Stretch::Fill,
+        |stage| {
+            write_needle_span_gif_theme(&stage.library(), "needle-span");
+            "needle-span"
+        },
+        span_blocks,
+    );
+
+    draws_every_pixel(&mut fixture, &VLC, 4);
+    draws_every_pixel(&mut fixture, &BUILT_IN_GIF, 1);
+
+    // The built-in player's layer is placed at the scale of its display; its video layer is composed by macOS from the
+    // video's own pixels.
+    let mut stage = Stage::start("built-in-player-sharp", &BUILT_IN_PLAYER, &json!({}));
+    write_video_theme(&stage.service, "needle-h264", &video);
+    stage.apply("needle-h264");
+    for (_, display, renderer) in on_both_displays(&mut fixture, &stage, &BUILT_IN_PLAYER) {
+        let scale = format!("scale={:?}", display.scale);
+        let line = wait_until(&format!("the fit of the video at {scale}"), PICTURE_LIMIT, || {
+            let log = stage.slot_log(renderer.slot);
+            log.lines()
+                .rfind(|line| line.contains("avfoundation fit") && line.contains(&scale))
+                .map(str::to_owned)
+                .ok_or(log)
+        });
+        println!("macos engines: {NAME}: CGDisplay{}: {line}", display.id);
+    }
+    stage.stop();
+
+    remove_display(&mut fixture);
+    passed(NAME);
+}
+
+/// A Gif theme of one picture with the quadrants and the arrived centre, as [`span_blocks`] reads it.
+fn write_needle_span_gif_theme(library: &Path, name: &str) {
+    let picture = image::RgbaImage::from_fn(1280, 720, |x, y| {
+        let quadrant = usize::from(x >= 640) + 2 * usize::from(y >= 360);
+        let centre = (512..768).contains(&x) && (288..432).contains(&y);
+        let [red, green, blue] = if centre { ARRIVED } else { QUADRANTS[quadrant] };
+        image::Rgba([red, green, blue, 255])
+    });
+    write_gif_theme_of(library, name, std::iter::once(&picture), 100);
 }
 
 /// Opens `Sucrose.app` and ends the Portal it opens, so that the test can connect in its place.
@@ -2355,6 +3190,159 @@ fn the_app_plays_a_web_theme_with_cef() {
     passed(NAME);
 }
 
+/// Starts the program inside `Sucrose.app` itself, with the library of `soft_gl` inserted and its standard error in
+/// `stderr`: `open` starts an app through LaunchServices, which does not hand it the variables of the test.
+fn start_app_program(soft_gl: &SoftGl, stderr: &Path) -> Child {
+    let program = Path::new(APP).join("Contents").join("MacOS").join("sucrose");
+    let folder = stderr.parent().expect("the file lies in a folder");
+    fs::create_dir_all(folder).expect("the folder of the standard error can be created");
+    let (variable, library) = soft_gl.variable();
+    Command::new(&program)
+        .env(variable, library)
+        .env("SUCROSE_LOG", LOG_FILTER)
+        // cargo sets it for a test: the app must find its libraries in its own folders only.
+        .env_remove("DYLD_FALLBACK_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(stderr).expect("the file of the standard error can be created"))
+        .spawn()
+        .unwrap_or_else(|error| panic!("cannot start {}: {error}", program.display()))
+}
+
+/// Waits until a renderer's log of the app holds `needle`, and returns the line.
+fn app_renderer_line(app: &AppUnderTest, needle: &str) -> String {
+    wait_until(&format!("'{needle}' in a renderer log"), PLAY_LIMIT, || {
+        let log = app.log("Renderer-");
+        log.lines()
+            .find(|line| line.contains(needle))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("renderer log: {log}"))
+    })
+}
+
+#[test]
+#[ignore = "opens the installed Sucrose.app; rust.yml runs it by name in the app step, with CI=true and SUCROSE_APP_TEST=1"]
+fn the_app_plays_with_libvlc_and_the_built_in_player() {
+    const NAME: &str = "the_app_plays_with_libvlc_and_the_built_in_player";
+    let video = h264_tone();
+    let soft_gl = SoftGl::build("macos-engines-app");
+    let mut app = AppUnderTest::new(NAME, evidence_dir());
+    add_app_settings(&app, &json!({ "Engine": { "Video": VLC.setting } }));
+    let theme = needle_theme(&app.data.join("Library"), "needle-h264", 3, "clip.mp4");
+    fs::copy(&video, theme.join("clip.mp4")).expect("the video can be copied");
+    let folder = app.evidence.clone().unwrap_or_else(|| app.data.join("shots"));
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+
+    // libVLC out of the app's own Frameworks. The program is started directly, for the inserted library.
+    let stderr = folder.join("libvlc-app-stderr.txt");
+    let mut started = start_app_program(&soft_gl, &stderr);
+    app.wait_service();
+    app.portal_window(45);
+    app.end_portal();
+    app.wait_service_log("engines detected", PAGE_LIMIT)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    use_in_app(&app, "needle-h264");
+    app_renderer_line(&app, "engine=\"Vlc\"");
+    let loaded = app_renderer_line(&app, "loaded libVLC");
+    println!("macos engines: {NAME}: {loaded}");
+    app.check(loaded.contains("Frameworks/vlc/libvlc.dylib"), || {
+        format!("libVLC was not loaded from the app's Frameworks: {loaded}")
+    });
+    let renderer = connected_renderer(&app.service_log()).expect("a connected renderer");
+    shows_the_tone_video(&mut fixture, &display, renderer, &VLC, &folder, "libvlc-app");
+    let drawn = drawn_by(&stderr);
+    close_the_app(&mut app);
+    let ended = started.wait();
+    println!("macos engines: {NAME}: the service of the app ended: {ended:?}");
+
+    // The built-in player, the app opened as a person opens it.
+    add_app_settings(&app, &json!({ "Engine": { "Video": BUILT_IN_PLAYER.setting } }));
+    open_and_end_the_portal(&app);
+    use_in_app(&app, "needle-h264");
+    app_renderer_line(&app, "engine=\"AVFoundation\"");
+    app_renderer_line(&app, "avfoundation first frame");
+    let renderer = connected_renderer(&app.service_log()).expect("a connected renderer");
+    shows_the_tone_video(
+        &mut fixture,
+        &display,
+        renderer,
+        &BUILT_IN_PLAYER,
+        &folder,
+        "built-in-player-app",
+    );
+    close_the_app(&mut app);
+    app.passed();
+    println!("macos engines: {NAME} passed (libVLC drawn by {drawn})");
+}
+
+#[test]
+#[ignore = "opens the installed Sucrose.app; rust.yml runs it by name in the app step, with CI=true and SUCROSE_APP_TEST=1"]
+fn the_app_says_why_a_webm_plays_with_mpv() {
+    const NAME: &str = "the_app_says_why_a_webm_plays_with_mpv";
+    // Recorded by a scratch service of its own before the app is there.
+    let webm = webm_fixture();
+    let mut app = AppUnderTest::new(NAME, evidence_dir());
+    add_app_settings(
+        &app,
+        &json!({
+            "Engine": { "Video": BUILT_IN_PLAYER.setting },
+            "Portal": { "ThemeMode": "Light" },
+        }),
+    );
+    write_needle_video_theme(&app.data.join("Library"), "needle-webm", &webm);
+    let folder = app.evidence.clone().unwrap_or_else(|| app.data.join("shots"));
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+
+    open_and_end_the_portal(&app);
+    use_in_app(&app, "needle-webm");
+    app_renderer_line(&app, "engine=\"Mpv\"");
+    let renderer = connected_renderer(&app.service_log()).expect("a connected renderer");
+    shows_within(
+        &mut fixture,
+        renderer,
+        &display,
+        1,
+        &quadrant_blocks(None),
+        &folder.join("webm-app-on-mpv.png"),
+        MPV.tolerance,
+    );
+    let events = app.session(
+        "the fallback in the engine report",
+        Some(PortalRequest::DetectEngines),
+        |event| matches!(event, PortalEvent::Engines(report) if !report.fallbacks.is_empty()),
+    );
+    let told: Vec<FallbackView> = events
+        .unwrap_or_else(|problem| panic!("{problem}"))
+        .into_iter()
+        .filter_map(|event| match event {
+            PortalEvent::Engines(report) => Some(report.fallbacks),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    println!("macos engines: {NAME}: the Portal is told {told:?}");
+    app.check(
+        told.iter().any(|fallback| {
+            fallback.cause == FallbackCauseView::Codec && fallback.playing == EngineType::MpvPlayerLive
+        }),
+        || format!("no fallback for the codec: {told:?}"),
+    );
+
+    // A Portal that opens now raises the toast of the fallback that runs; it stays 12 s.
+    open_portal_page(PortalPage::Wallpaper);
+    app.portal_window(45).expect("the Portal shows its Wallpaper page");
+    thread::sleep(Duration::from_secs(4));
+    if let Some(problem) = screenshot_problem("macos engines", 1, &folder.join("portal-codec-toast.png")) {
+        panic!("{problem}");
+    }
+    app.end_portal();
+    close_the_app(&mut app);
+    app.passed();
+    passed(NAME);
+}
+
 #[test]
 fn the_length_of_a_recording_is_written_into_its_info() {
     fn element(id: &[u8], payload: &[u8]) -> Vec<u8> {
@@ -2518,6 +3506,21 @@ fn a_point_in_the_shadow_of_a_question_counts_as_behind_it() {
             .iter()
             .any(|block| behind(block, beside, question))
     );
+}
+
+#[test]
+fn the_parts_of_a_video_span_follow_the_union_and_the_stretch() {
+    let union = [0.0, 0.0, 3840.0, 1080.0];
+    for stretch in [Stretch::Fill, Stretch::UniformToFill] {
+        let left = tone_span_blocks([0.0, 0.0, 1920.0, 1080.0], union, stretch);
+        let right = tone_span_blocks([1920.0, 0.0, 1920.0, 1080.0], union, stretch);
+        assert!(left.len() >= 6 && right.len() >= 6, "{left:?} {right:?}");
+        assert!(left.iter().all(|block| block.rgb == [255, 0, 0]), "{left:?}");
+        assert!(right.iter().all(|block| block.rgb == [0, 0, 255]), "{right:?}");
+    }
+    // A display at a side of the union has points at that side, where a black bar would lie.
+    let right = tone_span_blocks([1920.0, 0.0, 1920.0, 1080.0], union, Stretch::Fill);
+    assert!(right.iter().any(|block| block.x > 0.95), "{right:?}");
 }
 
 #[test]

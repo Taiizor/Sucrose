@@ -987,9 +987,10 @@ fn in_srgb(path: &Path) -> PathBuf {
     }
 }
 
-/// Why the picture at `path`, which shows `display`, does not have the colours of `blocks`, or `None`. Prints what it read.
-pub fn blocks_problem(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> Option<String> {
-    let wrong = match wrong_blocks(path, display, blocks) {
+/// Why the picture at `path`, which shows `display`, does not have the colours of `blocks` within `tolerance` in each
+/// channel, or `None`. Prints what it read.
+pub fn blocks_problem(path: &Path, display: &FixtureDisplay, blocks: &[Block], tolerance: u8) -> Option<String> {
+    let wrong = match wrong_blocks(path, display, blocks, tolerance) {
         Ok(wrong) => wrong,
         Err(problem) => return Some(problem),
     };
@@ -1012,9 +1013,14 @@ pub struct WrongBlock {
     pub found: Option<[u8; 3]>,
 }
 
-/// The points of `blocks` whose colour the picture at `path`, which shows `display`, does not have. Prints what it read; an
-/// error when the picture cannot be read.
-pub fn wrong_blocks(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> Result<Vec<WrongBlock>, String> {
+/// The points of `blocks` whose colour the picture at `path`, which shows `display`, does not have within `tolerance` in
+/// each channel. Prints what it read; an error when the picture cannot be read.
+pub fn wrong_blocks(
+    path: &Path,
+    display: &FixtureDisplay,
+    blocks: &[Block],
+    tolerance: u8,
+) -> Result<Vec<WrongBlock>, String> {
     let id = display.id;
     let shot = image::open(in_srgb(path))
         .map_err(|error| format!("the picture of CGDisplay{id} cannot be read: {error}"))?
@@ -1031,7 +1037,7 @@ pub fn wrong_blocks(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> 
                 found
                     .iter()
                     .zip(block.rgb)
-                    .all(|(got, want)| got.abs_diff(want) <= TOLERANCE)
+                    .all(|(got, want)| got.abs_diff(want) <= tolerance)
             });
             if !right {
                 wrong.push(WrongBlock { block: *block, found });
