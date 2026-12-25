@@ -1867,19 +1867,59 @@ pub fn helpers_of(fixture: &mut Fixture, renderer: u32, names: &[&str]) -> Vec<u
 /// no H.264.
 pub fn webm_fixture() -> PathBuf {
     static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
-    FIXTURE.get_or_init(record_webm).clone()
+    FIXTURE
+        .get_or_init(|| record_webm("macos-engines-webm", recorder_page(), "vp9.webm"))
+        .clone()
 }
 
-/// The page that records: it draws the quadrants on a canvas, records 3 s, plays the recording to its end once to learn
-/// its length, posts both, and then loads the finished file and posts what its video element says.
+/// The WebM twin of `steps.mp4`, for CEF: the [`STEPS`] over 4 s, recorded by CEF itself as [`webm_fixture`] is, written
+/// once a run into `target/macos-video/steps.webm`.
+pub fn steps_webm() -> PathBuf {
+    static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
+    FIXTURE
+        .get_or_init(|| record_webm("macos-engines-steps-webm", step_recorder_page(), "steps.webm"))
+        .clone()
+}
+
+/// `steps.mp4` of `MakeVideo.swift`: the [`STEPS`] as an H.264 video, a loop of 4 s.
+pub fn steps_video() -> PathBuf {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/steps.mp4");
+    assert!(
+        file.is_file(),
+        "no step video at {}: run swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o <program>, \
+         then <program> target/macos-video",
+        file.display()
+    );
+    file
+}
+
+/// The page that records the quadrants for 3 s (see [`recording_page`]).
 pub fn recorder_page() -> String {
-    let quadrants: Vec<String> = QUADRANTS.iter().map(|rgb| format!("'{}'", css(*rgb))).collect();
+    let draw = "const w = canvas.width / 2, h = canvas.height / 2;\n  \
+         colours.forEach((colour, at) => { context.fillStyle = colour; \
+         context.fillRect((at % 2) * w, Math.floor(at / 2) * h, w, h); });";
+    recording_page(&QUADRANTS, draw, 3000)
+}
+
+/// The page that records the [`STEPS`] for one loop of them.
+fn step_recorder_page() -> String {
+    let draw = format!(
+        "const step = started ? Math.floor((performance.now() - started) / {STEP_MS}) % colours.length : 0;\n  \
+         context.fillStyle = colours[step]; context.fillRect(0, 0, canvas.width, canvas.height);"
+    );
+    recording_page(&STEPS, &draw, STEP_MS * 8)
+}
+
+/// The page that records: `draw` paints a frame on a canvas with `colours`, the page records `record_ms`, plays the
+/// recording to its end once to learn its length, posts both, and then loads the finished file and posts what its video
+/// element says.
+fn recording_page(colours: &[[u8; 3]], draw: &str, record_ms: u32) -> String {
+    let colours: Vec<String> = colours.iter().map(|rgb| format!("'{}'", css(*rgb))).collect();
     let script = r#"
-const colours = [QUADRANTS], canvas = document.getElementById('canvas'), context = canvas.getContext('2d');
-let frame = 0;
+const colours = [COLOURS], canvas = document.getElementById('canvas'), context = canvas.getContext('2d');
+let frame = 0, started = 0;
 function draw() {
-  const w = canvas.width / 2, h = canvas.height / 2;
-  colours.forEach((colour, at) => { context.fillStyle = colour; context.fillRect((at % 2) * w, Math.floor(at / 2) * h, w, h); });
+  DRAW
   context.fillStyle = frame++ % 2 ? '#000' : '#222';
   context.fillRect(0, 0, 8, 8);
 }
@@ -1901,7 +1941,8 @@ function video(url) {
     recorder.ondataavailable = (event) => parts.push(event.data);
     const stopped = new Promise((done) => { recorder.onstop = done; });
     recorder.start();
-    await sleep(3000);
+    started = performance.now();
+    await sleep(RECORD_MS);
     recorder.stop();
     await stopped;
     const blob = new Blob(parts, { type: 'video/webm' });
@@ -1924,7 +1965,9 @@ function video(url) {
   }
 })();
 "#
-    .replace("QUADRANTS", &quadrants.join(","));
+    .replace("COLOURS", &colours.join(","))
+    .replace("DRAW", draw)
+    .replace("RECORD_MS", &record_ms.to_string());
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle recorder</title>\
          <style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}\
@@ -1982,12 +2025,14 @@ pub fn take_recording(server: &WebServer, out: &Path, logs: impl Fn() -> String)
     );
 }
 
-/// Records the WebM fixture with a Url theme on CEF.
-fn record_webm() -> PathBuf {
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/vp9.webm");
+/// Records a WebM fixture with a Url theme on CEF: `page` records, on a service named `name`, into
+/// `target/macos-video/<file>`.
+fn record_webm(name: &str, page: String, file: &str) -> PathBuf {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/macos-video")
+        .join(file);
     let server = WebServer::start();
-    server.put("/record", "text/html", recorder_page().into_bytes());
-    let name = "macos-engines-webm";
+    server.put("/record", "text/html", page.into_bytes());
     let _logs = LogsOnFailure {
         folder: PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join("portal")

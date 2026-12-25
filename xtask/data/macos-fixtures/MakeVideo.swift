@@ -11,6 +11,8 @@
 //     rotated.mp4      the same picture as tone.mp4 with a preferred transform of 90 degrees
 //     short.mp4        0.5 s
 //     vfr.mp4          6 s of frame times that alternate between 1/30 and 1/10 s
+//     steps.mp4        4 s: eight flat colours of 500 ms each, without a sound track, for the pause and sync tests
+//                      (the colours and their order are STEPS of apps/sucrose/tests/common/macos.rs)
 //     header.webm      64 bytes: an EBML header with the DocType webm, then zeros
 //     webm-named.mp4   the same bytes under the other name
 //
@@ -32,6 +34,8 @@ struct Movie {
     let pattern: [Int]
     let tone: Bool
     let rotated: Bool
+    // Flat colours in steps instead of the two halves and the bar.
+    var steps = false
     // The sizes to try, the first one the encoder takes is written.
     let sizes: [Size]
 }
@@ -64,7 +68,15 @@ enum Fixtures {
         Movie(file: "rotated.mp4", seconds: 6, pattern: [1], tone: true, rotated: true, sizes: large),
         Movie(file: "short.mp4", seconds: 0.5, pattern: [1], tone: true, rotated: false, sizes: large),
         Movie(file: "vfr.mp4", seconds: 6, pattern: [1, 3], tone: true, rotated: false, sizes: large),
+        Movie(file: "steps.mp4", seconds: 4, pattern: [1], tone: false, rotated: false, steps: true, sizes: large),
     ]
+    // Red, green and blue of each step, of 255: the corners of the cube from 60 to 190.
+    static let stepColours: [(CGFloat, CGFloat, CGFloat)] = [
+        (60, 60, 60), (190, 60, 60), (60, 190, 60), (60, 60, 190), (190, 190, 60), (190, 60, 190), (60, 190, 190),
+        (190, 190, 190),
+    ]
+    // Frames of one step, at 30 frames a second.
+    static let stepFrames = 15
 }
 
 func printLine(_ facts: JSON) {
@@ -78,8 +90,9 @@ func printLine(_ facts: JSON) {
     FileHandle.standardOutput.write(line)
 }
 
-// Frame "frame": red left, blue right, a white bar in the bottom tenth.
-func picture(_ frame: Int, width: Int, height: Int) throws -> CVPixelBuffer {
+// Frame "frame": red left, blue right, a white bar in the bottom tenth; with "steps", the flat colour of the step
+// its time (in thirtieths of a second) lies in.
+func picture(_ frame: Int, width: Int, height: Int, steps: Bool) throws -> CVPixelBuffer {
     var buffer: CVPixelBuffer?
     let status = CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer)
     guard status == kCVReturnSuccess, let made = buffer else {
@@ -94,6 +107,12 @@ func picture(_ frame: Int, width: Int, height: Int) throws -> CVPixelBuffer {
             bytesPerRow: CVPixelBufferGetBytesPerRow(made), space: space, bitmapInfo: layout)
     else {
         throw Failure(reason: "no drawing context")
+    }
+    if steps {
+        let (red, green, blue) = Fixtures.stepColours[(frame / Fixtures.stepFrames) % Fixtures.stepColours.count]
+        context.setFillColor(CGColor(srgbRed: red / 255, green: green / 255, blue: blue / 255, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return made
     }
     let half = width / 2
     context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
@@ -226,7 +245,9 @@ func writeMovie(_ movie: Movie, size: Size, to url: URL) throws {
         if !videoDone && video.isReadyForMoreMediaData {
             if frame < times.count {
                 try autoreleasepool {
-                    let buffer = try picture(frame, width: size.width, height: size.height)
+                    // For the steps the frame's time counts, not its number.
+                    let buffer = try picture(
+                        movie.steps ? times[frame] : frame, width: size.width, height: size.height, steps: movie.steps)
                     let time = CMTime(value: CMTimeValue(times[frame]), timescale: 30)
                     if !adaptor.append(buffer, withPresentationTime: time) {
                         throw Failure(reason: "a frame was not taken: \(String(describing: writer.error))")

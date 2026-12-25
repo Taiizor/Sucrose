@@ -100,17 +100,21 @@ Rules:
 | RM-88 | The built-in GIF renderer on a ProMotion display: pace and energy | 06-46, 06-45 | On a MacBook Pro with ProMotion play a GIF theme with Built-in for some minutes, with frame delays of 20 ms and 100 ms if at hand, and read Activity Monitor > Energy | The animation runs evenly at its own speed; the renderer's energy impact is low | open |
 | RM-89 | The loop of the built-in player with hardware decoding | 06-46, 06-42 (the images held the picture still for up to 282 ms at a wrap) | Play a short Video theme on a loop with Built-in and watch the wraps | Note whether a pause or a flash is seen at a wrap; no black frame | open |
 | RM-90 | libVLC and CEF under Rosetta on an Apple Silicon Mac | 06-46, 06-CONTEXT D-05 | Open Sucrose's Info window in Finder, choose Open using Rosetta, start it and use a Video theme with libVLC, then a web theme with CEF (x86_64 or universal package) | Both play, or the Portal says that the engine has no build for this processor; no crash | open |
+| RM-91 | macOS does not slow a playing wallpaper's processes down (App Nap) while it is covered on battery | 06-47, D-087 | On battery, use a Video theme and then a web theme, cover the whole desktop with a window for 5 minutes each and look at Activity Monitor, tab Energy, column App Nap, for every Sucrose process | App Nap reads No for the service and the renderer; note what it reads for the helpers of CEF and WebKit | open |
+| RM-92 | The energy a playing, a covered and a paused wallpaper costs on battery, engine by engine | 06-47 | On battery, for each engine: play a theme 5 minutes, cover it 5 minutes, then pause it with the pause type Light and with Heavy (lock the screen) 5 minutes each, and read the Energy Impact of every Sucrose process | Numbers recorded in `docs/MEASUREMENTS.md`; a paused engine costs less than a playing one | open |
+| RM-93 | A covered web wallpaper with sound keeps its sound and comes back in step | 06-47, D-087 | Use a web theme with sound and animation on CEF and on WKWebView, cover the whole desktop for a minute, then uncover it | The sound goes on while covered; uncovered, the picture moves at once and shows where its time says, without loading again | open |
+| RM-94 | Two real displays stay in step | 06-47, D-043 | With two displays in Duplicate, play a video theme for 10 minutes with the engine the maintainer uses, watch both and read the renderers' logs | Both show the same moment; no `drift beyond half a second` line after the first ten seconds | open |
 
 ## Order of one sitting
 
 One person can go through the rows in this order. The ids stay as they are; a row that needs a machine or a display that is not at hand is `not checked`.
 
 1. Before installing: RM-07 (note the macOS version).
-2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65, RM-70, RM-71, RM-72, RM-74, RM-77, RM-78, RM-81, RM-75, RM-76, RM-79, RM-82, RM-83, RM-84, RM-85, RM-86, RM-87, RM-88, RM-89.
+2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65, RM-70, RM-71, RM-72, RM-74, RM-77, RM-78, RM-81, RM-75, RM-76, RM-79, RM-82, RM-83, RM-84, RM-85, RM-86, RM-87, RM-88, RM-89, RM-93.
 3. Menu bar, Portal and dialogs: RM-47, RM-48, RM-49, RM-50, RM-51, RM-52, RM-33, RM-30, RM-32, RM-54, RM-55, RM-56, RM-57.
 4. Desktop features and Spaces: RM-46, RM-59, RM-44, RM-45, RM-43, RM-42, RM-40, RM-41.
-5. Performance rules: RM-18, RM-19, RM-23, RM-24, RM-25, RM-26, RM-53, RM-14, RM-13, RM-16, RM-29.
-6. A second display: RM-06, RM-10, RM-17, RM-27, RM-61, RM-28.
+5. Performance rules: RM-18, RM-19, RM-23, RM-24, RM-25, RM-26, RM-53, RM-14, RM-13, RM-16, RM-29, RM-91, RM-92.
+6. A second display: RM-06, RM-10, RM-17, RM-27, RM-61, RM-28, RM-94.
 7. Sleep, lock, user switch and log out: RM-20, RM-21, RM-22, RM-15.
 8. A second user account: RM-12.
 9. Start at login (several log outs): RM-62, RM-37, RM-38, RM-31, RM-35, RM-36, RM-39.

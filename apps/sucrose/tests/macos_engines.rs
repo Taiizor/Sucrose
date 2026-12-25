@@ -29,7 +29,7 @@
 mod common;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     net::ToSocketAddrs as _,
     os::unix::fs::PermissionsExt as _,
@@ -48,22 +48,22 @@ use common::{
         TOLERANCE, WRONG, WebServer, blocks_problem, connected_renderer, crashes, end_problem, evidence_dir,
         free_developer_port, helpers_of, last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value,
         pid_of, process_table, program_name, quadrant_blocks, run_tool, screenshot_problem, send_signal, step_seen,
-        stop_service, virtual_displays, wait_seen, webm_fixture, with_duration, write_needle_gif_theme,
-        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webm_fixture, with_duration,
+        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
-    wait_for_engines, write_video_theme,
+    wait_for_engines, wait_until_gone, write_video_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
-    settings::{EngineType, Stretch},
+    settings::{EngineType, PauseKind, Stretch},
     theme::WallpaperType,
 };
 use sucrose_ipc::{
     connect,
     portal::{
         EngineReportView, EngineState, FallbackCauseView, FallbackView, Launch, LaunchReply, PortalEvent, PortalPage,
-        PortalRequest, UseOutcome, UseRefusal,
+        PortalRequest, SettingChange, UseOutcome, UseRefusal,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -3659,6 +3659,461 @@ fn a_covered_wallpaper_keeps_its_time_and_comes_back() {
         );
         println!("macos engines measurement covered {name} {words}");
         stage.stop();
+    }
+    passed(NAME);
+}
+
+/// The step theme `engine` plays, written into the library of `stage`, and its folder: the step video, its WebM twin
+/// for CEF, whose build has no H.264, and its GIF twin for the built-in renderer, with `gif_frames` frames to a step.
+/// [`steps_webm`] starts a service of its own, so the caller records it before it starts `stage`.
+fn write_steps_theme(stage: &Stage, engine: &Engine, gif_frames: u32) -> &'static str {
+    const THEME: &str = "needle-steps";
+    match engine.engine_type {
+        EngineType::XavierLive => write_steps_gif_theme(&stage.library(), THEME, gif_frames),
+        EngineType::CefSharpLive => write_needle_video_theme(&stage.library(), THEME, &steps_webm()),
+        _ => write_video_theme(&stage.service, THEME, &steps_video()),
+    }
+    THEME
+}
+
+/// Waits up to `seconds` until captures of the main display have shown `count` different steps.
+fn sees_steps(display: &FixtureDisplay, count: usize, seconds: u64, path: &Path) {
+    let since = Instant::now();
+    let mut seen = Vec::new();
+    wait_until(&format!("{count} different steps"), seconds, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            return Err(problem);
+        }
+        if let Some(step) = step_seen(path, display)
+            && !seen.contains(&step)
+        {
+            seen.push(step);
+        }
+        (seen.len() >= count)
+            .then_some(())
+            .ok_or_else(|| format!("steps {seen:?}"))
+    });
+    println!(
+        "macos engines: steps {seen:?} seen within {} ms",
+        since.elapsed().as_millis()
+    );
+}
+
+/// The step the main display shows now; a picture without one, black among them, fails.
+fn step_now(display: &FixtureDisplay, path: &Path, what: &str) -> usize {
+    if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+        panic!("{problem}");
+    }
+    step_seen(path, display).unwrap_or_else(|| panic!("{what}: no step on the screen, see {}", path.display()))
+}
+
+/// The processes of `engine` for `renderer` as they are now, the renderer itself among them: with CEF's helpers, or with
+/// the WebKit processes that were not there in `before`.
+fn processes_now(engine: &Engine, fixture: &mut Fixture, renderer: u32, before: &BTreeMap<u32, String>) -> Vec<u32> {
+    let mut pids = match engine.engine_type {
+        EngineType::CefSharpLive => helpers_of(fixture, renderer, &[CEF_HELPER]),
+        EngineType::WebViewLive => new_webkit_processes(before).into_keys().collect(),
+        _ => Vec::new(),
+    };
+    pids.push(renderer);
+    pids
+}
+
+/// How long memory and processor use of one state of a pause are watched.
+const STATE_MEASURE: Duration = Duration::from_secs(5);
+
+/// Resident memory, in MB, and processor use, in percent of one core, of `pids` over [`STATE_MEASURE`].
+fn cost(pids: &[u32]) -> (f64, f64) {
+    let (before, _) = usage(pids);
+    let started = Instant::now();
+    thread::sleep(STATE_MEASURE);
+    let (after, memory) = usage(pids);
+    // A process that ended meanwhile takes its time with it.
+    let cpu = ((after - before) / started.elapsed().as_secs_f64() * 100.0).max(0.0);
+    (memory, cpu)
+}
+
+/// The lines of the renderer's log that say a pause state changed or a Heavy step was carried out.
+fn pause_lines(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.contains("pause changed") || line.contains("heavy pause"))
+        .count()
+}
+
+/// A wallpaper of one engine under the Lock rule, paused and resumed with the lock notifications the fixture posts.
+struct Paused<'a> {
+    fixture: &'a mut Fixture,
+    display: FixtureDisplay,
+    stage: Stage,
+    slot: u32,
+    folder: PathBuf,
+    name: &'static str,
+}
+
+impl Paused<'_> {
+    /// How many lines of the renderer's log hold one of `needles`.
+    fn lines(&self, needles: &[&str]) -> usize {
+        self.stage
+            .slot_log(self.slot)
+            .lines()
+            .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+            .count()
+    }
+
+    /// Waits for a new line with one of `needles` after the `before` there were.
+    fn wait_line(&self, needles: &[&str], before: usize) {
+        wait_until(&format!("a new line with {needles:?}"), PICTURE_LIMIT, || {
+            (self.lines(needles) > before)
+                .then_some(())
+                .ok_or_else(|| self.stage.slot_log(self.slot))
+        });
+    }
+
+    fn path(&self, what: &str) -> PathBuf {
+        self.folder.join(format!("{}-pause-{what}.png", self.name))
+    }
+
+    /// Locks and waits for the pause; with `heavy` also for its second step, whichever way it went.
+    fn pause(&mut self, heavy: Option<&Engine>) {
+        let changed = self.lines(&["paused=true"]);
+        let held = heavy.map(|engine| {
+            let needles = [
+                format!("heavy pause engine=\"{}\"", engine.log_name),
+                "heavy pause keeps the picture".to_owned(),
+            ];
+            let before = self.lines(&[&needles[0], &needles[1]]);
+            (needles, before)
+        });
+        self.fixture.expect("post lock", "posted ");
+        self.wait_line(&["paused=true"], changed);
+        if let Some((needles, before)) = held {
+            self.wait_line(&[&needles[0], &needles[1]], before);
+            let log = self.stage.slot_log(self.slot);
+            let line = log
+                .lines()
+                .rfind(|line| needles.iter().any(|needle| line.contains(needle)))
+                .unwrap_or_default();
+            println!("macos engines: {}: {line}", self.name);
+        }
+    }
+
+    /// The picture stands still on one step for the length of a measurement and beyond, and is not black; returns the
+    /// cost of that time.
+    fn stands_still(
+        &mut self,
+        what: &str,
+        engine: &Engine,
+        renderer: u32,
+        before: &BTreeMap<u32, String>,
+    ) -> (f64, f64) {
+        thread::sleep(Duration::from_secs(3));
+        let held = step_now(&self.display, &self.path(what), what);
+        let pids = processes_now(engine, self.fixture, renderer, before);
+        let measured = cost(&pids);
+        // A loop lasts 4 s, so a picture that moved shows another step 5 s later, and again 700 ms after that.
+        for again in ["later", "last"] {
+            let step = step_now(&self.display, &self.path(&format!("{what}-{again}")), what);
+            assert_eq!(step, held, "{}: the picture moved in the {what} pause", self.name);
+            thread::sleep(Duration::from_millis(700));
+        }
+        measured
+    }
+
+    /// Unlocks, and sees the picture move again within 10 s.
+    fn resume(&mut self) {
+        let changed = self.lines(&["paused=false"]);
+        self.fixture.expect("post unlock", "posted ");
+        self.wait_line(&["paused=false"], changed);
+        // Three steps: the held one and two that only a picture that moves can show.
+        sees_steps(&self.display, 3, 10, &self.path("resumed"));
+    }
+}
+
+/// Below this share of one core, in percent, what a process uses is the noise of its own threads: there a paused engine
+/// only has to be as quiet.
+const CPU_NOISE: f64 = 2.0;
+
+/// Playing, Light, Heavy and Heavy again of one engine (D-044), with what each state costs.
+fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: &Engine) {
+    let name = measured_name(engine);
+    let before = webkit_processes();
+    let mut stage = Stage::start(
+        &format!("{name}-pause"),
+        engine,
+        &json!({ "Backgroundog": { "LockPerformance": "Pause" } }),
+    );
+    // The GIF's frames of 20 ms give its renderer work that a pause takes away.
+    let theme = write_steps_theme(&stage, engine, 25);
+    stage.apply(theme);
+    let renderer = stage.playing(1, engine)[0];
+    let folder = shot_folder(&stage.service.dir);
+    let mut paused = Paused {
+        fixture,
+        display,
+        slot: renderer.slot,
+        stage,
+        folder,
+        name,
+    };
+
+    thread::sleep(Duration::from_secs(3));
+    sees_steps(&display, 3, PICTURE_LIMIT, &paused.path("playing"));
+    let pids = processes_now(engine, paused.fixture, renderer.pid, &before);
+    assert!(
+        !engine.page || pids.len() > 1,
+        "{name}: no process of the engine beside the renderer: {:?}",
+        process_table()
+    );
+    let playing = cost(&pids);
+
+    paused.pause(None);
+    let light = paused.stands_still("light", engine, renderer.pid, &before);
+    paused.resume();
+
+    paused
+        .stage
+        .portal
+        .request(&PortalRequest::Change(SettingChange::PausePerformanceType(
+            PauseKind::Heavy,
+        )));
+    wait_until("the Heavy pause type in the renderer", PICTURE_LIMIT, || {
+        let log = paused.stage.slot_log(renderer.slot);
+        log.contains("pause level changed level=Heavy").then_some(()).ok_or(log)
+    });
+    thread::sleep(Duration::from_secs(3));
+    paused.pause(Some(engine));
+    let heavy = paused.stands_still("heavy", engine, renderer.pid, &before);
+    // A second notification while it is paused changes nothing.
+    let held = step_now(&display, &paused.path("heavy-before-second"), "heavy");
+    let said = pause_lines(&paused.stage.slot_log(renderer.slot));
+    paused.fixture.expect("post lock", "posted ");
+    thread::sleep(Duration::from_secs(3));
+    assert_eq!(
+        step_now(&display, &paused.path("heavy-after-second"), "heavy"),
+        held,
+        "{name}: a second lock notification changed the picture"
+    );
+    assert_eq!(
+        pause_lines(&paused.stage.slot_log(renderer.slot)),
+        said,
+        "{name}: a second lock notification reached the renderer: {}",
+        paused.stage.slot_log(renderer.slot)
+    );
+    paused.resume();
+
+    // And a second Heavy pause holds the picture like the first.
+    thread::sleep(Duration::from_secs(3));
+    paused.pause(Some(engine));
+    paused.stands_still("heavy-again", engine, renderer.pid, &before);
+    paused.resume();
+    thread::sleep(Duration::from_secs(3));
+    let pids = processes_now(engine, paused.fixture, renderer.pid, &before);
+    let resumed = cost(&pids);
+
+    let state = |(memory, cpu): (f64, f64)| format!("{memory:.0}/{cpu:.1}%");
+    println!(
+        "macos engines measurement pause {name} playing {} light {} heavy {} resumed {}{}",
+        state(playing),
+        state(light),
+        state(heavy),
+        state(resumed),
+        paused.stage.drawn()
+    );
+    let quiet = playing.1.max(CPU_NOISE);
+    assert!(
+        light.1 < quiet && heavy.1 < quiet,
+        "{name}: paused {light:?} and {heavy:?} against playing {playing:?}"
+    );
+    paused.stage.stop();
+}
+
+/// Both pauses of each engine (D-044): Light stops the picture and the work, Heavy keeps the picture while the engine
+/// lets go of what it can, and both resume with a moving picture.
+#[test]
+#[ignore = "pauses each engine with the lock notifications; rust.yml runs it on the macOS legs"]
+fn every_engine_rests_and_resumes_in_both_pauses() {
+    const NAME: &str = "every_engine_rests_and_resumes_in_both_pauses";
+    earlier_questions();
+    steps_webm();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    for engine in EVERY_ENGINE {
+        rests_in_both_pauses(&mut fixture, display, engine);
+    }
+    passed(NAME);
+}
+
+/// One capture of the main display and one of the second, by one call of `screencapture`.
+fn capture_both(paths: &[PathBuf; 2]) {
+    for path in paths {
+        let _ = fs::remove_file(path);
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder).expect("the folder of the pictures can be made");
+        }
+    }
+    let (taken, said) = run_tool(
+        "/usr/sbin/screencapture",
+        &["-x", &paths[0].to_string_lossy(), &paths[1].to_string_lossy()],
+    );
+    assert!(
+        taken && paths.iter().all(|path| path.is_file()),
+        "no capture of both displays: {said}"
+    );
+}
+
+/// The crash reports macOS has written for a program of Sucrose or of WebKit, by their file names.
+fn crash_reports() -> BTreeSet<String> {
+    let home = PathBuf::from(env::var_os("HOME").expect("a home folder"));
+    let Ok(entries) = fs::read_dir(home.join("Library/Logs/DiagnosticReports")) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.to_ascii_lowercase().contains("sucrose") || name.starts_with("com.apple.WebKit"))
+        .collect()
+}
+
+/// How far into a run a follower may still seek for drift, in seconds.
+const SETTLING: f64 = 10.0;
+
+/// One theme of `engine` in Duplicate on the main display and a virtual one: both show the same step at the same moment,
+/// and the display that is taken away ends its own renderer only.
+fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
+    let name = measured_name(engine);
+    let added = add_display(fixture, 1);
+    let mut stage = Stage::start(
+        &format!("{name}-sync"),
+        engine,
+        &json!({ "Engine": { "DisplayScreenType": "SameDuplicate" } }),
+    );
+    let theme = write_steps_theme(&stage, engine, 1);
+    stage.apply(theme);
+    let started = Instant::now();
+    // The time of day of the log lines.
+    let started_at = (unix_ms() % 86_400_000) as f64 / 1000.0;
+    let shown = on_both_displays(fixture, &stage, engine);
+    let folder = shot_folder(&stage.service.dir);
+    thread::sleep(Duration::from_secs(8).saturating_sub(started.elapsed()));
+
+    let mut same = 0_u32;
+    for sample in 0..10 {
+        let at = Instant::now();
+        let paths = [1, 2].map(|number| folder.join(format!("{name}-sync-{sample}-{number}.png")));
+        capture_both(&paths);
+        let steps: Vec<usize> = shown
+            .iter()
+            .zip(&paths)
+            .map(|((_, display, _), path)| {
+                step_seen(path, display)
+                    .unwrap_or_else(|| panic!("{name}: sample {sample} shows no step, see {}", path.display()))
+            })
+            .collect();
+        let apart = (steps[0] + STEPS.len() - steps[1]) % STEPS.len();
+        assert!(
+            apart == 0 || apart == 1 || apart == STEPS.len() - 1,
+            "{name}: sample {sample} shows steps {steps:?}"
+        );
+        same += u32::from(apart == 0);
+        thread::sleep(Duration::from_secs(1).saturating_sub(at.elapsed()));
+    }
+
+    // An engine with a clock has a follower, which says every 30 readings how far it was.
+    let follows = matches!(
+        engine.engine_type,
+        EngineType::MpvPlayerLive | EngineType::VlcPlayerLive | EngineType::NebulaLive
+    );
+    let drift = if follows {
+        let summary = wait_until("the follower's drift summary", 60, || {
+            shown
+                .iter()
+                .find_map(|(_, _, renderer)| {
+                    stage
+                        .slot_log(renderer.slot)
+                        .lines()
+                        .rfind(|line| line.contains("follower drift summary"))
+                        .map(str::to_owned)
+                })
+                .ok_or_else(|| {
+                    let logs = shown.iter().map(|(_, _, renderer)| stage.slot_log(renderer.slot));
+                    logs.collect::<Vec<_>>().join("\n")
+                })
+        });
+        println!("macos engines: {name}: {summary}");
+        for (_, _, renderer) in &shown {
+            for line in stage.slot_log(renderer.slot).lines() {
+                if !line.contains("drift beyond half a second") {
+                    continue;
+                }
+                let since = log_instant(line).map_or(f64::INFINITY, |at| log_span(started_at, at));
+                println!("macos engines: {name}: a seek for drift after {since:.1} s: {line}");
+                assert!(
+                    since <= SETTLING,
+                    "{name}: a seek for drift {since:.1} s into the run: {line}"
+                );
+            }
+        }
+        let frames =
+            field_number(&summary, "mean_drift_frames").unwrap_or_else(|| panic!("{name}: no mean drift in {summary}"));
+        format!("{frames:.2}")
+    } else {
+        "none".to_owned()
+    };
+    println!(
+        "macos engines measurement sync {name} same {same}/10 drift {drift}{}",
+        stage.drawn()
+    );
+    assert!(same >= 7, "{name}: the same step in only {same} of 10 samples");
+
+    // The virtual display is taken away under the running theme.
+    let on = |removed: bool| {
+        shown
+            .iter()
+            .find(|(_, display, _)| (display.id == added) == removed)
+            .map(|(_, display, renderer)| (*display, *renderer))
+            .unwrap_or_else(|| panic!("{name}: no renderer on a display of each kind: {shown:?}"))
+    };
+    let (_, gone) = on(true);
+    let (stays, kept) = on(false);
+    let reports = crash_reports();
+    fixture.expect("display remove", "display removed");
+    let ended = wait_until_gone(gone.pid, 10.0);
+    println!(
+        "macos engines: {name}: the renderer {} of the removed display ended after {ended:?}",
+        gone.pid
+    );
+    assert!(
+        ended.is_some(),
+        "{name}: the renderer of the removed display still runs after 10 s"
+    );
+    sees_steps(&stays, 3, 15, &folder.join(format!("{name}-sync-kept.png")));
+    if let Err(problem) = displays_rest(fixture, 1) {
+        println!("macos engines: after the display was removed: {problem}");
+    }
+    assert!(
+        process_alive(kept.pid),
+        "{name}: the renderer of the display that stays ended"
+    );
+    let new: Vec<String> = crash_reports().difference(&reports).cloned().collect();
+    assert!(new.is_empty(), "{name}: crash reports {new:?}");
+    // Also requires that no renderer crashed and that both ended in order.
+    stage.stop();
+}
+
+/// D-043 on macOS: each engine shows the same step of a theme on two displays at the same moment, read from one capture
+/// of both, and the loss of one display ends one renderer.
+#[test]
+#[ignore = "plays the steps with each engine over two displays, one of them virtual; rust.yml runs it on the macOS legs"]
+fn every_engine_shares_one_time_base_over_two_displays() {
+    const NAME: &str = "every_engine_shares_one_time_base_over_two_displays";
+    if !full_set(NAME) {
+        return;
+    }
+    earlier_questions();
+    steps_webm();
+    let mut fixture = Fixture::start();
+    for engine in EVERY_ENGINE {
+        shares_one_time_base(&mut fixture, engine);
     }
     passed(NAME);
 }
