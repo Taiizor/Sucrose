@@ -1046,16 +1046,17 @@ fn a_killed_cef_renderer_leaves_no_helper() {
     passed(NAME);
 }
 
-/// A page that asks for the microphone, the camera and the screen when `askAll()` is called, says what each answer was
-/// and turns its centre [`ARRIVED`] only when all three were refused.
+/// A page that asks for the screen, the microphone and the camera when `askAll()` is called, says what each answer was
+/// and turns its centre [`ARRIVED`] only when all three were refused. The screen comes first: it needs the gesture of the
+/// call, which is over after a few seconds.
 fn asking_page() -> String {
     let script = r#"
 async function askAll() {
   const media = navigator.mediaDevices;
   const asks = {
+    screen: () => media.getDisplayMedia({ video: true }),
     microphone: () => media.getUserMedia({ audio: true }),
     camera: () => media.getUserMedia({ video: true }),
-    screen: () => media.getDisplayMedia({ video: true }),
   };
   const answers = {};
   for (const name in asks) {
@@ -1102,6 +1103,23 @@ fn cef_asks_the_person_nothing() {
             "{name} was not refused: {answer}"
         );
     }
+    // A runner has no microphone and no camera, which Chromium answers without asking anybody ("NotFoundError"). A screen
+    // it has, so that answer and the line of the log prove that Sucrose's handler refuses.
+    let screen = answers["screen"].as_str().unwrap_or_default();
+    assert!(
+        screen.starts_with("NotAllowedError"),
+        "the screen was not refused by a handler: {screen}"
+    );
+    let refusals = wait_until("the refusal of Sucrose's handler in the log", 10, || {
+        let log = stage.slot_log(renderer.slot);
+        let refusals: Vec<String> = log
+            .lines()
+            .filter(|line| line.contains("which is refused"))
+            .map(str::to_owned)
+            .collect();
+        if refusals.is_empty() { Err(log) } else { Ok(refusals) }
+    });
+    println!("macos engines: {NAME}: refused by Sucrose's handler: {refusals:#?}");
     // A dialog that is shown answers nobody here: the read of the page would run into its time limit.
     let dialogs = page_value(
         port,
@@ -1118,10 +1136,6 @@ fn cef_asks_the_person_nothing() {
         &folder.join("cef-asks.png"),
     );
     let log = stage.slot_log(renderer.slot);
-    println!(
-        "macos engines: {NAME}: refused by Sucrose's handler: {}",
-        log.contains("which is refused")
-    );
     assert!(
         !log.contains("CEF did not take the preference"),
         "Chromium's own lookup of a failed page stays on: {log}"
