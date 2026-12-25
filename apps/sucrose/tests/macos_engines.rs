@@ -3910,6 +3910,24 @@ fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: 
     let pids = processes_now(engine, paused.fixture, renderer.pid, &before);
     let resumed = cost(&pids);
 
+    let log = paused.stage.slot_log(renderer.slot);
+    let gone: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("the held frame goes anyway"))
+        .collect();
+    for line in log
+        .lines()
+        .filter(|line| line.contains("held frame released"))
+        .chain(gone.iter().copied())
+    {
+        println!("macos engines: {name}: {line}");
+    }
+    // A page that draws nothing under the held picture keeps it to its limit after both resumes; a slow one does so once.
+    assert!(
+        !engine.page || gone.len() < 2,
+        "{name}: the page never drew under the held picture: {gone:?}"
+    );
+
     let state = |(memory, cpu): (f64, f64)| format!("{memory:.0}/{cpu:.1}%");
     println!(
         "macos engines measurement pause {name} playing {} light {} heavy {} resumed {}{}",

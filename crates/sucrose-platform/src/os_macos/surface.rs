@@ -4,12 +4,13 @@
 //!
 //! AppKit moves a window whose display goes away, and a change of the displays or of the Space must not leave the
 //! wallpaper somewhere else, so the surface watches for both and puts itself back. The held frame of a Heavy pause is a
-//! second window above it (hold.rs), which moves with it.
+//! view of the same window (hold.rs), so it goes where the window goes.
 //!
-//! An engine draws into a view of the surface's own, a subview of the window's content view, which clips it. Mostly it
-//! fills the window. With separate Spaces a window is shown on one display only, so a Span is one surface per display,
-//! each with a view as large as the whole picture, placed so that the window shows its display's part (D-075); the view
-//! stays the same one when a surface gains or loses its picture.
+//! An engine draws into a view of the surface's own, a subview of the window's content view, which clips it; only the
+//! held frame lies beside it there, in front. Mostly the engine's view fills the window. With separate Spaces a window is
+//! shown on one display only, so a Span is one surface per display, each with a view as large as the whole picture, placed
+//! so that the window shows its display's part (D-075); the view stays the same one when a surface gains or loses its
+//! picture.
 
 use std::{
     cell::{Cell, RefCell},
@@ -24,7 +25,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
+    NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
@@ -163,7 +164,7 @@ fn collection_behavior() -> NSWindowCollectionBehavior {
 
 /// A black borderless window at the surface's level with the frame `frame`, which ignores the mouse and cannot become
 /// key. It is not on screen yet.
-pub(super) fn wallpaper_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
+fn wallpaper_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
     // SAFETY: on the main thread. What AppKit asks of a window made in code is that it is not also released by
     // `close`, which is turned off right below.
     let window = unsafe {
@@ -193,11 +194,6 @@ impl State {
     /// The window's number in the window server's list; 0 while the window has none.
     fn number(&self) -> u32 {
         u32::try_from(self.window.windowNumber()).unwrap_or(0)
-    }
-
-    /// The window of the held frame, if one is held; the borrow ends before the caller touches it.
-    fn held_window(&self) -> Option<Retained<NSWindow>> {
-        self.held.borrow().as_ref().map(Held::window)
     }
 
     /// Gives the view its place: over the whole window, which it then follows, or the frame of its picture, which the
@@ -266,17 +262,7 @@ impl State {
         if self.place_view() {
             changed = true;
         }
-        if let Some(held) = self.held_window() {
-            if differs(display::point_rect(held.frame()), wanted) {
-                held.setFrame_display(ns_rect(wanted), true);
-            }
-            // The held frame first and the surface right below it: ordered in front, the surface would cover the
-            // picture for a moment, and it is black while the engine has let go of its own.
-            held.orderFrontRegardless();
-            window.orderWindow_relativeTo(NSWindowOrderingMode::Below, held.windowNumber());
-        } else {
-            window.orderFrontRegardless();
-        }
+        window.orderFrontRegardless();
         if changed {
             tracing::info!(
                 window = window.windowNumber(),
@@ -442,9 +428,6 @@ impl DesktopSurface {
                 picture = ?picture,
                 "the view of the desktop surface placed"
             );
-            if let Some(held) = self.state.held_window() {
-                held.setFrame_display(target.frame, true);
-            }
             let actual = pixel_rect(frame_points(&self.state.window, target.main_height), target.factor);
             Ok(Placement {
                 target: rect,
@@ -458,37 +441,34 @@ impl DesktopSurface {
     }
 
     /// Copies the picture the window server shows for the surface and returns the share of its pixels that are not
-    /// black. When that share is at least 0.01 the surface shows the copy in a window right above itself, until
-    /// [`DesktopSurface::release_frame`]; a lower share keeps nothing, so the caller leaves the engine's own picture
-    /// alone and the desktop never turns black (D-044).
+    /// black. When that share is at least 0.01 the surface shows the copy in its own window, in front of whatever an
+    /// engine draws there, until [`DesktopSurface::release_frame`]; a lower share keeps nothing, so the caller leaves the
+    /// engine's own picture alone and the desktop never turns black (D-044).
+    ///
+    /// A frame held before goes first. The window server shows what lay under it only with its next pass, so let some time
+    /// go by after [`DesktopSurface::release_frame`]: a copy taken at once can still be of the frame that was held.
     ///
     /// # Errors
     /// [`PlatformError::Unsupported`] on a macOS that no longer has the call that copies a window, and
     /// [`PlatformError::Failed`] when the window server gives no picture or one that cannot be read.
     pub fn hold_frame(&self) -> Result<f32, PlatformError> {
         autoreleasepool(|_| {
-            // A copy held before goes first: the new one is of what the surface shows now.
             self.release_frame();
-            let window = &self.state.window;
-            let (share, held) = hold::hold(self.state.number(), window.frame(), window.backingScaleFactor())?;
+            let (share, held) = hold::hold(&self.state.window, self.state.number())?;
             *self.state.held.borrow_mut() = held;
             Ok(share)
         })
     }
 
-    /// Puts the held frame above the surface, where it is from the start: it is above whatever an engine draws into
-    /// the surface. `false` when no frame is held.
+    /// Nothing to do: the held frame is in front of whatever an engine draws into the surface from the start. `false` when
+    /// no frame is held.
     pub fn raise_held_frame(&self) -> bool {
-        let Some(held) = self.state.held_window() else {
-            return false;
-        };
-        hold::raise(&held, self.state.number());
-        true
+        self.holds_frame()
     }
 
-    /// Removes the window of the held frame and frees the picture; nothing happens when none is held.
+    /// Removes the held frame from the surface's window and frees the picture; nothing happens when none is held.
     pub fn release_frame(&self) {
-        // Taken out first: closing its window must find the cell free.
+        // Taken out first: removing its view must find the cell free.
         let held = self.state.held.borrow_mut().take();
         drop(held);
     }

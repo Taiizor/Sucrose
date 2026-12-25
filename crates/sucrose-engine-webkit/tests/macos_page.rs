@@ -1345,8 +1345,15 @@ document.title = 'ready';
         pause(false, PauseLevel::Light);
         wait_until_it(plays, "after light", &web_view, &mut pump);
 
+        // As the renderer does it (apps/sucrose/src/render/heavy.rs): the surface holds the picture before the view lets go
+        // of its own, and until the page has painted again.
         pause(true, PauseLevel::Light);
-        pump.on_wake();
+        wait_until_it(rests, "before heavy", &web_view, &mut pump);
+        let share = surface
+            .hold_frame()
+            .unwrap_or_else(|error| panic!("the surface's picture cannot be held: {error}"));
+        eprintln!("macos_page: pause holds a picture of which {share:.3} is not black");
+        assert!(surface.holds_frame(), "no picture to hold: {share}");
         pause(true, PauseLevel::Heavy);
         wait_until_it(is_held, "heavy", &web_view, &mut pump);
         assert!(engine.held_frame_above() && !engine.shows_resumed_picture());
@@ -1362,6 +1369,9 @@ document.title = 'ready';
             pump.on_wake();
             (engine.shows_resumed_picture(), String::new())
         });
+        // It came although the held frame still lay over the page.
+        assert!(surface.holds_frame());
+        surface.release_frame();
         let painted = drawn(&web_view).frames;
         eprintln!(
             "macos_page: pause painted again after {} ms, {} frames",

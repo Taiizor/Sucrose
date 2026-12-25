@@ -1,27 +1,35 @@
 //! The held frame of a Heavy pause (D-044): a copy of the picture the window server shows for the surface's own window,
-//! in a second borderless window right above it.
+//! in a view of that same window, above the view an engine draws into.
+//!
+//! It is no window of its own. macOS tells a window when others cover all of it (`NSWindow.occlusionState`), and a web
+//! engine then stops drawing: WebKit (`PageClientImpl::isViewVisible`) and Chromium (`WindowOcclusionCheckerMac`) both
+//! go by the window's state. The held frame goes only once the page has drawn again (`Engine::shows_resumed_picture`), so
+//! under a second window of the same size page and frame would wait for each other. A view covers no window.
+//!
+//! An engine puts everything into the surface's view (`DesktopSurface::native_handle`), so what it adds, replaces or
+//! removes there stays below the held frame, the sibling of that view. That holds for OpenGL too (mpv, libVLC): in a
+//! window whose views have layers AppKit gives the view of an `NSOpenGLContext` a layer that shows it. The order of the
+//! two siblings is also in the `zPosition` of the held layer, so it does not depend on when an engine makes a layer.
 //!
 //! The copy comes from `CGWindowListCreateImage`, which Apple has marked for removal in favour of ScreenCaptureKit
 //! (06-CONTEXT D-52 item 6), so it is looked up at run time: without it, or when it gives a black picture, nothing is
 //! held and the wallpaper stays at the Light pause. Only the number of the surface's own window is ever passed to it,
 //! never the screen or another application's window.
 //!
-//! The picture is kept once, as the contents of the window's layer: about 4 bytes per pixel of the display (some 60 MB
+//! The picture is kept once, as the contents of the view's layer: about 4 bytes per pixel of the display (some 60 MB
 //! on a 5K one), freed when the frame is released. Reading it for the share takes a second copy for that moment.
 
 use std::{ffi::c_void, mem, mem::ManuallyDrop, ptr::NonNull, sync::OnceLock};
 
-use objc2::{MainThreadMarker, rc::Retained, rc::autoreleasepool, runtime::AnyObject};
-use objc2_app_kit::{NSWindow, NSWindowOrderingMode};
+use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, rc::autoreleasepool, runtime::AnyObject};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindow};
 use objc2_core_foundation::{CFRetained, CFType, CGRect};
 use objc2_core_graphics::{
     CGBitmapInfo, CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo, CGRectNull, CGWindowImageOption,
     CGWindowListOption,
 };
-use objc2_foundation::{NSInteger, NSRect};
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use super::surface::wallpaper_window;
 use crate::{
     PlatformError,
     held_frame::{KEEP_SHARE, colour_offset, share_not_black},
@@ -31,43 +39,42 @@ use crate::{
 /// it returns is the caller's (Create rule), or null.
 type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *mut CGImage;
 
-/// The window that shows a held picture.
+/// The place of the held layer in front of its siblings, whose `zPosition` is 0.
+const IN_FRONT: f64 = 1.0;
+
+/// The view that shows a held picture.
 #[derive(Debug)]
 pub(super) struct Held {
     /// Released by `drop` inside its autorelease pool, as `layer` is.
-    window: ManuallyDrop<Retained<NSWindow>>,
-    /// The layer of the window's view; its contents are the picture.
+    view: ManuallyDrop<Retained<NSView>>,
+    /// The layer of the view; its contents are the picture.
     layer: ManuallyDrop<Retained<CALayer>>,
-}
-
-impl Held {
-    /// The window, to move or to order it.
-    pub(super) fn window(&self) -> Retained<NSWindow> {
-        Retained::clone(&self.window)
-    }
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         autoreleasepool(|_| {
-            // The picture goes now, not when AppKit frees the window.
-            // SAFETY: nil is what a layer without contents has.
-            unsafe { self.layer.setContents(None) };
-            self.window.orderOut(None);
-            self.window.close();
+            without_animation(|| {
+                // The picture goes now, not when AppKit frees the view.
+                // SAFETY: nil is what a layer without contents has.
+                unsafe { self.layer.setContents(None) };
+                self.view.removeFromSuperview();
+            });
+            // To the window server now, as in `hold`.
+            CATransaction::flush();
             // SAFETY: `drop` runs once and neither field is read after this.
             unsafe {
-                ManuallyDrop::drop(&mut self.window);
+                ManuallyDrop::drop(&mut self.view);
                 ManuallyDrop::drop(&mut self.layer);
             }
         });
     }
 }
 
-/// Copies what the window `window_number` shows and returns the share of its pixels that are not black. From
-/// [`KEEP_SHARE`] on the copy is also shown, in a window with the frame `frame` (Cocoa's points, at `scale` pixels per
-/// point) right above that window.
-pub(super) fn hold(window_number: u32, frame: NSRect, scale: f64) -> Result<(f32, Option<Held>), PlatformError> {
+/// Copies what `window`, the surface's own with the number `window_number`, shows and returns the share of its pixels
+/// that are not black. From [`KEEP_SHARE`] on the copy is also shown, over all of that window and in front of everything
+/// in it, and follows its size.
+pub(super) fn hold(window: &NSWindow, window_number: u32) -> Result<(f32, Option<Held>), PlatformError> {
     let Some(mtm) = MainThreadMarker::new() else {
         return Err(failed("AppKit runs only on the process main thread"));
     };
@@ -77,35 +84,43 @@ pub(super) fn hold(window_number: u32, frame: NSRect, scale: f64) -> Result<(f32
         if share < KEEP_SHARE {
             return Ok((share, None));
         }
-        let window = wallpaper_window(mtm, frame);
-        let Some(view) = window.contentView() else {
-            return Err(failed("the window of the held frame has no content view"));
-        };
+        let content = window
+            .contentView()
+            .ok_or_else(|| failed("the surface's window has no content view"))?;
+        let bounds = content.bounds();
         let layer = CALayer::new();
         let picture: &CFType = image.as_ref();
         let picture: &AnyObject = picture.as_ref();
         // SAFETY: a CGImage is one of the two things the contents of a layer can be.
         unsafe { layer.setContents(Some(picture)) };
-        layer.setContentsScale(scale);
+        layer.setContentsScale(window.backingScaleFactor());
+        layer.setFrame(bounds);
+        layer.setZPosition(IN_FRONT);
+        let view = NSView::initWithFrame(NSView::alloc(mtm), bounds);
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
         // The layer before `wantsLayer`: the view then hosts it, and AppKit never draws over its contents.
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
-        raise(&window, window_number);
-        window.display();
+        // The last subview is the front one.
+        without_animation(|| content.addSubview(&view));
         // To the window server now: the engine lets go of its picture right after this returns.
         CATransaction::flush();
         let held = Held {
-            window: ManuallyDrop::new(window),
+            view: ManuallyDrop::new(view),
             layer: ManuallyDrop::new(layer),
         };
         Ok((share, Some(held)))
     })
 }
 
-/// Puts the window of a held frame right above the window `below`, without activating the process.
-pub(super) fn raise(window: &NSWindow, below: u32) {
-    window.orderFrontRegardless();
-    window.orderWindow_relativeTo(NSWindowOrderingMode::Above, below as NSInteger);
+/// Runs `change` without the animations Core Animation adds to a change of a layer that no view draws.
+fn without_animation(change: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    change();
+    CATransaction::commit();
 }
 
 fn failed(message: impl Into<String>) -> PlatformError {

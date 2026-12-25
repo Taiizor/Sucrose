@@ -4,7 +4,8 @@
 //! black. After a resume the held frame stays until the engine shows its own picture again: at least a second, and for
 //! an engine with a clock (mpv, which loads the file again) until its first frame after the resume. An engine that shows
 //! its window again before it has painted into it (CEF) gets the held frame above its windows from the hold on, and
-//! after the second the frame waits until the engine says it produces frames again.
+//! after the second the frame waits until the engine says it produces frames again. On macOS the held frame is above what
+//! any engine draws, in the surface's own window. The wait has a limit ([`release_limit`]).
 //!
 //! Two threads take part. The IPC reader carries out the service's pause commands through [`Heavy::set_paused`]; the
 //! thread that owns the surface (the only one that may capture it) runs [`Step`] from its message loop and arms its
@@ -34,7 +35,14 @@ const RELEASE_DELAY_MS: u32 = 1000;
 /// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether the engine shows its own picture.
 const RELEASE_POLL_MS: u32 = 50;
 /// How long the held frame waits at most for the engine's picture after a resume; then it goes anyway.
-const RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+const RELEASE_TIMEOUT: Duration = release_limit(cfg!(target_os = "macos"));
+
+/// [`RELEASE_TIMEOUT`] on macOS and elsewhere. Wide elsewhere: a page draws although it is covered, and an mpv reload of a
+/// 4K clip took up to 4.7 s (D-044). Short on macOS, where a page draws nothing while its window cannot be seen (D-087),
+/// so its answer may not come at all: a person who then uncovers the wallpaper must not look at an old picture for long.
+const fn release_limit(macos: bool) -> Duration {
+    Duration::from_secs(if macos { 3 } else { 30 })
+}
 
 /// What the IPC thread asks of the surface thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,7 +233,7 @@ impl Step {
                     return true;
                 }
                 let waited = self.resumed.elapsed();
-                match release_step(shows_picture(engine.as_ref()), waited) {
+                match release_step(shows_picture(engine.as_ref()), waited, RELEASE_TIMEOUT) {
                     Release::Wait => {
                         timers.set(RELEASE_TIMER, RELEASE_POLL_MS);
                         return true;
@@ -257,15 +265,16 @@ enum Release {
     Now,
     /// The engine shows no picture yet: the frame stays until the next check.
     Wait,
-    /// The engine showed no picture within [`RELEASE_TIMEOUT`]: the frame goes anyway.
+    /// The engine showed no picture within the limit: the frame goes anyway.
     GiveUp,
 }
 
-/// The check `waited` after a resume, with `picture` saying whether the engine shows its own picture again.
-fn release_step(picture: bool, waited: Duration) -> Release {
+/// The check `waited` after a resume, with `picture` saying whether the engine shows its own picture again; the frame
+/// waits for it no longer than `limit`.
+fn release_step(picture: bool, waited: Duration, limit: Duration) -> Release {
     if picture {
         Release::Now
-    } else if waited >= RELEASE_TIMEOUT {
+    } else if waited >= limit {
         Release::GiveUp
     } else {
         Release::Wait
@@ -468,20 +477,28 @@ mod tests {
     #[test]
     fn the_held_frame_waits_for_the_picture_and_goes_with_it() {
         let ms = Duration::from_millis;
-        assert_eq!(release_step(false, ms(0)), Release::Wait);
-        assert_eq!(release_step(false, ms(u64::from(RELEASE_DELAY_MS))), Release::Wait);
-        // A reload of 2-4 s (04-71 H1: 2.1-2.9 s, a 4K clip on two monitors 4.0 s) keeps the frame.
-        assert_eq!(release_step(false, ms(4_000)), Release::Wait);
-        assert_eq!(release_step(true, ms(u64::from(RELEASE_DELAY_MS))), Release::Now);
-        assert_eq!(release_step(true, ms(4_050)), Release::Now);
+        for macos in [false, true] {
+            let step = |picture, waited| release_step(picture, waited, release_limit(macos));
+            assert_eq!(step(false, ms(0)), Release::Wait);
+            assert_eq!(step(false, ms(u64::from(RELEASE_DELAY_MS))), Release::Wait);
+            assert_eq!(step(true, ms(u64::from(RELEASE_DELAY_MS))), Release::Now);
+            assert_eq!(step(true, ms(4_050)), Release::Now);
+        }
+        // A reload of 2-4 s (04-71 H1: 2.1-2.9 s, a 4K clip on two monitors 4.0 s) keeps the frame on Windows.
+        assert_eq!(release_step(false, ms(4_000), release_limit(false)), Release::Wait);
     }
 
     #[test]
     fn the_held_frame_goes_anyway_after_the_timeout() {
         let one = Duration::from_millis(1);
-        assert_eq!(release_step(false, RELEASE_TIMEOUT - one), Release::Wait);
-        assert_eq!(release_step(false, RELEASE_TIMEOUT), Release::GiveUp);
-        assert_eq!(release_step(false, RELEASE_TIMEOUT + one), Release::GiveUp);
-        assert_eq!(release_step(true, RELEASE_TIMEOUT + one), Release::Now);
+        for (macos, seconds) in [(false, 30), (true, 3)] {
+            let limit = Duration::from_secs(seconds);
+            let step = |picture, waited| release_step(picture, waited, release_limit(macos));
+            assert_eq!(step(false, limit - one), Release::Wait);
+            assert_eq!(step(false, limit), Release::GiveUp);
+            assert_eq!(step(false, limit + one), Release::GiveUp);
+            assert_eq!(step(true, limit + one), Release::Now);
+        }
+        assert_eq!(RELEASE_TIMEOUT, release_limit(cfg!(target_os = "macos")));
     }
 }

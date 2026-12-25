@@ -25,8 +25,11 @@ mod macos {
     use std::{
         cell::{Cell, RefCell},
         collections::{HashSet, VecDeque},
-        env, fs,
+        env,
+        ffi::c_void,
+        fs,
         io::{BufRead, BufReader, Write},
+        mem,
         os::unix::{fs::MetadataExt, process::ExitStatusExt},
         path::{Path, PathBuf},
         process::{self, Child, ChildStdin, Command, Stdio},
@@ -40,7 +43,7 @@ mod macos {
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use objc2::{
-        ClassType, MainThreadMarker, Message, msg_send,
+        ClassType, MainThreadMarker, MainThreadOnly, Message, msg_send,
         rc::{Retained, autoreleasepool},
         runtime::{AnyClass, AnyObject, AnyProtocol, Imp, NSObject, NSObjectProtocol as _, Sel},
         sel,
@@ -49,13 +52,16 @@ mod macos {
         NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
         NSApplicationDidChangeScreenParametersNotification, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
         NSMenu, NSMenuDidAddItemNotification, NSMenuDidBeginTrackingNotification, NSSavePanel, NSStatusBarButton,
-        NSStatusWindowLevel, NSView, NSWindow, NSWorkspace, NSWorkspaceActiveSpaceDidChangeNotification,
-        NSWorkspaceDidWakeNotification, NSWorkspaceSessionDidBecomeActiveNotification,
-        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillPowerOffNotification,
-        NSWorkspaceWillSleepNotification,
+        NSStatusWindowLevel, NSView, NSWindow, NSWindowOcclusionState, NSWorkspace,
+        NSWorkspaceActiveSpaceDidChangeNotification, NSWorkspaceDidWakeNotification,
+        NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillPowerOffNotification, NSWorkspaceWillSleepNotification,
     };
-    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use objc2_core_graphics::{CGColor, CGWindowListCreate, CGWindowListOption, kCGNullWindowID};
+    use objc2_core_foundation::{CFRetained, CFRunLoop, CGRect, kCFRunLoopDefaultMode};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColor, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo, CGRectNull,
+        CGWindowImageOption, CGWindowListOption, kCGColorSpaceSRGB,
+    };
     use objc2_foundation::{
         NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
         NSNotificationName, NSPoint, NSRect, NSRunLoopCommonModes, NSSize, NSString,
@@ -860,45 +866,109 @@ mod macos {
         }
     }
 
-    /// The numbers of all windows on screen in the window server's order, the front one first (which the list of
-    /// [`window_server_windows`], off-screen ones included, does not promise).
-    fn front_to_back() -> Vec<u32> {
-        let Some(list) = CGWindowListCreate(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID) else {
-            return Vec::new();
-        };
-        (0..list.count())
-            .map(|index| {
-                // SAFETY: the index is in range. The values of this list are window numbers, not pointers to read.
-                let value = unsafe { list.value_at_index(index) };
-                u32::try_from(value.addr()).unwrap_or(0)
-            })
-            .collect()
-    }
+    /// `CGWindowListCreateImage`, as src/os_macos/hold.rs looks it up.
+    type CreateImage = unsafe extern "C" fn(CGRect, u32, u32, u32) -> *mut CGImage;
 
-    /// The held frame of `surface` is the other window at its level, in front of it and with its bounds.
-    fn held_window_above(surface: &DesktopSurface, what: &str) {
-        let windows = wait_for_surface_windows(2);
-        let order = front_to_back();
-        eprintln!("macos_main_thread: {what}: {windows:?}");
-        let (own, held): (Vec<&WindowEntry>, Vec<&WindowEntry>) = windows
-            .iter()
-            .partition(|window| window.number == surface.window_number());
-        assert_eq!((own.len(), held.len()), (1, 1), "{what}: {windows:?}");
-        let place = |number: u32| {
-            order
-                .iter()
-                .position(|listed| *listed == number)
-                .unwrap_or_else(|| panic!("{what}: window {number} is not in {order:?}"))
+    /// The colour of what the window server shows for the window of `surface`: red, green and blue in sRGB, its whole
+    /// picture drawn into one pixel.
+    fn colour_of(surface: &DesktopSurface) -> [u8; 3] {
+        // SAFETY: a NUL-terminated name, searched in what the process has loaded (CoreGraphics is linked).
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCreateImage".as_ptr()) };
+        assert!(!symbol.is_null(), "this macOS has no CGWindowListCreateImage");
+        // SAFETY: the symbol of this name is the function of this signature (CGWindow.h).
+        let create = unsafe { mem::transmute::<*mut c_void, CreateImage>(symbol) };
+        // SAFETY: a constant of CoreGraphics that is never written; it asks for the window's own bounds.
+        let bounds = unsafe { CGRectNull };
+        // SAFETY: plain values; the list is the one window of the surface.
+        let image = unsafe {
+            create(
+                bounds,
+                CGWindowListOption::OptionIncludingWindow.0,
+                surface.window_number(),
+                CGWindowImageOption::BoundsIgnoreFraming.0,
+            )
         };
-        assert!(
-            place(held[0].number) < place(own[0].number),
-            "{what}: the held frame is not in front: {order:?}"
+        let image = NonNull::new(image).expect("the window server gives a picture of the own window");
+        // SAFETY: a non-null result is an image the caller owns, released once when this is dropped.
+        let image = unsafe { CFRetained::from_raw(image) };
+        // SAFETY: a constant of CoreGraphics that is never written.
+        let srgb = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("the sRGB colour space");
+        let mut pixel = [0_u8; 4];
+        // SAFETY: `pixel` is one row of one pixel of four bytes, as the context is told, and outlives the context, which is
+        // dropped before the bytes are read.
+        let context = unsafe {
+            CGBitmapContextCreate(
+                pixel.as_mut_ptr().cast(),
+                1,
+                1,
+                8,
+                4,
+                Some(&srgb),
+                CGImageAlphaInfo::PremultipliedLast.0,
+            )
+        }
+        .expect("a bitmap of one pixel");
+        CGContext::draw_image(
+            Some(&context),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1.0, 1.0)),
+            Some(&image),
         );
-        assert!(at(held[0], own[0].bounds), "{what}: {windows:?}");
+        drop(context);
+        [pixel[0], pixel[1], pixel[2]]
     }
 
-    /// A picture that is not black is held above the surface and released again; a black one is not held.
+    /// The window of `surface` shows the colour whose one lit channel is `channel` (0 red, 1 green, 2 blue).
+    fn shows_channel(surface: &DesktopSurface, channel: usize, what: &str) {
+        let colour = colour_of(surface);
+        eprintln!("macos_main_thread: {what}: the surface shows {colour:?}");
+        assert!(
+            (0..3).all(|at| if at == channel {
+                colour[at] > 180
+            } else {
+                colour[at] < 90
+            }),
+            "{what}: {colour:?}"
+        );
+    }
+
+    /// Whether macOS counts at least a part of the surface's window as visible, which WebKit and Chromium ask before a page
+    /// draws a frame.
+    fn is_visible(surface: &DesktopSurface) -> bool {
+        window_of(surface)
+            .occlusionState()
+            .contains(NSWindowOcclusionState::Visible)
+    }
+
+    /// The held frame of `surface` is a view of the surface's own window: in front of the engine's view, as large as the
+    /// window, and no second window that would cover the first.
+    fn held_in_the_window(surface: &DesktopSurface, what: &str) {
+        let windows = wait_for_surface_windows(1);
+        assert_eq!(windows[0].number, surface.window_number(), "{what}: {windows:?}");
+        let content = window_of(surface).contentView().expect("the window has a content view");
+        let views = content.subviews();
+        assert_eq!(views.count(), 2, "{what}: the engine's view and the held frame");
+        let front = views.lastObject().expect("two views");
+        let (frame, bounds) = (front.frame(), content.bounds());
+        let visible = is_visible(surface);
+        eprintln!("macos_main_thread: {what}: held at {frame:?} in {bounds:?}, window visible={visible}");
+        assert!(
+            !ptr::eq(Retained::as_ptr(&front), view_of(surface)),
+            "{what}: the engine's view is in front"
+        );
+        let apart = [
+            frame.origin.x - bounds.origin.x,
+            frame.origin.y - bounds.origin.y,
+            frame.size.width - bounds.size.width,
+            frame.size.height - bounds.size.height,
+        ];
+        assert!(apart.iter().all(|edge| edge.abs() <= 0.5), "{what}: {frame:?}");
+        assert!(visible, "{what}: macOS counts the window as covered");
+    }
+
+    /// A picture that is not black is held in front of whatever an engine draws, in a window that macOS still counts as
+    /// visible, and released again; a black one is not held.
     fn held_frame_checks() {
+        let mtm = MainThreadMarker::new().expect("the main thread");
         let platform = sucrose_platform::current();
         let monitors = platform.monitors();
         let primary = monitors.first().expect("the OS reports a monitor");
@@ -912,6 +982,11 @@ mod macos {
         let layer = view.layer().expect("a view that wants a layer has one");
         layer.setBackgroundColor(Some(&CGColor::new_srgb(1.0, 0.0, 0.0, 1.0)));
         run_loop_for(Duration::from_secs(1));
+        assert!(
+            settle_until(|| is_visible(&surface)),
+            "macOS counts the surface's window as covered before anything is held"
+        );
+        shows_channel(&surface, 0, "before the hold");
 
         let share = surface
             .hold_frame()
@@ -920,20 +995,46 @@ mod macos {
         assert!(share > 0.9, "share {share}");
         assert!(surface.holds_frame());
         assert!(surface.raise_held_frame());
-        held_window_above(&surface, "held");
+        // Past the moment macOS needs to tell a window that it is covered.
+        run_loop_for(Duration::from_secs(1));
+        held_in_the_window(&surface, "held");
 
-        // It moves with the surface and stays in front when the surface is put back.
+        // What an engine does on its resume: the view it draws into changes, and it adds one of its own.
+        layer.setBackgroundColor(Some(&CGColor::new_srgb(0.0, 1.0, 0.0, 1.0)));
+        let added = NSView::initWithFrame(NSView::alloc(mtm), view.bounds());
+        added.setWantsLayer(true);
+        view.addSubview(&added);
+        added
+            .layer()
+            .expect("a view that wants a layer has one")
+            .setBackgroundColor(Some(&CGColor::new_srgb(0.0, 0.0, 1.0, 1.0)));
+        run_loop_for(Duration::from_millis(500));
+        shows_channel(&surface, 0, "held above a new view of the engine");
+
+        // It has the size of the surface and stays in front when the surface is put back.
         surface
             .set_rect(primary.work)
             .unwrap_or_else(|error| panic!("cannot move to the work area: {error}"));
-        held_window_above(&surface, "held after a move");
+        held_in_the_window(&surface, "held after a move");
         post_screen_change();
         run_loop_for(Duration::from_millis(500));
-        held_window_above(&surface, "held after a display change");
+        held_in_the_window(&surface, "held after a display change");
+        shows_channel(&surface, 0, "held after a display change");
 
         surface.release_frame();
         assert!(!surface.holds_frame());
         assert!(!surface.raise_held_frame());
+        run_loop_for(Duration::from_millis(500));
+        shows_channel(&surface, 2, "after the release");
+        assert_eq!(
+            window_of(&surface)
+                .contentView()
+                .expect("a content view")
+                .subviews()
+                .count(),
+            1,
+            "the view of the held frame stays"
+        );
         let left = wait_for_surface_windows(1);
         assert_eq!(left[0].number, surface.window_number(), "{left:?}");
         drop(surface);
