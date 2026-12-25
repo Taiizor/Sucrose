@@ -6,9 +6,11 @@ mod common;
 use std::{path::Path, time::Duration};
 
 use common::readings::{
-    LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps, kept_its_time,
-    next_look, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
+    kept_its_time, next_look, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
+use sucrose_engine::sync::{Follower, SyncAction, frame_period};
+use sucrose_ipc::protocol::ClockTick;
 
 /// The program that writes `steps.mp4` and its shorter and longer twins.
 fn swift() -> String {
@@ -29,10 +31,14 @@ fn the_step_video_is_written_as_the_tests_read_it() {
     let text = swift();
     // 30 frames a second.
     assert_eq!(number(&text, "stepFrames") * 1000.0 / 30.0, f64::from(STEP_MS));
-    for (file, name, seconds) in [
-        ("steps.mp4", "stepsSeconds", STEPS_SECONDS),
-        ("steps-once.mp4", "stepsOnceSeconds", STEPS_ONCE_SECONDS),
-        ("steps-long.mp4", "stepsLongSeconds", STEPS_LONG_SECONDS),
+    // Whole frames to a step, so that a step never ends in the middle of one.
+    assert_eq!(number(&text, "fewFramesLast") * f64::from(FEW_FRAMES_FPS), 30.0);
+    assert_eq!(STEP_MS * FEW_FRAMES_FPS % 1000, 0);
+    for (file, name, seconds, frames) in [
+        ("steps.mp4", "stepsSeconds", STEPS_SECONDS, "1"),
+        ("steps-3fps.mp4", "stepsSeconds", STEPS_SECONDS, "fewFramesLast"),
+        ("steps-once.mp4", "stepsOnceSeconds", STEPS_ONCE_SECONDS, "1"),
+        ("steps-long.mp4", "stepsLongSeconds", STEPS_LONG_SECONDS, "1"),
     ] {
         assert_eq!(number(&text, name), f64::from(seconds));
         let movie = text
@@ -41,7 +47,9 @@ fn the_step_video_is_written_as_the_tests_read_it() {
             .unwrap_or_else(|| panic!("MakeVideo.swift writes {file}"))
             .0;
         assert!(
-            movie.contains(&format!("seconds: {name},")) && movie.contains("steps: true"),
+            movie.contains(&format!("seconds: {name},"))
+                && movie.contains(&format!("pattern: [{frames}],"))
+                && movie.contains("steps: true"),
             "{movie}"
         );
     }
@@ -133,6 +141,90 @@ fn a_video_that_keeps_its_time_is_told_from_one_that_stands() {
     assert!(!judged(&readings(5.0, 22, 0.1, 0.0)).0);
     assert!(!kept_its_time(24.0, 22.0));
     assert!(!judged(&readings(5.0, 22, 1.2, 0.0)).0);
+}
+
+/// The position mpv reports while it is at `position` of a video of `fps` frames a second: that of its last frame.
+fn by_frames(position: f64, fps: f64) -> f64 {
+    (position * fps).floor() / fps
+}
+
+#[test]
+fn mpv_keeps_its_time_with_few_frames() {
+    let few = f64::from(FEW_FRAMES_FPS);
+    // Run 51847276534 read 3.07 s of steps.mp4 in 21.55 s: each frame took mpv this long, in seconds.
+    let frame = 21.55 / (3.07 * 30.0);
+    let speed = |fps: f64| (1.0 / (fps * frame)).min(1.0);
+    assert!(!kept_its_time(22.0 * speed(30.0), 22.0));
+    assert!(
+        1.0 / few > 1.4 * frame,
+        "a frame of {frame} s leaves too little of 1/{few} s"
+    );
+    // Positions a third of a second apart say as well as exact ones whether the video kept its time.
+    for start in 0..30 {
+        let judged = |speed: f64| {
+            let coarse: Vec<(f64, f64)> = readings(5.0 + f64::from(start) / 30.0, 22, speed, 0.0)
+                .into_iter()
+                .map(|(at, position)| (at, by_frames(position, few)))
+                .collect();
+            let (video, wall) = went_by(&coarse);
+            kept_its_time(video, wall)
+        };
+        assert!(judged(speed(few)) && !judged(0.7) && !judged(1.1), "from {start}/30 s");
+    }
+}
+
+/// A follower that begins `ahead` seconds before its master, both of a video of `fps` frames a second and both reporting
+/// the position of their last frame: how often it seeks in a minute and how far apart the two ever are, in seconds.
+fn followed_by_frames(fps: f64, phase: f64, ahead: f64) -> (u32, f64) {
+    // The master's readings came about 1.07 s apart in run 51847276534; one takes some ms to the follower.
+    const EVERY: f64 = 1.07;
+    const LATE: f64 = 0.02;
+    let mut follower = Follower::new();
+    let (mut master, mut own, mut speed) = (10.0 + phase, 10.0 + phase + ahead, 1.0);
+    let (mut seeks, mut apart) = (0, 0.0_f64);
+    for reading in 1..=56 {
+        let stamp = f64::from(reading) * EVERY;
+        let tick = ClockTick {
+            position_s: by_frames(master, fps),
+            stamp_ns: (stamp * 1e9) as u64,
+            speed: 1.0,
+            paused: false,
+            loop_gen: 0,
+        };
+        let now = ((stamp + LATE) * 1e9) as u64;
+        let read = by_frames(own + LATE * speed, fps);
+        match follower.step(&tick, now, read, None, frame_period(Some(fps))) {
+            SyncAction::None => {}
+            SyncAction::Speed(new) => speed = new,
+            SyncAction::Seek(to) => {
+                seeks += 1;
+                own = to - LATE;
+            }
+        }
+        apart = apart.max((own - master).abs());
+        master += EVERY;
+        own += EVERY * speed;
+    }
+    (seeks, apart)
+}
+
+#[test]
+fn a_follower_of_few_frames_is_left_alone() {
+    let runs = |fps: f64| {
+        (0..20).flat_map(move |phase| {
+            [-0.3, -0.1, 0.0, 0.1, 0.3]
+                .map(|ahead| (phase, ahead, followed_by_frames(fps, f64::from(phase) / 20.0, ahead)))
+        })
+    };
+    for (phase, ahead, (seeks, apart)) in runs(f64::from(FEW_FRAMES_FPS)) {
+        // Less than half a step apart, which `sync_problem` takes for in step.
+        assert!(
+            seeks == 0 && apart < 0.45,
+            "from {phase}/20 s, {ahead} s ahead: {seeks} seeks, {apart} s apart"
+        );
+    }
+    // Two frames a second would read as a drift of more than half a second when the two are in step.
+    assert!(runs(2.0).any(|(_, _, (seeks, _))| seeks > 0));
 }
 
 #[test]

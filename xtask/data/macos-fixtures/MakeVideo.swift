@@ -14,6 +14,8 @@
 //     steps.mp4        64 s: eight flat colours of 1 s each, over and over, without a sound track, for the cover, pause and
 //                      sync tests (the colours, their order and both lengths are STEPS, STEP_MS and STEPS_SECONDS of
 //                      apps/sucrose/tests/common/readings.rs; apps/sucrose/tests/readings.rs compares them)
+//     steps-3fps.mp4   steps.mp4 with 3 frames a second instead of 30, for mpv, which a hosted Mac draws in software
+//                      (FEW_FRAMES_FPS of readings.rs says why)
 //     steps-once.mp4   the same steps once, 8 s, for the test that lets a video play to its end
 //     steps-long.mp4   the same steps over and over for 96 s, longer than a follower takes to log its second drift
 //                      summary
@@ -76,6 +78,9 @@ enum Fixtures {
             file: "steps.mp4", seconds: stepsSeconds, pattern: [1], tone: false, rotated: false, steps: true,
             sizes: large),
         Movie(
+            file: "steps-3fps.mp4", seconds: stepsSeconds, pattern: [fewFramesLast], tone: false, rotated: false,
+            steps: true, sizes: large),
+        Movie(
             file: "steps-once.mp4", seconds: stepsOnceSeconds, pattern: [1], tone: false, rotated: false, steps: true,
             sizes: large),
         Movie(
@@ -89,7 +94,9 @@ enum Fixtures {
     ]
     // Frames of one step, at 30 frames a second: STEP_MS (1000) of the tests.
     static let stepFrames = 30
-    // The length of steps.mp4: STEPS_SECONDS of the tests.
+    // How long a frame of steps-3fps.mp4 lasts, in thirtieths of a second: 30 / FEW_FRAMES_FPS of the tests.
+    static let fewFramesLast = 10
+    // The length of steps.mp4 and steps-3fps.mp4: STEPS_SECONDS of the tests.
     static let stepsSeconds = 64.0
     // The lengths of steps-once.mp4 and steps-long.mp4: STEPS_ONCE_SECONDS and STEPS_LONG_SECONDS of the tests.
     static let stepsOnceSeconds = 8.0

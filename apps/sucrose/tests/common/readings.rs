@@ -37,6 +37,17 @@ pub const STEPS_ONCE_SECONDS: u32 = 8;
 /// after its start. `stepsLongSeconds` of `MakeVideo.swift`.
 pub const STEPS_LONG_SECONDS: u32 = 96;
 
+/// Frames a second of `steps-3fps.mp4`, mpv's own copy of `steps.mp4`: `fewFramesLast` of `MakeVideo.swift` is how long
+/// one lasts, in thirtieths of a second. A hosted Mac draws mpv's picture in software. mpv waits up to 200 ms for a frame to
+/// be drawn (`flip_page` of its vo_libmpv.c) and, without a sound track, does not catch up what that costs
+/// (`update_avsync_before_frame` of its video.c), so `steps.mp4` went at a seventh of its time, covered or not (run
+/// 51847276534). A frame that lasts longer than the wait costs no time, whatever drawing takes. Three and not two: mpv's
+/// position is that of its last frame, and a follower seeks when it reads itself more than half a second off (D-043).
+///
+/// The other engines keep `steps.mp4`. They leave frames out or show them late while their clock goes on, and libVLC's
+/// decoder holds back some frames, which at three a second would be a second or more.
+pub const FEW_FRAMES_FPS: u32 = 3;
+
 /// How far each channel of a read colour may be from a step's. The hosted Macs show an H.264 picture made with the colour
 /// matrix of BT.709 as one of BT.601, up to 22 off for these colours, and the players round on top of that. The steps are
 /// 130 apart in a channel and 60 away from black, so 40 tells them apart.
@@ -70,8 +81,9 @@ pub fn clock_steps(before: u64, after: u64) -> Vec<usize> {
         .collect()
 }
 
-/// How far `steps.mp4` went from the first of `readings` (the time of day and the position, both in seconds) to the last,
-/// and how long that took. Two readings are about a second apart, so a step back of more than half the video is its end.
+/// How far a step video of [`STEPS_SECONDS`] went from the first of `readings` (the time of day and the position, both in
+/// seconds) to the last, and how long that took. Two readings are about a second apart, so a step back of more than half
+/// the video is its end.
 pub fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
     let length = f64::from(STEPS_SECONDS);
     let video: f64 = readings

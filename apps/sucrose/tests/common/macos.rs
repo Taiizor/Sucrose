@@ -1882,6 +1882,11 @@ pub fn steps_video() -> PathBuf {
     made_video("steps.mp4")
 }
 
+/// `steps-3fps.mp4`: `steps.mp4` with `FEW_FRAMES_FPS` frames a second, for mpv (readings.rs says why).
+pub fn steps_few_frames_video() -> PathBuf {
+    made_video("steps-3fps.mp4")
+}
+
 /// `steps-once.mp4`: the [`STEPS`] once (`STEPS_ONCE_SECONDS`), for the test that lets a video play to its end.
 pub fn steps_once_video() -> PathBuf {
     made_video("steps-once.mp4")

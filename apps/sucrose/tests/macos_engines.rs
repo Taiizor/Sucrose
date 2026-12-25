@@ -49,9 +49,9 @@ use common::{
         crashes, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port, helpers_of, last_run,
         main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes, ordered, page_value,
         pid_of, process_table, program_name, quadrant_blocks, remove_display, require_web_content, run_tool,
-        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_video, steps_webm, stop_service,
-        virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration, write_needle_gif_theme,
-        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video, steps_video,
+        steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration,
+        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -3287,16 +3287,19 @@ fn clock_readings(log: &str) -> Vec<(f64, f64)> {
 /// measured. Returns the measurement line's words.
 fn covered_video(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay, stage: &mut Stage) -> String {
     let name = measured_name(engine);
-    write_video_theme(&stage.service, "needle-steps", &steps_video());
-    stage.apply("needle-steps");
+    let theme = write_steps_theme(stage, engine, 1);
+    stage.apply(theme);
     let renderer = stage.playing(1, engine)[0];
     let folder = shot_folder(&stage.service.dir);
-    // The last reading before the cover is the first one counted.
-    let first = wait_until("three clock readings", PICTURE_LIMIT, || {
-        let readings = clock_readings(&stage.slot_log(renderer.slot)).len();
-        (readings >= 3)
-            .then(|| readings - 1)
-            .ok_or_else(|| stage.slot_log(renderer.slot))
+    // The last reading before the cover is the first one counted. The others say how fast the video went uncovered.
+    let first = wait_until("five clock readings", PICTURE_LIMIT, || {
+        let readings = clock_readings(&stage.slot_log(renderer.slot));
+        if readings.len() < 5 {
+            return Err(stage.slot_log(renderer.slot));
+        }
+        let (video, wall) = went_by(&readings);
+        println!("macos engines: {name}: uncovered the video went {video:.2} s in {wall:.2} s");
+        Ok(readings.len() - 1)
     });
     cover_for_a_while(fixture, &folder.join(format!("{name}-covered.png")));
     let at_uncover = clock_readings(&stage.slot_log(renderer.slot)).len();
@@ -3456,14 +3459,16 @@ fn a_covered_wallpaper_keeps_its_time_and_comes_back() {
     passed(NAME);
 }
 
-/// The step theme `engine` plays, written into the library of `stage`, and its folder: the step video, its WebM twin
-/// for CEF, whose build has no H.264, and its GIF twin for the built-in renderer, with `gif_frames` frames to a step.
+/// The step theme `engine` plays, written into the library of `stage`, and its folder: the step video, its copy with few
+/// frames for mpv, its WebM twin for CEF, whose build has no H.264, and its GIF twin for the built-in renderer, with
+/// `gif_frames` frames to a step.
 /// [`steps_webm`] starts a service of its own, so the caller records it before it starts `stage`.
 fn write_steps_theme(stage: &Stage, engine: &Engine, gif_frames: u32) -> &'static str {
     const THEME: &str = "needle-steps";
     match engine.engine_type {
         EngineType::XavierLive => write_steps_gif_theme(&stage.library(), THEME, gif_frames),
         EngineType::CefSharpLive => write_needle_video_theme(&stage.library(), THEME, &steps_webm()),
+        EngineType::MpvPlayerLive => write_video_theme(&stage.service, THEME, &steps_few_frames_video()),
         _ => write_video_theme(&stage.service, THEME, &steps_video()),
     }
     THEME
@@ -3843,6 +3848,7 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
                 );
             }
         }
+        // In frames of 1/30 s for mpv too: `frame_period` takes 3 frames a second for a bad reading.
         let frames =
             field_number(&summary, "mean_drift_frames").unwrap_or_else(|| panic!("{name}: no mean drift in {summary}"));
         format!("{frames:.2}")
