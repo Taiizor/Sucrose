@@ -70,7 +70,8 @@ jobs:
           # (06-13) run what needs one only where it is true.
           # limit: the job's time limit in minutes. engine_tests: the engine tests of 06-37 on run with every variant on a
           # `full` leg; a `short` leg runs them once per engine and type, without the two-display variants (06-CONTEXT D-57
-          # (10)). macos-26-intel was the slowest leg (49 minutes in run 51606664000).
+          # (10)). macos-26-intel was the slowest leg (49 minutes in run 51606664000). An Intel leg with a cold Rust cache
+          # needed 102 and 118 minutes in run 51847276534, so these two have 150.
           - os: macos-latest
             arch: aarch64
             limit: 120
@@ -83,7 +84,7 @@ jobs:
           - os: macos-15-intel
             arch: x86_64
             cache_key: macos-15-intel
-            limit: 120
+            limit: 150
             engine_tests: full
             tracer_screenshot: true
             virtual_display: true
@@ -92,7 +93,7 @@ jobs:
           - os: macos-26-intel
             arch: x86_64
             cache_key: macos-26-intel
-            limit: 120
+            limit: 150
             engine_tests: short
             tracer_screenshot: true
             virtual_display: true
@@ -422,6 +423,21 @@ jobs:
           mkdir -p "$RUNNER_TEMP/make-video"
           swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o "$RUNNER_TEMP/make-video/make-video"
           "$RUNNER_TEMP/make-video/make-video" target/macos-video
+      # From here on the tests read the screen. In run 51847276534 macos-26-intel, 79 minutes old, showed nothing but black
+      # to every screenshot although the wallpaper's own window had its picture. The likely cause is an image that nobody uses
+      # and that turned its display off or started its screen saver (display.txt of the engine evidence says it next time).
+      # caffeinate holds the display on until the job ends (the runner ends it then), and the saver no longer starts by
+      # itself; the screen saver test starts its own. The lines before and after say what the image had set.
+      - name: Keep the display on (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: |
+          pmset -g | grep -E 'displaysleep|^ *sleep' || true
+          echo "screen saver idle time: $(defaults -currentHost read com.apple.screensaver idleTime 2>&1 | tail -1)"
+          defaults -currentHost write com.apple.screensaver idleTime -int 0 || true
+          nohup caffeinate -d -i > /dev/null 2>&1 &
+          sleep 1
+          pmset -g assertions | grep -E 'PreventUserIdleDisplaySleep|caffeinate' || true
       # --no-fail-fast: one failing test binary no longer hides the later ones. On macOS the variable asks
       # tests/macos_main_thread.rs of sucrose-platform for its checks with a second, virtual display (06-11).
       # The time limit: from 06-26 on the macOS legs run the service tests of apps/sucrose here as well, each with a real
@@ -819,6 +835,10 @@ jobs:
             cp -R "$log" "$folder/" || true
           done
           cp target/macos-player-tests.log target/macos-engines/ || true
+          # Whether the display was on while the pictures were taken.
+          { pmset -g log | grep -E 'Display is turned' | tail -20; pgrep -lf 'ScreenSaverEngine|caffeinate'; } \
+            > target/macos-engines/display.txt 2>&1 || true
+          cat target/macos-engines/display.txt
           ls -lR target/macos-engines
       - name: Upload the macOS engine evidence
         if: ${{ always() && runner.os == 'macOS' }}
