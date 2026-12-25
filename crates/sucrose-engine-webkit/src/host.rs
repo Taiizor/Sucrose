@@ -27,21 +27,27 @@ pub type PageCallsHook = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Sync>;
 /// Called on the main thread when a page that had started can no longer be shown, with the reason.
 pub type FailedHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Takes the picture of the screen away from every page (06-CONTEXT D-57 (1)). WebKit has no public delegate method for
-/// screen capture, so the function is replaced in every frame before the page's own scripts run, and in a way the page
-/// cannot undo.
+/// Takes the camera, the microphone and the picture of the screen away from every page (06-CONTEXT D-57 (1)). Both
+/// functions are replaced in every frame before the page's own scripts run, so a request ends in the page. WebKit looks
+/// for the devices and asks macOS before it asks its delegate, and on one hosted Mac the probe did not get past a page's
+/// request for the microphone (06-PROBE.md, macos-26-intel), so the delegate's refusal is only the second line. For the
+/// screen WebKit has no public delegate method.
 pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   'use strict';
   var devices = window.MediaDevices && window.MediaDevices.prototype;
   if (!devices) { return; }
-  Object.defineProperty(devices, 'getDisplayMedia', {
-    configurable: false,
-    enumerable: true,
-    writable: false,
-    value: function getDisplayMedia() {
-      return Promise.reject(new DOMException('A wallpaper gets no picture of the screen', 'NotAllowedError'));
-    }
-  });
+  function refuse(name, what) {
+    Object.defineProperty(devices, name, {
+      configurable: false,
+      enumerable: true,
+      writable: false,
+      value: function () {
+        return Promise.reject(new DOMException('A wallpaper gets no ' + what, 'NotAllowedError'));
+      }
+    });
+  }
+  refuse('getUserMedia', 'camera and no microphone');
+  refuse('getDisplayMedia', 'picture of the screen');
 })();";
 
 /// Whether a page may navigate to an address of `scheme`: the web, the documents a page makes itself and Sucrose's own
@@ -83,8 +89,8 @@ impl Restarts {
     }
 }
 
-/// What is registered to run in every new document and frame, before the page's own scripts, in this order: the screen
-/// capture refusal, the time base shim of a page in a theme group, and the volume script of a theme page or website.
+/// What is registered to run in every new document and frame, before the page's own scripts, in this order: the refusal of
+/// every capture, the time base shim of a page in a theme group, and the volume script of a theme page or website.
 #[derive(Debug, Clone)]
 pub struct DocumentScripts {
     start: Option<String>,
@@ -256,6 +262,23 @@ mod tests {
             "",
         ] {
             assert!(!may_navigate(scheme), "{scheme}");
+        }
+    }
+
+    /// The text only: what the script does in a page is checked by `tests/macos_page.rs` on a Mac.
+    #[test]
+    fn the_first_script_takes_the_camera_the_microphone_and_the_screen_away() {
+        assert_eq!(DocumentScripts::new(None, None).list(), [NO_SCREEN_CAPTURE]);
+        for taken in ["refuse('getUserMedia',", "refuse('getDisplayMedia',"] {
+            assert_eq!(NO_SCREEN_CAPTURE.matches(taken).count(), 1, "{taken}");
+        }
+        for rule in [
+            "window.MediaDevices.prototype",
+            "configurable: false",
+            "writable: false",
+            "'NotAllowedError'",
+        ] {
+            assert!(NO_SCREEN_CAPTURE.contains(rule), "{rule}");
         }
     }
 

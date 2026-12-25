@@ -437,28 +437,36 @@ document.title = 'kept seen=' + found;
         eprintln!("macos_page: store checks passed");
     }
 
-    /// The page of the refusal check: everything a page could ask a person for, or open beside itself.
+    /// The page of the refusal check: everything a page could ask a person for, or open beside itself. A refusal says who
+    /// answered: Sucrose's script by its own words, or WebKit.
     const REFUSED_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>asking</title>
 <body></body>
 <script>
 const words = [];
+function refusal(error) {
+  const ours = String(error.message).startsWith('A wallpaper gets no ');
+  return 'refused:' + error.name + ':' + (ours ? 'script' : 'webkit');
+}
 function answer(run) {
   return new Promise(function (resolve) {
     const late = setTimeout(function () { resolve('pending'); }, 10000);
     function done(word) { clearTimeout(late); resolve(word); }
     try {
-      run().then(function () { done('granted'); }, function (error) { done('refused:' + error.name); });
+      run().then(function () { done('granted'); }, function (error) { done(refusal(error)); });
     } catch (error) {
-      done('refused:' + error.name);
+      done(refusal(error));
     }
   });
 }
 function fromFrame() {
   return new Promise(function (resolve) {
     const late = setTimeout(function () { resolve('pending'); }, 10000);
-    window.addEventListener('message', function (event) { clearTimeout(late); resolve(event.data); });
+    window.addEventListener('message', function (event) {
+      clearTimeout(late);
+      resolve(event.data.name ? refusal(event.data) : event.data);
+    });
     const frame = document.createElement('iframe');
     frame.src = 'frame.html';
     document.body.appendChild(frame);
@@ -469,6 +477,7 @@ window.addEventListener('load', async function () {
   words.push('confirm=' + confirm('sucrose'));
   words.push('prompt=' + prompt('sucrose'));
   words.push('open=' + (window.open('frame.html') === null ? 'null' : 'window'));
+  words.push('devices=' + (navigator.mediaDevices ? 'there' : 'missing'));
   words.push('camera=' + await answer(() => navigator.mediaDevices.getUserMedia({ video: true })));
   words.push('microphone=' + await answer(() => navigator.mediaDevices.getUserMedia({ audio: true })));
   words.push('screen=' + await answer(() => navigator.mediaDevices.getDisplayMedia()));
@@ -490,12 +499,11 @@ window.addEventListener('load', async function () {
     /// The frame of the refusal check: it asks for the screen too.
     const REFUSED_FRAME: &str = r#"<!doctype html>
 <script>
+const refused = error => parent.postMessage({ name: error.name, message: error.message }, '*');
 try {
-  navigator.mediaDevices.getDisplayMedia().then(
-    () => parent.postMessage('granted', '*'),
-    error => parent.postMessage('refused:' + error.name, '*'));
+  navigator.mediaDevices.getDisplayMedia().then(() => parent.postMessage('granted', '*'), refused);
 } catch (error) {
-  parent.postMessage('refused:' + error.name, '*');
+  refused(error);
 }
 </script>
 "#;
@@ -521,23 +529,37 @@ try {
         });
         eprintln!("macos_page: refusal {title}");
         let words: Vec<&str> = title.split(' ').collect();
-        for word in [
-            "alert=returned",
-            "confirm=false",
-            "prompt=null",
-            "open=null",
-            "screen=refused:NotAllowedError",
-            "frame=refused:NotAllowedError",
-        ] {
+        for word in ["alert=returned", "confirm=false", "prompt=null", "open=null"] {
             assert!(words.contains(&word), "the page did not get {word}: {title}");
         }
-        for asked in ["camera=refused:", "microphone=refused:", "fullscreen=refused:"] {
+        let answer_to = |asked: &str| {
+            let prefix = format!("{asked}=");
+            words
+                .iter()
+                .find_map(|word| word.strip_prefix(prefix.as_str()))
+                .unwrap_or("nothing")
+        };
+        for asked in ["camera", "microphone", "screen", "frame", "fullscreen"] {
+            let answer = answer_to(asked);
             assert!(
-                words.iter().any(|word| word.starts_with(asked)),
-                "not refused, {asked} {title}"
+                answer.starts_with("refused:"),
+                "{asked} was not refused, {answer}: {title}"
             );
         }
         let said = log.text().split_off(mark);
+        // The first line of defence is the script; the second, the delegate, only hears of a request that got past it,
+        // so this check never exercises it. WebKit gives a program without a usage text and without a grant of macOS no
+        // navigator.mediaDevices at all (a person's Terminal; a runner's has the grant), and then neither line answers.
+        let reached = said.contains("a page asked for the camera or the microphone, refused");
+        if answer_to("devices") == "there" {
+            eprintln!("macos_page: refusal answered by the script, the request reached the delegate={reached}");
+            for asked in ["camera", "microphone", "screen", "frame"] {
+                assert_eq!(answer_to(asked), "refused:NotAllowedError:script", "{asked}: {title}");
+            }
+            assert!(!reached, "a request got past the script to the delegate");
+        } else {
+            eprintln!("macos_page: refusal without navigator.mediaDevices, this run proves neither line of defence");
+        }
         for line in [
             "a download of the page is refused",
             "a navigation to another program is refused",
@@ -1007,13 +1029,18 @@ document.getElementById('video').play().then(
             let title = title_of(&web_view);
             (title == "second", title)
         });
+        // Without a grant of macOS for this program WebKit gives a page no navigator.mediaDevices.
         let second = evaluate(
             &web_view,
-            "[window.__SucrosePageVolume.get(), \
-             navigator.mediaDevices.getDisplayMedia.toString().indexOf('NotAllowedError') > 0].join(' ')",
+            "[window.__SucrosePageVolume.get(), navigator.mediaDevices \
+             ? navigator.mediaDevices.getDisplayMedia.toString().indexOf('NotAllowedError') > 0 \
+             : 'missing'].join(' ')",
         );
         eprintln!("macos_page: volume second document: {second}");
-        assert_eq!(second, "0.6 true", "the registered scripts of the second document");
+        assert!(
+            ["0.6 true", "0.6 missing"].contains(&second.as_str()),
+            "the registered scripts of the second document: {second}"
+        );
         drop(web_view);
         pump.close();
         eprintln!("macos_page: volume checks passed");

@@ -434,7 +434,7 @@ define_class!(
             done.call((ptr::null_mut(),));
         }
 
-        /// Camera and microphone (06-CONTEXT D-57 (1)).
+        /// Camera and microphone (06-CONTEXT D-57 (1)), for a request that got past [`super::NO_SCREEN_CAPTURE`].
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn media_capture(
             &self,
