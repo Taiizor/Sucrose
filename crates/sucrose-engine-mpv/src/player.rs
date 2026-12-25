@@ -1064,11 +1064,17 @@ fn note_property(event: &sys::mpv_event, shared: &Shared, events: &Sender<Player
     let _ = events.send(PlayerEvent::PauseChanged(paused));
 }
 
+/// Whether an END_FILE of `reason` is an error of the player. One that comes after the player began to close is none,
+/// whatever its reason: mpv's video output can go before the file does.
+fn is_playback_error(_closing: bool, reason: sys::mpv_end_file_reason) -> bool {
+    reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
+}
+
 /// Logs the end of a file; the error text when it ended with an error.
 fn log_end_file(mpv: &Mpv, event: &sys::mpv_event) -> Option<String> {
     // SAFETY: for END_FILE, data is NULL or points to an mpv_event_end_file valid until the next mpv_wait_event.
     let end = (unsafe { event.data.cast::<sys::mpv_event_end_file>().as_ref() })?;
-    if end.reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR {
+    if is_playback_error(false, end.reason) {
         let error = error_text(mpv, end.error);
         tracing::warn!(%error, "playback ended with an error");
         Some(error)
@@ -1315,6 +1321,14 @@ mod tests {
         shared.load_generation.fetch_add(1, Ordering::SeqCst);
         shared.finish_loading(2);
         assert!(shared.is_loading(), "request 3 is newer than the failed 2");
+    }
+
+    #[test]
+    fn an_end_after_the_close_began_is_no_playback_error() {
+        let failed = sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR;
+        // While the player plays, this end is a warning and an error of the player; after the close began it is neither.
+        assert!(is_playback_error(false, failed));
+        assert!(!is_playback_error(true, failed));
     }
 
     #[derive(Clone, Copy)]
