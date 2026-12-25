@@ -4,7 +4,7 @@
 //! The legacy app stores the CefSharp switches as a dictionary (`Engine.CefArguments`) and the WebView2 switches as a
 //! list of `--name=value` strings (`Engine.WebArguments`). Both convert to one ordered list of [`Switch`] values here.
 //! Sucrose's own switches (hardware acceleration, the debugging origin rule, SmartScreen off on WebView2 unless the user turns it on,
-//! and on macOS the mock keychain and what keeps CEF off the local network) are **computed** from the settings and the
+//! and on macOS the mock keychain and the features CEF runs without there) are **computed** from the settings and the
 //! system every time and merged in; they are never written into the user's lists, so the
 //! user's text stays what the user typed.
 //! No OS code and no CEF types: it builds and tests on every OS.
@@ -41,9 +41,11 @@ pub const WEBVIEW2_SMARTSCREEN_FEATURE: &str = "msSmartScreenProtection";
 /// an Apple signature (06-CONTEXT D-55). Sucrose sets it for CEF on macOS and no user switch removes or changes it.
 pub const MOCK_KEYCHAIN_SWITCH: &str = "use-mock-keychain";
 
-/// The features CEF runs without on macOS, so that macOS does not ask whether Sucrose may find devices on the local
-/// network: Cast discovery, and Chromium's own DNS client, which sends to the system's DNS server itself.
-const MACOS_DISABLED_FEATURES: &str = "MediaRouter,AsyncDns";
+/// The features CEF runs without on macOS. Without Cast discovery and Chromium's own DNS client, which sends to the
+/// system's DNS server itself, macOS does not ask whether Sucrose may find devices on the local network.
+/// `MacAppCodeSignClone` is for Chrome's own updater: every renderer would clone Sucrose.app into the temporary folder of
+/// the user and start one more helper at its end to remove the clone, and a killed renderer would leave it there.
+const MACOS_DISABLED_FEATURES: &str = "MediaRouter,AsyncDns,MacAppCodeSignClone";
 
 /// The user switches CEF does not get on macOS: `disable-gpu-compositing`, because Chromium on macOS shows its frames
 /// through the GPU process (06-CONTEXT D-20), and the legacy switches that grant a page the camera, the microphone or the
@@ -317,8 +319,8 @@ pub fn legacy_defaults_web() -> Vec<String> {
 /// - WebView2 gets `disable-features` with [`WEBVIEW2_SMARTSCREEN_FEATURE`] (SmartScreen off, the default of D-041) unless
 ///   `webview_smartscreen` is true; merged into the user's `disable-features` list, and a user list that names the
 ///   feature keeps it;
-/// - CEF on macOS gets [`MOCK_KEYCHAIN_SWITCH`] and `disable-features` with what searches the local network, merged
-///   into the user's list in the same way.
+/// - CEF on macOS gets [`MOCK_KEYCHAIN_SWITCH`] and `disable-features` with what searches the local network and what
+///   clones the app for Chrome's updater, merged into the user's list in the same way.
 #[must_use]
 pub fn sucrose_switches(inputs: &SucroseInputs) -> Vec<Switch> {
     let mut switches = Vec::new();

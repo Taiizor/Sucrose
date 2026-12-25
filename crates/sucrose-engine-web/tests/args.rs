@@ -170,12 +170,12 @@ fn macos_switches_off_what_searches_the_local_network_and_keeps_the_other_disabl
 
     assert_eq!(
         values(&mac.applied, "disable-features"),
-        [Some("A,AsyncDns,B,MediaRouter")]
+        [Some("A,AsyncDns,B,MediaRouter,MacAppCodeSignClone")]
     );
     assert_eq!(values(&windows.applied, "disable-features"), [Some("A,AsyncDns,B")]);
     assert_eq!(
         values(&sucrose_switches(&mac_inputs(true, WebEngine::Cef)), "disable-features"),
-        [Some("MediaRouter,AsyncDns")]
+        [Some("MediaRouter,AsyncDns,MacAppCodeSignClone")]
     );
 }
 
