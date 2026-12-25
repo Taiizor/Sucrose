@@ -74,11 +74,12 @@ mod imp {
         NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
         NSWindowStyleMask,
     };
-    use objc2_core_foundation::CGPoint;
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CGPoint};
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
-        CGConfigureOption, CGDisplayBounds, CGDisplayMirrorsDisplay, CGError, CGEvent, CGEventTapLocation, CGEventType,
-        CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
+        CGConfigureOption, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMirrorsDisplay, CGDisplayMode,
+        CGDisplaySetDisplayMode, CGError, CGEvent, CGEventTapLocation, CGEventType, CGMouseButton,
+        CGPreflightPostEventAccess, CGScrollEventUnit, kCGDisplayShowDuplicateLowResolutionModes,
     };
     use objc2_foundation::{
         NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
@@ -88,6 +89,9 @@ mod imp {
     /// How long a display may take to appear or to go, and a window to enter fullscreen.
     const LIMIT: Duration = Duration::from_secs(10);
     const FULLSCREEN_LIMIT: Duration = Duration::from_secs(12);
+    /// How large a point of a virtual display is, in millimetres: 1920x1080 points are 600 mm wide, as large as a 27 inch
+    /// display, and macOS showed those at two pixels a point on every image.
+    const MILLIMETRES_A_POINT: f64 = 600.0 / 1920.0;
     /// How long the main thread has to end by itself after stdin ended.
     const EXIT_LIMIT: Duration = Duration::from_secs(20);
 
@@ -293,6 +297,17 @@ mod imp {
                 }
                 if !pump_until(app, LIMIT, || screen_of(mtm, id).is_some()) {
                     return Err(format!("display {id} did not become a screen"));
+                }
+            }
+            // A display made for two pixels a point has a mode with one as well, and macOS picks between them: for 1280x800
+            // points the arm64 image took 2560x1600 at one (run 51793481297).
+            let shown = || screen_of(mtm, id).map(|screen| screen.backingScaleFactor());
+            let wanted = Some(f64::from(scale));
+            if shown() != wanted {
+                eprintln!("macos_fixture: display {id} came at scale {:?}, not {scale}", shown());
+                set_mode(id, [width, height], scale)?;
+                if !pump_until(app, LIMIT, || shown() == wanted) {
+                    return Err(format!("display {id} stays at scale {:?}, not {scale}", shown()));
                 }
             }
             if let Some(screen) = screen_of(mtm, id) {
@@ -554,6 +569,44 @@ mod imp {
         Ok(())
     }
 
+    /// Puts display `id` in its mode of these points at `scale` pixels a point, and says which modes it has.
+    fn set_mode(id: u32, points: [u32; 2], scale: u32) -> Result<(), String> {
+        // SAFETY: a constant of CoreGraphics that is never written.
+        let duplicates = unsafe { kCGDisplayShowDuplicateLowResolutionModes };
+        // Without this option the modes with more pixels than points are left out.
+        let options = CFDictionary::from_slices(&[duplicates], &[CFBoolean::new(true)]);
+        // SAFETY: the dictionary holds the one option there is, as a CFBoolean.
+        let modes = unsafe { CGDisplayCopyAllDisplayModes(id, Some(options.as_opaque())) };
+        let modes = modes.ok_or_else(|| format!("display {id} names no modes"))?;
+        // SAFETY: CoreGraphics fills this array with CGDisplayMode objects.
+        let modes = unsafe { modes.cast_unchecked::<CGDisplayMode>() }.to_vec();
+        // Points, then pixels.
+        let sizes = |mode: &CGDisplayMode| {
+            let mode = Some(mode);
+            [
+                CGDisplayMode::width(mode),
+                CGDisplayMode::height(mode),
+                CGDisplayMode::pixel_width(mode),
+                CGDisplayMode::pixel_height(mode),
+            ]
+        };
+        let listed: Vec<_> = modes.iter().map(|mode| sizes(mode)).collect();
+        eprintln!("macos_fixture: display {id} has the modes (points, pixels) {listed:?}");
+        let [width, height] = points;
+        let wanted = [width, height, width * scale, height * scale].map(|side| side as usize);
+        let mode = modes
+            .iter()
+            .find(|mode| sizes(mode) == wanted)
+            .ok_or_else(|| format!("display {id} has no mode {wanted:?}"))?;
+        // SAFETY: a mode of this very display, and no options.
+        let error = unsafe { CGDisplaySetDisplayMode(id, Some(mode), None) };
+        if error == CGError::Success {
+            Ok(())
+        } else {
+            Err(format!("CGDisplaySetDisplayMode: {}", error.0))
+        }
+    }
+
     fn class(name: &CStr) -> Result<&'static AnyClass, String> {
         AnyClass::get(name).ok_or_else(|| format!("there is no class {}", name.to_string_lossy()))
     }
@@ -611,8 +664,12 @@ mod imp {
         )?;
         set_number(&descriptor, c"maxPixelsWide", sel!(setMaxPixelsWide:), width * scale)?;
         set_number(&descriptor, c"maxPixelsHigh", sel!(setMaxPixelsHigh:), height * scale)?;
+        let size = NSSize::new(
+            f64::from(width) * MILLIMETRES_A_POINT,
+            f64::from(height) * MILLIMETRES_A_POINT,
+        );
         // SAFETY: an NSSize in an NSValue, what the property holds.
-        let millimetres = unsafe { NSValue::valueWithSize(NSSize::new(600.0, 340.0)) };
+        let millimetres = unsafe { NSValue::valueWithSize(size) };
         set(
             &descriptor,
             c"sizeInMillimeters",

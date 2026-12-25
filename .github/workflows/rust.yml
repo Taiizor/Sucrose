@@ -504,7 +504,7 @@ jobs:
           trap 'exec 3>&-; wait "$fixture" || true' EXIT
           echo 'display add 1280 800 2' >&3
           for _ in $(seq 60); do
-            if grep -q 'display added' "$answers"; then
+            if grep -qE 'display added|^error ' "$answers"; then
               break
             fi
             sleep 1
