@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 10
+open_count: 12
 waived_count: 0
 fixed_count: 2
-total_count: 12
-last_updated: 2026-12-23T21:57:11.996Z
+total_count: 14
+last_updated: 2026-12-25T03:50:55.676Z
 ---
 
 # Broken Windows Ledger
@@ -27,6 +27,8 @@ last_updated: 2026-12-23T21:57:11.996Z
 | 10 | 06 | unmet-truth | apps/sucrose/tests/macos_app.rs |  | 06-25: on the hosted Intel images (macOS 15.8.3 and 26.7.3) launchd does not start the login item inside Sucrose.app (EX_CONFIG) | open |  | 2026-12-23T18:12:10.064Z |  |
 | 11 | 06 | unmet-truth | crates/sucrose-platform/src/login_mac.rs |  | 06-25: after the fallback to the LaunchAgent file the next service removes the file, so start at login is lost on the hosted Intel images | fixed |  | 2026-12-23T18:12:10.162Z | 2026-12-23T21:57:11.996Z |
 | 12 | 06 | skipped-test | apps/sucrose/tests/macos_app.rs |  | 06-25: the desktop picture app test is not proven on macos-26-intel, the image takes no desktop picture | open |  | 2026-12-23T18:12:10.266Z |  |
+| 13 | 06 | unrun-verify | crates/sucrose-engine-webkit/tests/macos_page.rs |  | 06-39: the teardown, settings, store, refusal, certificate, crash, pause and volume checks have not run; they run on the macOS runners at push 3 (06-41) | open |  | 2026-12-25T03:50:55.174Z |  |
+| 14 | 06 | deviation | CLAUDE.md |  | 06-39: the crate list of CLAUDE.md does not name sucrose-engine-webkit; an executor does not edit CLAUDE.md on an agent plan, it needs the maintainer | open |  | 2026-12-25T03:50:55.676Z |  |
 
 ````json
 [
@@ -183,6 +185,32 @@ last_updated: 2026-12-23T21:57:11.996Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-23T18:12:10.266Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 13,
+    "kind": "unrun-verify",
+    "phase": "06",
+    "file": "crates/sucrose-engine-webkit/tests/macos_page.rs",
+    "line": null,
+    "description": "06-39: the teardown, settings, store, refusal, certificate, crash, pause and volume checks have not run; they run on the macOS runners at push 3 (06-41)",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-25T03:50:55.174Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 14,
+    "kind": "deviation",
+    "phase": "06",
+    "file": "CLAUDE.md",
+    "line": null,
+    "description": "06-39: the crate list of CLAUDE.md does not name sucrose-engine-webkit; an executor does not edit CLAUDE.md on an agent plan, it needs the maintainer",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2026-12-25T03:50:55.676Z",
     "resolved_at": null,
     "milestone": null
   }
