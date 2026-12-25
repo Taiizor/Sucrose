@@ -34,13 +34,14 @@ use common::{
     PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     macos::{
         ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, WRONG, WebServer,
-        blocks_problem, connected_renderer, evidence_dir, free_developer_port, helpers_of, needle_apng, needle_gif,
-        needle_page, needle_theme, page_value, pid_of, process_table, program_name, quadrant_blocks, run_tool,
-        screenshot_problem, send_signal, virtual_displays, wait_seen, webm_fixture, with_duration,
-        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, wrong_blocks,
+        blocks_problem, connected_renderer, crashes, end_problem, evidence_dir, free_developer_port, helpers_of,
+        last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value, pid_of, process_table, program_name,
+        quadrant_blocks, run_tool, screenshot_problem, send_signal, stop_service, virtual_displays, wait_seen,
+        webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme,
+        wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
-    wait_for_engines, wait_until_gone, write_video_theme,
+    wait_for_engines, write_video_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::settings::EngineType;
@@ -76,8 +77,6 @@ const PAGE_LIMIT: u64 = 60;
 const PICTURE_LIMIT: u64 = 30;
 /// How long the helpers of a killed renderer may take to end.
 const HELPER_END_LIMIT: u64 = 10;
-/// How long a renderer may take to end after its service stopped.
-const END_LIMIT: f64 = 10.0;
 /// How long the displays have to stay as they are to count as at rest: on a runner the main one takes another size about
 /// 3 s after a virtual one came or went.
 const DISPLAY_REST: Duration = Duration::from_secs(5);
@@ -213,6 +212,8 @@ struct Stage {
     report: EngineReportView,
     /// The developer port of the renderer of slot 0.
     port: u16,
+    /// How many renderers the test killed.
+    killed: usize,
 }
 
 impl Stage {
@@ -260,6 +261,7 @@ impl Stage {
             logs,
             report,
             port,
+            killed: 0,
         }
     }
 
@@ -304,9 +306,10 @@ impl Stage {
                     .into_iter()
                     .filter(|renderer| {
                         let log = self.slot_log(renderer.slot);
-                        log.lines()
+                        let run = last_run(&log);
+                        run.lines()
                             .any(|line| line.contains("engine started") && line.contains(&started))
-                            && log.contains("page loaded")
+                            && run.contains("page loaded")
                     })
                     .collect();
                 if playing.len() >= count {
@@ -335,27 +338,17 @@ impl Stage {
         self.port + u16::try_from(slot).expect("a small slot")
     }
 
-    /// Stops the service and requires every renderer it started to end.
+    /// Stops the service and checks how its renderers end ([`stop_service`]).
     fn stop(self) {
         let Self {
             portal,
             service,
             logs: _logs,
+            killed,
             ..
         } = self;
-        let spawned: Vec<u32> = service_log(&service)
-            .lines()
-            .filter(|line| line.contains("renderer spawned"))
-            .filter_map(pid_of)
-            .collect();
         drop(portal);
-        drop(service);
-        for renderer in spawned {
-            if wait_until_gone(renderer, END_LIMIT).is_none() && process_alive(renderer) {
-                kill_process(renderer);
-                panic!("renderer {renderer} still ran {END_LIMIT} s after its service stopped");
-            }
-        }
+        stop_service(service, killed);
     }
 }
 
@@ -1042,6 +1035,7 @@ fn a_killed_cef_renderer_leaves_no_helper() {
         "macos engines: {NAME}: renderer {} after SIGTERM to {}: {ended:#?}",
         third.pid, second.pid
     );
+    stage.killed = 2;
     stage.stop();
     passed(NAME);
 }
@@ -1357,6 +1351,12 @@ fn the_app_plays_a_web_theme_with_cef() {
         }
     });
     app.check(gone.is_ok(), || format!("{gone:?}"));
+    let ended = end_problem(&app.log("Renderer-"));
+    app.check(ended.is_none(), || format!("{ended:?}"));
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || {
+        format!("{crashed} renderers crashed and were started again")
+    });
     app.passed();
     passed(NAME);
 }
@@ -1423,6 +1423,34 @@ fn the_needle_images_hold_the_quadrants() {
         }
         assert_ne!(frames[0].buffer(), frames[1].buffer(), "an animation");
     }
+}
+
+#[test]
+fn the_end_of_a_renderer_is_read_from_its_last_run() {
+    const START: &str = "INFO assignment received slot=0\nINFO engine started engine=\"Cef\"\n";
+    const CLOSED: &str = "INFO the CEF browser closed elapsed_ms=40\n";
+    const GAVE_UP: &str = "WARN the CEF browser did not close in time, CEF shuts down anyway\n";
+    const LAST: &str = "INFO the renderer stopped\n";
+    let good = [START, CLOSED, LAST].concat();
+    assert_eq!(end_problem(&good), None);
+    for bad in [
+        [START, GAVE_UP, LAST].concat(),
+        [START, CLOSED].concat(),
+        [&good, START].concat(),
+        String::new(),
+    ] {
+        assert!(end_problem(&bad).is_some(), "{bad}");
+    }
+    let mpv = START.replace("Cef", "Mpv") + LAST;
+    assert_eq!(end_problem(&mpv), None, "another engine has no such browser");
+    assert_eq!(
+        last_run(&[&good, mpv.as_str()].concat()),
+        mpv.trim_start_matches("INFO ")
+    );
+
+    let log = "INFO a renderer ended slot=0 class=Crashed(-1) decision=Restart(500ms)\n\
+               INFO a renderer ended slot=0 class=Clean decision=Leave\n";
+    assert_eq!(crashes(log), 1);
 }
 
 #[test]

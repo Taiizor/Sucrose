@@ -1670,6 +1670,70 @@ pub fn process_table() -> Vec<(u32, u32, String)> {
         .collect()
 }
 
+/// How long a renderer may take to end after its service stopped.
+const RENDERER_END_LIMIT: f64 = 10.0;
+
+/// The part of the log of one slot that its last renderer wrote: a slot keeps its log when its renderer is started again.
+pub fn last_run(log: &str) -> &str {
+    log.rfind("assignment received").map_or(log, |at| &log[at..])
+}
+
+/// What is wrong with how the last renderer of `log`, the log of one slot, ended, or `None`. A browser that CEF was shut
+/// down over ("did not close in time") has no line that it closed, and a renderer that crashed at its end no last line.
+pub fn end_problem(log: &str) -> Option<&'static str> {
+    let run = last_run(log);
+    let cef = run
+        .lines()
+        .any(|line| line.contains("engine started") && line.contains("engine=\"Cef\""));
+    if cef && !run.contains("the CEF browser closed") {
+        Some("CEF was shut down with its browser open")
+    } else if !run.contains("the renderer stopped") {
+        Some("the renderer did not come to its end")
+    } else {
+        None
+    }
+}
+
+/// How many renderers crashed or were killed, by the service log `log`. The service starts a new one at once, so a crash
+/// shows nowhere else.
+pub fn crashes(log: &str) -> usize {
+    log.lines()
+        .filter(|line| line.contains("a renderer ended") && line.contains("class=Crashed("))
+        .count()
+}
+
+/// Kills `service` and requires every renderer it started to end by itself and in order ([`end_problem`]). `killed` is
+/// how many renderers the test killed: one more that ended so crashed.
+pub fn stop_service(service: super::TestService, killed: usize) {
+    let log = super::service_log(&service);
+    let crashed = crashes(&log);
+    assert_eq!(crashed, killed, "renderers that crashed or were killed: {log}");
+    let spawned: Vec<u32> = log
+        .lines()
+        .filter(|line| line.contains("renderer spawned"))
+        .filter_map(pid_of)
+        .collect();
+    let data = service.dir.clone();
+    drop(service);
+    for renderer in &spawned {
+        if super::wait_until_gone(*renderer, RENDERER_END_LIMIT).is_none() && super::process_alive(*renderer) {
+            super::kill_process(*renderer);
+            panic!("renderer {renderer} still ran {RENDERER_END_LIMIT} s after its service stopped");
+        }
+    }
+    let logs = super::renderer_logs_in(&data);
+    assert!(
+        spawned.is_empty() || !logs.is_empty(),
+        "renderers {spawned:?} left no log in {}",
+        data.display()
+    );
+    for (slot, log) in logs {
+        if let Some(problem) = end_problem(&log) {
+            panic!("slot {slot}: {problem}: {}", last_run(&log));
+        }
+    }
+}
+
 /// The file name of a program's path.
 pub fn program_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
@@ -1852,6 +1916,6 @@ fn record_webm() -> PathBuf {
     assert_eq!(super::use_theme(&mut portal, "needle-recorder"), UseOutcome::Applied);
     take_recording(&server, &out, || super::renderer_logs(&service));
     drop(portal);
-    drop(service);
+    stop_service(service, 0);
     out
 }

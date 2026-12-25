@@ -782,7 +782,12 @@ fn slot_of(file_name: &str) -> Option<u32> {
 /// The renderer logs of `service` (`<data>/Log/Renderer-<slot>.<date>.log`) by slot, the files of one slot joined in
 /// date order; empty while there are none yet.
 pub fn renderer_logs_by_slot(service: &TestService) -> BTreeMap<u32, String> {
-    let Ok(entries) = fs::read_dir(service.dir.join("Log")) else {
+    renderer_logs_in(&service.dir)
+}
+
+/// [`renderer_logs_by_slot`] of the data folder `data`, also of a service that is gone.
+pub fn renderer_logs_in(data: &Path) -> BTreeMap<u32, String> {
+    let Ok(entries) = fs::read_dir(data.join("Log")) else {
         return BTreeMap::new();
     };
     let mut files: Vec<(String, String)> = entries
