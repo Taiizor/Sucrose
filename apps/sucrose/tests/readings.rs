@@ -3,10 +3,11 @@
 
 mod common;
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use common::readings::{
-    LOOKS_APART, STEP_MS, STEPS, STEPS_SECONDS, clock_steps, kept_its_time, says_pause_changed, step_of, went_by,
+    LOOKS_APART, STEP_MS, STEPS, STEPS_SECONDS, clock_steps, kept_its_time, next_look, same_steps, says_pause_changed,
+    step_of, sync_problem, went_by,
 };
 
 /// The program that writes `steps.mp4`.
@@ -126,9 +127,60 @@ fn a_video_that_keeps_its_time_is_told_from_one_that_stands() {
     assert!(!judged(&readings(5.0, 22, 1.2, 0.0)).0);
 }
 
+#[test]
+fn ten_looks_cover_a_whole_step() {
+    let step = u128::from(STEP_MS);
+    // A capture of both displays with its conversion takes from a third of a second to several.
+    for takes in [300, 1000, 1100, 1700, 2000, 3050] {
+        let takes = Duration::from_millis(takes);
+        let mut due = Duration::ZERO;
+        let mut tenths: Vec<u128> = Vec::new();
+        for _ in 0..10 {
+            tenths.push(due.as_millis() % step * 10 / step);
+            due = next_look(due, due + takes);
+        }
+        tenths.sort_unstable();
+        assert_eq!(tenths, (0..10).collect::<Vec<_>>(), "looks that take {takes:?}");
+    }
+}
+
 /// The step a picture shows `ms` after the steps began.
 fn step_at(ms: u64) -> usize {
     usize::try_from(ms / u64::from(STEP_MS)).expect("a small number") % STEPS.len()
+}
+
+#[test]
+fn two_displays_in_step_are_told_from_drifting_and_frozen_ones() {
+    let looks: Vec<u64> = (0..10).map(|look| 8_000 + look * 1_100).collect();
+    let behind = |ms: u64| -> Vec<[usize; 2]> { looks.iter().map(|at| [step_at(*at), step_at(at - ms)]).collect() };
+    // In step, and as far apart as libVLC's follower was in run 51815984029.
+    assert_eq!(sync_problem(&behind(0)), None);
+    assert_eq!(same_steps(&behind(0)), 10);
+    assert_eq!(sync_problem(&behind(440)), None);
+    // The first and the last step are neighbours, whichever display is ahead.
+    let swapped: Vec<[usize; 2]> = behind(440).into_iter().map(|[one, other]| [other, one]).collect();
+    assert_eq!(sync_problem(&swapped), None);
+    assert!(
+        sync_problem(&behind(800))
+            .expect("0.8 s apart")
+            .contains("same step in only")
+    );
+    assert!(
+        sync_problem(&behind(2_500))
+            .expect("2.5 s apart")
+            .contains("more than one step apart")
+    );
+    // Both stand still on the same step, or one stands while the other shows only its neighbours.
+    assert!(
+        sync_problem(&[[3, 3]; 10])
+            .expect("both frozen")
+            .contains("shows only the steps")
+    );
+    assert!(
+        sync_problem(&[[3, 3], [3, 4], [3, 3], [3, 2]])
+            .expect("one frozen")
+            .contains("display 0")
+    );
 }
 
 #[test]

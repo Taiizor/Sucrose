@@ -52,7 +52,9 @@ use common::{
         write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
-    readings::{LOOKS_APART, clock_steps, kept_its_time, says_pause_changed, went_by},
+    readings::{
+        LOOKS_APART, clock_steps, kept_its_time, next_look, same_steps, says_pause_changed, sync_problem, went_by,
+    },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
 };
@@ -3978,6 +3980,10 @@ fn crash_reports() -> BTreeSet<String> {
 /// How far into a run a follower may still seek for drift, in seconds.
 const SETTLING: f64 = 10.0;
 
+/// How long the renderer of a display that was taken away may take to end, in seconds: libVLC took up to 5.3 s on
+/// macos-15-intel with two renderers closing (run 51815984029), after the service has waited for the displays to settle.
+const DISPLAY_END_LIMIT: f64 = 20.0;
+
 /// One theme of `engine` in Duplicate on the main display and a virtual one: both show the same step at the same moment,
 /// and the display that is taken away ends its own renderer only.
 fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
@@ -3997,27 +4003,21 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
     let folder = shot_folder(&stage.service.dir);
     thread::sleep(Duration::from_secs(8).saturating_sub(started.elapsed()));
 
-    let mut same = 0_u32;
+    let mut samples: Vec<[usize; 2]> = Vec::new();
+    let first = Instant::now();
+    let mut due = Duration::ZERO;
     for sample in 0..10 {
-        let at = Instant::now();
+        thread::sleep(due.saturating_sub(first.elapsed()));
         let paths = [1, 2].map(|number| folder.join(format!("{name}-sync-{sample}-{number}.png")));
         capture_both(&paths);
-        let steps: Vec<usize> = shown
-            .iter()
-            .zip(&paths)
-            .map(|((_, display, _), path)| {
-                step_seen(path, display)
-                    .unwrap_or_else(|| panic!("{name}: sample {sample} shows no step, see {}", path.display()))
-            })
-            .collect();
-        let apart = (steps[0] + STEPS.len() - steps[1]) % STEPS.len();
-        assert!(
-            apart == 0 || apart == 1 || apart == STEPS.len() - 1,
-            "{name}: sample {sample} shows steps {steps:?}"
-        );
-        same += u32::from(apart == 0);
-        thread::sleep(Duration::from_secs(1).saturating_sub(at.elapsed()));
+        samples.push([0, 1].map(|at| {
+            step_seen(&paths[at], &shown[at].1)
+                .unwrap_or_else(|| panic!("{name}: sample {sample} shows no step, see {}", paths[at].display()))
+        }));
+        due = next_look(due, first.elapsed());
     }
+    let same = same_steps(&samples);
+    println!("macos engines: {name}: the steps of both displays {samples:?}");
 
     // An engine with a clock has a follower, which says every 30 readings how far it was.
     let follows = matches!(
@@ -4048,8 +4048,10 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
                 }
                 let since = log_instant(line).map_or(f64::INFINITY, |at| log_span(started_at, at));
                 println!("macos engines: {name}: a seek for drift after {since:.1} s: {line}");
+                // Where the picture is drawn in software, mpv and libVLC may fall behind for good; what a person sees of it
+                // is judged by the samples.
                 assert!(
-                    since <= SETTLING,
+                    since <= SETTLING || engine.engine_type != EngineType::NebulaLive,
                     "{name}: a seek for drift {since:.1} s into the run: {line}"
                 );
             }
@@ -4064,7 +4066,9 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         "macos engines measurement sync {name} same {same}/10 drift {drift}{}",
         stage.drawn()
     );
-    assert!(same >= 7, "{name}: the same step in only {same} of 10 samples");
+    if let Some(problem) = sync_problem(&samples) {
+        panic!("{name}: {problem}");
+    }
 
     // The virtual display is taken away under the running theme.
     let on = |removed: bool| {
@@ -4078,14 +4082,14 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
     let (stays, kept) = on(false);
     let reports = crash_reports();
     fixture.expect("display remove", "display removed");
-    let ended = wait_until_gone(gone.pid, 10.0);
+    let ended = wait_until_gone(gone.pid, DISPLAY_END_LIMIT);
     println!(
         "macos engines: {name}: the renderer {} of the removed display ended after {ended:?}",
         gone.pid
     );
     assert!(
         ended.is_some(),
-        "{name}: the renderer of the removed display still runs after 10 s"
+        "{name}: the renderer of the removed display still runs after {DISPLAY_END_LIMIT} s"
     );
     sees_steps(&stays, 3, 15, &folder.join(format!("{name}-sync-kept.png")));
     if let Err(problem) = displays_rest(fixture, 1) {

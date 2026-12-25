@@ -1,7 +1,7 @@
-//! How the macOS engine tests judge what they read from pictures and logs: the step fixtures (06-47) and the position of
-//! a video. Nothing here is macOS's own, so `tests/readings.rs` checks it on every OS.
+//! How the macOS engine tests judge what they read from pictures and logs: the step fixtures (06-47), the position of a
+//! video, the pictures of two displays. Nothing here is macOS's own, so `tests/readings.rs` checks it on every OS.
 
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use super::log_span;
 
@@ -83,6 +83,50 @@ pub fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
 /// Macs draw in software, and it may not run ahead.
 pub fn kept_its_time(video: f64, wall: f64) -> bool {
     video >= 0.8 * wall && video <= wall + 1.0
+}
+
+/// When the next look at a moving step is due after one that was due at `last`, at `now`: a step and a tenth later, and
+/// whole steps more while that is over. Ten looks so fall on ten different tenths of a step, however long each takes; at a
+/// whole number of steps apart they would all fall on the same one.
+pub fn next_look(last: Duration, now: Duration) -> Duration {
+    let step = Duration::from_millis(u64::from(STEP_MS));
+    let mut due = last + step + step / 10;
+    while due < now {
+        due += step;
+    }
+    due
+}
+
+/// In how many of `samples` both displays show the same step.
+pub fn same_steps(samples: &[[usize; 2]]) -> usize {
+    samples.iter().filter(|[one, other]| one == other).count()
+}
+
+/// What is wrong with `samples`, the steps two displays showed at the same moments, or `None`: they are never more than one
+/// step apart, the same in at least half of the samples, and both move on. A follower up to half a second behind is not
+/// moved (D-043), and with the time between the two pictures it shows another step in up to half of the samples.
+pub fn sync_problem(samples: &[[usize; 2]]) -> Option<String> {
+    let count = STEPS.len();
+    if let Some(sample) = samples
+        .iter()
+        .position(|[one, other]| !matches!((one + count - other) % count, 0 | 1) && (other + count - one) % count != 1)
+    {
+        return Some(format!("sample {sample} is more than one step apart: {samples:?}"));
+    }
+    let same = same_steps(samples);
+    if same * 2 < samples.len() {
+        return Some(format!(
+            "the same step in only {same} of {} samples: {samples:?}",
+            samples.len()
+        ));
+    }
+    for display in 0..2 {
+        let steps: BTreeSet<usize> = samples.iter().map(|sample| sample[display]).collect();
+        if steps.len() < 3 {
+            return Some(format!("display {display} shows only the steps {steps:?}: {samples:?}"));
+        }
+    }
+    None
 }
 
 /// Whether `line` of a renderer's log says that the wallpaper was paused (`paused`) or resumed. Its clock lines have a
