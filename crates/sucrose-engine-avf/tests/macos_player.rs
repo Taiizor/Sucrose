@@ -96,8 +96,9 @@ mod macos {
         fit_checks(&displays);
         loop_checks(primary);
         pause_checks(primary);
-        refusal_checks(primary);
         file_checks(primary);
+        // Last: an exception AVFoundation raises for a file it cannot play would end the program here.
+        refusal_checks(primary);
     }
 
     /// The tone video plays, and its clock runs as time does.
@@ -106,6 +107,7 @@ mod macos {
             let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
             playing.wait_first_frame();
             assert_eq!(playing.engine.name(), "AVFoundation");
+            playing.shows_picture("the first frame of tone.mp4");
             // The rate is measured once the player has settled into it.
             playing.run_for(Duration::from_millis(700));
             let clock = playing.engine.clock().expect("a video has a clock");
@@ -197,6 +199,7 @@ mod macos {
         let mut playing = Playing::start(monitor, "short.mp4", settings);
         playing.wait_first_frame();
         playing.wait_at_end("the end of the only pass");
+        playing.shows_picture("the last frame of the only pass");
         assert_eq!(playing.clock().loop_gen(), 0, "no wrap without Loop Mode");
         playing.engine.set_loop(true).expect("Loop Mode on");
         playing.wait("wraps after Loop Mode was turned on", |playing| {
@@ -207,8 +210,10 @@ mod macos {
         playing.run_for(Duration::from_millis(800));
         playing.wait_at_end("the end after Loop Mode was turned off");
         let loops = playing.clock().loop_gen();
-        playing.run_for(Duration::from_secs(1));
+        // Past the time in which the looper that was told to stop puts the queue back.
+        playing.run_for(Duration::from_secs(3));
         assert_eq!(playing.clock().loop_gen(), loops, "the ended file stays");
+        playing.shows_picture("the last frame after a looper");
         eprintln!(
             "macos_player: loop off and on: loop_gen {loops}, position {:?}",
             playing.clock().position_s()
@@ -254,10 +259,14 @@ mod macos {
         let on = playing.position();
         assert!(on > held + 0.5 && on < held + 1.5, "a resume goes on from {held}: {on}");
 
+        // Each measurement plays about 4 s of the file, so each begins near its start: the 6 s must not end in one.
+        playing.jump(0.5);
+        playing.run_for(Duration::from_millis(500));
         playing.clock().set_speed(1.5).expect("a speed");
         playing.run_for(Duration::from_millis(500));
         let fast = playing.rate();
         playing.pause(true, PauseLevel::Light);
+        playing.jump(0.5);
         playing.run_for(Duration::from_millis(500));
         playing.pause(false, PauseLevel::Light);
         playing.run_for(Duration::from_millis(500));
@@ -267,6 +276,7 @@ mod macos {
             (fast - 1.5).abs() < 0.15 && (still_fast - 1.5).abs() < 0.15,
             "{fast} {still_fast}"
         );
+        assert_eq!(playing.clock().loop_gen(), 0, "no wrap was measured");
         playing.clock().set_speed(1.0).expect("a speed");
 
         playing.pause(true, PauseLevel::Light);
@@ -330,8 +340,7 @@ mod macos {
         playing.pump.on_wake();
         playing.wait_first_frame();
         playing.pause(true, PauseLevel::Light);
-        playing.clock().seek_exact(4.0).expect("a seek");
-        playing.pump.on_wake();
+        playing.jump(4.0);
         playing.run_for(Duration::from_secs(1));
         let sought = playing.position();
         eprintln!("macos_player: a seek to 4 s while paused stands at {sought:.3}");
@@ -550,6 +559,25 @@ mod macos {
             self.pump.on_wake();
         }
 
+        /// Jumps to `position` and lets the player carry it out.
+        fn jump(&mut self, position: f64) {
+            self.clock().seek_exact(position).expect("a seek");
+            self.pump.on_wake();
+        }
+
+        /// Checks that the window server shows a picture for the surface: a black desktop is what no clock tells.
+        fn shows_picture(&mut self, what: &str) {
+            // A first frame that is ready is not yet on the screen.
+            self.run_for(Duration::from_millis(300));
+            let share = self
+                .surface
+                .hold_frame()
+                .unwrap_or_else(|error| panic!("no picture of the surface for {what}: {error}"));
+            self.surface.release_frame();
+            eprintln!("macos_player: {what}: {share:.3} of the surface is not black");
+            assert!(share > 0.5, "the desktop is black at {what}: {share}");
+        }
+
         /// Lets the loop run and checks that the position does not move; where it stands.
         fn stands_still(&mut self, what: &str) -> f64 {
             self.run_for(Duration::from_millis(400));
@@ -613,6 +641,7 @@ mod macos {
         }
 
         /// Waits until the video layer has the rectangle `stretch` gives one of `pictures` in this view.
+        /// The layer that clips it has the size of the view.
         fn wait_for_fit(&mut self, file: &str, stretch: Stretch, pictures: &[(u32, u32)]) {
             let what = format!("{file} {stretch:?} rectangle");
             let mut measured = String::new();
@@ -620,6 +649,7 @@ mod macos {
                 let view = playing.view();
                 let size = view.bounds().size;
                 let scale = view.convertRectToBacking(view.bounds()).size.width / size.width;
+                let host = view.layer().expect("the view has a layer").bounds().size;
                 let layer = playing.video_layer();
                 let frame = layer.frame();
                 // SAFETY: on the main thread.
@@ -644,11 +674,12 @@ mod macos {
                 // The picture fills its layer: the layer's own rule adds no bars.
                 let filled = (drawn.size.width - frame.size.width).abs() < 1.5
                     && (drawn.size.height - frame.size.height).abs() < 1.5;
+                let clips = (host.width - size.width).abs() < 0.5 && (host.height - size.height).abs() < 0.5;
                 measured = format!(
-                    "view {}x{} at {scale}, layer {got:?}, video {}x{}, wanted {wanted:?}",
-                    size.width, size.height, drawn.size.width, drawn.size.height
+                    "view {}x{} at {scale}, host layer {}x{}, layer {got:?}, video {}x{}, wanted {wanted:?}",
+                    size.width, size.height, host.width, host.height, drawn.size.width, drawn.size.height
                 );
-                (fits && filled, measured.clone())
+                (fits && filled && clips, measured.clone())
             });
             eprintln!("macos_player: {what}: {measured}");
         }
