@@ -149,6 +149,8 @@ pub struct Playback {
     ended: bool,
     /// Where the file goes on: sought before the item is shown, and kept by a Heavy pause.
     resume: Option<f64>,
+    /// AVFoundation did not take the item there once already.
+    refused: bool,
 }
 
 impl Playback {
@@ -161,6 +163,7 @@ impl Playback {
             looper: looping,
             ended: false,
             resume: None,
+            refused: false,
         }
     }
 
@@ -204,6 +207,7 @@ impl Playback {
     fn start_loading(&mut self) {
         self.stage = Stage::Loading;
         self.looper = self.looping;
+        self.refused = false;
     }
 
     /// Takes that the file was read and is in the queue.
@@ -226,6 +230,7 @@ impl Playback {
             self.ended = false;
             if self.resume.is_some() {
                 self.resume = Some(0.0);
+                self.refused = false;
                 return Some(LoopStep::SeekAgain);
             }
             self.stage = Stage::Replaying;
@@ -318,8 +323,11 @@ impl Playback {
     }
 
     /// Takes a jump while the file is on its way to where it goes on: it goes on there instead. `None` when the jump is
-    /// the player's to make.
+    /// the player's to make, and for a `position` that is none: AVFoundation raises an exception for it.
     pub fn jump(&mut self, position: f64) -> Option<LoopStep> {
+        if !position.is_finite() {
+            return None;
+        }
         if !self.resuming() {
             if self.stage == Stage::AtEnd {
                 self.stage = Stage::Running;
@@ -327,6 +335,7 @@ impl Playback {
             return None;
         }
         self.resume = Some(position);
+        self.refused = false;
         Some(LoopStep::SeekAgain)
     }
 
@@ -337,13 +346,18 @@ impl Playback {
         let last_frame = (duration - frame).max(0.0);
         self.resume
             .filter(|_| self.stage == Stage::Running)
-            .map(|position| position.min(last_frame))
+            .map(|position| position.clamp(0.0, last_frame))
     }
 
-    /// Takes the end of the jump the player waited for; `finished` is what AVFoundation said about it.
+    /// Takes the end of the jump the player waited for; `finished` is what AVFoundation said about it. A file that does
+    /// not get to where it goes on is asked once more, and then shown where it is.
     pub fn sought(&mut self, finished: bool) -> Option<LoopStep> {
-        if self.resuming() {
+        if self.resuming() && !finished && !self.refused {
+            self.refused = true;
+            Some(LoopStep::SeekAgain)
+        } else if self.resuming() {
             self.resume = None;
+            self.refused = false;
             Some(LoopStep::Show)
         } else if !self.replaying() {
             None
@@ -1130,6 +1144,45 @@ mod tests {
         assert_eq!(playback.resume_target(6.0, 0.04), None);
         assert_eq!(playback.rate(false, 1.0), 1.0);
         assert_eq!(playback.sought(true), None, "no jump is waited for");
+    }
+
+    #[test]
+    fn a_file_that_does_not_get_to_where_it_goes_on_is_asked_twice() {
+        let mut playback = playing(true);
+        playback.release(Some(2.5));
+        playback.resume();
+        playback.loaded();
+        assert_eq!(playback.sought(false), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(2.5), "the same position");
+        assert_eq!(playback.sought(false), Some(LoopStep::Show), "shown where it is");
+        assert!(!playback.resuming() && playback.rate(false, 1.0) == 1.0);
+
+        // Another position is asked twice again.
+        playback.release(Some(2.5));
+        playback.resume();
+        playback.loaded();
+        assert_eq!(playback.sought(false), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.jump(4.0), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.sought(false), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+    }
+
+    #[test]
+    fn a_file_goes_on_at_a_place_it_has() {
+        // Released at its very end, which no item can be sought to.
+        let mut playback = ended();
+        assert_eq!(playback.release(Some(6.0)), Some(6.0));
+        playback.resume();
+        playback.loaded();
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(5.96));
+        assert_eq!(playback.resume_target(0.02, 0.04), Some(0.0), "a file of one frame");
+        // A position that is none leaves the one before.
+        for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(playback.jump(position), None);
+            assert_eq!(playback.resume_target(6.0, 0.04), Some(5.96));
+        }
+        assert_eq!(playback.jump(-1.0), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.resume_target(6.0, 0.04), Some(0.0));
     }
 
     #[test]

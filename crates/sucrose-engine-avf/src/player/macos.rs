@@ -667,6 +667,9 @@ impl Player {
         let answer = self.seeking.as_ref().and_then(|sought| sought.get().copied());
         if let Some(finished) = answer {
             self.seeking = None;
+            if !finished {
+                tracing::warn!("the video did not get to where it was to go on");
+            }
             if let Some(step) = self.playback.sought(finished) {
                 self.carry_out(step);
             }
