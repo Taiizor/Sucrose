@@ -330,6 +330,12 @@ fn args_hardware_acceleration_adds_the_gpu_switches_by_engine_and_build() {
         ],
         "WebView2 always gets them"
     );
+
+    let off_mac = sucrose_switches(&mac_inputs(false, WebEngine::Cef));
+    assert!(
+        !names(&off_mac).iter().any(|name| name.contains("gpu")),
+        "Chromium on macOS shows its frames through the GPU process: {off_mac:?}"
+    );
 }
 
 #[test]

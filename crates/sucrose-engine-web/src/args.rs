@@ -311,7 +311,7 @@ pub fn legacy_defaults_web() -> Vec<String> {
 /// Sucrose's own switches for a renderer, computed from the settings and never stored (D-17):
 ///
 /// - hardware acceleration on adds `enable-gpu` and `enable-gpu-vsync` (`=1` for CEF, as the legacy dictionary did);
-///   off adds `disable-gpu` and `disable-gpu-vsync`, for CEF only below Windows build [`GERMANIUM_BUILD`];
+///   off adds `disable-gpu` and `disable-gpu-vsync`, for CEF only on Windows below build [`GERMANIUM_BUILD`];
 /// - a debugging port adds `remote-allow-origins=*` (legacy, kept under D-021); WebView2 also gets the port and its
 ///   DevTools feature switch, while CEF takes the port from its settings;
 /// - WebView2 gets `disable-features` with [`WEBVIEW2_SMARTSCREEN_FEATURE`] (SmartScreen off, the default of D-041) unless
@@ -333,7 +333,7 @@ pub fn sucrose_switches(inputs: &SucroseInputs) -> Vec<Switch> {
     if inputs.hardware_acceleration {
         gpu("enable-gpu");
         gpu("enable-gpu-vsync");
-    } else if !cef || inputs.windows_build < GERMANIUM_BUILD {
+    } else if !cef || (!inputs.mac && inputs.windows_build < GERMANIUM_BUILD) {
         gpu("disable-gpu");
         gpu("disable-gpu-vsync");
     }
