@@ -2378,7 +2378,7 @@ fn the_built_in_gif_renderer_plays_under_both_legacy_names() {
 /// With a damaged libVLC in `program`'s folder: the report does not call it ready, a Video theme set to it plays with mpv
 /// for this run, the Portal is told, and no renderer starts libVLC or crashes.
 fn damaged_vlc(program: &Path, name: &str, video: &Path) {
-    // mpv plays here, and with the library that is inserted for libVLC it would get another OpenGL context than its own.
+    // mpv plays here and libVLC never starts, so the library that is inserted for libVLC stays out.
     let as_it_is = Engine { soft_gl: false, ..VLC };
     let mut stage = Stage::launch(program, name, &as_it_is, &json!({}));
     let state = engine_state(&stage.report, &VLC).cloned();

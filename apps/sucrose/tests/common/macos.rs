@@ -2142,8 +2142,9 @@ pub fn remove_display(fixture: &mut Fixture) {
 }
 
 /// The library of test code that lets libVLC draw on a hosted Mac (`xtask/data/macos-probe/RoundCSoftGl.c`): when the
-/// accelerated pixel format is refused, it asks for Apple's software renderer. Built with `clang` into a folder of this
-/// process, removed on drop, and inserted with `DYLD_INSERT_LIBRARIES` into a program the test starts itself.
+/// accelerated pixel format is refused, it asks for Apple's software renderer. mpv's request, the one for a 3.2 core
+/// context, stays refused, because mpv asks for that renderer itself. Built with `clang` into a folder of this process,
+/// removed on drop, and inserted with `DYLD_INSERT_LIBRARIES` into a program the test starts itself.
 pub struct SoftGl {
     folder: PathBuf,
 }
