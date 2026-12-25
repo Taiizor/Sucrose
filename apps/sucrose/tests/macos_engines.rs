@@ -476,27 +476,38 @@ fn shows(fixture: &mut Fixture, renderer: u32, display: &FixtureDisplay, number:
         })
     });
     let copy = path.with_extension("window.png");
-    let copy_problem = match surface_of(renderer, display) {
-        Some(window) => {
-            let _ = fs::remove_file(&copy);
-            let (taken, said) = run_tool(
-                "/usr/sbin/screencapture",
-                &["-x", "-o", &format!("-l{}", window.number), &copy.to_string_lossy()],
-            );
-            println!("macos engines: copy of window {}: taken={taken} {said}", window.number);
-            blocks_problem(&copy, display, blocks)
-        }
-        None => Some(format!(
-            "no surface window of renderer {renderer} on CGDisplay{}: {:?}",
-            display.id,
-            window_server_windows(renderer)
-        )),
+    let copy_problem = match copy_of_surface(renderer, display, &copy) {
+        Ok(()) => blocks_problem(&copy, display, blocks),
+        Err(problem) => Some(problem),
     };
     match copy_problem {
         None if asked => println!(
             "macos engines: a question of macOS covers the wallpaper; the window server's own copy of it shows the picture"
         ),
         copy_problem => panic!("the screen: {wrong:?}; the wallpaper window: {copy_problem:?}"),
+    }
+}
+
+/// Writes the window server's own copy of the wallpaper window of `renderer` on `display` to `path`: nothing that lies
+/// over the wallpaper is in it.
+fn copy_of_surface(renderer: u32, display: &FixtureDisplay, path: &Path) -> Result<(), String> {
+    let _ = fs::remove_file(path);
+    let window = surface_of(renderer, display).ok_or_else(|| {
+        format!(
+            "no surface window of renderer {renderer} on CGDisplay{}: {:?}",
+            display.id,
+            window_server_windows(renderer)
+        )
+    })?;
+    let (taken, said) = run_tool(
+        "/usr/sbin/screencapture",
+        &["-x", "-o", &format!("-l{}", window.number), &path.to_string_lossy()],
+    );
+    println!("macos engines: copy of window {}: taken={taken} {said}", window.number);
+    if taken {
+        Ok(())
+    } else {
+        Err(format!("no copy of window {}: {said}", window.number))
     }
 }
 
@@ -905,6 +916,62 @@ fn one_colour_and_other(path: &Path) -> Result<(f64, f64), String> {
     Ok((share, 1.0 - share))
 }
 
+/// The longest horizontal run of nearly white pixels (every channel at least 240) between 30 % and 70 % of the height of
+/// the capture `path`: the width of the white button in a message of YouTube.
+fn longest_white_run(path: &Path) -> Result<u32, String> {
+    let picture = image::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .to_rgb8();
+    let (width, height) = picture.dimensions();
+    let at = |share: f64| (share * f64::from(height)) as u32;
+    let mut longest = 0;
+    for y in at(0.3)..at(0.7) {
+        let mut run = 0;
+        for x in 0..width {
+            let white = picture.get_pixel(x, y).0.iter().all(|channel| *channel >= 240);
+            run = if white { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+    }
+    Ok(longest)
+}
+
+/// What a wallpaper on the main display looked like at one moment.
+struct Look {
+    /// What a person sees.
+    screen: PathBuf,
+    /// The window server's own copy of the wallpaper window, or why there is none.
+    copy: Result<PathBuf, String>,
+    /// Whether a question of macOS lay over the screen.
+    asked: bool,
+}
+
+impl Look {
+    /// Looks at the wallpaper of `renderer` on the main display `display`, with the screenshot in `path`.
+    fn take(renderer: u32, display: &FixtureDisplay, path: &Path) -> Self {
+        let asked = !question_windows().is_empty();
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            panic!("{problem}");
+        }
+        let copy = path.with_extension("window.png");
+        Self {
+            screen: path.to_path_buf(),
+            copy: copy_of_surface(renderer, display, &copy).map(|()| copy),
+            // One may have come up while the pictures were taken.
+            asked: asked || !question_windows().is_empty(),
+        }
+    }
+
+    /// The picture that shows the wallpaper: the screen, or the copy when a question `covered` it.
+    fn picture(&self, covered: bool) -> &Path {
+        match &self.copy {
+            _ if !covered => &self.screen,
+            Ok(copy) => copy,
+            Err(problem) => panic!("a question of macOS covers the wallpaper, and {problem}"),
+        }
+    }
+}
+
 /// The H.264 tone video of `MakeVideo.swift` (6 s: the left half red, the right half blue, a white bar that moves in the
 /// bottom tenth, and a tone).
 fn h264_tone() -> PathBuf {
@@ -1216,8 +1283,10 @@ fn cef_plays_a_youtube_theme() {
     passed(NAME);
 }
 
-/// WKWebView has no developer port, so the player is read from the screen: a playing video changes the picture, and a
-/// message of YouTube stands still in one colour with something on it. Its number cannot be read there: 0.
+/// WKWebView has no developer port, so the player is read from the screen, or from the window server's copy of the
+/// wallpaper while a question of macOS lies over it: a playing video goes on changing the picture, and a message of
+/// YouTube stands still in one colour with something on it. Its number cannot be read there: 0. Only error 153, a fault of
+/// the address Sucrose loads its page as, is told apart, by the width of its button.
 #[test]
 #[ignore = "plays the public YouTube fixture video on the runner's desktop; rust.yml runs it on the macOS legs"]
 fn wkwebview_plays_a_youtube_theme() {
@@ -1226,50 +1295,73 @@ fn wkwebview_plays_a_youtube_theme() {
     const PLAYING: f64 = 0.02;
     /// The share of changed pixels below which a picture stands still.
     const STILL: f64 = 0.0005;
+    /// How many looks in a row have to differ from the one before: loading alone changes the picture twice, from black to
+    /// the empty player and from that to a message.
+    const PLAYING_LOOKS: u32 = 4;
+    /// The widest white button of a message that is no fault of Sucrose, in points. In the pictures of 06-31 "Sign in" of
+    /// the bot check has a run of 98 to 99 and "Watch video on YouTube" of error 153 one of 182 to 183.
+    const WIDEST_BUTTON: f64 = 140.0;
     let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
     let mut stage = Stage::start("wkwebview-youtube", &WEBKIT, &json!({}));
     let folder = shot_folder(&stage.service.dir);
     copy_web_fixture(&stage.service, "youtube");
     stage.apply("youtube");
     // The page, Sucrose's own one, has to load, also where YouTube then refuses to play.
     let renderer = stage.playing(1, &WEBKIT)[0];
+    let log = stage.slot_log(renderer.slot);
+    assert!(
+        last_run(&log)
+            .lines()
+            .any(|line| line.contains("page loaded") && line.contains("url=\"https://sucrose.wallpaper.engine/")),
+        "the YouTube page was not loaded under its https address: {log}"
+    );
 
     let captures = [
         folder.join("youtube-wkwebview-a.png"),
         folder.join("youtube-wkwebview-b.png"),
     ];
-    let take = |path: &Path| {
-        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
-            panic!("{problem}");
-        }
-    };
-    let deadline = Instant::now() + Duration::from_secs(PAGE_LIMIT);
-    take(&captures[0]);
-    let (mut last, mut in_a_row) = (0, 0);
+    let started = Instant::now();
+    let mut last = Look::take(renderer.pid, &display, &captures[0]);
+    let (mut at, mut in_a_row) = (0, 0);
     let changed = loop {
         thread::sleep(Duration::from_secs(5));
-        let next = 1 - last;
-        take(&captures[next]);
-        let changed = picture_change(&captures[last], &captures[next]).unwrap_or_else(|problem| panic!("{problem}"));
-        println!("macos engines: {NAME}: {changed:.4} of the middle changed in 5 s");
+        at = 1 - at;
+        let next = Look::take(renderer.pid, &display, &captures[at]);
+        // Two pictures of one kind, or the question itself would count as a change.
+        let covered = last.asked || next.asked;
+        let changed =
+            picture_change(last.picture(covered), next.picture(covered)).unwrap_or_else(|problem| panic!("{problem}"));
+        println!(
+            "macos engines: {NAME}: {changed:.4} of the middle changed in 5 s, a question of macOS over it: {covered}"
+        );
         last = next;
         in_a_row = if changed >= PLAYING { in_a_row + 1 } else { 0 };
-        if in_a_row == 2 {
+        if in_a_row == PLAYING_LOOKS {
             println!(
                 "macos engines: {NAME}: surface {:?}",
-                surface_of(renderer.pid, &main_display(&mut fixture))
+                surface_of(renderer.pid, &display)
             );
             stage.stop();
             passed(NAME);
             return;
         }
-        if Instant::now() >= deadline {
+        // A picture that still changes gets the same time again: a slow image loads for long and may just have begun to
+        // play.
+        let waited = started.elapsed().as_secs();
+        if waited >= 2 * PAGE_LIMIT || waited >= PAGE_LIMIT && changed < STILL {
             break changed;
         }
     };
-    fs::copy(&captures[last], folder.join("youtube-wkwebview.png")).expect("the picture can be kept");
-    let (one, other) = one_colour_and_other(&captures[last]).unwrap_or_else(|problem| panic!("{problem}"));
-    println!("macos engines: {NAME}: the last picture: {one:.3} of one colour, {other:.3} not, {changed:.4} changed");
+    let picture = last.picture(last.asked);
+    fs::copy(picture, folder.join("youtube-wkwebview.png")).expect("the picture can be kept");
+    let (one, other) = one_colour_and_other(picture).unwrap_or_else(|problem| panic!("{problem}"));
+    let button = longest_white_run(picture).unwrap_or_else(|problem| panic!("{problem}"));
+    println!(
+        "macos engines: {NAME}: the last picture: {one:.3} of one colour, {other:.3} not, {changed:.4} changed, a white \
+         run of {button} pixels, a question of macOS over it: {}",
+        last.asked
+    );
     assert!(
         other >= 0.001,
         "one colour alone: no page or no player: {}",
@@ -1279,6 +1371,11 @@ fn wkwebview_plays_a_youtube_theme() {
         changed < STILL && one >= 0.8,
         "a picture that is neither a playing video nor a message of YouTube: {}",
         stage.slot_log(renderer.slot)
+    );
+    assert!(
+        f64::from(button) <= WIDEST_BUTTON * display.scale,
+        "the message has the wide button of error 153, a fault of the address Sucrose loads its page as: {button} \
+         pixels, see youtube-wkwebview.png"
     );
     println!("macos engines: {NAME} real Mac only: youtube error 0");
     stage.stop();
@@ -2371,6 +2468,11 @@ fn change_and_one_colour_are_read_from_pictures() {
         }
     });
     let black = save("black.png", &|_, _| [0, 0, 0]);
+    // A white button, below white that lies outside the middle of the height.
+    let button = save("button.png", &|x, y| match (x, y) {
+        (10..28, 40..44) | (_, 0..20) => [250, 245, 240],
+        _ => gradient(x, y),
+    });
     // The same message with a small part moved, and one that differs everywhere.
     let ticked = save("ticked.png", &|x, y| match (x, y) {
         (50, 50) => [255, 255, 255],
@@ -2386,6 +2488,8 @@ fn change_and_one_colour_are_read_from_pictures() {
     let small = picture_change(&message, &ticked).expect("readable");
     assert!(small > 0.0 && small < 0.0005, "{small}");
     assert!(picture_change(&message, &black).expect("readable") > 0.9);
+    assert_eq!(longest_white_run(&button), Ok(18));
+    assert_eq!(longest_white_run(&black), Ok(0));
     fs::remove_dir_all(&folder).expect("the scratch folder can be removed");
 }
 
