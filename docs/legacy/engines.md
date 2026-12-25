@@ -30,7 +30,7 @@ How each engine renders:
 - **WebView**: `Microsoft.Web.WebView2.Wpf.WebView2` (`SE.WebView/Manage/Internal.cs`), `DefaultBackgroundColor=Black`, set up in `Live.WebView/App.xaml.cs`.
 - **MpvPlayer**: `Sucrose.Mpv.NET.Player.MpvPlayer` (src/Library) renders into a WinForms `Panel` inside a `WindowsFormsHost` (`SE.MpvPlayer/View/Video.xaml`).
   - The native DLL is `Requirements/libmpv-{x86|x64|ARM64}.dll` (`SE.MpvPlayer/Manage/Internal.cs`).
-- **VlcPlayer**: LibVLCSharp.WPF `VideoView` + `MediaPlayer` (`SE.VlcPlayer/View/*.xaml.cs`); the package is `VideoLAN.LibVLC.Windows 3.0.24`. A GIF's media gets `:demux=avformat` and `:avcodec-hw=none` (`SE.VlcPlayer/Helper/Gif.cs`): libVLC's image demuxer would show it as a still picture.
+- **VlcPlayer**: LibVLCSharp.WPF `VideoView` + `MediaPlayer` (`SE.VlcPlayer/View/*.xaml.cs`); the package is `VideoLAN.LibVLC.Windows 3.0.24`. The media of a Gif theme gets `:demux=avformat` and `:avcodec-hw=none`, whatever its file is (`SE.VlcPlayer/Helper/Gif.cs`): libVLC's image demuxer would show a GIF as a still picture. An animated PNG gets no picture that way: libVLC 3.0.24 has no decoder for it (measured 2026-12-25 with the same options).
 - **Nebula**: WPF `MediaElement`, `LoadedBehavior=Manual` (`SE.Nebula/Manage/Internal.cs`).
 - **Vexana**: no animation library.
   - It decodes the GIF with System.Drawing (`Image.SelectActiveFrame`; frame delay from PropertyItem `0x5100` ×10 ms, default 100 ms).

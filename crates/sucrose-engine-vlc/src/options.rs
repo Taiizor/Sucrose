@@ -72,7 +72,9 @@ pub fn media_options(looping: bool, hardware_decoding: bool, gif: bool) -> Vec<S
     options
 }
 
-/// Whether `head`, the first bytes of a file, are those of a GIF.
+/// Whether `head`, the first bytes of a file, are those of a GIF. An animated PNG keeps libVLC's own demuxer: FFmpeg's
+/// opens it too, but libVLC 3.0.24 has no decoder for what comes out (its codec is `undf`), so the picture that stays would
+/// become no picture at all.
 #[must_use]
 pub fn is_gif(head: &[u8]) -> bool {
     head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")
