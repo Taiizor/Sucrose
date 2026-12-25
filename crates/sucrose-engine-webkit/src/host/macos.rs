@@ -32,16 +32,17 @@ use objc2_foundation::{
     NSURLErrorResourceUnavailable, NSURLRequest, ns_string,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKNavigation, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy,
-    WKURLSchemeHandler, WKURLSchemeTask, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
-    WKWebsiteDataStore,
+    WKAudiovisualMediaTypes, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKURLSchemeHandler, WKURLSchemeTask,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use sucrose_engine_web::{
-    origin::{Origin, WEBKIT_SCHEME},
+    origin::{self, Origin, WEBKIT_SCHEME},
     serve::{self, Content, Reply},
 };
+use sucrose_platform::input::InputEvent;
 
-use super::{HostError, HostStart, LoadedHook, PageCallsHook};
+use super::{HostError, HostStart, LoadedHook, Page, PageCallsHook};
 
 /// The most bytes of a file read and handed to WebKit at once.
 const PIECE: u64 = 1024 * 1024;
@@ -50,8 +51,16 @@ const PIECE: u64 = 1024 * 1024;
 /// with a request that never ends must not stay black.
 const SHOW_AFTER_COMMIT: Duration = Duration::from_secs(2);
 
+/// The status of a load whose response says nothing else: what a page of the scheme that was served has, and a document
+/// that was handed to the web view.
+const SERVED: i32 = 200;
+
 /// `NSURLErrorCancelled`: a load another one replaced.
 const CANCELLED: NSInteger = -999;
+
+/// How often in a row the YouTube document is loaded again in place of a load of its address, without one that
+/// finished in between.
+const DOCUMENT_RELOADS: u8 = 3;
 
 /// The numbers of the hosts and of the requests of this process.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -201,7 +210,7 @@ fn response(url: &NSURL, reply: &Reply) -> Option<Retained<NSHTTPURLResponse>> {
     NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(
         NSHTTPURLResponse::alloc(),
         url,
-        NSInteger::from(reply.status as i16),
+        reply.status as NSInteger,
         Some(ns_string!("HTTP/1.1")),
         Some(&NSDictionary::from_slices(&names, &values)),
     )
@@ -215,6 +224,12 @@ struct Ivars {
     reader: DispatchRetained<DispatchQueue>,
     /// The status of the main frame's last response.
     status: Cell<i32>,
+    /// What the web view shows.
+    page: Page,
+    /// The YouTube document was just handed to the web view, so the next load of its address is that one.
+    own_load: Cell<bool>,
+    /// The loads of the document's address replaced by the document since the last finished load.
+    reloads: Cell<u8>,
     page_calls: PageCallsHook,
     on_loaded: LoadedHook,
 }
@@ -245,6 +260,31 @@ define_class!(
 
     // SAFETY: every method has the signature the protocol declares, and each decision handler is called once.
     unsafe impl WKNavigationDelegate for Delegate {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn action_policy(
+            &self,
+            web_view: &WKWebView,
+            action: &WKNavigationAction,
+            decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            autoreleasepool(|_| {
+                if !self.would_ask_the_network(action) {
+                    decide.call((WKNavigationActionPolicy::Allow,));
+                    return;
+                }
+                decide.call((WKNavigationActionPolicy::Cancel,));
+                let reloads = &self.ivars().reloads;
+                if reloads.get() >= DOCUMENT_RELOADS {
+                    tracing::warn!("the YouTube page asks to be loaded again and again, it stays as it is");
+                } else {
+                    reloads.set(reloads.get() + 1);
+                    if let Err(error) = self.load(web_view) {
+                        tracing::warn!(%error, "the YouTube page cannot be loaded again");
+                    }
+                }
+            });
+        }
+
         #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
         fn response_policy(
             &self,
@@ -264,7 +304,7 @@ define_class!(
                 // A response that is not of HTTP has no status.
                 let status = answer
                     .downcast::<NSHTTPURLResponse>()
-                    .map_or(200, |http| i32::try_from(http.statusCode()).unwrap_or(0));
+                    .map_or(SERVED, |http| i32::try_from(http.statusCode()).unwrap_or(0));
                 self.ivars().status.set(status);
             }
             // What WebKit does without this method: a type it cannot show is not loaded.
@@ -283,7 +323,9 @@ define_class!(
 
         #[unsafe(method(webView:didFinishNavigation:))]
         fn finished(&self, web_view: &WKWebView, _navigation: Option<&WKNavigation>) {
-            autoreleasepool(|_| self.loaded(web_view, self.ivars().status.get()));
+            self.ivars().reloads.set(0);
+            // The next load starts from the status of a served page again.
+            autoreleasepool(|_| self.loaded(web_view, self.ivars().status.replace(SERVED)));
         }
 
         #[unsafe(method(webView:didFailNavigation:withError:))]
@@ -303,6 +345,49 @@ impl Delegate {
         let this = Self::alloc(mtm).set_ivars(ivars);
         // SAFETY: -[NSObject init] takes no arguments and returns the initialised object.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Loads the page of the wallpaper from its start: the address, or the YouTube document as the answer to its own.
+    fn load(&self, web_view: &WKWebView) -> Result<(), HostError> {
+        match &self.ivars().page {
+            Page::Address(address) => {
+                let url = url_of(address)?;
+                let request = NSURLRequest::requestWithURL(&url);
+                // SAFETY: main thread; WebKit copies the request.
+                unsafe { web_view.loadRequest(&request) };
+            }
+            Page::YouTube(document) => {
+                let url = url_of(document.url())?;
+                let request = NSURLRequest::requestWithURL(&url);
+                self.ivars().own_load.set(true);
+                // SAFETY: main thread; WebKit copies the request and the text. The request is not sent.
+                unsafe {
+                    web_view.loadSimulatedRequest_responseHTMLString(&request, &NSString::from_str(document.html()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `action` would fetch the address of the YouTube document from the network: a reload of the page (its own
+    /// script after a player error, or WebKit's after its content process ended). The document is loaded again instead,
+    /// because nothing of Sucrose answers at that address.
+    fn would_ask_the_network(&self, action: &WKNavigationAction) -> bool {
+        let ivars = self.ivars();
+        if !matches!(ivars.page, Page::YouTube(_)) {
+            return false;
+        }
+        // SAFETY: main thread; the calls only read the action WebKit passed in.
+        let (frame, request, kind) = unsafe { (action.targetFrame(), action.request(), action.navigationType()) };
+        // SAFETY: main thread; a plain getter of the frame.
+        if !frame.is_some_and(|frame| unsafe { frame.isMainFrame() }) {
+            return false;
+        }
+        let ours = request
+            .URL()
+            .and_then(|url| url.absoluteString())
+            .is_some_and(|url| origin::url_path(&url.to_string()).is_some());
+        ours && !(kind == WKNavigationType::Other && ivars.own_load.replace(false))
     }
 
     /// Answers one request of the scheme with what the shared planner decides.
@@ -390,10 +475,15 @@ impl Delegate {
             return;
         }
         tracing::warn!(domain = %domain, code, "page load failed");
-        self.ivars().status.set(0);
+        self.ivars().status.set(SERVED);
         (self.ivars().on_loaded)("", 0);
         show(web_view);
     }
+}
+
+/// The URL of an address.
+fn url_of(address: &str) -> Result<Retained<NSURL>, HostError> {
+    NSURL::URLWithString(&NSString::from_str(address)).ok_or(HostError::Address)
 }
 
 /// Shows the view, which is transparent over the black surface until its page has something to show.
@@ -463,7 +553,7 @@ pub struct Host {
     id: u64,
     web_view: Retained<WKWebView>,
     /// The navigation delegate, which the web view holds weakly.
-    _delegate: Retained<Delegate>,
+    delegate: Retained<Delegate>,
 }
 
 impl Host {
@@ -475,7 +565,6 @@ impl Host {
         let mtm = MainThreadMarker::new().ok_or(HostError::NotMainThread)?;
         autoreleasepool(|_| {
             let parent = view_at(wid).ok_or(HostError::NoView)?;
-            let url = NSURL::URLWithString(&NSString::from_str(&start.address)).ok_or(HostError::Address)?;
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let delegate = Delegate::new(
                 mtm,
@@ -483,7 +572,10 @@ impl Host {
                     host: id,
                     roots: start.roots.clone(),
                     reader: DispatchQueue::new("sucrose.webkit.reader", None),
-                    status: Cell::new(0),
+                    status: Cell::new(SERVED),
+                    page: start.page.clone(),
+                    own_load: Cell::new(false),
+                    reloads: Cell::new(0),
                     page_calls: start.page_calls.clone(),
                     on_loaded: start.on_loaded.clone(),
                 },
@@ -520,13 +612,10 @@ impl Host {
                 NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
             parent.addSubview(&web_view);
-            // SAFETY: main thread; WebKit copies the request.
-            unsafe { web_view.loadRequest(&NSURLRequest::requestWithURL(&url)) };
-            Ok(Self {
-                id,
-                web_view,
-                _delegate: delegate,
-            })
+            // From here on the host takes the view out again when the page cannot be loaded.
+            let host = Self { id, web_view, delegate };
+            host.delegate.load(&host.web_view)?;
+            Ok(host)
         })
     }
 
@@ -548,6 +637,19 @@ impl Host {
             self.web_view.setFrame(parent.bounds());
         });
     }
+
+    /// Hides the view for a Heavy pause; the surface then shows the picture it kept.
+    pub fn hold(&self) {
+        self.web_view.setHidden(true);
+    }
+
+    /// Shows the view again after a Heavy pause.
+    pub fn release(&self) {
+        self.web_view.setHidden(false);
+    }
+
+    /// No input reaches a page on macOS yet (Round D), as with CEF.
+    pub fn send_input(&self, _event: &InputEvent) {}
 
     /// Stops the page and takes the web view out of the surface.
     pub fn close(self) {

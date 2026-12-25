@@ -2,7 +2,8 @@
 //! `YouTubeContent.html` that play a Video, a Gif or a YouTube theme inside a web engine. The pages are embedded in the
 //! binary, written into `<cache_dir>/Content` when they are missing or differ (the folder the virtual origin serves
 //! after the theme folder), and loaded as `https://sucrose.wallpaper.engine/<Name>Content.html?src=<media path relative
-//! to the theme folder>` (in WKWebView from `sucrose-wallpaper://`, see [`Origin`]). The page reads the path from `location.search` and requests the media from the same origin,
+//! to the theme folder>` (in WKWebView from `sucrose-wallpaper://`, see [`Origin`]; its YouTube page is the one
+//! exception, see [`youtube_document`]). The page reads the path from `location.search` and requests the media from the same origin,
 //! so a video seeks through `Range` like any other theme file. The YouTube page takes the ids of the video and the
 //! playlist instead (`?v=<id>&list=<id>`) and loads only the public IFrame API. No OS code and no unsafe: every web
 //! engine calls these functions.
@@ -193,7 +194,10 @@ pub fn generated_url_on(
     Ok(url)
 }
 
-/// Sucrose's own YouTube page with the https address it is loaded as.
+/// Sucrose's own YouTube page with the https address it is loaded as, without a server and without a port: what WKWebView
+/// loads for a YouTube theme, because YouTube refuses to play in a page of `sucrose-wallpaper://` (06-CONTEXT D-57 (4),
+/// 06-PROBE.md `c_webkit_youtube`). The page asks nothing of its own origin. Only [`youtube_document`] makes one, so no
+/// other page, and no theme page, can be loaded this way (T-06-81).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YouTubeDocument {
     html: &'static str,
@@ -214,14 +218,14 @@ impl YouTubeDocument {
     }
 }
 
-/// The YouTube page as a document for the YouTube address `source`.
+/// The YouTube page as a document for the theme's YouTube address `source`, with its ids in the query of its address.
 ///
 /// # Errors
 /// [`PageError::NoYouTubeId`] for an address without a usable id.
-pub fn youtube_document(_source: &str) -> Result<YouTubeDocument, PageError> {
+pub fn youtube_document(source: &str) -> Result<YouTubeDocument, PageError> {
     Ok(YouTubeDocument {
-        html: "",
-        url: String::new(),
+        html: GeneratedPage::YouTube.html(),
+        url: youtube_url(Origin::Https, source)?,
     })
 }
 

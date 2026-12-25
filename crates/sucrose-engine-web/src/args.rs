@@ -167,7 +167,7 @@ impl Switch {
 pub enum WebEngine {
     /// The bundled Chromium Embedded Framework.
     Cef,
-    /// The WebView2 runtime.
+    /// The WebView2 runtime; WKWebView, the same stored engine on macOS, takes its built-in property set (D-21).
     WebView2,
 }
 

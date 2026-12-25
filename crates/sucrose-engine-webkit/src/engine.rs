@@ -3,22 +3,42 @@
 //! clock threads call, and it only queues commands and wakes the surface thread; [`WebKitPump`] owns the host, drains the
 //! queue and calls the page on the surface thread. No WebKit function is called from another thread.
 
-use std::{path::PathBuf, sync::Arc};
+//!
+//! Every type the OS web view plays comes from the shared web core (D-21): Web, Gif, Video, Url and YouTube, with the
+//! calls of the other engines. The property set and the argument names of the stored kind `WebView` are those of
+//! WebView2, because the working copies are keyed by that name.
 
-use crossbeam_channel::{Receiver, Sender, bounded};
-use sucrose_core::{compatible::DataGroup, settings::Stretch};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use crossbeam_channel::{Receiver, Sender, TrySendError, bounded};
+use sucrose_core::{
+    compatible::{CompatibleKey, DataGroup},
+    settings::Stretch,
+    theme::WallpaperType,
+};
 use sucrose_engine::{
     PauseLevel,
-    engine::{Engine, EngineClock, EngineError},
+    engine::{Engine, EngineClock, EngineError, Started, SurfaceHooks, SurfacePump},
 };
 use sucrose_engine_web::{
+    args::WebEngine,
+    js,
     moves::MoveSlot,
-    page::{self, PageState},
+    origin::{self, Origin},
+    page::{self, Complaints, PageKind, PageState},
+    pages::{self, GeneratedPage, PageError},
+    pause::{PauseState, Step},
 };
-use sucrose_ipc::protocol::PlaybackSettings;
+use sucrose_ipc::protocol::{Assignment, PlaybackSettings};
 use sucrose_platform::input::InputEvent;
 
-use crate::host::HostError;
+use crate::host::{Host, HostError, HostStart, Page};
 
 /// How many commands may wait for the surface thread. A full queue drops the newest command and logs it, so the IPC
 /// thread never blocks (T-04-13); the engine's state values below always hold the latest of each.
@@ -94,14 +114,178 @@ impl std::fmt::Debug for WebKitEngine {
     }
 }
 
+/// The surface-thread half of a WKWebView renderer: owns the host and is the only thing that calls WebKit.
+pub struct WebKitPump {
+    host: Host,
+    commands: Receiver<Command>,
+    state: Arc<PageState>,
+    pending_move: PendingMove,
+    theme_dir: PathBuf,
+    /// The generated page this renderer shows (a Gif, Video or YouTube theme), `None` for a theme's own page.
+    generated: Option<GeneratedPage>,
+    /// Whether this renderer shows the address of a Url theme: such a page gets no compatible calls and no data.
+    url_page: bool,
+    /// The non-empty templates of the theme, read when the first snapshot arrives.
+    templates: Option<Vec<(CompatibleKey, String)>>,
+    /// What the page shows, for the listener of its property changes.
+    page_kind: PageKind,
+    /// The `PropertyListener` format of the working copy, the theme's own file or the built-in set, read when the first
+    /// change arrives.
+    listener: Option<String>,
+    /// Whether the page is paused or held, and what waited for the resume (PERF-01, PLAY-05).
+    pause: PauseState,
+}
+
 /// Why WKWebView did not start, as the engine failure the renderer reports.
 fn start_failure(error: &HostError) -> EngineError {
-    EngineError::Start {
-        reason: error.to_string(),
+    match error {
+        HostError::Unsupported => EngineError::Unsupported {
+            what: "WKWebView on this system".to_owned(),
+        },
+        other => EngineError::Start {
+            reason: other.to_string(),
+        },
     }
 }
 
+/// What the web view loads for a wallpaper of `kind`. A Url theme goes straight to its address, which the theme gate
+/// verified (http or https only). A Gif or Video theme plays through a generated page on the scheme, a YouTube theme
+/// through Sucrose's own YouTube page under its https address (06-CONTEXT D-57 (4)), and every other theme is its own
+/// page on the scheme.
+fn wallpaper_page(kind: WallpaperType, theme_dir: &Path, source: &str) -> Result<Page, PageError> {
+    Ok(match kind {
+        WallpaperType::Url => Page::Address(source.to_owned()),
+        WallpaperType::YouTube => Page::YouTube(pages::youtube_document(source)?),
+        _ => Page::Address(
+            pages::prepare_on(Origin::WebKit, kind, theme_dir, source)?
+                .unwrap_or_else(|| origin::page_url_on(Origin::WebKit, theme_dir, source)),
+        ),
+    })
+}
+
+/// Starts WKWebView on the calling thread, which must be the main thread, the one that owns the surface `wid` and runs
+/// its message loop, showing the page of the assignment. Returns the thread-safe handle and the pump the loop drives.
+///
+/// # Errors
+/// [`EngineError::Unsupported`] on a system without WKWebView and [`EngineError::Start`] for every other failure.
+pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
+    let SurfaceHooks {
+        proxy,
+        timers: _,
+        on_playing,
+        on_data_wanted,
+    } = hooks;
+    let told = AtomicBool::new(false);
+    let asked = AtomicBool::new(false);
+    let complaints = Complaints::default();
+    let theme_dir = PathBuf::from(&assignment.theme_dir);
+    let calls_dir = theme_dir.clone();
+    let wanted_dir = theme_dir.clone();
+    let web = &assignment.web;
+    let state = Arc::new(initial_state(
+        &assignment.settings,
+        &web.theme_type,
+        web.shuffle,
+        assignment.properties.as_ref().map(PathBuf::from),
+    ));
+    let calls_state = Arc::clone(&state);
+    let generated = GeneratedPage::for_kind(assignment.kind);
+    let page_kind = PageKind::for_wallpaper(assignment.kind, WebEngine::WebView2);
+    let url_page = assignment.kind == WallpaperType::Url;
+
+    let page = wallpaper_page(assignment.kind, &theme_dir, &assignment.source).map_err(|error| {
+        tracing::error!(%error, kind = ?assignment.kind, "cannot prepare the generated page");
+        EngineError::Start {
+            reason: error.to_string(),
+        }
+    })?;
+    let host_start = HostStart {
+        // The theme folder first, then the generated content (D-14).
+        roots: [
+            Some(theme_dir.clone()),
+            sucrose_core::paths::cache_dir().map(|dir| dir.join("Content")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+        page,
+        page_calls: Arc::new(move |_url, status| {
+            page::page_calls(page_kind, &calls_dir, status, &calls_state, &complaints)
+        }),
+        // The first finished main-frame load is the first frame the user can see.
+        on_loaded: Arc::new(move |_url, status| {
+            if !told.swap(true, Ordering::SeqCst) {
+                on_playing();
+            }
+            // Once per renderer, after the page and its calls: a reload keeps the data it already asked for.
+            if status == 200 && !asked.swap(true, Ordering::SeqCst) {
+                // Only a Web theme's own page asks for system data: a generated page and a URL page ask for none.
+                let groups = if page_kind.is_theme() {
+                    page::wanted_groups(&wanted_dir, status)
+                } else {
+                    Vec::new()
+                };
+                if !groups.is_empty() {
+                    tracing::info!(groups = ?groups, "data wanted");
+                    on_data_wanted(groups);
+                }
+            }
+        }),
+        document_start_script: page::document_start_script(page_kind, assignment.time_base),
+        // A theme's own page (Web, Url) takes the volume from Sucrose's page script; a generated page applies it itself.
+        page_volume_shim: generated
+            .is_none()
+            .then(|| pages::page_volume_shim(assignment.settings.volume)),
+    };
+    let host = Host::start(wid, &host_start).map_err(|error| {
+        tracing::error!(%error, "cannot start WKWebView");
+        start_failure(&error)
+    })?;
+
+    let (sender, receiver) = bounded(QUEUE_CAPACITY);
+    let pending_move = PendingMove::default();
+    Ok(Started {
+        engine: Arc::new(WebKitEngine {
+            commands: sender,
+            wake: Arc::new(move || proxy.wake()),
+            state: Arc::clone(&state),
+            pending_move: Arc::clone(&pending_move),
+            takes_input: page_kind.takes_input(),
+            has_listener: !url_page,
+        }),
+        pump: Some(Box::new(WebKitPump {
+            host,
+            commands: receiver,
+            state,
+            pending_move,
+            theme_dir,
+            generated,
+            url_page,
+            templates: None,
+            page_kind,
+            listener: None,
+            pause: PauseState::default(),
+        })),
+    })
+}
+
 impl WebKitEngine {
+    /// Queues `command` for the surface thread and wakes it. A full queue drops the command (T-04-13).
+    fn queue(&self, command: Command) {
+        match self.commands.try_send(command) {
+            Ok(()) => (self.wake)(),
+            // The snapshot itself is kept in the state, so a dropped marker loses nothing: the next one runs it.
+            Err(TrySendError::Full(Command::Data)) => {
+                tracing::debug!("the WKWebView command queue is full, a data push waits");
+            }
+            Err(TrySendError::Full(command)) => {
+                tracing::warn!(?command, "the WKWebView command queue is full, the command is dropped");
+            }
+            // The pump closed the web view already; there is nobody left to tell.
+            Err(TrySendError::Disconnected(command)) => tracing::debug!(?command, "the WKWebView pump is gone"),
+        }
+    }
+
     /// Whether the last pause command paused.
     #[must_use]
     pub fn paused(&self) -> bool {
@@ -135,31 +319,288 @@ impl WebKitEngine {
 
 impl Engine for WebKitEngine {
     fn name(&self) -> &'static str {
-        ""
+        "WebKit"
     }
 
-    fn set_paused(&self, _paused: bool, _level: PauseLevel) -> Result<(), EngineError> {
+    fn set_paused(&self, paused: bool, level: PauseLevel) -> Result<(), EngineError> {
+        self.state.set_paused(paused);
+        self.queue(Command::Pause { paused, level });
         Ok(())
     }
 
-    fn set_volume(&self, _volume: u8) -> Result<(), EngineError> {
+    fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
+        let volume = volume.min(100);
+        self.state.set_volume(volume);
+        self.queue(Command::Volume(volume));
         Ok(())
     }
 
-    fn set_loop(&self, _looping: bool) -> Result<(), EngineError> {
+    fn set_loop(&self, looping: bool) -> Result<(), EngineError> {
+        self.state.set_looping(looping);
+        self.queue(Command::Loop(looping));
         Ok(())
     }
 
-    fn set_stretch(&self, _stretch: Stretch) -> Result<(), EngineError> {
+    /// A theme's page gets its `ShuffleMode` call with the next compatible push, which the command triggers; the YouTube
+    /// page gets `setShuffle` at once.
+    fn set_shuffle(&self, shuffle: bool) {
+        self.state.set_shuffle(shuffle);
+        self.queue(Command::Shuffle(shuffle));
+    }
+
+    fn set_stretch(&self, stretch: Stretch) -> Result<(), EngineError> {
+        self.state.set_stretch(stretch);
+        self.queue(Command::Stretch(stretch));
         Ok(())
     }
 
-    fn load_source(&self, _source: &std::path::Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
+    /// A generated page plays at the engine volume only while this renderer plays the sound (D-02, D-06).
+    fn set_audio(&self, on: bool) -> Result<(), EngineError> {
+        self.state.set_audio(on);
+        self.queue(Command::Audio(on));
         Ok(())
     }
 
+    /// A running WKWebView renderer does not show another page in place: the service starts a new renderer, as for CEF.
+    fn load_source(&self, _source: &Path, _settings: &PlaybackSettings) -> Result<(), EngineError> {
+        Err(EngineError::Unsupported {
+            what: "Showing another page in a running WKWebView renderer".to_owned(),
+        })
+    }
+
+    /// The page follows the time base of its theme group (D-04, D-043): the epoch is kept for a page that has not loaded
+    /// yet, and a generated page is told at once.
+    fn set_time_base(&self, epoch_unix_ms: u64) {
+        self.state.set_time_base(epoch_unix_ms);
+        self.queue(Command::TimeBase(epoch_unix_ms));
+    }
+
+    /// A page has no timeline to follow.
     fn clock(&self) -> Option<&dyn EngineClock> {
         None
+    }
+
+    /// Keeps the changed control for the page and wakes the surface thread. A theme's own page and a generated page have a
+    /// property listener; a URL page answers [`EngineError::Unsupported`].
+    fn apply_property(&self, key: &str, control_json: &str) -> Result<(), EngineError> {
+        if !self.has_listener {
+            return Err(EngineError::Unsupported {
+                what: "Property changes of a URL page".to_owned(),
+            });
+        }
+        self.state.push_property(key, control_json);
+        self.queue(Command::Property);
+        Ok(())
+    }
+
+    fn takes_input(&self) -> bool {
+        self.takes_input
+    }
+
+    /// Keeps the newest mouse move and queues one marker for a burst of consecutive moves; every other event is queued as
+    /// it is, behind the move that came before it, so input keeps its order. A full queue drops the event without a word
+    /// about its content (T-04-45).
+    fn forward_input(&self, event: &InputEvent) {
+        if let InputEvent::MouseMove { .. } = event {
+            if self.pending_move.offer(*event) {
+                match self.commands.try_send(Command::MouseMove) {
+                    Ok(()) => (self.wake)(),
+                    // Nobody will take it: the next move must queue a marker again.
+                    Err(_) => self.pending_move.marker_dropped(),
+                }
+            }
+            return;
+        }
+        // A move still waiting goes first: its marker would otherwise hand it to the page after this event.
+        if let Some(moved) = self.pending_move.flush_before_other()
+            && self.commands.try_send(Command::Input(moved)).is_err()
+        {
+            tracing::debug!("the WKWebView command queue is full or closed, an input event is dropped");
+        }
+        match self.commands.try_send(Command::Input(*event)) {
+            Ok(()) => (self.wake)(),
+            Err(_) => tracing::debug!("the WKWebView command queue is full or closed, an input event is dropped"),
+        }
+    }
+
+    /// Keeps the newest snapshot of each group and queues one push for the surface thread. A text that is not JSON is
+    /// dropped with a log line and the group keeps its last value.
+    fn push_data(&self, data: Vec<(DataGroup, String)>) {
+        self.state.store_data(data);
+        self.queue(Command::Data);
+    }
+}
+
+impl WebKitPump {
+    /// Applies what the IPC threads queued. While the page is paused no data or compatible call and no volume call
+    /// reaches it; the newest values go out on the resume. The volume, loop, shuffle and stretch values were kept by the
+    /// handle and the pages get them with the compatible calls. A changed loop or shuffle value runs those calls again at
+    /// once (PLAY-01), the same push a data snapshot triggers.
+    fn drain(&mut self) {
+        // Several data markers in one wake run once: the state holds the newest snapshot of each group.
+        let mut data_pushed = false;
+        while let Ok(command) = self.commands.try_recv() {
+            // Input is never logged: it is what the user types and moves (T-04-45).
+            match command {
+                Command::Data => {
+                    data_pushed = true;
+                    continue;
+                }
+                Command::MouseMove => {
+                    if let Some(event) = self.pending_move.take_at_marker() {
+                        self.host.send_input(&event);
+                    }
+                    continue;
+                }
+                Command::Input(event) => {
+                    self.host.send_input(&event);
+                    continue;
+                }
+                _ => {}
+            }
+            tracing::debug!(?command, "queued command reached the WKWebView thread");
+            match command {
+                Command::Data | Command::MouseMove | Command::Input(_) => {}
+                Command::Property => self.apply_properties(),
+                Command::Pause { paused, level } => {
+                    self.apply_pause(paused, level == PauseLevel::Heavy);
+                    if !paused {
+                        let (data, volume) = self.pause.take_waiting();
+                        data_pushed |= data;
+                        if volume && self.generated.is_some() {
+                            self.run(&page::volume_call(&self.state));
+                        }
+                    }
+                }
+                // A generated page is told the new value; a theme's own page gets the compatible calls again.
+                Command::Loop(on) => match self.generated {
+                    Some(page) => self.run(&js::PageCall {
+                        kind: js::KIND_ENGINE,
+                        key: "loop".to_owned(),
+                        script: pages::loop_script(page, on),
+                    }),
+                    None => data_pushed = true,
+                },
+                // The YouTube page is told the new value; a theme's own page gets the compatible calls again.
+                Command::Shuffle(on) => match self.generated {
+                    Some(page) => {
+                        if let Some(call) = page::shuffle_call(page, on) {
+                            self.run(&call);
+                        }
+                    }
+                    None => data_pushed = true,
+                },
+                Command::Stretch(stretch) => {
+                    if let Some(page) = self.generated {
+                        self.run(&js::PageCall {
+                            kind: js::KIND_ENGINE,
+                            key: "stretch".to_owned(),
+                            script: pages::stretch_script(page, stretch),
+                        });
+                    }
+                }
+                Command::TimeBase(epoch) => {
+                    if let Some(call) = js::time_base_call(self.generated, epoch) {
+                        self.run(&call);
+                    }
+                }
+                // A generated page is told the volume; a theme's own page gets the compatible calls again, so its
+                // `VolumeLevel` follows the volume the user hears (PLAY-02).
+                Command::Volume(_) | Command::Audio(_) => {
+                    if page::volume_reruns_compatible(self.generated) {
+                        if let Command::Volume(level) = command {
+                            data_pushed = true;
+                            // The level is applied inside the page and its frames, whatever the pause.
+                            self.host.execute_script(&pages::page_volume_script(level));
+                            tracing::info!(level, "page volume applied");
+                        }
+                    } else if self.pause.volume_now() {
+                        self.run(&page::volume_call(&self.state));
+                    }
+                }
+            }
+        }
+        // A paused page gets nothing: the newest snapshot waits for the resume.
+        if data_pushed && self.pause.data_now() {
+            self.push_data();
+        }
+    }
+
+    /// Carries out the steps of a pause or a resume in their order and logs the Heavy ones.
+    fn apply_pause(&mut self, paused: bool, heavy: bool) {
+        for step in self.pause.apply(paused, heavy) {
+            match step {
+                Step::PagePause => self.run(&js::pause_call(true)),
+                Step::PageResume => self.run(&js::pause_call(false)),
+                Step::Hold => {
+                    self.host.hold();
+                    tracing::info!(engine = "WebKit", "heavy pause");
+                }
+                Step::Release => {
+                    self.host.release();
+                    tracing::info!(engine = "WebKit", "heavy resume");
+                }
+            }
+        }
+    }
+
+    /// Tells the page every property change that waits, in the order the keys first changed: the page's listener format
+    /// with the key and the control. A page without a usable listener gets nothing, as at the page load.
+    fn apply_properties(&mut self) {
+        let changes = self.state.take_properties();
+        if changes.is_empty() || self.url_page {
+            return;
+        }
+        let count = changes.len();
+        let listener = self
+            .listener
+            .get_or_insert_with(|| page::property_listener(self.page_kind, &self.theme_dir, &self.state));
+        let calls = page::property_change_calls(listener, changes);
+        if calls.len() < count {
+            tracing::debug!(count = count - calls.len(), "a property change makes no page call");
+        }
+        for call in calls {
+            self.run(&call);
+        }
+    }
+
+    /// Runs one call in the page, logged as a `page call` at debug.
+    fn run(&self, call: &js::PageCall) {
+        tracing::debug!(kind = call.kind, key = ?call.key, "page call");
+        self.host.execute_script(&call.script);
+    }
+
+    /// Runs the templates with the newest data in the page: the non-data keys again and each data key that has a
+    /// snapshot.
+    fn push_data(&mut self) {
+        if self.generated.is_some() || self.url_page {
+            return;
+        }
+        let templates = self
+            .templates
+            .get_or_insert_with(|| page::load_templates(&self.theme_dir));
+        for call in page::push_calls(templates, &self.state) {
+            self.host.execute_script(&call.script);
+        }
+    }
+}
+
+impl SurfacePump for WebKitPump {
+    fn on_wake(&mut self) {
+        self.drain();
+    }
+
+    fn on_timer(&mut self, _id: u32) -> bool {
+        false
+    }
+
+    /// The view follows the surface's view by its autoresizing mask, so the rectangle plays no part.
+    fn set_rect(&mut self, _rect: [i32; 4]) {
+        self.host.fit();
+    }
+
+    fn close(self: Box<Self>) {
+        self.host.close();
     }
 }
 

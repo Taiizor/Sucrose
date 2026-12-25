@@ -1,7 +1,7 @@
-//! Theme pages in WKWebView over a desktop surface. A web view must be made on the process main thread, which the
-//! default harness never gives a test, so this binary has its own `main` (`harness = false`). It runs only on a Mac and
-//! only with `--ignored`: it puts a window on the desktop and needs the tone video of
-//! `xtask/data/macos-fixtures/MakeVideo.swift` in `target/macos-video`.
+//! Theme pages in WKWebView over a desktop surface: what a page can do through the scheme, and the calls an engine
+//! makes into it. A web view must be made on the process main thread, which the default harness never gives a test, so
+//! this binary has its own `main` (`harness = false`). It runs only on a Mac and only with `--ignored`: it puts a window
+//! on the desktop and needs the tone video of `xtask/data/macos-fixtures/MakeVideo.swift` in `target/macos-video`.
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::print_stderr, reason = "the run has to show that it skipped")]
@@ -19,25 +19,41 @@ fn main() {
 #[allow(unsafe_code)]
 mod macos {
     use std::{
+        cell::RefCell,
         env, fs, io,
         path::{self, Path, PathBuf},
         process, ptr,
+        rc::Rc,
         sync::{Arc, Mutex, PoisonError},
         thread,
         time::{Duration, Instant},
     };
 
-    use objc2::rc::{Retained, autoreleasepool};
+    use block2::RcBlock;
+    use objc2::{
+        rc::{Retained, autoreleasepool},
+        runtime::AnyObject,
+    };
     use objc2_app_kit::NSView;
+    use objc2_foundation::{NSError, NSString};
     use objc2_web_kit::WKWebView;
-    use sucrose_engine_web::origin::{self, Origin};
-    use sucrose_engine_webkit::host::{Host, HostStart};
+    use sucrose_core::{compatible::DataGroup, settings::EngineType, theme::WallpaperType};
+    use sucrose_engine::engine::{SurfaceHooks, SurfacePump};
+    use sucrose_engine_web::{
+        origin::{self, Origin},
+        profile::ProfileKind,
+    };
+    use sucrose_engine_webkit::{
+        engine,
+        host::{Host, HostStart, Page},
+    };
+    use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
     use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx};
 
     /// A run that never ends fails instead of hanging. Longer than every wait of the checks together.
     const WATCHDOG: Duration = Duration::from_secs(180);
-    /// How long a page may take to report what it found.
-    const LIMIT: Duration = Duration::from_secs(90);
+    /// How long one wait for a page may take.
+    const LIMIT: Duration = Duration::from_secs(40);
     /// The timer that looks at the page.
     const TICK: u32 = 1;
     /// A WebAssembly module with nothing in it: the magic number and version 1.
@@ -86,7 +102,7 @@ window.addEventListener('load', async function () {
   });
   await check('video', () => play(document.getElementById('video')));
   await check('range', async () => {
-    const response = await fetch('data.json', { headers: { Range: 'bytes=0-3' } });
+    const response = await fetch('range.bin', { headers: { Range: 'bytes=0-3' } });
     return response.status + ':' + (await response.text()).length;
   });
   await check('traversal', async () => {
@@ -121,6 +137,7 @@ window.addEventListener('load', async function () {
             .init();
 
         origin_checks(&log);
+        call_checks();
     }
 
     /// A page of a theme folder loads through the scheme and can do what a theme page does: read its own files, run
@@ -136,6 +153,7 @@ window.addEventListener('load', async function () {
         fs::write(&page, ORIGIN_PAGE).expect("write the page");
         fs::write(pages.join("module.mjs"), "export const value = 'module';\n").expect("write the module");
         fs::write(pages.join("data.json"), r#"{"value":"data"}"#).expect("write the data");
+        fs::write(pages.join("range.bin"), "0123456789").expect("write the data of the range request");
         fs::write(pages.join("empty.wasm"), EMPTY_WASM).expect("write the module");
         fs::copy(&video, pages.join("tone.mp4")).expect("copy the tone video");
         // Beside the theme folder: nothing of the page may reach it.
@@ -150,7 +168,7 @@ window.addEventListener('load', async function () {
             surface.native_handle(),
             &HostStart {
                 roots: vec![theme.clone()],
-                address: address.clone(),
+                page: Page::Address(address.clone()),
                 page_calls: Arc::new(move |url, status| {
                     lock(&asked).push((url.to_owned(), status));
                     Vec::new()
@@ -205,6 +223,153 @@ window.addEventListener('load', async function () {
             "no range request of the video was answered with 206: {video_requests:?}"
         );
         eprintln!("macos_page: origin checks passed");
+    }
+
+    /// The engine tells the page of the calls fixture what the other engines tell it, in the same order (WAPI-01,
+    /// WAPI-02): the property calls in file order, the compatible calls in the legacy run order, a data push for the
+    /// group that has a snapshot, and one property change.
+    fn call_checks() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/sucrose/tests/fixtures/web-themes/calls");
+        let theme = fs::canonicalize(&fixture)
+            .unwrap_or_else(|error| panic!("no calls fixture at {}: {error}", fixture.display()));
+        let surface = desktop();
+        let shown = Arc::new(Mutex::new(0));
+        let wanted = Arc::new(Mutex::new(Vec::new()));
+        let (playing, asked) = (Arc::clone(&shown), Arc::clone(&wanted));
+        let event_loop = event_loop();
+        let hooks = SurfaceHooks {
+            proxy: event_loop.proxy(),
+            timers: event_loop.timers(),
+            on_playing: Arc::new(move || *lock(&playing) += 1),
+            on_data_wanted: Arc::new(move |groups| lock(&asked).extend(groups)),
+        };
+        drop(event_loop);
+        let assignment = Assignment {
+            slot: 0,
+            monitor: "test".to_owned(),
+            rect: [0, 0, 1, 1],
+            source: theme.join("index.html").to_string_lossy().into_owned(),
+            settings: PlaybackSettings::default(),
+            kind: WallpaperType::Web,
+            engine: EngineType::WebViewLive,
+            theme_dir: theme.to_string_lossy().into_owned(),
+            web: WebOptions::default(),
+            input: InputSettings::default(),
+            web_profile: ProfileKind::Ephemeral,
+            time_base: None,
+            properties: None,
+            properties_kind: None,
+            arguments: None,
+            picture: None,
+        };
+        let started = engine::start(surface.native_handle(), &assignment, hooks)
+            .unwrap_or_else(|error| panic!("cannot start the engine: {error}"));
+        let engine = started.engine;
+        let mut pump = started.pump.expect("the engine has a pump");
+        let web_view = web_view_of(&surface);
+
+        let mut expected: Vec<String> = [
+            "title", "press", "amount", "name", "enabled", "mode", "count", "secret", "picture", "tint",
+        ]
+        .iter()
+        .map(|key| format!("property:{key}"))
+        .collect();
+        expected.extend(
+            [
+                "LoopMode",
+                "ThemeType",
+                "SystemTheme",
+                "ShuffleMode",
+                "StretchMode",
+                "VolumeLevel",
+            ]
+            .iter()
+            .map(|key| format!("compatible:{key}")),
+        );
+        let mut calls = Calls::default();
+        let mut wait_for_calls = |count: usize, what: &str, pump: &mut Box<dyn SurfacePump>| {
+            wait_for(what, || {
+                // No loop delivered the wakes of the handle between two waits.
+                pump.on_wake();
+                let seen = calls.ask(&web_view);
+                (seen.len() >= count, seen.join(","))
+            })
+        };
+        let loaded = wait_for_calls(expected.len(), "calls after the load", &mut pump);
+        eprintln!("macos_page: after the load {loaded}");
+        assert_eq!(loaded, expected.join(","), "the calls after the load");
+
+        engine.push_data(vec![(DataGroup::Date, r#"{"Day":1}"#.to_owned())]);
+        expected.extend(
+            [
+                "LoopMode",
+                "ThemeType",
+                "SystemDate",
+                "SystemTheme",
+                "ShuffleMode",
+                "StretchMode",
+                "VolumeLevel",
+            ]
+            .iter()
+            .map(|key| format!("compatible:{key}")),
+        );
+        let pushed = wait_for_calls(expected.len(), "calls after a data push", &mut pump);
+        eprintln!("macos_page: after the push {pushed}");
+        assert_eq!(pushed, expected.join(","), "the calls of a data push");
+
+        engine
+            .apply_property("amount", r#"{"type":"slider","value":2.5}"#)
+            .expect("a theme page has a property listener");
+        expected.push("property:amount".to_owned());
+        let changed = wait_for_calls(expected.len(), "call after a property change", &mut pump);
+        assert_eq!(changed, expected.join(","), "the call of a property change");
+
+        drop(web_view);
+        pump.close();
+        eprintln!("macos_page: playing={} data_wanted={:?}", lock(&shown), lock(&wanted));
+        assert_eq!(*lock(&shown), 1, "playing is told once");
+        assert_eq!(
+            *lock(&wanted),
+            [
+                DataGroup::Bios,
+                DataGroup::Date,
+                DataGroup::Memory,
+                DataGroup::Processor,
+                DataGroup::Motherboard
+            ],
+            "the groups the fixture asks for"
+        );
+        eprintln!("macos_page: call checks passed");
+    }
+
+    /// Reads the calls the fixture page recorded. The answer of a script comes later, so each look takes the last
+    /// answer and asks again.
+    #[derive(Default)]
+    struct Calls {
+        last: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Calls {
+        /// The calls as `kind:key`, without what the page records of pauses.
+        fn ask(&mut self, web_view: &WKWebView) -> Vec<String> {
+            let last = Rc::clone(&self.last);
+            let done = RcBlock::new(move |value: *mut AnyObject, _error: *mut NSError| {
+                // SAFETY: WebKit passes null or the value of the script, which lives for the length of the call.
+                let text = unsafe { value.as_ref() }.and_then(|value| value.downcast_ref::<NSString>());
+                if let Some(text) = text {
+                    *last.borrow_mut() = text
+                        .to_string()
+                        .split(',')
+                        .filter(|call| !call.is_empty() && !call.starts_with("lifecycle:"))
+                        .map(str::to_owned)
+                        .collect();
+                }
+            });
+            let script = NSString::from_str("(window.__calls || []).map(c => c.kind + ':' + c.key).join(',')");
+            // SAFETY: main thread; the string is copied and the block is copied until it was called.
+            unsafe { web_view.evaluateJavaScript_completionHandler(&script, Some(&done)) };
+            self.last.borrow().clone()
+        }
     }
 
     /// The loop of the main thread, for one wait (a loop runs once).
