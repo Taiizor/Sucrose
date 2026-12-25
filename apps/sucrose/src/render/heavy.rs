@@ -285,14 +285,11 @@ fn release_step(picture: bool, waited: Duration, limit: Duration) -> Release {
 /// ([`Engine::shows_resumed_picture`]): CEF once Chromium produces frames for the page again after the resume. A
 /// capture of its window cannot tell, because the capture of a child window holds what the windows above it show, the
 /// held frame included. An engine with a clock does once the first frame of what it plays is shown: mpv loads the file a
-/// Heavy pause released again, and its clock starts with that file's first frame. Any other engine restores its picture
-/// in place, by the first check.
+/// Heavy pause released again, and its clock starts with that file's first frame. On macOS mpv also says whether that
+/// frame is drawn, which can take a while longer there. Any other engine restores its picture in place, by the first check.
 fn shows_picture(engine: &dyn Engine) -> bool {
-    if held_above(engine) {
-        engine.shows_resumed_picture()
-    } else {
-        engine.clock().is_none_or(|clock| clock.has_started())
-    }
+    let started = held_above(engine) || engine.clock().is_none_or(|clock| clock.has_started());
+    started && engine.shows_resumed_picture()
 }
 
 /// Whether the held frame of `engine` is shown above its windows ([`Engine::held_frame_above`]).
@@ -334,11 +331,13 @@ mod tests {
     use super::*;
 
     /// An engine for the release checks: with a clock whose first frame is shown or not (`started`), or without one, and
-    /// with the held frame above its windows or not (`above`).
+    /// with the held frame above its windows or not (`above`). `drawn` is what one without the frame above answers for
+    /// its picture: only mpv on macOS ever says no.
     struct Fake {
         clock: bool,
         started: AtomicBool,
         above: bool,
+        drawn: AtomicBool,
     }
 
     impl Fake {
@@ -347,6 +346,7 @@ mod tests {
                 clock: true,
                 started: AtomicBool::new(started),
                 above: false,
+                drawn: AtomicBool::new(true),
             }
         }
 
@@ -355,6 +355,7 @@ mod tests {
                 clock: false,
                 started: AtomicBool::new(false),
                 above: false,
+                drawn: AtomicBool::new(true),
             }
         }
 
@@ -400,7 +401,7 @@ mod tests {
         }
 
         fn shows_resumed_picture(&self) -> bool {
-            self.started.load(Ordering::SeqCst)
+            if self.above { &self.started } else { &self.drawn }.load(Ordering::SeqCst)
         }
     }
 
@@ -456,6 +457,16 @@ mod tests {
         let engine = Fake::with_clock(false);
         assert!(!shows_picture(&engine));
         engine.started.store(true, Ordering::SeqCst);
+        assert!(shows_picture(&engine));
+    }
+
+    #[test]
+    fn an_engine_whose_clock_starts_before_it_draws_shows_its_picture_once_it_has_drawn() {
+        // mpv on macOS: playback starts, and its render thread draws the first frame of the file up to 2 s later.
+        let engine = Fake::with_clock(true);
+        engine.drawn.store(false, Ordering::SeqCst);
+        assert!(!shows_picture(&engine));
+        engine.drawn.store(true, Ordering::SeqCst);
         assert!(shows_picture(&engine));
     }
 

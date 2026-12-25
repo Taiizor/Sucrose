@@ -674,6 +674,15 @@ impl Player {
         self.shared.started.load(Ordering::SeqCst) && !self.shared.is_loading()
     }
 
+    /// Whether a frame of the file mpv loaded last is on the parent view. Playback starts before that: on a hosted Mac the
+    /// render thread drew the first frame up to 2 s after a Heavy resume had started the file (run 51815984029). A file
+    /// that is still being loaded does not count yet ([`Player::has_started`] is false until then).
+    #[cfg(target_os = "macos")]
+    #[must_use]
+    pub fn shows_newest_file(&self) -> bool {
+        self.presenter.as_ref().is_none_or(macos::Presenter::shows_newest_file)
+    }
+
     /// Why the file could not be played, once mpv ended it with an error before the first frame (the file cannot be
     /// opened or decoded). `loadfile` is asynchronous, so [`Player::open`] succeeding does not mean the file plays.
     #[must_use]

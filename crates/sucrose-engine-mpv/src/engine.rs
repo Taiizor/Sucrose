@@ -201,6 +201,12 @@ impl Engine for MpvEngine {
         Some(self)
     }
 
+    /// mpv says that playback started before the render thread has drawn the first frame of the file.
+    #[cfg(target_os = "macos")]
+    fn shows_resumed_picture(&self) -> bool {
+        self.player.shows_newest_file()
+    }
+
     fn apply_theme_set(&self, working_copy: Option<&Path>, theme_dir: &Path) -> Result<(), EngineError> {
         // The copy when it reads, else the theme's own file, else the built-in set: a theme without a copy gets defaults.
         let (set, from_working_copy) = start_set_reporting(working_copy, theme_dir);

@@ -129,7 +129,8 @@ pub trait Engine: Send + Sync {
     }
     /// Whether an engine whose held frame stays above its windows ([`Engine::held_frame_above`]) shows its own picture
     /// again after a Heavy resume, so that the held frame can go. CEF does once Chromium has run two animation frames for
-    /// the page after the resume. Every other engine answers `true`; the renderer does not ask it.
+    /// the page after the resume. mpv on macOS answers too, because its clock starts before it has drawn: once a frame of
+    /// the file it loaded last is on the view. Every other engine answers `true`, and its clock alone decides.
     fn shows_resumed_picture(&self) -> bool {
         true
     }

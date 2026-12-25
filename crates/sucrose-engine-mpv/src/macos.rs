@@ -96,6 +96,8 @@ struct Shared {
     drawn: AtomicU64,
     /// How many files mpv has loaded, counted by the player's event thread: the first frame of each is logged.
     loads: Arc<AtomicU64>,
+    /// The value of `loads` whose first frame is on the view.
+    shown_load: AtomicU64,
 }
 
 // SAFETY: `context` is the only member that is not thread safe by itself. It is set up on the main thread before the
@@ -219,6 +221,7 @@ impl Presenter {
                 frames: AtomicU64::new(0),
                 drawn: AtomicU64::new(0),
                 loads,
+                shown_load: AtomicU64::new(0),
             });
             let (ready, answer) = mpsc::channel();
             let thread = {
@@ -260,6 +263,11 @@ impl Presenter {
             let shown = unsafe { NSWindowDidChangeOcclusionStateNotification };
             self.observers.push(observer(shown, &window, &self.shared, view));
         }
+    }
+
+    /// Whether a frame of the file mpv loaded last is on the view.
+    pub(crate) fn shows_newest_file(&self) -> bool {
+        self.shared.shown_load.load(Ordering::SeqCst) == self.shared.loads.load(Ordering::SeqCst)
     }
 
     /// The frames drawn that mpv asked for.
@@ -529,17 +537,9 @@ impl Drop for RenderContext<'_> {
     }
 }
 
-/// What the render thread remembers between frames.
-#[derive(Debug, Default)]
-struct Drawn {
-    /// The value of [`Shared::loads`] whose first frame was logged.
-    logged: u64,
-    /// A render error was logged: one line is enough, not one for every frame.
-    failed: bool,
-}
-
-/// One wake of the render thread.
-fn draw(shared: &Shared, context: &RenderContext<'_>, resized: bool, drawn: &mut Drawn) {
+/// One wake of the render thread. `failed` says that a render error was logged: one line is enough, not one for every
+/// frame.
+fn draw(shared: &Shared, context: &RenderContext<'_>, resized: bool, failed: &mut bool) {
     // Lets a main thread that waits for `draw` have it first.
     drop(shared.lock_turnstile());
     let _draw = shared.lock_draw();
@@ -553,9 +553,9 @@ fn draw(shared: &Shared, context: &RenderContext<'_>, resized: bool, drawn: &mut
     let (width, height) = split(size);
     let (width, height) = (edge(width), edge(height));
     if let Err(error) = context.render(width, height) {
-        if !drawn.failed {
+        if !*failed {
             tracing::warn!(%error, "libmpv cannot render a frame");
-            drawn.failed = true;
+            *failed = true;
         }
         return;
     }
@@ -568,8 +568,7 @@ fn draw(shared: &Shared, context: &RenderContext<'_>, resized: bool, drawn: &mut
     }
     shared.frames.fetch_add(1, Ordering::SeqCst);
     let loads = shared.loads.load(Ordering::SeqCst);
-    if loads != drawn.logged {
-        drawn.logged = loads;
+    if shared.shown_load.swap(loads, Ordering::SeqCst) != loads {
         tracing::info!(
             width,
             height,
@@ -595,10 +594,10 @@ fn render_thread(shared: &Arc<Shared>, mpv: &Mpv, handle: Handle, ready: &mpsc::
         }
     };
     let _ = ready.send(Ok(()));
-    let mut drawn = Drawn::default();
+    let mut failed = false;
     while let Some(resized) = shared.wait() {
         // A pool for every frame: what AppKit autoreleases on this thread would otherwise pile up until it ends.
-        autoreleasepool(|_| draw(shared, &context, resized, &mut drawn));
+        autoreleasepool(|_| draw(shared, &context, resized, &mut failed));
     }
     autoreleasepool(|_| {
         {
