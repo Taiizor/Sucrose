@@ -105,17 +105,22 @@ fn initial_state(
 /// Why the page can no longer be shown, once the host knows.
 type Failure = Arc<Mutex<Option<String>>>;
 
-/// The volume and the mute of a page. WKWebView has no mute of its own for one view, so both are a level inside the page.
+/// The volume and the mute of a page. WKWebView has no mute of its own for one view, so both are a level inside the page
+/// (D-045, 06-CONTEXT D-22): a sound the page volume script does not reach is neither turned down nor muted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageVolume {
     volume: u8,
+    muted: bool,
 }
 
 impl PageVolume {
     /// A page that plays at `volume` (0..=100) and is not muted.
     #[must_use]
     pub fn new(volume: u8) -> Self {
-        Self { volume }
+        Self {
+            volume: volume.min(100),
+            muted: false,
+        }
     }
 
     /// Keeps the new volume.
@@ -124,12 +129,23 @@ impl PageVolume {
     }
 
     /// Mutes or unmutes the page.
-    pub fn set_muted(&mut self, _muted: bool) {}
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+    }
 
-    /// The level the page gets.
+    /// The level the page gets: 0 while it is muted, else the volume.
     #[must_use]
     pub fn level(&self) -> u8 {
-        self.volume
+        if self.muted { 0 } else { self.volume }
+    }
+}
+
+/// The volume call that silences a generated page.
+fn silence_call() -> js::PageCall {
+    js::PageCall {
+        kind: js::KIND_ENGINE,
+        key: "volume".to_owned(),
+        script: pages::volume_script(0),
     }
 }
 
@@ -145,6 +161,10 @@ pub struct WebKitEngine {
     takes_input: bool,
     /// Whether the page has a property listener: every page but a Url page does (PROP-02).
     has_listener: bool,
+    /// Whether the page is muted, for a generated page that loads meanwhile.
+    muted: Arc<AtomicBool>,
+    /// Whether the page painted again since it was last held; a page that was never held did.
+    shown: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for WebKitEngine {
@@ -178,6 +198,10 @@ pub struct WebKitPump {
     listener: Option<String>,
     /// Whether the page is paused or held, and what waited for the resume (PERF-01, PLAY-05).
     pause: PauseState,
+    /// The volume and the mute the page plays with.
+    volume: PageVolume,
+    /// [`WebKitEngine`]'s `shown`.
+    shown: Arc<AtomicBool>,
 }
 
 /// Why WKWebView did not start, as the engine failure the renderer reports.
@@ -282,7 +306,11 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         assignment.properties.as_ref().map(PathBuf::from),
     ));
     let calls_state = Arc::clone(&state);
+    let muted = Arc::new(AtomicBool::new(false));
+    let calls_muted = Arc::clone(&muted);
+    let shown = Arc::new(AtomicBool::new(true));
     let generated = GeneratedPage::for_kind(assignment.kind);
+    let is_generated = generated.is_some();
     let page_kind = PageKind::for_wallpaper(assignment.kind, WebEngine::WebView2);
     let url_page = assignment.kind == WallpaperType::Url;
 
@@ -310,7 +338,12 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         .collect(),
         page,
         page_calls: Arc::new(move |_url, status| {
-            page::page_calls(page_kind, &calls_dir, status, &calls_state, &complaints)
+            let mut calls = page::page_calls(page_kind, &calls_dir, status, &calls_state, &complaints);
+            // The calls of a generated page carry the engine's volume; a muted one is silenced after them.
+            if is_generated && status == 200 && calls_muted.load(Ordering::SeqCst) {
+                calls.push(silence_call());
+            }
+            calls
         }),
         // The first finished main-frame load is the first frame the user can see.
         on_loaded: Arc::new(move |_url, status| {
@@ -362,6 +395,8 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             pending_move: Arc::clone(&pending_move),
             takes_input: page_kind.takes_input(),
             has_listener: !url_page,
+            muted,
+            shown: Arc::clone(&shown),
         }),
         pump: Some(Box::new(WebKitPump {
             host,
@@ -376,6 +411,8 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             page_kind,
             listener: None,
             pause: PauseState::default(),
+            volume: PageVolume::new(assignment.settings.volume),
+            shown,
         })),
     })
 }
@@ -492,9 +529,28 @@ impl Engine for WebKitEngine {
         self.queue(Command::TimeBase(epoch_unix_ms));
     }
 
+    /// WKWebView has no mute of one view in its public interface, so the page is muted inside (06-CONTEXT D-22). It
+    /// ends with the page, so no mute outlives the renderer.
+    fn set_page_mute(&self, muted: bool) -> Result<(), EngineError> {
+        self.muted.store(muted, Ordering::SeqCst);
+        self.queue(Command::PageMute(muted));
+        Ok(())
+    }
+
     /// A page has no timeline to follow.
     fn clock(&self) -> Option<&dyn EngineClock> {
         None
+    }
+
+    /// A held view shows nothing of its own until the page has painted again after the release, so the held frame stays
+    /// above it until then.
+    fn held_frame_above(&self) -> bool {
+        true
+    }
+
+    /// Once the page has run two animation frames after the resume.
+    fn shows_resumed_picture(&self) -> bool {
+        self.shown.load(Ordering::SeqCst)
     }
 
     /// Keeps the changed control for the page and wakes the surface thread. A theme's own page and a generated page have a
@@ -549,8 +605,8 @@ impl Engine for WebKitEngine {
 }
 
 impl WebKitPump {
-    /// Applies what the IPC threads queued. While the page is paused no data or compatible call and no volume call
-    /// reaches it; the newest values go out on the resume. The volume, loop, shuffle and stretch values were kept by the
+    /// Applies what the IPC threads queued. While the page is paused no data or compatible call and no volume call of a
+    /// generated page reaches it; the newest values go out on the resume. The volume, loop, shuffle and stretch values were kept by the
     /// handle and the pages get them with the compatible calls. A changed loop or shuffle value runs those calls again at
     /// once (PLAY-01), the same push a data snapshot triggers.
     fn drain(&mut self) {
@@ -577,7 +633,11 @@ impl WebKitPump {
             }
             tracing::debug!(?command, "queued command reached the WKWebView thread");
             match command {
-                Command::Data | Command::MouseMove | Command::Input(_) | Command::PageMute(_) => {}
+                Command::Data | Command::MouseMove | Command::Input(_) => {}
+                Command::PageMute(muted) => {
+                    self.volume.set_muted(muted);
+                    self.apply_volume();
+                }
                 Command::Property => self.apply_properties(),
                 Command::Pause { paused, level } => {
                     self.apply_pause(paused, level == PauseLevel::Heavy);
@@ -585,7 +645,7 @@ impl WebKitPump {
                         let (data, volume) = self.pause.take_waiting();
                         data_pushed |= data;
                         if volume && self.generated.is_some() {
-                            self.run(&page::volume_call(&self.state));
+                            self.run(&self.volume_call());
                         }
                     }
                 }
@@ -623,16 +683,15 @@ impl WebKitPump {
                 }
                 // A generated page is told the volume; a theme's own page gets the compatible calls again, so its
                 // `VolumeLevel` follows the volume the user hears (PLAY-02).
-                Command::Volume(_) | Command::Audio(_) => {
-                    if page::volume_reruns_compatible(self.generated) {
-                        if let Command::Volume(level) = command {
-                            data_pushed = true;
-                            // The level is applied inside the page and its frames, whatever the pause.
-                            self.host.execute_script(&pages::page_volume_script(level));
-                            tracing::info!(level, "page volume applied");
-                        }
-                    } else if self.pause.volume_now() {
-                        self.run(&page::volume_call(&self.state));
+                Command::Volume(level) => {
+                    self.volume.set_volume(level);
+                    data_pushed |= page::volume_reruns_compatible(self.generated);
+                    self.apply_volume();
+                }
+                // Whether this renderer plays the sound is told to a generated page only; a theme's own page is muted.
+                Command::Audio(_) => {
+                    if self.generated.is_some() {
+                        self.apply_volume();
                     }
                 }
             }
@@ -643,6 +702,28 @@ impl WebKitPump {
         }
     }
 
+    /// Gives the page the level of its volume and mute. A theme's own page or a website gets it inside the page and its
+    /// frames, whatever the pause, and keeps it for the documents that follow; a generated page gets its volume call,
+    /// which waits for the resume.
+    fn apply_volume(&mut self) {
+        if self.generated.is_none() {
+            let level = self.volume.level();
+            self.host.set_page_volume(level);
+            tracing::info!(level, "page volume applied");
+        } else if self.pause.volume_now() {
+            self.run(&self.volume_call());
+        }
+    }
+
+    /// The volume call of a generated page: 0 while it is muted, else what [`page::volume_call`] says.
+    fn volume_call(&self) -> js::PageCall {
+        if self.volume.muted {
+            silence_call()
+        } else {
+            page::volume_call(&self.state)
+        }
+    }
+
     /// Carries out the steps of a pause or a resume in their order and logs the Heavy ones.
     fn apply_pause(&mut self, paused: bool, heavy: bool) {
         for step in self.pause.apply(paused, heavy) {
@@ -650,11 +731,12 @@ impl WebKitPump {
                 Step::PagePause => self.run(&js::pause_call(true)),
                 Step::PageResume => self.run(&js::pause_call(false)),
                 Step::Hold => {
+                    self.shown.store(false, Ordering::SeqCst);
                     self.host.hold();
                     tracing::info!(engine = "WebKit", "heavy pause");
                 }
                 Step::Release => {
-                    self.host.release();
+                    self.host.release(&self.shown);
                     tracing::info!(engine = "WebKit", "heavy resume");
                 }
             }
@@ -749,6 +831,8 @@ mod tests {
             pending_move: PendingMove::default(),
             takes_input: true,
             has_listener: true,
+            muted: Arc::default(),
+            shown: Arc::new(AtomicBool::new(true)),
         };
         (engine, receiver, wakes)
     }
@@ -1087,6 +1171,16 @@ mod tests {
             [Command::PageMute(true), Command::PageMute(false)]
         );
         assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_held_frame_stays_above_until_the_page_has_painted_again() {
+        let (engine, _queue, _) = handle(1);
+        assert!(engine.held_frame_above() && engine.shows_resumed_picture());
+
+        engine.shown.store(false, Ordering::SeqCst);
+
+        assert!(!engine.shows_resumed_picture());
     }
 
     #[test]

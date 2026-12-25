@@ -15,7 +15,10 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     ptr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -34,19 +37,20 @@ use objc2_foundation::{
 };
 use objc2_security::SecTrust;
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKAudiovisualMediaTypes, WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
-    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserScript,
-    WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use sucrose_engine_web::{
     origin::{self, Origin, WEBKIT_SCHEME},
+    pages,
     serve::{self, Content, Reply},
 };
 use sucrose_platform::input::InputEvent;
 
 use super::{
-    FailedHook, HostError, HostStart, LoadedHook, NO_SCREEN_CAPTURE, Page, PageCallsHook, Restarts, may_navigate,
+    DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts, may_navigate,
 };
 use crate::store::{self, DataStore};
 
@@ -67,6 +71,10 @@ const CANCELLED: NSInteger = -999;
 /// How often in a row the YouTube document is loaded again in place of a load of its address, without one that
 /// finished in between.
 const DOCUMENT_RELOADS: u8 = 3;
+
+/// Settles in the second animation frame of the page: two frames after it was shown again, it has painted.
+const TWO_FRAMES: &str =
+    "await new Promise(function (done) { requestAnimationFrame(function () { requestAnimationFrame(done); }); });";
 
 /// The numbers of the hosts and of the requests of this process.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -730,7 +738,7 @@ fn view_at(handle: u64) -> Option<Retained<NSView>> {
 }
 
 /// A script that runs in every frame of every new document, before the page's own scripts.
-fn add_script(configuration: &WKWebViewConfiguration, script: &str, mtm: MainThreadMarker) {
+fn add_script(controller: &WKUserContentController, script: &str, mtm: MainThreadMarker) {
     // SAFETY: main thread; the string is copied, and the controller retains the script.
     unsafe {
         let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
@@ -739,7 +747,7 @@ fn add_script(configuration: &WKWebViewConfiguration, script: &str, mtm: MainThr
             WKUserScriptInjectionTime::AtDocumentStart,
             false,
         );
-        configuration.userContentController().addUserScript(&script);
+        controller.addUserScript(&script);
     }
 }
 
@@ -747,8 +755,10 @@ fn add_script(configuration: &WKWebViewConfiguration, script: &str, mtm: MainThr
 pub struct Host {
     id: u64,
     web_view: Retained<WKWebView>,
-    /// The navigation delegate, which the web view holds weakly.
+    /// The navigation and UI delegate, which the web view holds weakly.
     delegate: Retained<Delegate>,
+    /// What is registered to run in every new document.
+    scripts: RefCell<DocumentScripts>,
 }
 
 impl Host {
@@ -778,6 +788,7 @@ impl Host {
                     on_failed: start.on_failed.clone(),
                 },
             );
+            let scripts = DocumentScripts::new(start.document_start_script.clone(), start.page_volume_shim.clone());
             // SAFETY: main thread; every object is new or a part of the new configuration, the values are plain, and
             // the handler and the delegate are kept by the configuration and by the host.
             let web_view = unsafe {
@@ -791,12 +802,9 @@ impl Host {
                 let preferences = configuration.preferences();
                 preferences.setElementFullscreenEnabled(false);
                 preferences.setJavaScriptCanOpenWindowsAutomatically(false);
-                add_script(&configuration, NO_SCREEN_CAPTURE, mtm);
-                for script in [&start.document_start_script, &start.page_volume_shim]
-                    .into_iter()
-                    .flatten()
-                {
-                    add_script(&configuration, script, mtm);
+                let controller = configuration.userContentController();
+                for script in scripts.list() {
+                    add_script(&controller, script, mtm);
                 }
                 let web_view =
                     WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), parent.bounds(), &configuration);
@@ -817,7 +825,12 @@ impl Host {
             );
             parent.addSubview(&web_view);
             // From here on the host takes the view out again when the page cannot be loaded.
-            let host = Self { id, web_view, delegate };
+            let host = Self {
+                id,
+                web_view,
+                delegate,
+                scripts: RefCell::new(scripts),
+            };
             host.delegate.load(&host.web_view)?;
             Ok(host)
         })
@@ -842,14 +855,59 @@ impl Host {
         });
     }
 
-    /// Hides the view for a Heavy pause; the surface then shows the picture it kept.
+    /// Hides the view for a Heavy pause, whose picture the surface shows meanwhile, and suspends the page's media. The
+    /// page and its state stay.
     pub fn hold(&self) {
-        self.web_view.setHidden(true);
+        autoreleasepool(|_| {
+            self.web_view.setHidden(true);
+            // SAFETY: main thread (the host is not Send); no completion handler is given.
+            unsafe { self.web_view.setAllMediaPlaybackSuspended_completionHandler(true, None) };
+        });
     }
 
-    /// Shows the view again after a Heavy pause.
-    pub fn release(&self) {
-        self.web_view.setHidden(false);
+    /// Shows the view again after a Heavy pause and lets its media play, then sets `shown` once the page has run two
+    /// animation frames, or cannot run them.
+    pub fn release(&self, shown: &Arc<AtomicBool>) {
+        autoreleasepool(|_| {
+            self.web_view.setHidden(false);
+            let shown = Arc::clone(shown);
+            let done = RcBlock::new(move |_value: *mut AnyObject, _error: *mut NSError| {
+                shown.store(true, Ordering::SeqCst);
+            });
+            // SAFETY: main thread (the host is not Send); the script is a constant without arguments, it runs in the main
+            // frame in a world of its own, so no function of the page stands in for requestAnimationFrame, and the block
+            // is copied until it was called.
+            unsafe {
+                self.web_view
+                    .setAllMediaPlaybackSuspended_completionHandler(false, None);
+                self.web_view
+                    .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                        &NSString::from_str(TWO_FRAMES),
+                        None,
+                        None,
+                        &WKContentWorld::defaultClientWorld(self.web_view.mtm()),
+                        Some(&done),
+                    );
+            }
+        });
+    }
+
+    /// Gives the documents that exist the volume `level` (0..=100) and registers the scripts again, so the next document
+    /// starts at it and keeps the other scripts.
+    pub fn set_page_volume(&self, level: u8) {
+        autoreleasepool(|_| {
+            run_script(&self.web_view, &pages::page_volume_script(level));
+            let mtm = self.web_view.mtm();
+            let mut scripts = self.scripts.borrow_mut();
+            // SAFETY: main thread (the host is not Send); the configuration is a copy that shares the controller of the
+            // view's pages.
+            let controller = unsafe { self.web_view.configuration().userContentController() };
+            // SAFETY: main thread; only Sucrose registers scripts on this controller, and all of them are added again.
+            unsafe { controller.removeAllUserScripts() };
+            for script in scripts.set_volume(level) {
+                add_script(&controller, script, mtm);
+            }
+        });
     }
 
     /// No input reaches a page on macOS yet (Round D), as with CEF.

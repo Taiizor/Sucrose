@@ -8,7 +8,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use sucrose_engine_web::{js::PageCall, origin::WEBKIT_SCHEME, pages::YouTubeDocument};
+use sucrose_engine_web::{
+    js::PageCall,
+    origin::WEBKIT_SCHEME,
+    pages::{self, YouTubeDocument},
+};
 
 use crate::store::DataStore;
 
@@ -108,7 +112,10 @@ impl DocumentScripts {
 
     /// Takes the volume script at `level` in place of the one before, and returns the whole list to register again. A
     /// page without a volume script gets none.
-    pub fn set_volume(&mut self, _level: u8) -> Vec<&str> {
+    pub fn set_volume(&mut self, level: u8) -> Vec<&str> {
+        if self.volume.is_some() {
+            self.volume = Some(pages::page_volume_shim(level));
+        }
         self.list()
     }
 }
@@ -177,6 +184,11 @@ pub use stub::{Host, new_identifier};
 
 #[cfg(not(target_os = "macos"))]
 mod stub {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
     use sucrose_platform::input::InputEvent;
 
     use super::{HostError, HostStart};
@@ -209,8 +221,13 @@ mod stub {
         /// No view to hide.
         pub fn hold(&self) {}
 
-        /// No view to show again.
-        pub fn release(&self) {}
+        /// No view to show again, so nothing is left to wait for.
+        pub fn release(&self, shown: &Arc<AtomicBool>) {
+            shown.store(true, Ordering::SeqCst);
+        }
+
+        /// No page to turn down.
+        pub fn set_page_volume(&self, _level: u8) {}
 
         /// No page to hand input to.
         pub fn send_input(&self, _event: &InputEvent) {}
@@ -222,8 +239,6 @@ mod stub {
 
 #[cfg(test)]
 mod tests {
-    use sucrose_engine_web::pages;
-
     use super::*;
 
     #[test]

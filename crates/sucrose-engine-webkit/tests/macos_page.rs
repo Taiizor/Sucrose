@@ -47,7 +47,7 @@ mod macos {
     use objc2_web_kit::WKWebView;
     use sucrose_core::{compatible::DataGroup, paths::DATA_DIR_ENV, settings::EngineType, theme::WallpaperType};
     use sucrose_engine::{
-        Engine,
+        Engine, PauseLevel,
         engine::{SurfaceHooks, SurfacePump},
     };
     use sucrose_engine_web::{
@@ -164,6 +164,8 @@ window.addEventListener('load', async function () {
         store_checks();
         refusal_checks(&log);
         certificate_checks(&log);
+        pause_checks();
+        volume_checks();
         crash_checks(&before);
     }
 
@@ -751,6 +753,270 @@ commonName = supplied
         // Recorded, not required (06-CONTEXT D-57 (8)).
         eprintln!("macos_page: expired certificate with the setting: status={status} title={title:?} {failure}");
         eprintln!("macos_page: certificate checks passed");
+    }
+
+    /// The page of the pause check: it counts its frames, plays a video and says whether Sucrose paused it.
+    const PAUSED_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>starting</title>
+<video id="video" loop playsinline src="tone.mp4"></video>
+<script>
+window.frames_drawn = 0;
+window.paused_by_sucrose = false;
+window.SucrosePause = function () { window.paused_by_sucrose = true; };
+window.SucrosePlay = function () { window.paused_by_sucrose = false; };
+(function frame() {
+  window.frames_drawn += 1;
+  requestAnimationFrame(frame);
+})();
+document.getElementById('video').play().catch(function () { });
+document.title = 'ready';
+</script>
+"#;
+
+    /// What the pause page did so far.
+    #[derive(Debug)]
+    struct Drawn {
+        frames: u64,
+        video_time: f64,
+        video_paused: bool,
+        paused_by_sucrose: bool,
+    }
+
+    fn drawn(web_view: &WKWebView) -> Drawn {
+        let answer = evaluate(
+            web_view,
+            "[window.frames_drawn, document.getElementById('video').currentTime, \
+             document.getElementById('video').paused, window.paused_by_sucrose].join(' ')",
+        );
+        let words: Vec<&str> = answer.split(' ').collect();
+        let read = || {
+            Some(Drawn {
+                frames: words.first()?.parse().ok()?,
+                video_time: words.get(1)?.parse().ok()?,
+                video_paused: words.get(2)?.parse().ok()?,
+                paused_by_sucrose: words.get(3)?.parse().ok()?,
+            })
+        };
+        read().unwrap_or_else(|| panic!("the page did not say what it drew: {answer}"))
+    }
+
+    /// What the pause page did during one second, after half a second to take the last command in.
+    fn over_a_second(name: &str, web_view: &WKWebView, pump: &mut Box<dyn SurfacePump>) -> (Drawn, Drawn) {
+        pump.on_wake();
+        settle(Duration::from_millis(500));
+        let first = drawn(web_view);
+        settle(Duration::from_secs(1));
+        let second = drawn(web_view);
+        eprintln!("macos_page: pause {name}: {first:?} then {second:?}");
+        (first, second)
+    }
+
+    /// Frames and video go on: the page plays.
+    fn assert_plays(name: &str, (first, second): &(Drawn, Drawn)) {
+        assert!(second.frames > first.frames, "{name}: no frames are drawn");
+        // The video is a loop, so its time may start again.
+        assert!(
+            (second.video_time - first.video_time).abs() > 0.1,
+            "{name}: the video stands still"
+        );
+        assert!(
+            !second.video_paused && !second.paused_by_sucrose,
+            "{name}: still paused"
+        );
+    }
+
+    /// The media stand still and the page knows that Sucrose paused it.
+    fn assert_rests(name: &str, (first, second): &(Drawn, Drawn)) {
+        assert!(second.video_paused && second.paused_by_sucrose, "{name}: not paused");
+        assert!(
+            (second.video_time - first.video_time).abs() < 0.05,
+            "{name}: the video goes on"
+        );
+    }
+
+    /// A folder with the pause page and the tone video.
+    fn paused_theme(scratch: &Scratch) {
+        fs::write(scratch.0.join("index.html"), PAUSED_PAGE).expect("write the page");
+        fs::copy(tone_video(), scratch.0.join("tone.mp4")).expect("copy the tone video");
+    }
+
+    fn wait_until_ready(web_view: &WKWebView, pump: &mut Box<dyn SurfacePump>) {
+        wait_for("the pause page", || {
+            pump.on_wake();
+            let title = title_of(web_view);
+            (title == "ready", title)
+        });
+    }
+
+    /// Light pauses inside the page; Heavy also hides the view and suspends its media; the resume brings both back and
+    /// says when the page has painted again (D-044).
+    fn pause_checks() {
+        begin("pause");
+        let scratch = Scratch::new("pause");
+        paused_theme(&scratch);
+        let surface = desktop();
+        let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
+        let web_view = web_view_of(&surface);
+        wait_until_ready(&web_view, &mut pump);
+        settle(Duration::from_secs(1));
+        assert_plays("at the start", &over_a_second("at the start", &web_view, &mut pump));
+        let pause = |paused: bool, level: PauseLevel| {
+            engine.set_paused(paused, level).expect("a pause or a resume");
+        };
+
+        pause(true, PauseLevel::Light);
+        assert_rests("light", &over_a_second("light", &web_view, &mut pump));
+        pause(false, PauseLevel::Light);
+        assert_plays("after light", &over_a_second("after light", &web_view, &mut pump));
+
+        pause(true, PauseLevel::Light);
+        pump.on_wake();
+        pause(true, PauseLevel::Heavy);
+        let held = over_a_second("heavy", &web_view, &mut pump);
+        assert_rests("heavy", &held);
+        assert_eq!(held.1.frames, held.0.frames, "a held view draws no frame");
+        assert!(engine.held_frame_above() && !engine.shows_resumed_picture());
+        // A second Heavy pause changes nothing.
+        pause(true, PauseLevel::Heavy);
+        pump.on_wake();
+
+        let before = drawn(&web_view).frames;
+        pause(false, PauseLevel::Heavy);
+        let since = Instant::now();
+        wait_for("the picture after the resume", || {
+            pump.on_wake();
+            (engine.shows_resumed_picture(), String::new())
+        });
+        let painted = drawn(&web_view).frames;
+        eprintln!(
+            "macos_page: pause painted again after {} ms, {} frames",
+            since.elapsed().as_millis(),
+            painted - before
+        );
+        assert!(painted >= before + 2, "two frames were not drawn after the resume");
+        assert_plays("after heavy", &over_a_second("after heavy", &web_view, &mut pump));
+        drop(web_view);
+        pump.close();
+
+        // A pause sent before the first frame holds: the page gets it with its load. The renderer sends the Light step
+        // then; it asks for the Heavy one only once there is a picture to keep.
+        let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
+        engine.set_paused(true, PauseLevel::Light).expect("pause");
+        pump.on_wake();
+        let web_view = web_view_of(&surface);
+        wait_until_ready(&web_view, &mut pump);
+        assert_rests(
+            "before the first frame",
+            &over_a_second("before the first frame", &web_view, &mut pump),
+        );
+        engine.set_paused(false, PauseLevel::Light).expect("resume");
+        assert_plays(
+            "after the early pause",
+            &over_a_second("after the early pause", &web_view, &mut pump),
+        );
+        drop(web_view);
+        pump.close();
+        eprintln!("macos_page: pause checks passed");
+    }
+
+    /// The page of the volume check: a frame of its own, a sound of Web Audio and an unmuted video, both without a click.
+    const LOUD_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>first</title>
+<video id="video" loop playsinline src="tone.mp4"></video>
+<iframe id="frame" src="frame.html"></iframe>
+<script>
+window.context = new AudioContext();
+const tone = window.context.createOscillator();
+tone.connect(window.context.destination);
+tone.start();
+document.getElementById('video').play().then(
+  function () { window.video_play = 'playing'; },
+  function (error) { window.video_play = 'refused:' + error.name; });
+</script>
+"#;
+
+    /// The page volume factor of the page and of its frame.
+    const FACTORS: &str = "[window.__SucrosePageVolume.get(), \
+        document.getElementById('frame').contentWindow.__SucrosePageVolume.get()].join(' ')";
+
+    /// Waits until the page and its frame have the factor `level`.
+    fn wait_for_factors(web_view: &WKWebView, pump: &mut Box<dyn SurfacePump>, step: &str, level: &str) {
+        pump.on_wake();
+        let expected = format!("{level} {level}");
+        let since = Instant::now();
+        let seen = loop {
+            let seen = evaluate(web_view, FACTORS);
+            if seen == expected || since.elapsed() > Duration::from_secs(10) {
+                break seen;
+            }
+            settle(Duration::from_millis(100));
+        };
+        eprintln!("macos_page: volume {step}: {seen}");
+        assert_eq!(seen, expected, "{step}");
+    }
+
+    /// The volume and the mute are a factor inside the page and its frames, for the documents that exist and for those
+    /// that follow; sound needs no click.
+    fn volume_checks() {
+        begin("volume");
+        let scratch = Scratch::new("volume");
+        for (name, content) in [
+            ("index.html", LOUD_PAGE),
+            ("frame.html", "<!doctype html><title>frame</title>"),
+            ("second.html", "<!doctype html><title>second</title>"),
+        ] {
+            fs::write(scratch.0.join(name), content).expect("write a file of the theme");
+        }
+        fs::copy(tone_video(), scratch.0.join("tone.mp4")).expect("copy the tone video");
+        let surface = desktop();
+        let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
+        let web_view = web_view_of(&surface);
+        wait_for("the volume page", || {
+            pump.on_wake();
+            let title = title_of(&web_view);
+            (title == "first", title)
+        });
+        let start = f64::from(PlaybackSettings::default().volume) / 100.0;
+        wait_for_factors(&web_view, &mut pump, "at the start", &format!("{start}"));
+
+        // Without a click: the context of Web Audio runs and the video plays with its sound.
+        settle(Duration::from_secs(2));
+        let sound = evaluate(
+            &web_view,
+            "[window.context.state, window.context.currentTime > 0.5, window.video_play, \
+             document.getElementById('video').currentTime > 0.5, document.getElementById('video').muted].join(' ')",
+        );
+        eprintln!("macos_page: volume sound without a click: {sound}");
+        assert_eq!(sound, "running true playing true false", "sound needs a click");
+
+        engine.set_volume(30).expect("volume");
+        wait_for_factors(&web_view, &mut pump, "at 30", "0.3");
+        engine.set_page_mute(true).expect("mute");
+        wait_for_factors(&web_view, &mut pump, "muted", "0");
+        engine.set_page_mute(false).expect("unmute");
+        wait_for_factors(&web_view, &mut pump, "unmuted", "0.3");
+
+        // A second document starts at the newest level and still has the other scripts.
+        engine.set_volume(60).expect("volume");
+        wait_for_factors(&web_view, &mut pump, "at 60", "0.6");
+        evaluate(&web_view, "location.href = 'second.html'");
+        wait_for("the second document", || {
+            pump.on_wake();
+            let title = title_of(&web_view);
+            (title == "second", title)
+        });
+        let second = evaluate(
+            &web_view,
+            "[window.__SucrosePageVolume.get(), \
+             navigator.mediaDevices.getDisplayMedia.toString().indexOf('NotAllowedError') > 0].join(' ')",
+        );
+        eprintln!("macos_page: volume second document: {second}");
+        assert_eq!(second, "0.6 true", "the registered scripts of the second document");
+        drop(web_view);
+        pump.close();
+        eprintln!("macos_page: volume checks passed");
     }
 
     /// The web content processes of this run, ended with SIGKILL: those that were not there when it began, so on a runner
