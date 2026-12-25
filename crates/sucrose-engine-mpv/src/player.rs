@@ -220,7 +220,17 @@ struct Shared {
     /// How many files mpv has loaded: the render thread logs the first frame it draws of each.
     #[cfg(target_os = "macos")]
     loads: Arc<AtomicU64>,
+    /// The player began to close: an end of a file that comes from now on is no error (`is_playback_error`). Only
+    /// macOS sets it.
+    closing: AtomicBool,
+    /// The event thread saw the end of a file after `closing` was set.
+    #[cfg(target_os = "macos")]
+    ended_closing: AtomicBool,
 }
+
+/// How long the close on macOS waits for mpv to end the file before the render context goes.
+#[cfg(target_os = "macos")]
+const CLOSE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Shared {
     /// Whether a [`Player::load_source`] request has not shown its first frame yet.
@@ -819,6 +829,30 @@ impl Player {
         error_text(&self.mpv, status)
     }
 
+    /// Ends the file while the render context still stands: freed with a file open, it takes mpv's video output from
+    /// under that file, which then ends with "video output initialization failed". Waits at most [`CLOSE_WAIT`] for the
+    /// end; after that the close goes on as it would have.
+    #[cfg(target_os = "macos")]
+    fn end_file_before_close(&self) {
+        // Without the event thread the player never started and has no file.
+        if self.events.is_none() {
+            return;
+        }
+        self.shared.closing.store(true, Ordering::SeqCst);
+        // Nothing is open after a Heavy pause or a video that played to its end: no end would come.
+        if self.get_property_string("idle-active").as_deref() == Some("yes") {
+            return;
+        }
+        if let Err(message) = self.command(&["stop"]) {
+            tracing::debug!(%message, "cannot stop the file before the close");
+            return;
+        }
+        let asked = Instant::now();
+        while !self.shared.ended_closing.load(Ordering::SeqCst) && asked.elapsed() < CLOSE_WAIT {
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
     fn start_event_thread(&mut self) -> Result<(), PlayerError> {
         let mpv = Arc::clone(&self.mpv);
         let handle = self.handle;
@@ -837,6 +871,9 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
+        // macOS: the file ends while the render context still stands.
+        #[cfg(target_os = "macos")]
+        self.end_file_before_close();
         // The render context goes before the core (render.h); its thread ends here.
         #[cfg(target_os = "macos")]
         drop(self.presenter.take());
@@ -990,12 +1027,17 @@ fn event_loop(mpv: &Mpv, handle: Handle, stop: &AtomicBool, shared: &Shared, eve
                 let _ = events.send(PlayerEvent::Started);
             }
             sys::mpv_event_id_MPV_EVENT_END_FILE => {
-                if let Some(message) = log_end_file(mpv, event)
+                let closing = shared.closing.load(Ordering::SeqCst);
+                if let Some(message) = log_end_file(mpv, event, closing)
                     && (!started || shared.is_loading())
                 {
                     // The file never reached its first frame: whoever drives the player has to know.
                     *shared.start_failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
                     let _ = events.send(PlayerEvent::StartFailed);
+                }
+                #[cfg(target_os = "macos")]
+                if closing {
+                    shared.ended_closing.store(true, Ordering::SeqCst);
                 }
             }
             sys::mpv_event_id_MPV_EVENT_LOG_MESSAGE => log_message(event),
@@ -1066,20 +1108,21 @@ fn note_property(event: &sys::mpv_event, shared: &Shared, events: &Sender<Player
 
 /// Whether an END_FILE of `reason` is an error of the player. One that comes after the player began to close is none,
 /// whatever its reason: mpv's video output can go before the file does.
-fn is_playback_error(_closing: bool, reason: sys::mpv_end_file_reason) -> bool {
-    reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
+fn is_playback_error(closing: bool, reason: sys::mpv_end_file_reason) -> bool {
+    !closing && reason == sys::mpv_end_file_reason_MPV_END_FILE_REASON_ERROR
 }
 
-/// Logs the end of a file; the error text when it ended with an error.
-fn log_end_file(mpv: &Mpv, event: &sys::mpv_event) -> Option<String> {
+/// Logs the end of a file; the error text when it is an error of the player ([`is_playback_error`]).
+fn log_end_file(mpv: &Mpv, event: &sys::mpv_event, closing: bool) -> Option<String> {
     // SAFETY: for END_FILE, data is NULL or points to an mpv_event_end_file valid until the next mpv_wait_event.
     let end = (unsafe { event.data.cast::<sys::mpv_event_end_file>().as_ref() })?;
-    if is_playback_error(false, end.reason) {
+    if is_playback_error(closing, end.reason) {
         let error = error_text(mpv, end.error);
         tracing::warn!(%error, "playback ended with an error");
         Some(error)
     } else {
-        tracing::debug!(reason = end.reason, "playback ended");
+        // Without mpv's text of an error that came with the close.
+        tracing::debug!(reason = end.reason, closing, "playback ended");
         None
     }
 }
