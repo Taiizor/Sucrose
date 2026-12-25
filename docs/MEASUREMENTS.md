@@ -121,3 +121,13 @@ RAM and CPU numbers for user-visible changes, measured on release builds and com
 | macos-26-intel | 26.7.3, Intel | 119 | 416 | 3215, 700, 891, 534, 740 |
 
 These are numbers of virtual machines with a paravirtual display, not of a user's Mac: they say that the app comes up and that a Finder restart is a matter of seconds at most there. Not measured: a release build, RAM and CPU of any macOS process (06-REAL-MAC RM-11), a start after a login.
+
+**macOS engines: CEF (06-37), reading the numbers.** CI runner, debug build, run 51703266066 (commit 24dbf69e), one run per leg: the renderer and CEF's four helper processes of one Web theme from the build folder, a still page of flat colours, resident memory and processor time read with `ps` as the mean of 30 s; then the job's whole time, its "macOS engine tests (Round C)" step and the free space of `/` before the build and at the job's end.
+
+| Leg | RSS of 5 processes (MiB) | CPU (% of one core) | Job (min) | Engine test step (min) | Free disk (GiB) |
+|---|---|---|---|---|---|
+| macos-latest (arm64) | 513 | 1.9 | 18.7 | 1.7 | 87 → 83 |
+| macos-15-intel | 316 | 3.0 | 35.9 | 2.6 | 97 → 92 |
+| macos-26-intel (short set) | 319 | 3.8 | 40.0 | 2.0 | 120 → 117 |
+
+These are virtual machines with a paravirtual display (the Intel images have no WebGL), so they say nothing about a user's Mac, a moving page or WebGL. The CEF wrapper of the native builds came from the Rust cache; the only build of it in the job logs is the x86_64 one of the arm64 leg's `cargo check`, about 77 s. No Intel leg went above 90 minutes, so no leg changes its engine set. Not measured: a release build (06-REAL-MAC.md), an ordinary theme of the store, the other wallpaper types. Nothing was tuned.

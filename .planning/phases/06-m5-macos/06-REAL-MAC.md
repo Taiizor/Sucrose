@@ -73,18 +73,23 @@ Rules:
 | RM-61 | A Heavy pause keeps each display's own part of a Span | 06-14, D-075 | With two displays, the display mode Span and the pause type Heavy, cover one display with a fullscreen app (rule on Pause, affected monitor only), then lock the screen and unlock | Each paused display keeps its own part of the picture, not the whole picture squeezed into it and not black; after the resume both move in step | open |
 | RM-62 | From a disk image or a translocated copy, Normal startup registers nothing | 06-23, D-079 | Run Sucrose.app from a mounted disk image (the dmg of Round E) or from a quarantined copy opened in Downloads, choose Normal startup, then look at Login Items and `~/Library/LaunchAgents` | The change fails, the stored startup mode stays, Login Items lists nothing and no LaunchAgent file is written | open |
 | RM-63 | A WebGL web theme shows and moves in WKWebView on a real GPU (the hosted macOS 26 arm64 image shows no WebGL in WKWebView, the Intel images have none at all) | 06-31, 06-CONTEXT D-58, 06-PROBE `c_webkit_themes` | With WKWebView as the web engine use a WebGL theme of the store (for example Fluid Simulation-1) and move the pointer over the desktop; note the Mac's chip and macOS version | The theme draws and follows the pointer, not a black or still picture | open |
-| RM-64 | A WebGL web theme shows and moves in CEF on a real GPU | 06-31, 06-PROBE `c_cef_gl` | With CEF as the web engine use the theme of RM-63 | The theme draws and follows the pointer | open |
+| RM-64 | A WebGL web theme shows and moves in CEF on a real GPU | 06-31, 06-37, 06-PROBE `c_cef_gl` | With CEF as the web engine use the theme of RM-63 | The theme draws and follows the pointer | open |
 | RM-65 | A completely covered web wallpaper on a real desktop: it rests and comes back | 06-31, 06-PROBE `c_webkit_covered`, `c_cef_covered` | With an animated web theme, once with WKWebView and once with CEF, cover every display with windows for a minute, watch the renderer in Activity Monitor, then uncover | The CPU use falls while covered; the picture moves again within a second of uncovering and does not stay still | open |
-| RM-66 | A YouTube wallpaper plays on a signed-out person's own network (the runners get YouTube's bot check) | 06-31, 06-PROBE `c_webkit_youtube` | With WKWebView and then CEF as the web engine use a YouTube theme while signed out of YouTube in every browser | The video plays; no error 150 or 153 and no "Sign in to confirm you're not a bot" | open |
+| RM-66 | A YouTube wallpaper plays on a signed-out person's own network (the runners get YouTube's bot check) | 06-31, 06-37, 06-PROBE `c_webkit_youtube` | With WKWebView and then CEF as the web engine use a YouTube theme while signed out of YouTube in every browser | The video plays; no error 150 or 153 and no "Sign in to confirm you're not a bot" | open |
 | RM-67 | No question about the local network appears in Sucrose's name with an ordinary web theme (the hosted arm64 images raised one at CEF's first start, in the runner agent's name) | 06-31, 06-PROBE `c_cef_keychain` | On a Mac or account that has never answered it for Sucrose, start the release package and use an ordinary web theme with CEF, then with WKWebView, for some minutes | macOS asks nothing about devices on local networks, and Privacy & Security > Local Network lists no Sucrose | open |
 | RM-68 | libVLC draws with accelerated OpenGL and stops (the images show it only with a software renderer inserted) | 06-31, 06-PROBE `c_vlc_draws`, `c_vlc_stop` | With libVLC as the video engine use a Video theme, then change to another theme and back several times | The video is seen on the desktop; every change takes effect within a few seconds and no renderer hangs or restarts | open |
+| RM-69 | No keychain dialog appears at the first and the second start of a freshly installed app with a CEF wallpaper | 06-37, D-083 | Install the release package on a Mac or account that never ran Sucrose, use a web theme with CEF, quit Sucrose, start it again | macOS asks for no password and no keychain access, at neither start | open |
+| RM-70 | CEF's processes show as "Sucrose Helper" and none has a Dock icon | 06-37 | With a CEF web theme playing, look at the Dock and at Activity Monitor | The helper processes are named "Sucrose Helper"; the Dock shows no icon for them | open |
+| RM-71 | An ordinary web theme from the store plays with CEF | 06-37 | Download a web theme that needs no special feature from the store and use it with CEF as the web engine | The theme draws and moves as on Windows | open |
+| RM-72 | The sound of a CEF page follows the wallpaper volume (set inside the page) | 06-37, 06-36 | Use a web theme with sound on CEF, set the volume to 100, then to 30, then mute | The sound is clearly quieter at 30, silent when muted; note any sound of the theme that the volume does not reach | open |
+| RM-73 | Memory and CPU of a CEF web theme with the release build | 06-37 | With a release build, play an ordinary web theme with CEF and read Activity Monitor for every Sucrose process, the helpers included, after a minute | Numbers recorded in `docs/MEASUREMENTS.md` | open |
 
 ## Order of one sitting
 
 One person can go through the rows in this order. The ids stay as they are; a row that needs a machine or a display that is not at hand is `not checked`.
 
 1. Before installing: RM-07 (note the macOS version).
-2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65.
+2. One display, first start: RM-67, RM-05, RM-01, RM-02, RM-03, RM-04, RM-08, RM-09, RM-60, RM-68, RM-63, RM-64, RM-66, RM-65, RM-70, RM-71, RM-72.
 3. Menu bar, Portal and dialogs: RM-47, RM-48, RM-49, RM-50, RM-51, RM-52, RM-33, RM-30, RM-32, RM-54, RM-55, RM-56, RM-57.
 4. Desktop features and Spaces: RM-46, RM-59, RM-44, RM-45, RM-43, RM-42, RM-40, RM-41.
 5. Performance rules: RM-18, RM-19, RM-23, RM-24, RM-25, RM-26, RM-53, RM-14, RM-13, RM-16, RM-29.
@@ -92,5 +97,5 @@ One person can go through the rows in this order. The ids stay as they are; a ro
 7. Sleep, lock, user switch and log out: RM-20, RM-21, RM-22, RM-15.
 8. A second user account: RM-12.
 9. Start at login (several log outs): RM-62, RM-37, RM-38, RM-31, RM-35, RM-36, RM-39.
-10. Release package: RM-11.
+10. Release package: RM-11, RM-69, RM-73.
 11. After the session: RM-58 (after a week of use), RM-34 (after four days).

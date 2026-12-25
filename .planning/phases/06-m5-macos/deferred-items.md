@@ -56,7 +56,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** the check of D-079 (06-25) runs only when an item is newly registered. An update that replaces `Sucrose.app` registers nothing, so an item that launchd then refuses (as `EX_CONFIG` on the hosted macOS 26 Intel image) stays "on" and starts nothing. Round E's installer or updater should unregister and register the item after it replaced the app. Read, not run.
 
 - macOS writes Windows-only engine lines into its service log
-  status: resolved in code (06-32); run evidence pending: push 2 (06-37 adds the run id)
+  status: resolved (06-32); CI run 51703266066 (06-37, push 2): none of the 282 Service logs in the macOS artifacts of the three images has either line, and no "engines detected" line has a `webview2` field
   **What:** seen in the app test logs of CI run 51370611473: `Visual C++ Redistributable arch=...` and `WebView2 Runtime floor=...` at INFO on macOS, from engine detection. Harmless words in a person's log.
   **Again (06-29):** still in the logs of CI run 51606664000.
 
@@ -111,13 +111,17 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** `FakeServer::drop` connects to itself to wake its accept thread, ignores a failure of that connection and then waits for the thread for ever. Seen once, when 12 parallel runs of the posts test binary had used up the local ports of Windows (os error 10048), and forced in a container by refusing that one connection. Older than `8f13541e` and not its cause. Tests only; no CI run is known to have hung on it.
 
 - The step "macOS service tests that play (Round B)" stops at the first failing test binary
-  status: resolved in code (06-34); run evidence pending: push 2 (06-37 adds the run id)
+  status: resolved in code (06-34); CI run 51703266066 (06-37, push 2) ran the step with `--no-fail-fast` green on the three macOS images; no binary failed there, so that a failure hides no other was not exercised
   **What:** read by the re-review of the 06-26 fixes (2026-12-24), left out of the final tree of Round B on purpose. The step runs `cargo test` without `--no-fail-fast`, so one failing test of `engines.rs` hides Stay Awake and the three tests of `portal.rs` of that leg. For the first Round C plan that touches `rust.yml`.
 
 - The crash report collection has no name pattern for the service test binaries
-  status: resolved in code (06-34); run evidence pending: push 2 (06-37 adds the run id)
+  status: resolved in code (06-34); CI run 51703266066 (06-37, push 2) ran the collection steps with the new names; no crash report appeared, so the patterns were not exercised
   **What:** read by the same re-review. The `find` commands that collect macOS crash reports name no `portal-*`, `foundation-*`, `themes-*` or `engines-*`, and these binaries call macOS platform code in their own process since 06-26, so a crash of one of them uploads no report. For the first Round C plan that touches `rust.yml`.
 
 - The fallback toast's "Don't remind me for a day" lasts a day only for CEF and WebView2
   status: open (maintainer, 2026-12-24: Round C keeps today's behavior, a later /gsd-quick makes the day real for every engine)
   **What:** found while revising 06-43, read from the code, not run. `snooze_field` in `apps/sucrose/src/engines.rs` gives a stored time only to CEF and WebView2; for mpv, libVLC and the built-in players the toast stays quiet only until the Portal restarts, so the button (`Portal.FallbackToast.Snooze`) promises more than it does, on Windows too. The codec toast of 06-43 uses the same button. The fix needs a stored time per engine in the settings.
+
+- The answer to the setup's close request can be lost when Sucrose ends
+  status: open
+  **What:** CI run 51698067987 (commit 91dcccd4, started by a push and cancelled by push 2), check (macos-15-intel, x86_64), step "macOS app tests (Round B)": `the_temp_cleaning_leaves_the_service_reachable` failed in the close that ends it, `close request answered Ok(Err("the connection is closed"))` (`apps/sucrose/tests/common/macos.rs:757`). The connection ended before the `Closing` answer reached the sender. The same test passed on all three images in run 51703266066. A race to look at, in the test helper or in the quit path (the Portal ends before its answer is flushed, by the orchestrator's reading of the log; not investigated here): an answer lost on quit would reach the setup's close request too. Not fixed in 06-37.

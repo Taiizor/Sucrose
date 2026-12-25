@@ -273,3 +273,5 @@ Further facts for these plans:
 - 06-36: `CreateBrowserSync` gives nothing before `OnContextInitialized`.
 - 06-33 and 06-35: all helpers are one app, "Sucrose Helper"; none showed in the Dock. The framework was laid out versioned (`Versions/A`, as Xcode 26 wants) and signed ad hoc; the wrapper is built for macOS 13.0 and took 85 to 254 s on the runners.
 - 06-39: without a refusal, a page's request for the microphone raises macOS's own question (`asks` and `asks.png`; on macos-26-intel the check ran into its limit there), which D-57 (1) refuses.
+
+**Addendum (2026-12-25, plan 06-37):** in CI run 51703266066 (rust.yml, push 2) CEF ran with `MediaRouter` and `AsyncDns` off and `alternate_error_pages.enabled` false on macos-latest, macos-15-intel and macos-26-intel, from the side bundle and from `Sucrose.app` (its own responsible process), and no `UserNotificationCenter` window appeared on any of them. The probe had the local network question on both arm64 images with `AsyncDns` on (`c_cef_keychain` evidence above), so this supports `AsyncDns` as the cause; it does not prove it. RM-67 stays.
