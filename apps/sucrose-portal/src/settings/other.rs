@@ -12,6 +12,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     switch::Switch,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{EngineType, UpdateAutoType, UpdateChannelType, UpdateExtensionType};
 use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuntimeState, STORAGE_UNITS, SettingChange};
@@ -49,25 +50,40 @@ pub enum DevToolsState {
     InspectorOnly,
 }
 
-/// The state of the button for `running`, the monitor and the engine of each wallpaper the service reports. A monitor is
-/// listed once, in the service's order. The developer-mode switch does not matter (D-13).
-pub fn open_devtools_state(running: &[(String, EngineType)], _os: &str) -> DevToolsState {
+/// The state of the button for `running`, the monitor and the engine of each wallpaper the service reports, on the OS `os`
+/// (a value of `std::env::consts::OS`). A monitor is listed once, in the service's order. The developer-mode switch does
+/// not matter (D-13). On macOS only CEF wallpapers count: nothing can open the tools of a WKWebView one from outside, which
+/// Safari's Web Inspector does (D-22).
+pub fn open_devtools_state(running: &[(String, EngineType)], os: &str) -> DevToolsState {
     let mut monitors: Vec<String> = Vec::new();
+    let mut inspector_only = false;
     for (monitor, engine) in running {
-        if matches!(engine, EngineType::WebViewLive | EngineType::CefSharpLive) && !monitors.contains(monitor) {
-            monitors.push(monitor.clone());
+        match engine {
+            EngineType::WebViewLive if os == "macos" => inspector_only = true,
+            EngineType::WebViewLive | EngineType::CefSharpLive if !monitors.contains(monitor) => {
+                monitors.push(monitor.clone());
+            }
+            _ => {}
         }
     }
     match monitors.len() {
+        0 if inspector_only => DevToolsState::InspectorOnly,
         0 => DevToolsState::Disabled,
         1 => DevToolsState::Single(monitors.remove(0)),
         _ => DevToolsState::Choose(monitors),
     }
 }
 
-/// The engines of `running` a committed developer setting is asked about on the OS `os`.
-fn prompted_engines(running: &[(String, EngineType)], _setting: RestartSetting, _os: &str) -> Vec<EngineType> {
-    running.iter().map(|(_, engine)| *engine).collect()
+/// The engines of `running` a committed developer setting is asked about on the OS `os`. WKWebView has no debugging port
+/// (the note under the field says the port applies to CEF), so on macOS a new port is asked about without it.
+fn prompted_engines(running: &[(String, EngineType)], setting: RestartSetting, os: &str) -> Vec<EngineType> {
+    running
+        .iter()
+        .map(|(_, engine)| *engine)
+        .filter(|engine| {
+            !(os == "macos" && setting == RestartSetting::DeveloperPort && *engine == EngineType::WebViewLive)
+        })
+        .collect()
 }
 
 /// The most characters the Internet Agent field shows (the maximum length of the legacy field, UI-SPEC E2).
@@ -632,7 +648,13 @@ impl OtherPage {
     fn open_devtools_lines(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state();
         let devtools = open_devtools_state(&self.running, self.os);
-        let enabled = !state.disabled() && devtools != DevToolsState::Disabled;
+        // Why no wallpaper that runs can be opened, when none can: the button is off and this is its tooltip.
+        let reason = match devtools {
+            DevToolsState::Disabled => Some("Portal.OtherSettingPage.Developer.OpenDevTools.Disabled"),
+            DevToolsState::InspectorOnly => Some("Portal.OtherSettingPage.Developer.InspectorTip"),
+            DevToolsState::Single(_) | DevToolsState::Choose(_) => None,
+        };
+        let enabled = !state.disabled() && reason.is_none();
         let mut lines = Vec::new();
         if matches!(devtools, DevToolsState::Choose(_)) {
             lines.push(footer_line(
@@ -645,12 +667,16 @@ impl OtherPage {
             .label(tr("Portal.OtherSettingPage.Developer.OpenDevTools"))
             .disabled(!enabled)
             .on_click(cx.listener(|this, _: &ClickEvent, _, _| this.open_devtools()));
-        // The reason the button is off is its tooltip: only when no web wallpaper runs.
-        let boxed = if devtools == DevToolsState::Disabled {
-            let reason = tr("Portal.OtherSettingPage.Developer.OpenDevTools.Disabled");
+        let boxed = if let Some(key) = reason {
+            let reason = tr(key);
             div()
                 .id("open-devtools-box")
                 .debug_selector(|| "open-devtools-box".to_owned())
+                // A group of its own, so the reason is also the accessible description: the button takes none but its own
+                // tooltip.
+                .when(devtools == DevToolsState::InspectorOnly, |this| {
+                    this.role(Role::Group).aria_description(reason.clone())
+                })
                 .tooltip(text_tooltip(reason.clone()))
                 .child(button)
                 .into_any_element()
@@ -984,9 +1010,13 @@ impl OtherPage {
     }
 
     /// The Developer group: the Developer Tools row with the developer-mode switch, the debugging port, the legacy hint,
-    /// the note that DevTools never open by themselves and the Open DevTools button.
+    /// the note that DevTools never open by themselves and the Open DevTools button. macOS says under the port which engine
+    /// it applies to, and under the button how a WKWebView wallpaper is inspected (D-22).
     fn developer_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let port = self.settings.as_ref().map_or(0, |settings| settings.developer_port);
+        let mac = self.os == "macos";
+        let muted = cx.theme().muted_foreground;
+        let note = |key: &str| div().text_xs().text_color(muted).child(tr(key));
         let mut row = SettingRow::new(
             tr("Portal.OtherSettingPage.Developer"),
             Some(tr("Portal.OtherSettingPage.Developer.Description")),
@@ -1000,17 +1030,19 @@ impl OtherPage {
             div()
                 .w(px(NUMBER_WIDTH))
                 .child(Input::new(&self.port.state).disabled(self.state().disabled())),
-        ))
-        .footer(info_alert(hint_text(port), cx))
-        .footer(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(tr("Portal.OtherSettingPage.Developer.OpenDevTools.Note")),
-        )
-        .state(self.state());
+        ));
+        if mac {
+            row = row.footer(note("Portal.OtherSettingPage.Developer.PortNote"));
+        }
+        row = row
+            .footer(info_alert(hint_text(port), cx))
+            .footer(note("Portal.OtherSettingPage.Developer.OpenDevTools.Note"))
+            .state(self.state());
         for line in self.open_devtools_lines(cx) {
             row = row.footer(line);
+        }
+        if mac {
+            row = row.footer(note("Portal.OtherSettingPage.Developer.WebKitNote"));
         }
         super::group(tr("Portal.Area.Developer"), vec![row.build(cx)])
     }

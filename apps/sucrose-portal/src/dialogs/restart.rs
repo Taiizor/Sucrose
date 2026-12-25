@@ -88,12 +88,12 @@ pub fn should_prompt<T: PartialEq>(setting: RestartSetting, committed: &T, store
     committed != stored && !affected_engines(setting, running).is_empty()
 }
 
-/// The engines as the body names them: "CEF", "WebView2 and CEF", "A, B and C". The built-in Gif engines share a label,
-/// which is named once.
-pub fn engines_text(engines: &[EngineType], _os: &str) -> String {
+/// The engines as the body names them on the OS `os`: "CEF", "WebView2 and CEF" ("WKWebView and CEF" on macOS), "A, B and
+/// C". The built-in Gif engines share a label, which is named once.
+pub fn engines_text(engines: &[EngineType], os: &str) -> String {
     let mut names: Vec<String> = Vec::new();
     for engine in engines {
-        let name = tr(engine_label_key(*engine, std::env::consts::OS)).to_string();
+        let name = tr(engine_label_key(*engine, os)).to_string();
         if !names.contains(&name) {
             names.push(name);
         }

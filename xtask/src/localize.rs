@@ -1703,6 +1703,10 @@ mod tests {
         "Portal.FallbackToast.Codec.Title",
         "Portal.FallbackToast.Codec.Body",
         "Portal.FallbackToast.Codec.UseMpv",
+        // 06-40: the developer tools of a Mac on the Other page.
+        "Portal.OtherSettingPage.Developer.PortNote",
+        "Portal.OtherSettingPage.Developer.WebKitNote",
+        "Portal.OtherSettingPage.Developer.InspectorTip",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
