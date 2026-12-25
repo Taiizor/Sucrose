@@ -1,5 +1,5 @@
-//! The macOS presenter: a Core Animation layer in the engine view of the desktop surface. A black host layer follows the
-//! view and clips one picture layer, whose contents are the frame on screen as a `CGImage`. The decoded bytes move into
+//! The macOS presenter: a Core Animation layer in the engine view of the desktop surface. A black host layer gets the
+//! view's size whenever the view tells of a new one, and clips one picture layer, whose contents are the frame on screen as a `CGImage`. The decoded bytes move into
 //! that image, so they exist once in the process, and are freed when nothing holds the image any more. Everything here
 //! runs on the process main thread, which owns the view; the notifications of the view and its window only wake the
 //! surface thread.
@@ -23,7 +23,7 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, kCGColorSpaceSRGB,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSNotificationName};
-use objc2_quartz_core::{CAAutoresizingMask, CALayer, CATransaction, kCAFilterLinear, kCAGravityResize};
+use objc2_quartz_core::{CALayer, CATransaction, kCAFilterLinear, kCAGravityResize};
 use sucrose_core::settings::Stretch;
 use sucrose_engine::fit::layer_rect;
 
@@ -179,10 +179,9 @@ impl LayerPresenter {
             let picture = CALayer::new();
             without_animation(|| {
                 host.setBackgroundColor(Some(&CGColor::new_generic_gray(0.0, 1.0)));
+                // No autoresizing mask: Core Animation would then change its frame in the transaction of the view's resize,
+                // where a layer without a delegate animates the change. `place` gives it the view's size.
                 host.setMasksToBounds(true);
-                host.setAutoresizingMask(
-                    CAAutoresizingMask::LayerWidthSizable | CAAutoresizingMask::LayerHeightSizable,
-                );
                 // SAFETY: constants of Core Animation that are never written.
                 let (gravity, linear) = unsafe { (kCAGravityResize, kCAFilterLinear) };
                 picture.setContentsGravity(gravity);
