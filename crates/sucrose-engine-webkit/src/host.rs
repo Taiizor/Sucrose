@@ -32,6 +32,11 @@ pub type FailedHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// for the devices and asks macOS before it asks its delegate, and on one hosted Mac the probe did not get past a page's
 /// request for the microphone (06-PROBE.md, macos-26-intel), so the delegate's refusal is only the second line. For the
 /// screen WebKit has no public delegate method.
+///
+/// A page cannot undo it in a document it ran in, but WebKit runs no script of an application in the empty document a new
+/// frame starts with, and WebKit's own functions are still there. No public way to close that is known. What keeps a page
+/// of `Sucrose.app` from using them is that its `Info.plist` has no usage text for the camera or the microphone: WebKit
+/// then gives a page no `navigator.mediaDevices` at all.
 pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   'use strict';
   var devices = window.MediaDevices && window.MediaDevices.prototype;
