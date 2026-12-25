@@ -63,14 +63,19 @@ mod macos {
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
     use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx};
 
-    /// A run that never ends fails instead of hanging: below the 10 minutes its CI step has.
+    /// A run that never ends fails instead of hanging: below the 12 minutes its CI step has.
     const WATCHDOG: Duration = Duration::from_secs(480);
-    /// How long one check may take, so that a hang names its check.
-    const CHECK_LIMIT: Duration = Duration::from_secs(60);
+    /// How long one check may take, so that a hang names its check. Wide: the hosted Intel images are slow, and a check
+    /// loads up to eight pages.
+    const CHECK_LIMIT: Duration = Duration::from_secs(120);
     /// How long the WebKit processes of an ended renderer may stay.
     const GONE_WITHIN: Duration = Duration::from_secs(10);
+    /// How long what a command does may take to show in the page.
+    const COMES_WITHIN: Duration = Duration::from_secs(15);
     /// The check that runs, for the watchdog.
     static CHECK: Mutex<Option<(&str, Instant)>> = Mutex::new(None);
+    /// What the last wait saw, for the watchdog: a main thread that hangs cannot say it.
+    static SEEN: Mutex<String> = Mutex::new(String::new());
     /// How long one wait for a page may take.
     const LIMIT: Duration = Duration::from_secs(40);
     /// The timer that looks at the page.
@@ -179,13 +184,16 @@ window.addEventListener('load', async function () {
             loop {
                 thread::sleep(Duration::from_millis(500));
                 if since.elapsed() > longest {
-                    eprintln!("macos_page: timed out");
+                    eprintln!("macos_page: timed out, the last wait saw {}", lock(&SEEN));
                     process::exit(1);
                 }
                 if let Some((name, begun)) = *lock(&CHECK)
                     && begun.elapsed() > CHECK_LIMIT
                 {
-                    eprintln!("macos_page: the {name} check timed out after {CHECK_LIMIT:?}");
+                    eprintln!(
+                        "macos_page: the {name} check timed out after {CHECK_LIMIT:?}, the last wait saw {}",
+                        lock(&SEEN)
+                    );
                     process::exit(1);
                 }
             }
@@ -451,6 +459,8 @@ document.title = 'kept seen=' + found;
 <body></body>
 <script>
 const words = [];
+// The title says how far the page is, so a request that hangs is named.
+function say(word) { words.push(word); document.title = 'asking ' + words.join(' '); }
 function refusal(error) {
   const ours = String(error.message).startsWith('A wallpaper gets no ');
   return 'refused:' + error.name + ':' + (ours ? 'script' : 'webkit');
@@ -479,16 +489,16 @@ function fromFrame() {
   });
 }
 window.addEventListener('load', async function () {
-  words.push('alert=' + (alert('sucrose') === undefined ? 'returned' : 'other'));
-  words.push('confirm=' + confirm('sucrose'));
-  words.push('prompt=' + prompt('sucrose'));
-  words.push('open=' + (window.open('frame.html') === null ? 'null' : 'window'));
-  words.push('devices=' + (navigator.mediaDevices ? 'there' : 'missing'));
-  words.push('camera=' + await answer(() => navigator.mediaDevices.getUserMedia({ video: true })));
-  words.push('microphone=' + await answer(() => navigator.mediaDevices.getUserMedia({ audio: true })));
-  words.push('screen=' + await answer(() => navigator.mediaDevices.getDisplayMedia()));
-  words.push('frame=' + await fromFrame());
-  words.push('fullscreen=' + await answer(() => document.documentElement.requestFullscreen()));
+  say('alert=' + (alert('sucrose') === undefined ? 'returned' : 'other'));
+  say('confirm=' + confirm('sucrose'));
+  say('prompt=' + prompt('sucrose'));
+  say('open=' + (window.open('frame.html') === null ? 'null' : 'window'));
+  say('devices=' + (navigator.mediaDevices ? 'there' : 'missing'));
+  say('camera=' + await answer(() => navigator.mediaDevices.getUserMedia({ video: true })));
+  say('microphone=' + await answer(() => navigator.mediaDevices.getUserMedia({ audio: true })));
+  say('screen=' + await answer(() => navigator.mediaDevices.getDisplayMedia()));
+  say('frame=' + await fromFrame());
+  say('fullscreen=' + await answer(() => document.documentElement.requestFullscreen()));
   const link = document.createElement('a');
   link.href = 'data.bin';
   link.download = 'data.bin';
@@ -552,7 +562,13 @@ try {
                 "{asked} was not refused, {answer}: {title}"
             );
         }
-        let said = log.text().split_off(mark);
+        // Told by the delegate, whose word can come after the title.
+        let said = wait_for("both refusals in the log", || {
+            let said = log.text().split_off(mark);
+            let both = said.contains("a download of the page is refused")
+                && said.contains("a navigation to another program is refused");
+            (both, said)
+        });
         // The first line of defence is the script; the second, the delegate, only hears of a request that got past it,
         // so this check never exercises it. WebKit gives a program without a usage text and without a grant of macOS no
         // navigator.mediaDevices at all (a person's Terminal; a runner's has the grant), and then neither line answers.
@@ -565,12 +581,6 @@ try {
             assert!(!reached, "a request got past the script to the delegate");
         } else {
             eprintln!("macos_page: refusal without navigator.mediaDevices, this run proves neither line of defence");
-        }
-        for line in [
-            "a download of the page is refused",
-            "a navigation to another program is refused",
-        ] {
-            assert!(said.contains(line), "not logged: {line}");
         }
         assert_eq!(*lock(&shown.loads), [(address, 200)], "the page stayed");
         // Last, because WebKit then counts the window as closing: the wallpaper stays all the same.
@@ -677,8 +687,8 @@ try {
             let loads = lock(&shown.loads);
             (loads.len() > 1, format!("{loads:?}"))
         });
-        // A third load would come at once.
-        settle(Duration::from_secs(1));
+        // A third load would follow the second.
+        settle(Duration::from_secs(3));
         let second = evaluate(&shown.web_view, asked);
         eprintln!("macos_page: youtube reload: loads={:?} {second}", lock(&shown.loads));
         assert_eq!(
@@ -785,9 +795,16 @@ commonName = supplied
         start.allow_invalid_certificates = allow;
         let shown = show_any(surface, start);
         let status = lock(&shown.loads).first().map_or(-1, |(_, status)| *status);
-        // The title follows the load a moment later.
-        settle(Duration::from_millis(500));
-        let title = title_of(&shown.web_view);
+        // The title follows a load that went well; one that failed has none.
+        let title = if status == 200 {
+            wait_for("the title of the served page", || {
+                let title = title_of(&shown.web_view);
+                (!title.is_empty(), title)
+            })
+        } else {
+            settle(Duration::from_millis(500));
+            title_of(&shown.web_view)
+        };
         shown.close();
         (status, title)
     }
@@ -935,38 +952,69 @@ document.title = 'ready';
         read().unwrap_or_else(|| panic!("the page did not say what it drew: {answer}"))
     }
 
-    /// What the pause page did during one second, after half a second to take the last command in.
-    fn over_a_second(name: &str, web_view: &WKWebView, pump: &mut Box<dyn SurfacePump>) -> (Drawn, Drawn) {
-        pump.on_wake();
-        settle(Duration::from_millis(500));
-        let first = drawn(web_view);
-        settle(Duration::from_secs(1));
-        let second = drawn(web_view);
-        eprintln!("macos_page: pause {name}: {first:?} then {second:?}");
-        (first, second)
+    /// What is wrong with a page that should play, after one second: its frames and its video have to go on.
+    fn plays((first, second): &(Drawn, Drawn)) -> Result<(), &'static str> {
+        if second.frames <= first.frames {
+            Err("no frames are drawn")
+        } else if (second.video_time - first.video_time).abs() <= 0.1 {
+            // The video is a loop, so its time may start again.
+            Err("the video stands still")
+        } else if second.video_paused || second.paused_by_sucrose {
+            Err("still paused")
+        } else {
+            Ok(())
+        }
     }
 
-    /// Frames and video go on: the page plays.
-    fn assert_plays(name: &str, (first, second): &(Drawn, Drawn)) {
-        assert!(second.frames > first.frames, "{name}: no frames are drawn");
-        // The video is a loop, so its time may start again.
-        assert!(
-            (second.video_time - first.video_time).abs() > 0.1,
-            "{name}: the video stands still"
-        );
-        assert!(
-            !second.video_paused && !second.paused_by_sucrose,
-            "{name}: still paused"
-        );
+    /// What is wrong with a page that should rest: its media stand still and it knows that Sucrose paused it.
+    fn rests((first, second): &(Drawn, Drawn)) -> Result<(), &'static str> {
+        if !second.video_paused || !second.paused_by_sucrose {
+            Err("not paused")
+        } else if (second.video_time - first.video_time).abs() >= 0.05 {
+            Err("the video goes on")
+        } else {
+            Ok(())
+        }
     }
 
-    /// The media stand still and the page knows that Sucrose paused it.
-    fn assert_rests(name: &str, (first, second): &(Drawn, Drawn)) {
-        assert!(second.video_paused && second.paused_by_sucrose, "{name}: not paused");
-        assert!(
-            (second.video_time - first.video_time).abs() < 0.05,
-            "{name}: the video goes on"
-        );
+    /// What is wrong with a page whose view should be held: it rests and draws no frame.
+    fn is_held(seen: &(Drawn, Drawn)) -> Result<(), &'static str> {
+        rests(seen)?;
+        if seen.1.frames == seen.0.frames {
+            Ok(())
+        } else {
+            Err("a held view draws frames")
+        }
+    }
+
+    /// Looks at the pause page for a second at a time until `right` finds nothing wrong: on a slow image a command, the end
+    /// of the load or the first picture of the video can come after the first look.
+    fn wait_until_it(
+        right: fn(&(Drawn, Drawn)) -> Result<(), &'static str>,
+        name: &str,
+        web_view: &WKWebView,
+        pump: &mut Box<dyn SurfacePump>,
+    ) {
+        let since = Instant::now();
+        loop {
+            pump.on_wake();
+            settle(Duration::from_millis(500));
+            let first = drawn(web_view);
+            settle(Duration::from_secs(1));
+            let seen = (first, drawn(web_view));
+            let answer = right(&seen);
+            eprintln!(
+                "macos_page: pause {name} after {} ms: {:?} then {:?}: {answer:?}",
+                since.elapsed().as_millis(),
+                seen.0,
+                seen.1
+            );
+            match answer {
+                Ok(()) => return,
+                Err(problem) if since.elapsed() > COMES_WITHIN => panic!("{name}: {problem}"),
+                Err(_) => {}
+            }
+        }
     }
 
     /// A folder with the pause page and the tone video.
@@ -993,27 +1041,25 @@ document.title = 'ready';
         let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
         let web_view = web_view_of(&surface);
         wait_until_ready(&web_view, &mut pump);
-        settle(Duration::from_secs(1));
-        assert_plays("at the start", &over_a_second("at the start", &web_view, &mut pump));
+        wait_until_it(plays, "at the start", &web_view, &mut pump);
         let pause = |paused: bool, level: PauseLevel| {
             engine.set_paused(paused, level).expect("a pause or a resume");
         };
 
         pause(true, PauseLevel::Light);
-        assert_rests("light", &over_a_second("light", &web_view, &mut pump));
+        wait_until_it(rests, "light", &web_view, &mut pump);
         pause(false, PauseLevel::Light);
-        assert_plays("after light", &over_a_second("after light", &web_view, &mut pump));
+        wait_until_it(plays, "after light", &web_view, &mut pump);
 
         pause(true, PauseLevel::Light);
         pump.on_wake();
         pause(true, PauseLevel::Heavy);
-        let held = over_a_second("heavy", &web_view, &mut pump);
-        assert_rests("heavy", &held);
-        assert_eq!(held.1.frames, held.0.frames, "a held view draws no frame");
+        wait_until_it(is_held, "heavy", &web_view, &mut pump);
         assert!(engine.held_frame_above() && !engine.shows_resumed_picture());
         // A second Heavy pause changes nothing.
         pause(true, PauseLevel::Heavy);
-        pump.on_wake();
+        wait_until_it(is_held, "heavy again", &web_view, &mut pump);
+        assert!(!engine.shows_resumed_picture(), "a second Heavy pause let the view go");
 
         let before = drawn(&web_view).frames;
         pause(false, PauseLevel::Heavy);
@@ -1029,7 +1075,7 @@ document.title = 'ready';
             painted - before
         );
         assert!(painted >= before + 2, "two frames were not drawn after the resume");
-        assert_plays("after heavy", &over_a_second("after heavy", &web_view, &mut pump));
+        wait_until_it(plays, "after heavy", &web_view, &mut pump);
         drop(web_view);
         pump.close();
 
@@ -1040,15 +1086,9 @@ document.title = 'ready';
         pump.on_wake();
         let web_view = web_view_of(&surface);
         wait_until_ready(&web_view, &mut pump);
-        assert_rests(
-            "before the first frame",
-            &over_a_second("before the first frame", &web_view, &mut pump),
-        );
+        wait_until_it(rests, "before the first frame", &web_view, &mut pump);
         engine.set_paused(false, PauseLevel::Light).expect("resume");
-        assert_plays(
-            "after the early pause",
-            &over_a_second("after the early pause", &web_view, &mut pump),
-        );
+        wait_until_it(plays, "after the early pause", &web_view, &mut pump);
         drop(web_view);
         pump.close();
         eprintln!("macos_page: pause checks passed");
@@ -1082,7 +1122,7 @@ document.getElementById('video').play().then(
         let since = Instant::now();
         let seen = loop {
             let seen = evaluate(web_view, FACTORS);
-            if seen == expected || since.elapsed() > Duration::from_secs(10) {
+            if seen == expected || since.elapsed() > COMES_WITHIN {
                 break seen;
             }
             settle(Duration::from_millis(100));
@@ -1116,13 +1156,22 @@ document.getElementById('video').play().then(
         wait_for_factors(&web_view, &mut pump, "at the start", &format!("{start}"));
 
         // Without a click: the context of Web Audio runs and the video plays with its sound.
-        settle(Duration::from_secs(2));
-        let sound = evaluate(
-            &web_view,
-            "[window.context.state, window.context.currentTime > 0.5, window.video_play, \
-             document.getElementById('video').currentTime > 0.5, document.getElementById('video').muted].join(' ')",
+        let since = Instant::now();
+        let sound = loop {
+            let sound = evaluate(
+                &web_view,
+                "[window.context.state, window.context.currentTime > 0.5, window.video_play, \
+                 document.getElementById('video').currentTime > 0.5, document.getElementById('video').muted].join(' ')",
+            );
+            if sound == "running true playing true false" || since.elapsed() > COMES_WITHIN {
+                break sound;
+            }
+            settle(Duration::from_millis(200));
+        };
+        eprintln!(
+            "macos_page: volume sound without a click after {} ms: {sound}",
+            since.elapsed().as_millis()
         );
-        eprintln!("macos_page: volume sound without a click: {sound}");
         assert_eq!(sound, "running true playing true false", "sound needs a click");
 
         engine.set_volume(30).expect("volume");
@@ -1186,7 +1235,11 @@ document.getElementById('video').play().then(
         let (engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
         let web_view = web_view_of(&surface);
         let mut last = String::new();
+        let mut first_crash = Instant::now();
         for round in 0..=3 {
+            if round == 1 {
+                first_crash = Instant::now();
+            }
             if round > 0 {
                 kill_web_content(before);
             }
@@ -1199,6 +1252,13 @@ document.getElementById('video').play().then(
             assert_eq!(engine.runtime_failure(), None, "round {round}");
             last = title;
         }
+        // The rule counts one minute: on an image that needs longer the engine would rightly load the page a fourth time.
+        let took = first_crash.elapsed();
+        eprintln!("macos_page: crash rounds took {} ms", took.as_millis());
+        assert!(
+            took < Duration::from_secs(50),
+            "this image is too slow for the check: {took:?}"
+        );
         kill_web_content(before);
         let reason = wait_for("the failure of the engine", || {
             pump.on_wake();
@@ -1590,6 +1650,7 @@ document.getElementById('video').play().then(
                 return Flow::Continue;
             }
             let (done, now) = autoreleasepool(|_| look());
+            *lock(&SEEN) = format!("{what}: {now}");
             seen = now;
             late = !done && since.elapsed() > LIMIT;
             if done || late {
