@@ -7,10 +7,11 @@ use std::{cell::RefCell, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    kept_its_time, next_look, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    kept_its_time, names_a_portal_that_left, next_look, no_portal_is_connected, run_each, same_steps,
+    says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
-use sucrose_ipc::protocol::ClockTick;
+use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
 
 /// The program that writes `steps.mp4` and its shorter and longer twins.
 fn swift() -> String {
@@ -343,6 +344,40 @@ fn a_failed_engine_does_not_keep_the_next_ones_from_running() {
         ["mpv", "ended", "libvlc", "ended", "gif", "ended", "cef", "ended"]
     );
     assert_eq!(failures, ["mpv said mpv: the video stood", "gif said no picture"]);
+}
+
+#[test]
+fn a_portal_that_left_is_told_from_one_that_runs() {
+    let running = LaunchReply::PortalRunning { pid: 44_399 };
+    // The test's own connection of a moment before, or a Portal it just ended.
+    assert!(names_a_portal_that_left(&running, &[]));
+    assert!(names_a_portal_that_left(&running, &[48_066]));
+    assert!(!names_a_portal_that_left(&running, &[44_399]));
+    assert!(!names_a_portal_that_left(&LaunchReply::Opened, &[]));
+    let refused = LaunchReply::Refused {
+        reason: "Sucrose is stopping".to_owned(),
+    };
+    assert!(!names_a_portal_that_left(&refused, &[]));
+}
+
+#[test]
+fn a_portal_is_connected_until_the_service_logs_its_end() {
+    const START: &str =
+        "2026-12-25T21:23:13.307084Z  INFO sucrose: the service is starting open_portal=true pid=48064\n";
+    const CAME: &str = "2026-12-25T21:23:18.111778Z  INFO sucrose::service: portal registered pid=44399\n";
+    const LEFT: &str = "2026-12-25T21:23:18.113766Z  INFO sucrose::service: the portal disconnected\n";
+    for (log, free) in [
+        (String::new(), true),
+        ([START, CAME].concat(), false),
+        ([START, CAME, LEFT].concat(), true),
+        ([START, CAME, LEFT, CAME].concat(), false),
+        ([START, CAME, LEFT, CAME, LEFT].concat(), true),
+        // The service before was killed with its Portal connected.
+        ([START, CAME, START].concat(), true),
+        ([START, CAME, START, CAME].concat(), false),
+    ] {
+        assert_eq!(no_portal_is_connected(&log), free, "{log}");
+    }
 }
 
 #[test]

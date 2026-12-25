@@ -44,19 +44,20 @@ use common::{
     ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     log_instant, log_span,
     macos::{
-        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, ProgramCopy, QUADRANTS, STEP_MS,
-        STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem, connected_renderer,
-        crashes, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port, helpers_of, last_run,
-        main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes, ordered, page_value,
-        pid_of, process_table, program_name, quadrant_blocks, remove_display, require_web_content, run_tool,
-        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video, steps_video,
-        steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration,
-        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, Program, ProgramCopy, QUADRANTS,
+        STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
+        connected_renderer, crashes, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port,
+        helpers_of, last_run, main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes,
+        ordered, page_value, pid_of, process_table, program_name, quadrant_blocks, remove_display, require_web_content,
+        run_tool, screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video,
+        steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture,
+        with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme,
+        wrong_blocks,
     },
     process_alive,
     readings::{
-        LOOKS_APART, clock_steps, kept_its_time, next_look, run_each, same_steps, says_pause_changed, sync_problem,
-        went_by,
+        LOOKS_APART, clock_steps, kept_its_time, names_a_portal_that_left, next_look, run_each, same_steps,
+        says_pause_changed, sync_problem, went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
@@ -2773,23 +2774,31 @@ fn close_the_app(app: &mut AppUnderTest) {
     });
 }
 
-/// Asks the running service to open the Portal on `page`, as a launcher does.
-fn open_portal_page(page: PortalPage) {
+/// Asks the running service to open the Portal on `page`, as a launcher does, and asks again for up to 10 s while the
+/// answer names a Portal that has left ([`names_a_portal_that_left`]): then none was opened.
+fn open_portal_page(app: &AppUnderTest, page: PortalPage) {
     let endpoint = service_endpoint_for(None).expect("the endpoint of the user").name;
-    let (sender, answer) = mpsc::channel();
-    thread::spawn(move || {
-        let reply = connect(&endpoint).and_then(|mut connection| {
-            connection.send(&ToService::Launch(Launch::OpenPortal { page: Some(page) }))?;
-            connection.recv::<LaunchReply>()
+    wait_until("Portal for the page", 10, || {
+        let (sender, answer) = mpsc::channel();
+        let endpoint = endpoint.clone();
+        thread::spawn(move || {
+            let reply = connect(&endpoint).and_then(|mut connection| {
+                connection.send(&ToService::Launch(Launch::OpenPortal { page: Some(page) }))?;
+                connection.recv::<LaunchReply>()
+            });
+            let _ = sender.send(reply.map_err(|error| error.to_string()));
         });
-        let _ = sender.send(reply.map_err(|error| error.to_string()));
+        let reply = answer.recv_timeout(Duration::from_secs(30));
+        println!("macos engines: the request for the Portal's {page:?} page was answered {reply:?}");
+        let Ok(Ok(reply @ (LaunchReply::Opened | LaunchReply::PortalRunning { .. }))) = reply else {
+            panic!("{reply:?}");
+        };
+        if names_a_portal_that_left(&reply, &app.pids(Program::Portal)) {
+            Err(format!("{reply:?}, which is no running Portal"))
+        } else {
+            Ok(())
+        }
     });
-    let reply = answer.recv_timeout(Duration::from_secs(30));
-    println!("macos engines: the request for the Portal's {page:?} page was answered {reply:?}");
-    assert!(
-        matches!(reply, Ok(Ok(LaunchReply::Opened | LaunchReply::PortalRunning { .. }))),
-        "{reply:?}"
-    );
 }
 
 /// `Sucrose.app`'s renderer is the program inside the bundle, so App Transport Security reads the bundle's `Info.plist`.
@@ -2893,7 +2902,7 @@ fn the_app_shows_the_engines_of_this_mac() {
         "the service does not report WKWebView as ready".to_owned()
     });
 
-    open_portal_page(PortalPage::Wallpaper);
+    open_portal_page(&app, PortalPage::Wallpaper);
     let portal = app.portal_window(45).expect("the Portal shows its Wallpaper page");
     let window = window_server_windows(portal)
         .into_iter()
@@ -3167,7 +3176,7 @@ fn the_app_says_why_a_webm_plays_with_mpv() {
     );
 
     // A Portal that opens now raises the toast of the fallback that runs; it stays 12 s.
-    open_portal_page(PortalPage::Wallpaper);
+    open_portal_page(&app, PortalPage::Wallpaper);
     app.portal_window(45).expect("the Portal shows its Wallpaper page");
     thread::sleep(Duration::from_secs(4));
     if let Some(problem) = screenshot_problem("macos engines", 1, &folder.join("portal-codec-toast.png")) {

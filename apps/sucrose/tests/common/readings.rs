@@ -7,6 +7,8 @@ use std::{
     time::Duration,
 };
 
+use sucrose_ipc::portal::LaunchReply;
+
 use super::log_span;
 
 /// The eight colours of the step videos and pictures, each shown for [`STEP_MS`]: the corners of the cube from 60 to 190,
@@ -171,6 +173,21 @@ pub fn run_each<T>(items: &[T], one: impl Fn(&T), mut failed: impl FnMut(&T, Str
             said.lines().next().unwrap_or_default().chars().take(300).collect(),
         );
     }
+}
+
+/// Whether `reply`, the service's answer to a request for the Portal, names one that has left: `running` are the processes
+/// of the Portal now. The service counts a Portal until it has seen its connection end, and a test that connected as one
+/// asks sooner than that: in run 51847276534 the test itself was named, in the millisecond its connection closed.
+pub fn names_a_portal_that_left(reply: &LaunchReply, running: &[u32]) -> bool {
+    matches!(reply, LaunchReply::PortalRunning { pid } if !running.contains(pid))
+}
+
+/// Whether every Portal that connected to the service has left again, by its log `log`. A service that was killed logs no
+/// end, so only the lines of the last start count.
+pub fn no_portal_is_connected(log: &str) -> bool {
+    let run = log.rfind("the service is starting").map_or(log, |at| &log[at..]);
+    let lines = |what: &str| run.lines().filter(|line| line.contains(what)).count();
+    lines("portal registered") <= lines("the portal disconnected")
 }
 
 /// Whether `line` of a renderer's log says that the wallpaper was paused (`paused`) or resumed. Its clock lines have a

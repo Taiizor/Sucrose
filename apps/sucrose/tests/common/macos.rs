@@ -35,8 +35,8 @@ use sucrose_platform::{
     autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL},
 };
 
-use super::readings::step_of;
 pub use super::readings::{STEP_MS, STEPS};
+use super::readings::{no_portal_is_connected, step_of};
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
@@ -794,6 +794,23 @@ impl AppUnderTest {
                 let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
                 format!("{what}: {problem}; events seen: {seen:#?}")
             })
+    }
+
+    /// Waits until the service has seen every Portal leave, [`AppUnderTest::session`]'s own connection among them. One it
+    /// still counts gets what is meant for the next one: a second open of the app then shows no Portal. Says so when it
+    /// does not come; the proof that follows fails by itself.
+    pub fn wait_portal_left(&self) {
+        let left = wait_seen("end of every Portal's connection in the Service log", 10, || {
+            let log = self.service_log();
+            if no_portal_is_connected(&log) {
+                Ok(())
+            } else {
+                Err(log.lines().last().unwrap_or_default().to_owned())
+            }
+        });
+        if let Err(problem) = left {
+            println!("macos app: {problem}");
+        }
     }
 
     /// The files of `Log` whose name starts with `prefix`, joined in name order.

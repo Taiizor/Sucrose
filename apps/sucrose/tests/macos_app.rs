@@ -280,7 +280,8 @@ fn opening_it_again_brings_the_portal_forward() {
     end_the_portal_of_the_opening(&app);
     use_the_theme(&mut app);
 
-    // Without a Portal the second open has to start one.
+    // Without a Portal the second open has to start one. The connection that chose the theme was one.
+    app.wait_portal_left();
     let before = reopen_lines(&app);
     app.open();
     let portal = app.portal_window(60);
