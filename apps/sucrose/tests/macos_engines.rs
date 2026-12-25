@@ -55,7 +55,8 @@ use common::{
     },
     process_alive,
     readings::{
-        LOOKS_APART, clock_steps, kept_its_time, next_look, same_steps, says_pause_changed, sync_problem, went_by,
+        LOOKS_APART, clock_steps, kept_its_time, next_look, run_each, same_steps, says_pause_changed, sync_problem,
+        went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
@@ -3190,6 +3191,32 @@ fn measured_name(engine: &Engine) -> &'static str {
     }
 }
 
+/// Runs `one` for each of the six engines, also after one that failed, each with a fixture of its own, whose end takes the
+/// window and the display of a failed engine away. Fails at the end with every engine that did.
+fn for_every_engine(test: &str, one: impl Fn(&mut Fixture, &Engine)) {
+    let mut failed = Vec::new();
+    run_each(
+        &EVERY_ENGINE,
+        |engine| one(&mut Fixture::start(), engine),
+        |engine, said| {
+            let name = measured_name(engine);
+            println!("macos engines: {test}: {name} failed: {said}");
+            failed.push(format!("{name}: {said}"));
+            // A virtual display that went with its fixture must not count as one for the next engine.
+            if let Err(problem) = displays_rest(&mut Fixture::start(), 1) {
+                println!("macos engines: after {name} failed: {problem}");
+            }
+        },
+    );
+    assert!(
+        failed.is_empty(),
+        "{test}: {} of {} engines failed: {failed:#?}",
+        failed.len(),
+        EVERY_ENGINE.len()
+    );
+    passed(test);
+}
+
 /// How long the covering window of the cover test stays.
 const COVERED: Duration = Duration::from_secs(20);
 
@@ -3427,6 +3454,28 @@ fn covered_page(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay
     format!("clock none frames {frames} timers {timers}")
 }
 
+/// The cover test of one engine.
+fn comes_back_from_the_cover(test: &str, fixture: &mut Fixture, engine: &Engine) {
+    let name = measured_name(engine);
+    let display = main_display(fixture);
+    let mut stage = Stage::start(&format!("{name}-covered"), engine, &json!({}));
+    require_ready(test, &stage, engine);
+    let words = if engine.page {
+        covered_page(engine, fixture, &display, &mut stage)
+    } else if engine.engine_type == EngineType::XavierLive {
+        covered_gif(fixture, &display, &mut stage)
+    } else {
+        covered_video(engine, fixture, &display, &mut stage)
+    };
+    let service = service_log(&stage.service);
+    assert!(
+        service.contains(ACTIVITY_BEGAN),
+        "{name}: the service holds no activity: {service}"
+    );
+    println!("macos engines measurement covered {name} {words}");
+    stage.stop();
+}
+
 /// What covering does to a wallpaper, engine by engine (D-087): no rule acts, another application's window covers the
 /// whole display for 20 s, and the wallpaper has kept its time and moves again.
 #[test]
@@ -3435,34 +3484,13 @@ fn a_covered_wallpaper_keeps_its_time_and_comes_back() {
     const NAME: &str = "a_covered_wallpaper_keeps_its_time_and_comes_back";
     // CEF is one of the engines.
     earlier_questions();
-    let mut fixture = Fixture::start();
-    let display = main_display(&mut fixture);
-    for engine in EVERY_ENGINE {
-        let name = measured_name(engine);
-        let mut stage = Stage::start(&format!("{name}-covered"), engine, &json!({}));
-        require_ready(NAME, &stage, engine);
-        let words = if engine.page {
-            covered_page(engine, &mut fixture, &display, &mut stage)
-        } else if engine.engine_type == EngineType::XavierLive {
-            covered_gif(&mut fixture, &display, &mut stage)
-        } else {
-            covered_video(engine, &mut fixture, &display, &mut stage)
-        };
-        let service = service_log(&stage.service);
-        assert!(
-            service.contains(ACTIVITY_BEGAN),
-            "{name}: the service holds no activity: {service}"
-        );
-        println!("macos engines measurement covered {name} {words}");
-        stage.stop();
-    }
-    passed(NAME);
+    for_every_engine(NAME, |fixture, engine| comes_back_from_the_cover(NAME, fixture, engine));
 }
 
 /// The step theme `engine` plays, written into the library of `stage`, and its folder: the step video, its copy with few
 /// frames for mpv, its WebM twin for CEF, whose build has no H.264, and its GIF twin for the built-in renderer, with
 /// `gif_frames` frames to a step.
-/// [`steps_webm`] starts a service of its own, so the caller records it before it starts `stage`.
+/// [`steps_webm`] starts a service of its own, so [`record_steps_for`] comes before the start of `stage`.
 fn write_steps_theme(stage: &Stage, engine: &Engine, gif_frames: u32) -> &'static str {
     const THEME: &str = "needle-steps";
     match engine.engine_type {
@@ -3472,6 +3500,13 @@ fn write_steps_theme(stage: &Stage, engine: &Engine, gif_frames: u32) -> &'stati
         _ => write_video_theme(&stage.service, THEME, &steps_video()),
     }
     THEME
+}
+
+/// Records the WebM twin of the steps when `engine` plays it. Only CEF does, so a recording that fails fails CEF alone.
+fn record_steps_for(engine: &Engine) {
+    if engine.engine_type == EngineType::CefSharpLive {
+        steps_webm();
+    }
 }
 
 /// The processes of `engine` for `renderer` as they are now, the renderer itself among them: with CEF's helpers, or with
@@ -3609,8 +3644,10 @@ const MOVES_WITHIN: u64 = 10 + 2;
 const CPU_NOISE: f64 = 2.0;
 
 /// Playing, Light, Heavy and Heavy again of one engine (D-044), with what each state costs.
-fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: &Engine) {
+fn rests_in_both_pauses(fixture: &mut Fixture, engine: &Engine) {
     let name = measured_name(engine);
+    let display = main_display(fixture);
+    record_steps_for(engine);
     let before = webkit_processes();
     let mut stage = Stage::start(
         &format!("{name}-pause"),
@@ -3729,13 +3766,7 @@ fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: 
 fn every_engine_rests_and_resumes_in_both_pauses() {
     const NAME: &str = "every_engine_rests_and_resumes_in_both_pauses";
     earlier_questions();
-    steps_webm();
-    let mut fixture = Fixture::start();
-    let display = main_display(&mut fixture);
-    for engine in EVERY_ENGINE {
-        rests_in_both_pauses(&mut fixture, display, engine);
-    }
-    passed(NAME);
+    for_every_engine(NAME, rests_in_both_pauses);
 }
 
 /// One capture of the main display and one of the second, by one call of `screencapture`.
@@ -3780,6 +3811,7 @@ const DISPLAY_END_LIMIT: f64 = 20.0;
 /// and the display that is taken away ends its own renderer only.
 fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
     let name = measured_name(engine);
+    record_steps_for(engine);
     let added = add_display(fixture, 1);
     let mut stage = Stage::start(
         &format!("{name}-sync"),
@@ -3908,12 +3940,7 @@ fn every_engine_shares_one_time_base_over_two_displays() {
         return;
     }
     earlier_questions();
-    steps_webm();
-    let mut fixture = Fixture::start();
-    for engine in EVERY_ENGINE {
-        shares_one_time_base(&mut fixture, engine);
-    }
-    passed(NAME);
+    for_every_engine(NAME, shares_one_time_base);
 }
 
 #[test]

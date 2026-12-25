@@ -1,7 +1,11 @@
 //! How the macOS engine tests judge what they read from pictures and logs: the step fixtures (06-47), the position of a
 //! video, the pictures of two displays. Nothing here is macOS's own, so `tests/readings.rs` checks it on every OS.
 
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::Duration,
+};
 
 use super::log_span;
 
@@ -147,6 +151,26 @@ pub fn sync_problem(samples: &[[usize; 2]]) -> Option<String> {
         }
     }
     None
+}
+
+/// Runs `one` for each of `items`, also after one that panicked, and hands `failed` the item with the first line of what
+/// its panic said: one CI run has to tell how every engine does, not only how the first one fails. What `one` made is
+/// dropped while its panic unwinds, as at the end of a failed test.
+pub fn run_each<T>(items: &[T], one: impl Fn(&T), mut failed: impl FnMut(&T, String)) {
+    for item in items {
+        let Err(panic) = catch_unwind(AssertUnwindSafe(|| one(item))) else {
+            continue;
+        };
+        let said = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("a panic without words");
+        failed(
+            item,
+            said.lines().next().unwrap_or_default().chars().take(300).collect(),
+        );
+    }
 }
 
 /// Whether `line` of a renderer's log says that the wallpaper was paused (`paused`) or resumed. Its clock lines have a

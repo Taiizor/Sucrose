@@ -3,11 +3,11 @@
 
 mod common;
 
-use std::{path::Path, time::Duration};
+use std::{cell::RefCell, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    kept_its_time, next_look, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    kept_its_time, next_look, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::protocol::ClockTick;
@@ -312,6 +312,37 @@ fn one_of_two_looks_shows_that_a_picture_moves() {
             }
         }
     }
+}
+
+#[test]
+fn a_failed_engine_does_not_keep_the_next_ones_from_running() {
+    /// Notes when it is dropped, as a stage ends its service.
+    struct Stage<'a>(&'a RefCell<Vec<&'static str>>);
+    impl Drop for Stage<'_> {
+        fn drop(&mut self) {
+            self.0.borrow_mut().push("ended");
+        }
+    }
+    let ran = RefCell::new(Vec::new());
+    let mut failures = Vec::new();
+    run_each(
+        &["mpv", "libvlc", "gif", "cef"],
+        |engine| {
+            let _stage = Stage(&ran);
+            ran.borrow_mut().push(engine);
+            match *engine {
+                "mpv" => panic!("{engine}: the video stood\nand this is its whole log"),
+                "gif" => panic!("no picture"),
+                _ => {}
+            }
+        },
+        |engine, said| failures.push(format!("{engine} said {said}")),
+    );
+    assert_eq!(
+        *ran.borrow(),
+        ["mpv", "ended", "libvlc", "ended", "gif", "ended", "cef", "ended"]
+    );
+    assert_eq!(failures, ["mpv said mpv: the video stood", "gif said no picture"]);
 }
 
 #[test]
