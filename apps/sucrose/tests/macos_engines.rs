@@ -35,8 +35,8 @@ use common::{
     macos::{
         ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, WRONG, WebServer,
         blocks_problem, connected_renderer, evidence_dir, free_developer_port, helpers_of, needle_apng, needle_gif,
-        needle_page, needle_theme, page_value, page_value_at, pid_of, process_table, program_name, quadrant_blocks,
-        run_tool, screenshot_problem, send_signal, virtual_displays, wait_seen, webm_fixture, with_duration,
+        needle_page, needle_theme, page_value, pid_of, process_table, program_name, quadrant_blocks, run_tool,
+        screenshot_problem, send_signal, virtual_displays, wait_seen, webm_fixture, with_duration,
         write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
@@ -691,12 +691,27 @@ fn cef_plays_every_type_it_supports() {
     passed(NAME);
 }
 
+/// What YouTube shows in its player instead of the video when it reports no error number, or null: the text of its error
+/// panel, or its question whether a person watches. The page hides both (YouTubeContent.html), so what is hidden counts
+/// too, but not the text of scripts, which holds messages nobody was shown. The player's frame is read through the page:
+/// Sucrose's switches keep it in the page's process, so the developer port does not list it.
+const YOUTUBE_REFUSAL: &str = r#"(() => {
+  const inside = document.querySelector('iframe').contentDocument;
+  const panel = inside.querySelector('.ytp-error');
+  if (panel && panel.textContent.trim()) { return panel.textContent.trim(); }
+  const said = [...inside.body.querySelectorAll('*:not(script):not(style)')]
+    .flatMap((element) => [...element.childNodes])
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.data)
+    .join(' ');
+  return (said.match(/Sign in to confirm[^.]*/) || [null])[0];
+})()"#;
+
 /// The states of the YouTube page: ready, then playing with a growing time, or an error of YouTube itself.
 #[test]
 #[ignore = "plays the public YouTube fixture video on the runner's desktop; rust.yml runs it on the macOS legs"]
 fn cef_plays_a_youtube_theme() {
     const NAME: &str = "cef_plays_a_youtube_theme";
-    const EMBED: &str = "https://www.youtube.com/embed/";
     let mut fixture = Fixture::start();
     let mut stage = Stage::start("youtube", &CEF, &json!({}));
     copy_web_fixture(&stage.service, "youtube");
@@ -723,22 +738,33 @@ fn cef_plays_a_youtube_theme() {
 
     let deadline = Instant::now() + Duration::from_secs(PAGE_LIMIT);
     let mut playing_at = None;
+    let mut refused = false;
     loop {
         thread::sleep(Duration::from_secs(2));
         let state = page_value(
             port,
             "[player.getPlayerState(), player.getCurrentTime(), window.needleError]",
         );
-        // YouTube's own refusal without a number shows in the player's frame, another page of CEF.
-        let refusal = page_value_at(
-            port,
-            EMBED,
-            "(() => { const e = document.querySelector('.ytp-error'); return e && e.offsetParent !== null ? e.innerText : null; })()",
-        );
+        // A player that plays refuses nothing, whatever its frame still holds.
+        let plays = state.as_ref().is_ok_and(|state| state[0].as_i64() == Some(1));
+        let refusal = if plays {
+            Ok(Value::Null)
+        } else {
+            page_value(port, YOUTUBE_REFUSAL)
+        };
         println!("macos engines: {NAME}: player [state, time, error] {state:?}, refusal {refusal:?}");
         let error = state.as_ref().ok().and_then(|state| state[2].as_i64());
         let refusal = refusal.ok().and_then(|text| text.as_str().map(str::to_owned));
-        if error.is_some() || refusal.is_some() {
+        // One without a number has to be there at two looks in a row.
+        let stays = refused && refusal.is_some();
+        refused = refusal.is_some();
+        if error.is_some() || stays {
+            // 2 and 5 are about what the page asked of the player, 153 about the Referer Sucrose fills in: faults of
+            // Sucrose, which no other network would cure.
+            assert!(
+                !matches!(error, Some(2 | 5 | 153)),
+                "YouTube refused Sucrose's page: error {error:?}"
+            );
             if let Some(text) = &refusal {
                 println!("macos engines: {NAME}: the player says: {}", text.replace('\n', " "));
             }
