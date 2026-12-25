@@ -18,9 +18,11 @@ fn main() {
 #[allow(unsafe_code)]
 mod macos {
     use std::{
+        cell::RefCell,
         env, fs,
         path::{self, PathBuf},
         process, ptr,
+        rc::Rc,
         sync::{
             Arc, Mutex, PoisonError,
             atomic::{AtomicU32, Ordering},
@@ -37,16 +39,28 @@ mod macos {
     use objc2_app_kit::NSView;
     use objc2_core_graphics::{CGDataProvider, CGImage};
     use objc2_quartz_core::CALayer;
-    use sucrose_core::{settings::EngineType, theme::WallpaperType};
-    use sucrose_engine::engine::{SurfaceHooks, SurfacePump};
-    use sucrose_engine_gif::engine;
+    use sucrose_core::{
+        settings::{EngineType, Stretch},
+        theme::WallpaperType,
+    };
+    use sucrose_engine::{
+        Engine, PauseLevel,
+        engine::{SurfaceHooks, SurfacePump},
+        fit::layer_rect,
+    };
+    use sucrose_engine_gif::{
+        decode::{DEFAULT_DELAY_MS, DecodedFrame, Source, scaled_size},
+        engine::{self, GifEngine, GifPump},
+        fit::scaling,
+        present::{LayerPresenter, PresentError, Presenter},
+    };
     use sucrose_engine_web::profile::ProfileKind;
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
     use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, MonitorInfo, RectPx};
 
     /// A run that never ends fails instead of hanging. Three such programs share the time of one CI step.
     const WATCHDOG: Duration = Duration::from_secs(240);
-    /// How long one wait may take; wide, because the hosted images are slow.
+    /// How long one wait may take; wide, because the hosted images are slow and a large frame is scaled in a debug build.
     const LIMIT: Duration = Duration::from_secs(60);
     /// The timer that looks at what is on screen. The renderer's frame timer is another one (`engine::GIF_TIMER`).
     const TICK: u32 = 1;
@@ -81,9 +95,18 @@ mod macos {
             .iter()
             .find(|monitor| monitor.primary)
             .unwrap_or_else(|| panic!("no primary monitor in {monitors:?}"));
+        // The fixture's virtual 2x display, when the run made one.
+        let retina = monitors.iter().find(|monitor| !monitor.primary && monitor.dpi >= 192);
+        if retina.is_none() {
+            eprintln!("macos_present: no second display at 2x, the fit checks run on the primary display only");
+        }
         let scratch = Scratch::new();
 
         layer_checks(primary, &scratch);
+        fit_checks(primary, retina, &scratch);
+        pace_checks(primary, &scratch);
+        pause_checks(primary, &scratch);
+        memory_checks(primary);
     }
 
     /// The engine the renderer starts plays a GIF on a layer: two passes in order, one first frame reported, and the
@@ -92,7 +115,7 @@ mod macos {
         let file = scratch.gif("four", (64, 36), &[200; 4]);
         let surface = attach(monitor.rect);
         let playing = Arc::new(AtomicU32::new(0));
-        let mut pump = start(&surface, &file, monitor.rect, Arc::clone(&playing));
+        let (_engine, mut pump) = start(&surface, &file, monitor.rect, Arc::clone(&playing));
 
         let mut numbers: Vec<u32> = Vec::new();
         run_until(&mut *pump, "two passes and the first frame of a third", |_| {
@@ -110,12 +133,414 @@ mod macos {
 
         let view = view_of(&surface);
         pump.close();
-        assert_eq!(
-            sublayers(&view_layer(&view)).len(),
-            0,
-            "closing takes the layers out of the view"
-        );
+        let left = sublayers(&view_layer(&view)).len();
+        assert_eq!(left, 0, "closing takes the layers out of the view");
         eprintln!("macos_present: layer checks passed");
+    }
+
+    /// The four stretch modes give the picture layer the rectangle of `layer_rect`, no frame is prepared larger than the
+    /// file, a 2x display gets twice the pixels, and a one-frame GIF follows its view.
+    fn fit_checks(primary: &MonitorInfo, retina: Option<&MonitorInfo>, scratch: &Scratch) {
+        let (width, height) = pixels_of(primary);
+        let small = ("small", (64, 36));
+        let odd = ("odd", (333, 201));
+        let large = ("large", (width + width / 4 + 1, height + height / 4 + 1));
+        fit_on(primary, scratch, &[small, odd, large]);
+        if let Some(retina) = retina {
+            // More pixels than the view has points and fewer than it has backing pixels: kept as it is at 2x.
+            let (width, height) = pixels_of(retina);
+            let between = ("between", (width / 2 + 101, height / 2 + 57));
+            fit_on(retina, scratch, &[small, between]);
+        }
+        still_follows_its_view(primary, scratch);
+        eprintln!("macos_present: fit checks passed");
+    }
+
+    fn fit_on(monitor: &MonitorInfo, scratch: &Scratch, sources: &[(&str, (u32, u32))]) {
+        for &(name, source) in sources {
+            let file = scratch.gif(name, source, &[100, 100]);
+            let surface = attach(monitor.rect);
+            let (engine, mut pump) = start(&surface, &file, monitor.rect, Arc::default());
+            let bound = backing_pixels(&view_of(&surface));
+            for &stretch in Stretch::ALL {
+                engine.set_stretch(stretch).expect("a stretch mode");
+                let prepared = scaled_size(source.0, source.1, bound, scaling(stretch));
+                assert!(
+                    prepared.0 <= source.0 && prepared.1 <= source.1,
+                    "a frame is never larger than the file: {prepared:?} of {source:?}"
+                );
+                let what = format!("{name} {source:?} {stretch:?} on {} dpi", monitor.dpi);
+                pump.on_wake();
+                wait_for_fit(&mut *pump, &surface, stretch, prepared, &what);
+            }
+            pump.close();
+        }
+    }
+
+    /// Runs the loop until the layer holds a frame of `prepared` pixels in the rectangle `stretch` gives it, inside a
+    /// host layer of the view's size. The pump gets only the wakes that arrive by themselves.
+    fn wait_for_fit<P: SurfacePump + ?Sized>(
+        pump: &mut P,
+        surface: &DesktopSurface,
+        stretch: Stretch,
+        prepared: (u32, u32),
+        what: &str,
+    ) {
+        let mut measured = String::new();
+        run_woken(pump, what, |_| {
+            let view = view_of(surface);
+            let size = view.bounds().size;
+            let scale = view.convertRectToBacking(view.bounds()).size.width / size.width;
+            let host = sublayers(&view_layer(&view))[0].bounds().size;
+            let frame = picture_layer(surface).frame();
+            let image = image_size(surface);
+            let got = [
+                frame.origin.x,
+                frame.origin.y,
+                frame.origin.x + frame.size.width,
+                frame.origin.y + frame.size.height,
+            ];
+            let [left, top, right, bottom] =
+                layer_rect(stretch, prepared, (size.width, size.height), scale).map(f64::from);
+            // A layer counts from its bottom.
+            let wanted = [left, size.height - bottom, right, size.height - top];
+            let fits = got.iter().zip(wanted).all(|(got, want)| (got - want).abs() < 0.5);
+            let clips = (host.width - size.width).abs() < 0.5 && (host.height - size.height).abs() < 0.5;
+            measured = format!(
+                "view {}x{} at {scale}, host layer {}x{}, frame {image:?} wanted {prepared:?}, layer {got:?} wanted \
+                 {wanted:?}",
+                size.width, size.height, host.width, host.height
+            );
+            (image == Some(prepared) && fits && clips, measured.clone())
+        });
+        eprintln!("macos_present: {what}: {measured}");
+    }
+
+    /// A one-frame GIF has no timer, and nothing here tells the pump of the new size: the view's own notification wakes
+    /// it, and the frame comes again, prepared for the smaller view.
+    fn still_follows_its_view(monitor: &MonitorInfo, scratch: &Scratch) {
+        let (width, height) = pixels_of(monitor);
+        let source = (width + 64, height + 36);
+        let file = scratch.gif("still", source, &[100]);
+        let surface = attach(monitor.rect);
+        let (_engine, mut pump) = start(&surface, &file, monitor.rect, Arc::default());
+        let stretch = PlaybackSettings::default().stretch;
+        let before = backing_pixels(&view_of(&surface));
+        let prepared = scaled_size(source.0, source.1, before, scaling(stretch));
+        pump.on_wake();
+        wait_for_fit(&mut *pump, &surface, stretch, prepared, "a still picture");
+
+        surface
+            .set_rect(smaller(monitor.rect))
+            .unwrap_or_else(|error| panic!("cannot move the surface: {error}"));
+        let after = backing_pixels(&view_of(&surface));
+        assert!(after.0 < before.0, "the view got smaller: {before:?} {after:?}");
+        let prepared = scaled_size(source.0, source.1, after, scaling(stretch));
+        wait_for_fit(
+            &mut *pump,
+            &surface,
+            stretch,
+            prepared,
+            "a still picture in a smaller view",
+        );
+        pump.close();
+    }
+
+    /// Twenty frames take their delays, and frames without a delay play at the 100 ms Windows uses.
+    fn pace_checks(monitor: &MonitorInfo, scratch: &Scratch) {
+        for (name, delay, each) in [("pace", 50, 50), ("zero", 0, DEFAULT_DELAY_MS)] {
+            let file = scratch.gif(name, (64, 36), &[delay; 20]);
+            let mut rig = Rig::new(monitor, file);
+            rig.wait_for_frames(21);
+            let shown = rig.shown.borrow();
+            let numbers: Vec<u32> = shown[..21].iter().map(|frame| frame.number).collect();
+            assert_eq!(
+                numbers,
+                (0..20).chain([0]).collect::<Vec<_>>(),
+                "{name}: every frame in order"
+            );
+            let took = shown[20].at.duration_since(shown[0].at);
+            let delays = Duration::from_millis(u64::from(each) * 20);
+            eprintln!(
+                "macos_present: pace {name}: one pass of 20 frames with a delay of {delay} ms took {} ms, its delays are \
+                 {} ms",
+                took.as_millis(),
+                delays.as_millis()
+            );
+            // The first frame is noted a moment after the time its delay counts from.
+            assert!(
+                took + Duration::from_millis(5) >= delays && took <= delays * 2,
+                "{name}: {took:?} for delays of {delays:?}"
+            );
+        }
+        eprintln!("macos_present: pace checks passed");
+    }
+
+    /// A Light pause keeps the frame and the decoder, Heavy ends the decode thread and the layer keeps the picture, and
+    /// a resume goes on with the next frame.
+    fn pause_checks(monitor: &MonitorInfo, scratch: &Scratch) {
+        let file = scratch.gif("pause", (64, 36), &[200; 6]);
+        let mut rig = Rig::new(monitor, file.clone());
+        rig.wait_for_frames(2);
+
+        rig.pause(true, PauseLevel::Light);
+        let held = rig.count();
+        run_for(&mut rig.pump, Duration::from_millis(700));
+        assert_eq!(rig.count(), held, "no frame during a light pause");
+        assert!(rig.pump.decoding(), "a light pause keeps the decoder");
+        shows_picture(&mut rig.pump, &rig.surface, "a light pause");
+        rig.pause(false, PauseLevel::Light);
+        rig.wait_for_frames(held + 1);
+        rig.goes_on(held, 6, "after a light pause");
+
+        rig.pause(true, PauseLevel::Light);
+        rig.pause(true, PauseLevel::Heavy);
+        let held = rig.count();
+        let generation = rig.pump.generation();
+        run_for(&mut rig.pump, Duration::from_millis(700));
+        assert_eq!(rig.count(), held, "no frame during a heavy pause");
+        assert!(!rig.pump.decoding(), "a heavy pause ends the decode thread");
+        shows_picture(&mut rig.pump, &rig.surface, "a heavy pause");
+        rig.pause(true, PauseLevel::Heavy);
+        run_for(&mut rig.pump, Duration::from_millis(300));
+        assert!(
+            !rig.pump.decoding() && rig.pump.generation() == generation && rig.count() == held,
+            "a second heavy pause changes nothing"
+        );
+        rig.pause(false, PauseLevel::Heavy);
+        rig.wait_for_frames(held + 2);
+        rig.goes_on(held, 6, "after a heavy pause");
+        rig.goes_on(held + 1, 6, "the frame after it");
+        assert!(rig.pump.decoding(), "the decoder runs again");
+        drop(rig);
+
+        // Heavy before the first frame: nothing is shown, and the resume plays from the start.
+        let mut rig = Rig::new(monitor, file);
+        rig.pause(true, PauseLevel::Light);
+        rig.pause(true, PauseLevel::Heavy);
+        run_for(&mut rig.pump, Duration::from_millis(700));
+        assert_eq!(rig.count(), 0, "no frame before the resume");
+        assert!(!rig.pump.decoding(), "no decoder during the pause");
+        rig.pause(false, PauseLevel::Heavy);
+        rig.wait_for_frames(2);
+        let numbers: Vec<u32> = rig.shown.borrow().iter().map(|frame| frame.number).collect();
+        eprintln!("macos_present: a heavy pause before the first frame, then frames {numbers:?}");
+        assert_eq!(numbers[..2], [0, 1], "it plays from the start");
+        drop(rig);
+
+        resume_with_a_new_rectangle(monitor, scratch);
+        eprintln!("macos_present: pause checks passed");
+    }
+
+    /// A resume together with a smaller rectangle: the frame on screen comes again, smaller, and the next one follows.
+    fn resume_with_a_new_rectangle(monitor: &MonitorInfo, scratch: &Scratch) {
+        let (width, height) = pixels_of(monitor);
+        // Larger than the view, so that its frames are prepared for the view's size.
+        let file = scratch.gif("rectangle", (width + 64, height + 36), &[200; 4]);
+        let mut rig = Rig::new(monitor, file);
+        rig.wait_for_frames(2);
+        rig.pause(true, PauseLevel::Light);
+        rig.pause(true, PauseLevel::Heavy);
+        run_for(&mut rig.pump, Duration::from_millis(500));
+        let held = rig.count();
+
+        let rect = smaller(monitor.rect);
+        rig.engine.set_paused(false, PauseLevel::Heavy).expect("a resume");
+        rig.surface
+            .set_rect(rect)
+            .unwrap_or_else(|error| panic!("cannot move the surface: {error}"));
+        rig.pump.set_rect([rect.left, rect.top, rect.right, rect.bottom]);
+        rig.wait_for_frames(held + 2);
+
+        let shown = rig.shown.borrow();
+        let (old, again, next) = (&shown[held - 1], &shown[held], &shown[held + 1]);
+        eprintln!(
+            "macos_present: resume with a new rectangle: frame {} of {:?}, then frame {} of {:?} and frame {} of {:?}",
+            old.number, old.size, again.number, again.size, next.number, next.size
+        );
+        assert_eq!(again.number, old.number, "the frame on screen is drawn again");
+        assert_eq!(next.number, (old.number + 1) % 4, "and the next one follows");
+        assert!(
+            again.size.0 < old.size.0 && next.size == again.size,
+            "prepared for the smaller view"
+        );
+    }
+
+    /// Three hundred large frames, one for each turn of the loop: the layer lets go of the frame before.
+    fn memory_checks(monitor: &MonitorInfo) {
+        const FRAMES: u32 = 300;
+        const SIDES: (u32, u32) = (1920, 1080);
+        const ALLOWED: u64 = 64 * 1024 * 1024;
+
+        let surface = attach(monitor.rect);
+        let mut layer = LayerPresenter::open(surface.native_handle(), Stretch::Uniform, Arc::new(|| {}))
+            .unwrap_or_else(|reason| panic!("cannot open the presenter: {reason}"));
+        let pid = sysinfo::get_current_pid().expect("this process has an id");
+        let mut system = sysinfo::System::new().expect("the system can be asked");
+        let mut resident = move || {
+            system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), false);
+            system.process(pid).expect("this process").memory()
+        };
+
+        let running = event_loop();
+        let timers = running.timers();
+        timers.set(TICK, 20);
+        let (mut presented, mut tenth, mut last) = (0, 0, 0);
+        let end = running.run(|event| {
+            if !matches!(event, LoopEvent::Timer(TICK)) {
+                return Flow::Continue;
+            }
+            // Read a turn after the frame was presented, the same for both readings.
+            if presented == 10 {
+                tenth = resident();
+            }
+            if presented == FRAMES {
+                last = resident();
+                timers.kill(TICK);
+                return Flow::Exit;
+            }
+            presented += 1;
+            // A grey with that value as its alpha, which is valid premultiplied BGRA, another one for every frame.
+            let grey = 128 + u8::try_from(presented % 100).expect("below 100");
+            let pixels = vec![grey; (SIDES.0 * SIDES.1 * 4) as usize];
+            autoreleasepool(|_| {
+                layer
+                    .present(DecodedFrame {
+                        pixels,
+                        width: SIDES.0,
+                        height: SIDES.1,
+                        delay_ms: DEFAULT_DELAY_MS,
+                    })
+                    .expect("a frame is presented");
+            });
+            *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = format!("memory: {presented} frames presented");
+            Flow::Continue
+        });
+        assert_eq!(end, LoopEnd::Quit);
+        assert_eq!(image_size(&surface), Some(SIDES), "the layer holds the last frame");
+        let megabytes = |bytes: u64| bytes / (1024 * 1024);
+        eprintln!(
+            "macos_present: memory: resident {} MB after frame 10, {} MB after frame {FRAMES}",
+            megabytes(tenth),
+            megabytes(last)
+        );
+        assert!(
+            tenth > 0 && last < tenth + ALLOWED,
+            "the renderer grew from {tenth} to {last} bytes"
+        );
+        eprintln!("macos_present: memory checks passed");
+    }
+
+    /// A frame the presenter was given.
+    struct Shown {
+        number: u32,
+        size: (u32, u32),
+        at: Instant,
+    }
+
+    /// The layer presenter, noting what it is given.
+    struct Recording {
+        layer: LayerPresenter,
+        shown: Rc<RefCell<Vec<Shown>>>,
+    }
+
+    impl Presenter for Recording {
+        fn present(&mut self, frame: DecodedFrame) -> Result<(), PresentError> {
+            self.shown.borrow_mut().push(Shown {
+                number: frame_number(&frame.pixels),
+                size: (frame.width, frame.height),
+                at: Instant::now(),
+            });
+            self.layer.present(frame)
+        }
+
+        fn resize(&mut self, width: u32, height: u32) {
+            self.layer.resize(width, height);
+        }
+
+        fn set_stretch(&mut self, stretch: Stretch) {
+            self.layer.set_stretch(stretch);
+        }
+
+        fn draw_size(&self) -> Option<(u32, u32)> {
+            self.layer.draw_size()
+        }
+
+        fn name(&self) -> &'static str {
+            self.layer.name()
+        }
+    }
+
+    /// The pump over the layer presenter in a surface, with what it showed. The pump goes before the surface.
+    struct Rig {
+        engine: Arc<GifEngine>,
+        pump: GifPump,
+        shown: Rc<RefCell<Vec<Shown>>>,
+        surface: DesktopSurface,
+    }
+
+    impl Rig {
+        /// A pump playing `file` in a loop, its first frame decoded and not yet shown.
+        fn new(monitor: &MonitorInfo, file: PathBuf) -> Self {
+            let surface = attach(monitor.rect);
+            let event_loop = event_loop();
+            let (proxy, timers) = (event_loop.proxy(), event_loop.timers());
+            drop(event_loop);
+            let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || proxy.wake());
+            let stretch = PlaybackSettings::default().stretch;
+            let layer = LayerPresenter::open(surface.native_handle(), stretch, Arc::clone(&wake))
+                .unwrap_or_else(|reason| panic!("cannot open the presenter: {reason}"));
+            let bound = layer.draw_size().expect("the view has a size");
+            let shown = Rc::default();
+            let recording = Recording {
+                layer,
+                shown: Rc::clone(&shown),
+            };
+            let (engine, mut pump) = GifPump::new(
+                Box::new(recording),
+                Box::new(timers),
+                Source::Path(file),
+                bound,
+                stretch,
+                true,
+                wake,
+                Arc::new(|| {}),
+            );
+            pump.wait_first_frame(LIMIT)
+                .unwrap_or_else(|reason| panic!("no first frame: {reason}"));
+            Self {
+                engine,
+                pump,
+                shown,
+                surface,
+            }
+        }
+
+        fn count(&self) -> usize {
+            self.shown.borrow().len()
+        }
+
+        fn wait_for_frames(&mut self, wanted: usize) {
+            let shown = Rc::clone(&self.shown);
+            run_until(&mut self.pump, &format!("{wanted} frames"), |_| {
+                let count = shown.borrow().len();
+                (count >= wanted, format!("{count} frames shown"))
+            });
+        }
+
+        /// Sends a pause or a resume and lets the pump carry it out.
+        fn pause(&mut self, paused: bool, level: PauseLevel) {
+            self.engine.set_paused(paused, level).expect("a pause or a resume");
+            self.pump.on_wake();
+        }
+
+        /// Checks that the frame noted at `index` is the one after the frame before it, in a file of `frames`.
+        fn goes_on(&self, index: usize, frames: u32, what: &str) {
+            let shown = self.shown.borrow();
+            let (before, now) = (shown[index - 1].number, shown[index].number);
+            eprintln!("macos_present: {what}: frame {before}, then frame {now}");
+            assert_eq!(now, (before + 1) % frames, "{what}");
+        }
     }
 
     /// Starts the built-in renderer through the start the renderer process uses.
@@ -124,7 +549,7 @@ mod macos {
         file: &path::Path,
         rect: RectPx,
         playing: Arc<AtomicU32>,
-    ) -> Box<dyn SurfacePump> {
+    ) -> (Arc<dyn Engine>, Box<dyn SurfacePump>) {
         let event_loop = event_loop();
         let hooks = SurfaceHooks {
             proxy: event_loop.proxy(),
@@ -139,17 +564,22 @@ mod macos {
         let started = engine::start(surface.native_handle(), &assignment(file, rect), hooks)
             .unwrap_or_else(|error| panic!("cannot start the engine for {}: {error}", file.display()));
         assert_eq!(started.engine.name(), "BuiltInGif");
-        started.pump.expect("the engine has a pump")
+        (started.engine, started.pump.expect("the engine has a pump"))
     }
 
-    /// Runs the loop until `look` answers `true`, handing the pump its wakes and timers, and fails when it does not
-    /// within [`LIMIT`].
-    fn run_until<P: SurfacePump + ?Sized>(pump: &mut P, what: &str, mut look: impl FnMut(&P) -> (bool, String)) {
+    /// [`run_woken`] after a wake of the test's own: a loop that ran before took the frame timer with it when it ended,
+    /// and a wake arms it again.
+    fn run_until<P: SurfacePump + ?Sized>(pump: &mut P, what: &str, look: impl FnMut(&P) -> (bool, String)) {
+        pump.on_wake();
+        run_woken(pump, what, look);
+    }
+
+    /// Runs the loop until `look` answers `true`, handing the pump the wakes and timers that arrive, and fails when it
+    /// does not within [`LIMIT`].
+    fn run_woken<P: SurfacePump + ?Sized>(pump: &mut P, what: &str, mut look: impl FnMut(&P) -> (bool, String)) {
         let running = event_loop();
         let timers = running.timers();
         timers.set(TICK, 10);
-        // A loop that ran before took the frame timer with it when it ended: a wake arms it again.
-        pump.on_wake();
         let since = Instant::now();
         let mut done = false;
         let mut seen = String::new();
@@ -204,11 +634,34 @@ mod macos {
         DesktopSurface::attach(rect).unwrap_or_else(|error| panic!("cannot attach: {error}"))
     }
 
+    /// `rect` with 100 pixels taken off every side.
+    fn smaller(rect: RectPx) -> RectPx {
+        RectPx {
+            left: rect.left + 100,
+            top: rect.top + 100,
+            right: rect.right - 100,
+            bottom: rect.bottom - 100,
+        }
+    }
+
     fn view_of(surface: &DesktopSurface) -> Retained<NSView> {
         let address = usize::try_from(surface.native_handle()).expect("a pointer fits");
         let view = ptr::with_exposed_provenance_mut::<NSView>(address);
         // SAFETY: the handle is the exposed address of the view the live surface owns, and this is the main thread.
         unsafe { Retained::retain(view) }.expect("the surface has a view")
+    }
+
+    /// The size of the view in backing pixels, as the presenter counts it.
+    fn backing_pixels(view: &NSView) -> (u32, u32) {
+        let size = view.convertRectToBacking(view.bounds()).size;
+        // A float cast saturates, and view sizes are far inside the range of u32.
+        (size.width.round() as u32, size.height.round() as u32)
+    }
+
+    /// The backing pixels of a surface that covers `monitor`.
+    fn pixels_of(monitor: &MonitorInfo) -> (u32, u32) {
+        let surface = attach(monitor.rect);
+        backing_pixels(&view_of(&surface))
     }
 
     fn view_layer(view: &NSView) -> Retained<CALayer> {
@@ -229,17 +682,31 @@ mod macos {
         pictures.into_iter().next().expect("the picture layer")
     }
 
-    /// The number of the frame on the layer, read from the bytes of the image it holds; `None` without one.
-    fn picture_number(surface: &DesktopSurface) -> Option<u32> {
+    /// What `read` says of the image on the layer; `None` without one.
+    fn with_image<T>(surface: &DesktopSurface, read: impl FnOnce(&CGImage) -> T) -> Option<T> {
         // SAFETY: on the main thread.
         let contents = unsafe { picture_layer(surface).contents() }?;
         // SAFETY: the renderer puts nothing but a CGImage into that layer, and `contents` keeps it alive here.
         let image = unsafe { &*Retained::as_ptr(&contents).cast::<CGImage>() };
-        let provider = CGImage::data_provider(Some(image)).expect("the image has a provider");
-        let bytes = CGDataProvider::data(Some(&provider))
-            .expect("the image's bytes")
-            .to_vec();
-        Some(frame_number(&bytes))
+        Some(read(image))
+    }
+
+    fn image_size(surface: &DesktopSurface) -> Option<(u32, u32)> {
+        let side = |pixels: usize| u32::try_from(pixels).expect("a side fits");
+        with_image(surface, |image| {
+            (side(CGImage::width(Some(image))), side(CGImage::height(Some(image))))
+        })
+    }
+
+    /// The number of the frame on the layer, read from the bytes of the image it holds.
+    fn picture_number(surface: &DesktopSurface) -> Option<u32> {
+        with_image(surface, |image| {
+            let provider = CGImage::data_provider(Some(image)).expect("the image has a provider");
+            let bytes = CGDataProvider::data(Some(&provider))
+                .expect("the image's bytes")
+                .to_vec();
+            frame_number(&bytes)
+        })
     }
 
     /// The number a frame of [`Scratch::gif`] shows, read from its red and green channels (BGRA: bytes 2 and 1).

@@ -36,7 +36,9 @@ pub trait Presenter {
     /// [`PresentError`]; the next frame is tried again.
     fn present(&mut self, frame: DecodedFrame) -> Result<(), PresentError>;
 
-    /// The surface changed size: the window and the render target follow it and the kept frame is drawn again.
+    /// The surface changed size: the window and the render target follow it and the kept frame is drawn again. A
+    /// presenter with a size of its own ([`Presenter::draw_size`]) is also told at every wake, and places its picture
+    /// anew only where something changed.
     fn resize(&mut self, width: u32, height: u32);
 
     /// The stretch mode changed: the kept frame is drawn again with the new rectangles.

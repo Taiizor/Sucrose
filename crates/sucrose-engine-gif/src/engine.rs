@@ -508,6 +508,12 @@ impl GifPump {
         self.generation
     }
 
+    /// Whether a decode thread runs: none does during a Heavy pause, after a single frame or after the last pass.
+    #[must_use]
+    pub fn decoding(&self) -> bool {
+        self.decoder.is_some()
+    }
+
     /// Waits for the first message of the decoder: a failure here is a start failure, so a damaged file never
     /// becomes a wallpaper that shows nothing.
     ///
@@ -734,7 +740,8 @@ impl GifPump {
         }
     }
 
-    /// Applies what the IPC threads queued.
+    /// Applies what the IPC threads queued, and follows a new size of the presenter: a change of its view wakes the
+    /// surface thread like a command does.
     pub fn drain_at(&mut self, now: Instant) {
         while let Ok(command) = self.commands.try_recv() {
             tracing::debug!(?command, "queued command reached the GIF thread");
@@ -765,6 +772,7 @@ impl GifPump {
                 }
             }
         }
+        self.follow_size();
     }
 
     fn pause(&mut self, paused: bool, level: PauseLevel, now: Instant) {
@@ -849,7 +857,21 @@ impl GifPump {
         let size = surface_size(rect);
         self.presenter.resize(size.0, size.1);
         // A presenter with a size of its own is asked again: its view may have changed with the surface.
-        let size = first_bound(self.presenter.as_ref(), rect);
+        self.prepare_for(first_bound(self.presenter.as_ref(), rect));
+    }
+
+    /// Looks whether a presenter with a size of its own has another one now, as a display that changes its scale gives
+    /// it without any new rectangle. The presenter places its picture anew each time: the same pixels can be another
+    /// number of points. Does nothing for a presenter without a size of its own.
+    fn follow_size(&mut self) {
+        if let Some(size) = self.presenter.draw_size() {
+            self.presenter.resize(size.0, size.1);
+            self.prepare_for(size);
+        }
+    }
+
+    /// Frames are prepared for `size` pixels from now on: a new one re-opens the decoder at the frame on screen.
+    fn prepare_for(&mut self, size: (u32, u32)) {
         if size == self.bound {
             return;
         }
