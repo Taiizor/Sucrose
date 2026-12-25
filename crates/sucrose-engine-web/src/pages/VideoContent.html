@@ -87,7 +87,10 @@ function applyFilter(e, a) {
   return t.push(a), t.join(" ");
 }
 
+// play() starts an ended clip from its start, but with the loop set only Chromium's does: WebKit counts no clip as ended
+// while its loop is set, and it would stay on its last frame. Going back first is what play() does in Chromium.
 function SucrosePlay() {
+  if (video.loop && video.duration > 0 && video.currentTime >= video.duration) { video.currentTime = 0; }
   var started = video.play();
   if (started && started.catch) { started.catch(function () { }); }
 }
@@ -95,9 +98,9 @@ function SucrosePlay() {
 function SucrosePause() { video.pause(); }
 
 // HTML reads "ended" as false while the loop attribute is set, so whether the clip played to its end is read before the
-// loop changes (the legacy SetLoop compared currentTime with duration). An ended clip plays again (Chromium's play()
-// starts it from its start, the loop set or not), unless a pause of the engine holds the page (the Light pause keeps its
-// state in window.__sucroseLight): the resume plays it then.
+// loop changes (the legacy SetLoop compared currentTime with duration). An ended clip plays again from its start
+// (SucrosePlay), unless a pause of the engine holds the page (the Light pause keeps its state in window.__sucroseLight):
+// the resume plays it then.
 function SucroseLoopMode(on) {
   var ended = video.ended;
   video.loop = Boolean(on);

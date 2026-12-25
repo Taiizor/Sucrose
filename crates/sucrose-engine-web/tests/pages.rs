@@ -287,6 +287,21 @@ fn the_video_page_has_the_legacy_functions_and_reads_its_media_from_the_query() 
     );
 }
 
+/// `play()` starts an ended clip from its start, but with the loop set only in Chromium, whose `PlayInternal` ignores the
+/// loop there. WebKit's `playInternal` asks `endedPlayback()`, which is false while the loop is set, and the clip stands
+/// on its last frame. So the page goes back by itself, before it plays: after Loop Mode on and after a resume alike.
+#[test]
+fn the_video_page_goes_back_to_the_start_of_an_ended_clip_that_loops_before_it_plays() {
+    let html = GeneratedPage::Video.html();
+    let play = page_function(html, "SucrosePlay");
+    let back = play
+        .find("if (video.loop && video.duration > 0 && video.currentTime >= video.duration) { video.currentTime = 0; }")
+        .unwrap_or_else(|| panic!("the page leaves an ended clip to play(): {play}"));
+    let start = play.find("video.play()").expect("the page plays the clip");
+    assert!(back < start, "{play}");
+    assert!(page_function(html, "SucroseLoopMode").contains("  SucrosePlay();"));
+}
+
 #[test]
 fn a_gif_address_points_at_the_gif_page_with_the_encoded_source() {
     let url = generated_url(GeneratedPage::Gif, Path::new("C:/lib/t"), "C:/lib/t/animation.gif").expect("inside");
