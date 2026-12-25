@@ -441,6 +441,13 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 10
         run: cargo test --workspace --test macos_render -- --ignored
+      # WKWebView's own checks (06-38, 06-39): a program without the test harness that does nothing without --ignored, so
+      # "Test" above does not run it. Its watchdog ends it after 480 s; the limit here is above that. It reads the H.264
+      # tone video, and its crash reports are collected with the others.
+      - name: macOS page test (Round C)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 12
+        run: cargo test --workspace --test macos_page -- --ignored
       # The real service plays the tone video. The test process reads SUCROSE_TRACER_SCREENSHOT, the app never does.
       - name: macOS tracer (Round A)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
@@ -498,9 +505,13 @@ jobs:
           status=0
           cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file || status=1
           # The engine tests that need the installed app (06-37 on), by their exact names, whatever became of the tests
-          # above. Each one has to say that it passed.
+          # above. Each one has to say that it passed. One of them opens an http address with a domain name, to which App
+          # Transport Security applies (it exempts IP addresses): the name points at this runner.
+          echo "127.0.0.1 needle.sucrose.test" | sudo tee -a /etc/hosts > /dev/null || status=1
           engine_app_tests=(
             the_app_plays_a_web_theme_with_cef
+            the_app_opens_an_http_address_in_wkwebview
+            the_app_shows_the_engines_of_this_mac
           )
           log=target/macos-app/engine-app-tests.log
           cargo test --workspace --test macos_engines -- --ignored --exact --test-threads=1 --nocapture "${engine_app_tests[@]}" 2>&1 \

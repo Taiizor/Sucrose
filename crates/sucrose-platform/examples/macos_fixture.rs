@@ -24,6 +24,10 @@
 //!   `responsibility_get_pid_responsible_for_pid`, a function Apple does not document, looked up at run time and
 //!   `unknown` where it is gone. 06-CONTEXT D-57 (10) allows it in test code only, never in a program or library of
 //!   Sucrose
+//! - `scroll <x> <y> <points>` → `scrolled access=<true|false>`: moves the pointer to the point (CoreGraphics points)
+//!   and sends scroll wheel events of `points` in all, negative towards the end of a page, so that a test can picture a
+//!   part of the Portal below the window's edge. It synthesizes input, so it is refused unless `CI` is `true`: it never
+//!   moves a person's pointer. `access` says whether macOS lets this process post events
 //! - `quit` → `quitting`
 //!
 //! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
@@ -70,9 +74,11 @@ mod imp {
         NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
         NSWindowStyleMask,
     };
+    use objc2_core_foundation::CGPoint;
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
-        CGConfigureOption, CGDisplayBounds, CGDisplayMirrorsDisplay, CGError,
+        CGConfigureOption, CGDisplayBounds, CGDisplayMirrorsDisplay, CGError, CGEvent, CGEventTapLocation, CGEventType,
+        CGMouseButton, CGPreflightPostEventAccess, CGScrollEventUnit,
     };
     use objc2_foundation::{
         NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
@@ -233,8 +239,39 @@ mod imp {
                     let pid = pid.parse().map_err(|error| format!("{pid}: {error}"))?;
                     Ok(responsible(pid))
                 }
+                ["scroll", x, y, points] => {
+                    let number = |word: &str| word.parse::<i32>().map_err(|error| format!("{word}: {error}"));
+                    self.scroll(number(x)?, number(y)?, number(points)?)
+                }
                 _ => Err("unknown command".to_owned()),
             }
+        }
+
+        /// Scrolls by `points` at the point (`x`, `y`), in steps a window takes one by one. Only on a CI runner.
+        fn scroll(&mut self, x: i32, y: i32, points: i32) -> Result<String, String> {
+            /// The most one event scrolls.
+            const STEP: i32 = 50;
+            if std::env::var("CI").as_deref() != Ok("true") {
+                return Err("input is synthesized on a CI runner only".to_owned());
+            }
+            let at = CGPoint {
+                x: f64::from(x),
+                y: f64::from(y),
+            };
+            let moved = CGEvent::new_mouse_event(None, CGEventType::MouseMoved, at, CGMouseButton::Left)
+                .ok_or("no mouse event")?;
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&moved));
+            pump(&self.app, Duration::from_millis(200));
+            let mut left = points;
+            while left != 0 {
+                let step = left.clamp(-STEP, STEP);
+                let wheel = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, step, 0, 0)
+                    .ok_or("no scroll event")?;
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&wheel));
+                pump(&self.app, Duration::from_millis(30));
+                left -= step;
+            }
+            Ok(format!("scrolled access={}", CGPreflightPostEventAccess()))
         }
 
         /// The order of calls of the probe that worked on all four images (06-PROBE.md, `b_virtual_display`).

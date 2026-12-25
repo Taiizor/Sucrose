@@ -123,7 +123,10 @@ pub fn needs(test: &str, need: Need) -> bool {
             "CEF runs in macos_engines.rs; the tests of this file follow in 06-48",
             "C",
         ),
-        Need::WebView2 => ("the WebView2 tests wait for the macOS web view", "C"),
+        Need::WebView2 => (
+            "WKWebView runs in macos_engines.rs; the tests of this file follow in 06-48",
+            "C",
+        ),
         Need::Vlc => ("libVLC is not in the macOS build yet", "C"),
         Need::BuiltInGif => ("the built-in GIF renderer is not built for macOS yet", "C"),
         Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),

@@ -1,7 +1,10 @@
-//! Every engine of Round C end to end on a macOS runner, CEF first (06-37): the real service and its renderers play theme
-//! types on the runner's desktop, and each proof is a picture whose flat colours are checked and a page state that must
-//! have arrived. Later plans add their engines as [`Engine`] values and tests; the helpers here and in `common/macos.rs`
-//! do not know which engine plays.
+//! Every engine of Round C end to end on a macOS runner, CEF first (06-37) and WKWebView (06-41): the real service and
+//! its renderers play theme types on the runner's desktop, and each proof is a picture whose flat colours are checked and
+//! a page state that must have arrived. Later plans add their engines as [`Engine`] values and tests; the helpers here and
+//! in `common/macos.rs` do not know which engine plays.
+//!
+//! WKWebView has no developer port (06-CONTEXT D-22), so its tests learn what a page did from what the page draws, from
+//! what it posts to the test's own server and from the renderer's log.
 //!
 //! The tests play real wallpapers, so they are ignored, and rust.yml runs them on the macOS legs in "macOS engine tests
 //! (Round C)": `cargo test --workspace --test macos_engines -- --ignored --test-threads=1 --nocapture --skip the_app_`.
@@ -21,17 +24,19 @@
 mod common;
 
 use std::{
+    collections::{BTreeMap, HashMap},
     env, fs,
+    net::ToSocketAddrs as _,
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process,
-    sync::{Once, OnceLock},
+    sync::{Once, OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
 use common::{
-    PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
+    ANSWER_TIMEOUT, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     macos::{
         ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, WRONG, WebServer,
         blocks_problem, connected_renderer, crashes, end_problem, evidence_dir, free_developer_port, helpers_of,
@@ -44,20 +49,56 @@ use common::{
     wait_for_engines, write_video_theme,
 };
 use serde_json::{Value, json};
-use sucrose_core::settings::EngineType;
-use sucrose_ipc::portal::{EngineReportView, EngineState, PortalEvent, PortalRequest, UseOutcome, UseRefusal};
+use sucrose_core::{settings::EngineType, theme::WallpaperType};
+use sucrose_ipc::{
+    connect,
+    portal::{
+        EngineReportView, EngineState, Launch, LaunchReply, PortalEvent, PortalPage, PortalRequest, UseOutcome,
+        UseRefusal,
+    },
+    protocol::ToService,
+    service_endpoint_for,
+};
 use sucrose_platform::macos::{WindowEntry, surface_level, window_server_windows};
 
 /// An engine as the settings name it and as its renderer logs it.
 struct Engine {
     setting: &'static str,
+    engine_type: EngineType,
     log_name: &'static str,
+    /// The word of its pictures and of its measurement line.
+    short: &'static str,
+    /// Whether its renderer answers on a developer port.
+    developer_port: bool,
 }
 
 const CEF: Engine = Engine {
     setting: "CefSharpLive",
+    engine_type: EngineType::CefSharpLive,
     log_name: "Cef",
+    short: "cef",
+    developer_port: true,
 };
+
+/// The OS web view, which on macOS is WKWebView (06-CONTEXT D-21).
+const WEBKIT: Engine = Engine {
+    setting: "WebViewLive",
+    engine_type: EngineType::WebViewLive,
+    log_name: "WebKit",
+    short: "wkwebview",
+    developer_port: false,
+};
+
+/// The programs of WebKit's processes.
+const WEBKIT_PROGRAMS: [&str; 3] = [
+    "com.apple.WebKit.WebContent",
+    "com.apple.WebKit.GPU",
+    "com.apple.WebKit.Networking",
+];
+
+/// The host name the app step of rust.yml points at the runner: App Transport Security applies to an address with a
+/// domain name, and not to `127.0.0.1`.
+const HTTP_HOST: &str = "needle.sucrose.test";
 
 /// The program of CEF's helper app.
 const CEF_HELPER: &str = "Sucrose Helper";
@@ -268,6 +309,14 @@ impl Stage {
 
     fn library(&self) -> PathBuf {
         self.service.dir.join("Library")
+    }
+
+    /// Waits until `expression` is true in the page of `slot`, where `engine` has a developer port. Without one the
+    /// picture that follows has to say it.
+    fn page_state(&self, engine: &Engine, slot: u32, expression: &str) {
+        if engine.developer_port {
+            page_until(self.port_of(slot), expression);
+        }
     }
 
     fn apply(&mut self, folder: &str) {
@@ -577,8 +626,8 @@ fn usage(pids: &[u32]) -> (f64, f64) {
     (cpu, memory)
 }
 
-/// Prints the mean memory and processor use of `pids` over 30 s.
-fn measure(pids: &[u32]) {
+/// Prints the mean memory and processor use of `pids`, the processes of `engine`, over 30 s.
+fn measure(engine: &Engine, pids: &[u32]) {
     let (before, _) = usage(pids);
     let started = Instant::now();
     let mut memory = Vec::new();
@@ -590,36 +639,92 @@ fn measure(pids: &[u32]) {
     let cpu = (after - before) / started.elapsed().as_secs_f64() * 100.0;
     let memory = memory.iter().sum::<f64>() / memory.len() as f64;
     println!(
-        "macos engines measurement cef rss {memory:.0} MB cpu {cpu:.1} % ({} processes, mean of 30 s)",
+        "macos engines measurement {} rss {memory:.0} MB cpu {cpu:.1} % ({} processes, mean of 30 s)",
+        engine.short,
         pids.len()
     );
 }
 
-fn cef_state(report: &EngineReportView) -> Option<&EngineState> {
+/// The WebKit processes that run, by their process id: launchd starts them, so they are children of nobody that could be
+/// asked.
+fn webkit_processes() -> BTreeMap<u32, String> {
+    process_table()
+        .into_iter()
+        .filter_map(|(pid, _, program)| {
+            let name = program_name(&program);
+            WEBKIT_PROGRAMS.contains(&name).then(|| (pid, name.to_owned()))
+        })
+        .collect()
+}
+
+/// The WebKit processes that run now and did not in `before`: those of the renderers started since.
+fn new_webkit_processes(before: &BTreeMap<u32, String>) -> BTreeMap<u32, String> {
+    let mut now = webkit_processes();
+    now.retain(|pid, _| !before.contains_key(pid));
+    now
+}
+
+/// Requires a WebContent process among `processes`: without one, what is said about them would say nothing.
+fn require_web_content(processes: &BTreeMap<u32, String>) {
+    assert!(
+        processes.values().any(|name| name == WEBKIT_PROGRAMS[0]),
+        "no WebContent process of the renderer was found: {processes:?}"
+    );
+}
+
+/// The processes `engine` runs for `renderer`, the renderer itself left out: CEF's helpers, or the WebKit processes that
+/// were not there in `before`.
+fn engine_processes(engine: &Engine, fixture: &mut Fixture, renderer: u32, before: &BTreeMap<u32, String>) -> Vec<u32> {
+    if engine.developer_port {
+        let helpers = helpers_of(fixture, renderer, &[CEF_HELPER]);
+        assert!(!helpers.is_empty(), "no helper of CEF: {:?}", process_table());
+        return helpers;
+    }
+    let processes = new_webkit_processes(before);
+    require_web_content(&processes);
+    let responsible = helpers_of(fixture, renderer, &WEBKIT_PROGRAMS);
+    println!(
+        "macos engines: WebKit processes {processes:?}, of which macOS holds renderer {renderer} responsible for \
+         {responsible:?}"
+    );
+    processes.into_keys().collect()
+}
+
+/// The engine's entry in the report.
+fn engine_state<'a>(report: &'a EngineReportView, engine: &Engine) -> Option<&'a EngineState> {
     report
         .engines
         .iter()
-        .find(|entry| entry.engine == EngineType::CefSharpLive)
+        .find(|entry| entry.engine == engine.engine_type)
         .map(|entry| &entry.state)
 }
 
-#[test]
-#[ignore = "plays a Web theme with CEF on the runner's desktop; rust.yml runs it on the macOS legs"]
-fn cef_is_reported_ready_and_plays_a_web_theme() {
-    const NAME: &str = "cef_is_reported_ready_and_plays_a_web_theme";
+/// The body of `<engine>_is_reported_ready_and_plays_a_web_theme`: the report, then a Web theme whose centre turns
+/// [`ARRIVED`] only when its property call and its `LoopMode` call arrived, then the engine's processes are measured.
+fn reported_ready_and_plays_a_web_theme(engine: &Engine, name: &str, stage_name: &str) {
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
-    let mut stage = Stage::start("web", &CEF, &json!({}));
-    println!("macos engines: CEF is reported {:?}", cef_state(&stage.report));
-    assert!(
-        engine_ready(&stage.report, EngineType::CefSharpLive),
-        "{:?}",
-        stage.report
-    );
+    let before = webkit_processes();
+    let mut stage = Stage::start(stage_name, engine, &json!({}));
+    let state = engine_state(&stage.report, engine).cloned();
+    println!("macos engines: {name}: {} is reported {state:?}", engine.log_name);
+    assert!(engine_ready(&stage.report, engine.engine_type), "{:?}", stage.report);
+    if !engine.developer_port {
+        // WKWebView is part of macOS: its version is the system's.
+        let (asked, system) = run_tool("/usr/bin/sw_vers", &["-productVersion"]);
+        println!("macos engines: {name}: macOS {}", system.trim());
+        assert!(asked, "sw_vers: {system}");
+        assert_eq!(
+            state,
+            Some(EngineState::Ready {
+                version: Some(system.trim().to_owned())
+            })
+        );
+    }
     write_needle_web_theme(&stage.library(), "needle-web");
     stage.apply("needle-web");
-    let renderer = stage.playing(1, &CEF)[0];
-    page_until(stage.port_of(renderer.slot), "needle.property && needle.loop");
+    let renderer = stage.playing(1, engine)[0];
+    stage.page_state(engine, renderer.slot, "needle.property && needle.loop");
     let folder = shot_folder(&stage.service.dir);
     shows(
         &mut fixture,
@@ -627,12 +732,302 @@ fn cef_is_reported_ready_and_plays_a_web_theme() {
         &display,
         1,
         &quadrant_blocks(Some(ARRIVED)),
-        &folder.join("cef-web.png"),
+        &folder.join(format!("{}-web.png", engine.short)),
     );
-    let mut processes = helpers_of(&mut fixture, renderer.pid, &[CEF_HELPER]);
-    assert!(!processes.is_empty(), "no helper of CEF: {:?}", process_table());
+    // macOS has no volume per process: the page applies the level, and the log does not call that a lack.
+    let log = stage.slot_log(renderer.slot);
+    assert!(!log.contains("volume of web pages is not available"), "{log}");
+    let mut processes = engine_processes(engine, &mut fixture, renderer.pid, &before);
     processes.push(renderer.pid);
-    measure(&processes);
+    measure(engine, &processes);
+    stage.stop();
+    passed(name);
+}
+
+#[test]
+#[ignore = "plays a Web theme with CEF on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn cef_is_reported_ready_and_plays_a_web_theme() {
+    reported_ready_and_plays_a_web_theme(&CEF, "cef_is_reported_ready_and_plays_a_web_theme", "web");
+}
+
+#[test]
+#[ignore = "plays a Web theme with WKWebView on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn wkwebview_is_reported_ready_and_plays_a_web_theme() {
+    reported_ready_and_plays_a_web_theme(
+        &WEBKIT,
+        "wkwebview_is_reported_ready_and_plays_a_web_theme",
+        "wkwebview-web",
+    );
+}
+
+/// A Url theme: a page the test serves on the loopback interface, which tells the server that it is shown.
+fn shows_a_url_theme(engine: &Engine, name: &str, stage_name: &str, fixture: &mut Fixture, display: &FixtureDisplay) {
+    let server = WebServer::start();
+    server.put("/url", "text/html", url_page());
+    let mut stage = Stage::start(stage_name, engine, &json!({}));
+    needle_theme(&stage.library(), "needle-url", 1, &server.url("/url"));
+    stage.apply("needle-url");
+    let renderer = stage.playing(1, engine)[0];
+    let (query, _) = wait_until("the page's word that it is shown", PAGE_LIMIT, || {
+        server.posted("url-shown").ok_or_else(|| stage.slot_log(renderer.slot))
+    });
+    println!("macos engines: {name}: the Url page said {query}");
+    let folder = shot_folder(&stage.service.dir);
+    shows(
+        fixture,
+        renderer.pid,
+        display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &folder.join(format!("{}-url.png", engine.short)),
+    );
+    println!("macos engines: {name}: the Url theme shows");
+    stage.stop();
+}
+
+/// The needle page of a Url theme: its centre turns [`ARRIVED`] by its own script, which posts that it is shown.
+fn url_page() -> Vec<u8> {
+    let script = format!(
+        "document.getElementById('c').style.background='rgb({},{},{})';\
+         fetch('/post/url-shown?width='+innerWidth,{{method:'POST'}});",
+        ARRIVED[0], ARRIVED[1], ARRIVED[2]
+    );
+    needle_page("needle url", &script).into_bytes()
+}
+
+/// The block at the top centre of [`moving_gif`], in shares of a display that crops the picture to its shape.
+const MOVING: (f64, f64) = (0.5, 0.07);
+
+/// A Gif theme of the quadrants with a block at the top centre that is [`ARRIVED`] in one frame and [`WRONG`] in the
+/// other. The square of the needle GIF lies in a corner that a 4:3 display crops away, and without a developer port the
+/// screen is where a test sees that the picture moves.
+fn write_moving_gif_theme(library: &Path, name: &str) {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).expect("a repeating GIF");
+        let delay = image::Delay::from_numer_denom_ms(1300, 1);
+        for block in [ARRIVED, WRONG] {
+            let frame = image::RgbaImage::from_fn(640, 360, |x, y| {
+                let quadrant = usize::from(x >= 320) + 2 * usize::from(y >= 180);
+                let [red, green, blue] = if (270..370).contains(&x) && y < 60 {
+                    block
+                } else {
+                    QUADRANTS[quadrant]
+                };
+                image::Rgba([red, green, blue, 255])
+            });
+            encoder
+                .encode_frame(image::Frame::from_parts(frame, 0, 0, delay))
+                .expect("a GIF frame");
+        }
+    }
+    let folder = needle_theme(library, name, 0, "moving.gif");
+    fs::write(folder.join("moving.gif"), bytes).expect("the GIF can be written");
+}
+
+/// Waits until captures of `display` have shown the block of [`moving_gif`] in both of its colours.
+fn sees_it_move(display: &FixtureDisplay, path: &Path) {
+    let mut seen = [false; 2];
+    wait_until("both colours of the moving block", PICTURE_LIMIT, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            return Err(problem);
+        }
+        for (seen, rgb) in seen.iter_mut().zip([ARRIVED, WRONG]) {
+            let block = Block {
+                x: MOVING.0,
+                y: MOVING.1,
+                rgb,
+            };
+            *seen |= wrong_blocks(path, display, &[block])?.is_empty();
+        }
+        if seen == [true, true] {
+            Ok(())
+        } else {
+            Err(format!("seen {seen:?}"))
+        }
+    });
+}
+
+/// The pixels of `path` within the shares `[left, top, right, bottom]` of the picture.
+fn region(path: &Path, [left, top, right, bottom]: [f64; 4]) -> Result<Vec<[u8; 3]>, String> {
+    let picture = image::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .to_rgb8();
+    let (width, height) = picture.dimensions();
+    let at = |share: f64, size: u32| (share * f64::from(size)) as u32;
+    let mut pixels = Vec::new();
+    for y in at(top, height)..at(bottom, height) {
+        for x in at(left, width)..at(right, width) {
+            pixels.push(picture.get_pixel(x, y).0);
+        }
+    }
+    Ok(pixels)
+}
+
+/// Whether two colours differ by more than `by` in a channel.
+fn differs(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
+    a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > by)
+}
+
+/// The share of the pixels of `area` that differ between the captures `a` and `b`.
+fn changed_share(a: &Path, b: &Path, area: [f64; 4]) -> Result<f64, String> {
+    let (first, second) = (region(a, area)?, region(b, area)?);
+    if first.len() != second.len() || first.is_empty() {
+        return Err(format!("{} and {} pixels to compare", first.len(), second.len()));
+    }
+    let changed = first.iter().zip(&second).filter(|(a, b)| differs(**a, **b, 8)).count();
+    Ok(changed as f64 / first.len() as f64)
+}
+
+/// The middle 60 % of the width and height of a display, where neither the menu bar nor the Dock is.
+const MIDDLE: [f64; 4] = [0.2, 0.2, 0.8, 0.8];
+
+/// The share of changed pixels in the [`MIDDLE`] of two captures.
+fn picture_change(a: &Path, b: &Path) -> Result<f64, String> {
+    changed_share(a, b, MIDDLE)
+}
+
+/// How much of the [`MIDDLE`] of the capture `path` is one colour (within 40 in each channel, which takes the gradient
+/// behind YouTube's messages as one), and how much is not.
+fn one_colour_and_other(path: &Path) -> Result<(f64, f64), String> {
+    let pixels = region(path, MIDDLE)?;
+    let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+    for pixel in &pixels {
+        *counts.entry(pixel.map(|channel| channel & !7)).or_default() += 1;
+    }
+    let Some((common, _)) = counts.into_iter().max_by_key(|(_, count)| *count) else {
+        return Err(format!("no pixel in {}", path.display()));
+    };
+    let of_it = pixels.iter().filter(|pixel| !differs(**pixel, common, 40)).count();
+    let share = of_it as f64 / pixels.len() as f64;
+    Ok((share, 1.0 - share))
+}
+
+/// The H.264 tone video of `MakeVideo.swift` (6 s: the left half red, the right half blue, a white bar that moves in the
+/// bottom tenth, and a tone).
+fn h264_tone() -> PathBuf {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/tone.mp4");
+    assert!(
+        file.is_file(),
+        "no tone video at {}: run swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o <program>, \
+         then <program> target/macos-video",
+        file.display()
+    );
+    file
+}
+
+/// The points of the tone video and their colours.
+fn tone_blocks() -> Vec<Block> {
+    [
+        (0.2, 0.25, [255, 0, 0]),
+        (0.8, 0.25, [0, 0, 255]),
+        (0.2, 0.7, [255, 0, 0]),
+        (0.8, 0.7, [0, 0, 255]),
+    ]
+    .into_iter()
+    .map(|(x, y, rgb)| Block { x, y, rgb })
+    .collect()
+}
+
+/// Waits until captures show the white bar of the tone video somewhere else than before: the video plays. The strip is in
+/// the bottom tenth of the picture and above the Dock.
+fn sees_the_bar_move(path: &Path) {
+    const STRIP: [f64; 4] = [0.0, 0.903, 1.0, 0.917];
+    let first = path.with_extension("first.png");
+    wait_until("the first picture of the bar", PICTURE_LIMIT, || {
+        screenshot_problem("macos engines", 1, &first).map_or(Ok(()), Err)
+    });
+    wait_until("the bar of the video elsewhere", PICTURE_LIMIT, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            return Err(problem);
+        }
+        let changed = changed_share(&first, path, STRIP)?;
+        if changed > 0.01 {
+            println!("macos engines: the bar moved: {changed:.3} of the strip changed");
+            Ok(())
+        } else {
+            Err(format!("{changed:.4} of the strip changed"))
+        }
+    });
+}
+
+#[test]
+#[ignore = "plays a Web, a Gif, a Url and a Video theme with WKWebView; rust.yml runs it on the macOS legs"]
+fn wkwebview_plays_every_type_it_supports() {
+    const NAME: &str = "wkwebview_plays_every_type_it_supports";
+    let video = h264_tone();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+
+    // Web: the theme's property and compatible calls turn the centre.
+    let mut stage = Stage::start("wkwebview-types-web", &WEBKIT, &json!({}));
+    write_needle_web_theme(&stage.library(), "needle-web");
+    stage.apply("needle-web");
+    let renderer = stage.playing(1, &WEBKIT)[0];
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &shot_folder(&stage.service.dir).join("wkwebview-types-web.png"),
+    );
+    println!("macos engines: {NAME}: the Web theme shows");
+    stage.stop();
+
+    // Gif: the generated page decodes it and draws it on a canvas.
+    let mut stage = Stage::start("wkwebview-gif", &WEBKIT, &json!({}));
+    let folder = shot_folder(&stage.service.dir);
+    write_moving_gif_theme(&stage.library(), "needle-gif");
+    stage.apply("needle-gif");
+    let renderer = stage.playing(1, &WEBKIT)[0];
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(None),
+        &folder.join("wkwebview-gif.png"),
+    );
+    sees_it_move(&display, &folder.join("wkwebview-gif-moving.png"));
+    println!("macos engines: {NAME}: the Gif theme shows and moves");
+    stage.stop();
+
+    // Url: the page tells the test's server that it is shown.
+    shows_a_url_theme(&WEBKIT, NAME, "wkwebview-url", &mut fixture, &display);
+
+    // Video: H.264 in the generated page, which the media element reads in ranges through Sucrose's scheme.
+    let mut stage = Stage::start("wkwebview-video", &WEBKIT, &json!({}));
+    let folder = shot_folder(&stage.service.dir);
+    write_video_theme(&stage.service, "needle-h264", &video);
+    stage.apply("needle-h264");
+    let renderer = stage.playing(1, &WEBKIT)[0];
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &tone_blocks(),
+        &folder.join("wkwebview-video.png"),
+    );
+    let ranged = wait_until("a ranged request of the video", PAGE_LIMIT, || {
+        let log = stage.slot_log(renderer.slot);
+        let ranged: Vec<String> = log
+            .lines()
+            .filter(|line| line.contains("origin request served") && line.contains("clip.mp4") && line.contains("206"))
+            .map(str::to_owned)
+            .collect();
+        if ranged.is_empty() { Err(log) } else { Ok(ranged) }
+    });
+    println!(
+        "macos engines: {NAME}: {} requests of the video answered with 206, the first: {}",
+        ranged.len(),
+        ranged[0]
+    );
+    sees_the_bar_move(&folder.join("wkwebview-video-moving.png"));
+    println!("macos engines: {NAME}: the Video theme shows and moves");
     stage.stop();
     passed(NAME);
 }
@@ -701,32 +1096,7 @@ fn cef_plays_every_type_it_supports() {
     println!("macos engines: {NAME}: the Video theme shows");
     stage.stop();
 
-    // Url: a page the test serves on the loopback interface.
-    let server = WebServer::start();
-    let script = format!(
-        "document.getElementById('c').style.background='rgb({},{},{})';\
-         fetch('/post/url-shown?width='+innerWidth,{{method:'POST'}});",
-        ARRIVED[0], ARRIVED[1], ARRIVED[2]
-    );
-    server.put("/url", "text/html", needle_page("needle url", &script).into_bytes());
-    let mut stage = Stage::start("url", &CEF, &json!({}));
-    needle_theme(&stage.library(), "needle-url", 1, &server.url("/url"));
-    stage.apply("needle-url");
-    let renderer = stage.playing(1, &CEF)[0];
-    let (query, _) = wait_until("the page's word that it is shown", PAGE_LIMIT, || {
-        server.posted("url-shown").ok_or_else(|| stage.slot_log(renderer.slot))
-    });
-    println!("macos engines: {NAME}: the Url page said {query}");
-    shows(
-        &mut fixture,
-        renderer.pid,
-        &display,
-        1,
-        &quadrant_blocks(Some(ARRIVED)),
-        &folder.join("cef-url.png"),
-    );
-    println!("macos engines: {NAME}: the Url theme shows");
-    stage.stop();
+    shows_a_url_theme(&CEF, NAME, "url", &mut fixture, &display);
     passed(NAME);
 }
 
@@ -846,6 +1216,122 @@ fn cef_plays_a_youtube_theme() {
     passed(NAME);
 }
 
+/// WKWebView has no developer port, so the player is read from the screen: a playing video changes the picture, and a
+/// message of YouTube stands still in one colour with something on it. Its number cannot be read there: 0.
+#[test]
+#[ignore = "plays the public YouTube fixture video on the runner's desktop; rust.yml runs it on the macOS legs"]
+fn wkwebview_plays_a_youtube_theme() {
+    const NAME: &str = "wkwebview_plays_a_youtube_theme";
+    /// The least share of changed pixels of a playing video; a loading circle is smaller.
+    const PLAYING: f64 = 0.02;
+    /// The share of changed pixels below which a picture stands still.
+    const STILL: f64 = 0.0005;
+    let mut fixture = Fixture::start();
+    let mut stage = Stage::start("wkwebview-youtube", &WEBKIT, &json!({}));
+    let folder = shot_folder(&stage.service.dir);
+    copy_web_fixture(&stage.service, "youtube");
+    stage.apply("youtube");
+    // The page, Sucrose's own one, has to load, also where YouTube then refuses to play.
+    let renderer = stage.playing(1, &WEBKIT)[0];
+
+    let captures = [
+        folder.join("youtube-wkwebview-a.png"),
+        folder.join("youtube-wkwebview-b.png"),
+    ];
+    let take = |path: &Path| {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            panic!("{problem}");
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(PAGE_LIMIT);
+    take(&captures[0]);
+    let (mut last, mut in_a_row) = (0, 0);
+    let changed = loop {
+        thread::sleep(Duration::from_secs(5));
+        let next = 1 - last;
+        take(&captures[next]);
+        let changed = picture_change(&captures[last], &captures[next]).unwrap_or_else(|problem| panic!("{problem}"));
+        println!("macos engines: {NAME}: {changed:.4} of the middle changed in 5 s");
+        last = next;
+        in_a_row = if changed >= PLAYING { in_a_row + 1 } else { 0 };
+        if in_a_row == 2 {
+            println!(
+                "macos engines: {NAME}: surface {:?}",
+                surface_of(renderer.pid, &main_display(&mut fixture))
+            );
+            stage.stop();
+            passed(NAME);
+            return;
+        }
+        if Instant::now() >= deadline {
+            break changed;
+        }
+    };
+    fs::copy(&captures[last], folder.join("youtube-wkwebview.png")).expect("the picture can be kept");
+    let (one, other) = one_colour_and_other(&captures[last]).unwrap_or_else(|problem| panic!("{problem}"));
+    println!("macos engines: {NAME}: the last picture: {one:.3} of one colour, {other:.3} not, {changed:.4} changed");
+    assert!(
+        other >= 0.001,
+        "one colour alone: no page or no player: {}",
+        stage.slot_log(renderer.slot)
+    );
+    assert!(
+        changed < STILL && one >= 0.8,
+        "a picture that is neither a playing video nor a message of YouTube: {}",
+        stage.slot_log(renderer.slot)
+    );
+    println!("macos engines: {NAME} real Mac only: youtube error 0");
+    stage.stop();
+}
+
+#[test]
+#[ignore = "plays a Web theme set to CEF from a copy of the program without CEF; rust.yml runs it on the macOS legs"]
+fn a_missing_cef_falls_back_to_wkwebview_for_this_run() {
+    const NAME: &str = "a_missing_cef_falls_back_to_wkwebview_for_this_run";
+    let copy = ProgramCopy::new("fallback");
+    let framework = copy.frameworks().join("Chromium Embedded Framework.framework");
+    fs::rename(&framework, copy.frameworks().join("renamed.framework")).expect("the framework can be renamed");
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let mut stage = Stage::launch(&copy.0.join("sucrose"), "wkwebview-fallback", &CEF, &json!({}));
+    let cef = engine_state(&stage.report, &CEF).cloned();
+    println!("macos engines: {NAME}: CEF is reported {cef:?}");
+    assert!(matches!(cef, Some(EngineState::Missing { .. })), "{cef:?}");
+    write_needle_web_theme(&stage.library(), "needle-web");
+    stage.apply("needle-web");
+    let renderer = stage.playing(1, &WEBKIT)[0];
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &shot_folder(&stage.service.dir).join("wkwebview-fallback.png"),
+    );
+    // The setting stays: WKWebView plays for this run only.
+    let stored = stage.service.settings_file()["Engine"]["Web"].clone();
+    assert_eq!(stored, CEF.setting, "the stored engine");
+    // And the Portal is told.
+    stage.portal.request(&PortalRequest::DetectEngines);
+    let told = stage
+        .portal
+        .wait_for("a report with the fallback", ANSWER_TIMEOUT, |event| match event {
+            PortalEvent::Engines(report) => report
+                .fallbacks
+                .iter()
+                .find(|fallback| fallback.kind == WallpaperType::Web)
+                .copied(),
+            _ => None,
+        });
+    println!("macos engines: {NAME}: the Portal was told {told:?}");
+    assert_eq!(
+        (told.configured, told.playing),
+        (EngineType::CefSharpLive, EngineType::WebViewLive)
+    );
+    stage.stop();
+    passed(NAME);
+}
+
 /// The points of `display` (bounds) and their colours when the needle page fills `union`: the quadrants and the arrived
 /// centre of the one picture. Points near an edge of a colour are left out.
 fn span_blocks(display: [f64; 4], union: [f64; 4]) -> Vec<Block> {
@@ -959,19 +1445,92 @@ fn cef_draws_sharp_on_a_2x_display_and_its_part_of_a_span() {
     passed(NAME);
 }
 
+/// WKWebView has no developer port, so the page is that of a Url theme, which posts the scale it draws at and its size.
 #[test]
-#[ignore = "plays two CEF wallpapers on two displays, one of them virtual; rust.yml runs it on the macOS legs"]
-fn cef_runs_on_two_displays_with_one_persistent_profile() {
-    const NAME: &str = "cef_runs_on_two_displays_with_one_persistent_profile";
+#[ignore = "plays one page over two displays, one of them a virtual 2x one; rust.yml runs it on the macOS legs"]
+fn wkwebview_draws_sharp_on_a_2x_display_and_its_part_of_a_span() {
+    const NAME: &str = "wkwebview_draws_sharp_on_a_2x_display_and_its_part_of_a_span";
     if !full_set(NAME) {
         return;
     }
     let mut fixture = Fixture::start();
+    let added = add_display(&mut fixture, 2);
+    let server = WebServer::start();
+    let script = format!(
+        "document.getElementById('c').style.background='rgb({},{},{})';\
+         function tell(){{fetch('/post/drawn-'+devicePixelRatio+'-'+innerWidth+'x'+innerHeight,{{method:'POST'}});}}\
+         tell();setInterval(tell,1000);",
+        ARRIVED[0], ARRIVED[1], ARRIVED[2]
+    );
+    server.put("/span", "text/html", needle_page("needle span", &script).into_bytes());
+    let mut stage = Stage::start(
+        "wkwebview-span",
+        &WEBKIT,
+        &json!({ "Engine": { "DisplayScreenType": "SpanAcross" } }),
+    );
+    needle_theme(&stage.library(), "needle-span", 1, &server.url("/span"));
+    stage.apply("needle-span");
+    let renderers = stage.playing(2, &WEBKIT);
+    let displays = ordered(&mut fixture);
+    let union = union_bounds(&displays);
+    println!("macos engines: {NAME}: displays {displays:?}, union {union:?}");
+    assert_eq!(displays.len(), 2, "{displays:?}");
+    assert!(
+        displays
+            .iter()
+            .any(|display| display.id == added && display.scale == 2.0)
+    );
+    let folder = shot_folder(&stage.service.dir);
+    for (number, display) in (1..).zip(&displays) {
+        let monitor = format!("CGDisplay{}", display.id);
+        let renderer = renderers
+            .iter()
+            .copied()
+            .find(|renderer| stage.monitor_of(renderer.slot) == monitor)
+            .unwrap_or_else(|| panic!("no renderer for {monitor} among {renderers:?}"));
+        // The page is as large as both displays together and draws at the scale of its window's display.
+        let drawn = format!("drawn-{}-{}x{}", display.scale, union[2], union[3]);
+        wait_until(&format!("the post {drawn} of {monitor}"), PAGE_LIMIT, || {
+            server
+                .posted(&drawn)
+                .map(|_| ())
+                .ok_or_else(|| stage.slot_log(renderer.slot))
+        });
+        println!("macos engines: {NAME}: {monitor}: the page posted {drawn}");
+        let blocks = span_blocks(display.bounds, union);
+        assert!(
+            blocks.len() >= 6,
+            "too few points to tell the part of {monitor}: {blocks:?}"
+        );
+        let shot = folder.join(format!("wkwebview-span-{number}.png"));
+        shows(&mut fixture, renderer.pid, display, number, &blocks, &shot);
+        let size = image::image_dimensions(&shot).expect("the screenshot's size");
+        println!(
+            "macos engines: {NAME}: {monitor}: screenshot {size:?} pixels of {:?} points at {}x",
+            display.bounds, display.scale
+        );
+    }
+    assert_ne!(
+        span_blocks(displays[0].bounds, union),
+        span_blocks(displays[1].bounds, union),
+        "the two parts of the picture do not differ"
+    );
+    stage.stop();
+    remove_display(&mut fixture);
+    passed(NAME);
+}
+
+/// The body of `<engine>_runs_on_two_displays_with_one_persistent_profile`.
+fn runs_on_two_displays_with_one_persistent_profile(engine: &Engine, name: &str, stage_name: &str) {
+    if !full_set(name) {
+        return;
+    }
+    let mut fixture = Fixture::start();
     add_display(&mut fixture, 1);
-    let mut stage = Stage::start("profiles", &CEF, &json!({}));
+    let mut stage = Stage::start(stage_name, engine, &json!({}));
     write_needle_web_theme(&stage.library(), "needle-web");
     stage.apply("needle-web");
-    let renderers = stage.playing(2, &CEF);
+    let renderers = stage.playing(2, engine);
     let displays = ordered(&mut fixture);
     let folder = shot_folder(&stage.service.dir);
     for (number, display) in (1..).zip(&displays) {
@@ -981,14 +1540,14 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
             .copied()
             .find(|renderer| stage.monitor_of(renderer.slot) == monitor)
             .unwrap_or_else(|| panic!("no renderer for {monitor} among {renderers:?}"));
-        page_until(stage.port_of(renderer.slot), "needle.property && needle.loop");
+        stage.page_state(engine, renderer.slot, "needle.property && needle.loop");
         shows(
             &mut fixture,
             renderer.pid,
             display,
             number,
             &quadrant_blocks(Some(ARRIVED)),
-            &folder.join(format!("cef-profiles-{number}.png")),
+            &folder.join(format!("{}-profiles-{number}.png", engine.short)),
         );
     }
     let profiles: Vec<String> = renderers
@@ -1002,7 +1561,7 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
             line.to_owned()
         })
         .collect();
-    println!("macos engines: {NAME}: {profiles:#?}");
+    println!("macos engines: {name}: {profiles:#?}");
     for kind in ["kind=Persistent", "kind=Ephemeral"] {
         assert_eq!(
             profiles.iter().filter(|line| line.contains(kind)).count(),
@@ -1012,6 +1571,84 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
     }
     stage.stop();
     remove_display(&mut fixture);
+    passed(name);
+}
+
+#[test]
+#[ignore = "plays two CEF wallpapers on two displays, one of them virtual; rust.yml runs it on the macOS legs"]
+fn cef_runs_on_two_displays_with_one_persistent_profile() {
+    runs_on_two_displays_with_one_persistent_profile(
+        &CEF,
+        "cef_runs_on_two_displays_with_one_persistent_profile",
+        "profiles",
+    );
+}
+
+#[test]
+#[ignore = "plays two WKWebView wallpapers on two displays, one of them virtual; rust.yml runs it on the macOS legs"]
+fn wkwebview_runs_on_two_displays_with_one_persistent_profile() {
+    runs_on_two_displays_with_one_persistent_profile(
+        &WEBKIT,
+        "wkwebview_runs_on_two_displays_with_one_persistent_profile",
+        "wkwebview-profiles",
+    );
+}
+
+#[test]
+#[ignore = "plays a Web theme with WKWebView and kills its renderer; rust.yml runs it on the macOS legs"]
+fn a_killed_wkwebview_renderer_leaves_no_process() {
+    const NAME: &str = "a_killed_wkwebview_renderer_leaves_no_process";
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let before = webkit_processes();
+    let mut stage = Stage::start("wkwebview-killed", &WEBKIT, &json!({}));
+    write_needle_web_theme(&stage.library(), "needle-web");
+    stage.apply("needle-web");
+    let renderer = stage.playing(1, &WEBKIT)[0];
+    let folder = shot_folder(&stage.service.dir);
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &folder.join("wkwebview-killed.png"),
+    );
+    let processes = engine_processes(&WEBKIT, &mut fixture, renderer.pid, &before);
+    send_signal(renderer.pid, "-9");
+    let killed = Instant::now();
+    let left = loop {
+        let alive: Vec<u32> = processes.iter().copied().filter(|pid| process_alive(*pid)).collect();
+        if alive.is_empty() || killed.elapsed() > Duration::from_secs(HELPER_END_LIMIT) {
+            break alive;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    println!(
+        "macos engines: {NAME}: {} of {} WebKit processes left after {:.2} s",
+        left.len(),
+        processes.len(),
+        killed.elapsed().as_secs_f64()
+    );
+    for &pid in &left {
+        kill_process(pid);
+    }
+    assert!(
+        left.is_empty(),
+        "WebKit processes {left:?} outlived their renderer by {HELPER_END_LIMIT} s"
+    );
+    // The service starts another renderer; its page has to load before the service is stopped.
+    wait_until("the page of the new renderer", PLAY_LIMIT, || {
+        let log = stage.slot_log(renderer.slot);
+        // Its own run has to be there: until then the last run is still the killed renderer's.
+        if log.matches("assignment received").count() >= 2 && last_run(&log).contains("page loaded") {
+            Ok(())
+        } else {
+            Err(format!("service log: {}", service_log(&stage.service)))
+        }
+    });
+    stage.killed = 1;
+    stage.stop();
     passed(NAME);
 }
 
@@ -1195,10 +1832,10 @@ struct ProgramCopy(PathBuf);
 
 impl ProgramCopy {
     /// Copies the built program with the libmpv and CEF folders beside it, cloning the files where the disk can.
-    fn new() -> Self {
+    fn new(name: &str) -> Self {
         let built = Path::new(env!("CARGO_BIN_EXE_sucrose"));
         let folder =
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-damaged-program-{}", process::id()));
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-{name}-program-{}", process::id()));
         fs::create_dir_all(&folder).expect("the scratch folder can be created");
         let copy = Self(folder);
         for name in ["sucrose", "mpv", "cef"] {
@@ -1207,6 +1844,15 @@ impl ProgramCopy {
             assert!(copied, "cannot copy {}: {said}", from.display());
         }
         copy
+    }
+
+    /// The `Frameworks` folder of the copy's CEF bundle.
+    fn frameworks(&self) -> PathBuf {
+        self.0
+            .join("cef")
+            .join("Sucrose CEF.app")
+            .join("Contents")
+            .join("Frameworks")
     }
 }
 
@@ -1222,7 +1868,7 @@ impl Drop for ProgramCopy {
 /// plays with another engine, a Video theme set to CEF plays with mpv, and the service goes on.
 fn damaged(program: &Path, name: &str, tone: &Path) {
     let mut stage = Stage::launch(program, name, &CEF, &json!({}));
-    let state = cef_state(&stage.report).cloned();
+    let state = engine_state(&stage.report, &CEF).cloned();
     println!("macos engines: {name}: CEF is reported {state:?}");
     assert!(
         matches!(
@@ -1277,14 +1923,9 @@ fn a_damaged_cef_is_reported_and_not_a_crash() {
              tone-video --force"
         )
     });
-    let copy = ProgramCopy::new();
+    let copy = ProgramCopy::new("damaged");
     let program = copy.0.join("sucrose");
-    let frameworks = copy
-        .0
-        .join("cef")
-        .join("Sucrose CEF.app")
-        .join("Contents")
-        .join("Frameworks");
+    let frameworks = copy.frameworks();
 
     let framework = frameworks.join("Chromium Embedded Framework.framework");
     let renamed = frameworks.join("renamed.framework");
@@ -1300,6 +1941,236 @@ fn a_damaged_cef_is_reported_and_not_a_crash() {
     let mode = fs::metadata(&helper).expect("the helper").permissions().mode();
     fs::set_permissions(&helper, fs::Permissions::from_mode(mode & !0o111)).expect("the mode can be set");
     damaged(&program, "damaged-helper", &tone);
+    passed(NAME);
+}
+
+/// Opens `Sucrose.app` and ends the Portal it opens, so that the test can connect in its place.
+fn open_and_end_the_portal(app: &AppUnderTest) {
+    app.open();
+    app.wait_service();
+    // The service opens the Portal a moment after it looked for the engines. Without the wait for its window this test
+    // would end none, and the Portal would then answer in its place or lie over the wallpaper.
+    app.portal_window(45);
+    app.end_portal();
+    app.wait_service_log("engines detected", PAGE_LIMIT)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+/// Uses the theme `folder` as the Portal does.
+fn use_in_app(app: &AppUnderTest, folder: &str) {
+    let events = app.session(
+        "use a needle theme",
+        Some(PortalRequest::Use {
+            folder: folder.to_owned(),
+        }),
+        |event| matches!(event, PortalEvent::UseResult { .. }),
+    );
+    let applied = events.as_ref().is_ok_and(|events| {
+        events.iter().any(|event| {
+            matches!(
+                event,
+                PortalEvent::UseResult {
+                    outcome: UseOutcome::Applied,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(applied, "the theme was not applied: {events:?}");
+}
+
+/// Puts the sections of `sections` into the settings the app test seeded, before the app is opened.
+fn add_app_settings(app: &AppUnderTest, sections: &Value) {
+    let path = app.data.join("Setting").join("Sucrose.json");
+    let mut settings: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the seeded settings")).expect("the settings are JSON");
+    for (section, value) in sections.as_object().into_iter().flatten() {
+        settings[section] = value.clone();
+    }
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&settings).expect("the settings encode"),
+    )
+    .expect("the settings can be written");
+}
+
+/// Ends the app as the setup does and requires its renderer to have ended in order, with none crashed.
+fn close_the_app(app: &mut AppUnderTest) {
+    app.end_portal();
+    app.close();
+    let ended = end_problem(&app.log("Renderer-"));
+    app.check(ended.is_none(), || format!("{ended:?}"));
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || {
+        format!("{crashed} renderers crashed and were started again")
+    });
+}
+
+/// Asks the running service to open the Portal on `page`, as a launcher does.
+fn open_portal_page(page: PortalPage) {
+    let endpoint = service_endpoint_for(None).expect("the endpoint of the user").name;
+    let (sender, answer) = mpsc::channel();
+    thread::spawn(move || {
+        let reply = connect(&endpoint).and_then(|mut connection| {
+            connection.send(&ToService::Launch(Launch::OpenPortal { page: Some(page) }))?;
+            connection.recv::<LaunchReply>()
+        });
+        let _ = sender.send(reply.map_err(|error| error.to_string()));
+    });
+    let reply = answer.recv_timeout(Duration::from_secs(30));
+    println!("macos engines: the request for the Portal's {page:?} page was answered {reply:?}");
+    assert!(
+        matches!(reply, Ok(Ok(LaunchReply::Opened | LaunchReply::PortalRunning { .. }))),
+        "{reply:?}"
+    );
+}
+
+/// `Sucrose.app`'s renderer is the program inside the bundle, so App Transport Security reads the bundle's `Info.plist`.
+/// The address has a domain name, to which it applies.
+#[test]
+#[ignore = "opens the installed Sucrose.app; rust.yml runs it by name in the app step, with CI=true and SUCROSE_APP_TEST=1"]
+fn the_app_opens_an_http_address_in_wkwebview() {
+    const NAME: &str = "the_app_opens_an_http_address_in_wkwebview";
+    let resolved: Vec<_> = (HTTP_HOST, 80_u16)
+        .to_socket_addrs()
+        .map(Iterator::collect)
+        .unwrap_or_default();
+    println!("macos engines: {NAME}: {HTTP_HOST} is {resolved:?}");
+    assert!(
+        !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+        "{HTTP_HOST} does not name this runner: the app step of rust.yml adds it to /etc/hosts: {resolved:?}"
+    );
+    let mut app = AppUnderTest::new(NAME, evidence_dir());
+    let plist = Path::new(common::macos::APP).join("Contents").join("Info.plist");
+    let (read, said) = run_tool(
+        "/usr/bin/plutil",
+        &[
+            "-extract",
+            "NSAppTransportSecurity.NSAllowsArbitraryLoadsInWebContent",
+            "raw",
+            &plist.to_string_lossy(),
+        ],
+    );
+    println!(
+        "macos engines: {NAME}: NSAllowsArbitraryLoadsInWebContent is {}",
+        said.trim()
+    );
+    app.check(read && said.trim() == "true", || {
+        format!("the app's Info.plist: {said}")
+    });
+    add_app_settings(&app, &json!({ "Engine": { "Url": WEBKIT.setting } }));
+    let server = WebServer::start();
+    server.put("/url", "text/html", url_page());
+    let address = server.url("/url").replace("127.0.0.1", HTTP_HOST);
+    needle_theme(&app.data.join("Library"), "needle-url", 1, &address);
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+
+    open_and_end_the_portal(&app);
+    use_in_app(&app, "needle-url");
+    wait_until("a WKWebView page in Sucrose.app", PLAY_LIMIT, || {
+        let log = app.log("Renderer-");
+        if log.contains("engine=\"WebKit\"") && log.contains("page loaded") {
+            Ok(())
+        } else {
+            Err(format!("renderer log: {log}"))
+        }
+    });
+    let (query, _) = wait_until("the page's word that it is shown", PAGE_LIMIT, || {
+        server.posted("url-shown").ok_or_else(|| app.log("Renderer-"))
+    });
+    println!("macos engines: {NAME}: the page at {HTTP_HOST} said {query}");
+    let renderer = connected_renderer(&app.service_log()).expect("a connected renderer");
+    let folder = app.evidence.clone().unwrap_or_else(|| app.data.join("shots"));
+    shows(
+        &mut fixture,
+        renderer,
+        &display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &folder.join("wkwebview-app-url.png"),
+    );
+    close_the_app(&mut app);
+    app.passed();
+    passed(NAME);
+}
+
+/// How far the Wallpaper page of the Portal is scrolled, in points, to show the engine rows, and the Web Engine Settings
+/// group below them. From the layout of the page at the Portal's first window size.
+const TO_ENGINE_ROWS: i32 = 1330;
+const TO_WEB_ENGINE_GROUP: i32 = 2080;
+
+/// The pictures the maintainer looks at (evidence V5): the Wallpaper page of the Portal of this Mac, in the light theme.
+#[test]
+#[ignore = "opens the installed Sucrose.app; rust.yml runs it by name in the app step, with CI=true and SUCROSE_APP_TEST=1"]
+fn the_app_shows_the_engines_of_this_mac() {
+    const NAME: &str = "the_app_shows_the_engines_of_this_mac";
+    let mut app = AppUnderTest::new(NAME, evidence_dir());
+    add_app_settings(
+        &app,
+        &json!({
+            "Engine": { "Web": WEBKIT.setting, "Url": WEBKIT.setting, "YouTube": WEBKIT.setting },
+            "Portal": { "ThemeMode": "Light" },
+        }),
+    );
+    let mut fixture = Fixture::start();
+    open_and_end_the_portal(&app);
+    let log = app.service_log();
+    let detected = log
+        .lines()
+        .find(|line| line.contains("engines detected"))
+        .unwrap_or_default();
+    println!("macos engines: {NAME}: {detected}");
+    app.check(detected.contains("os_web_view=Installed"), || {
+        "the service does not report WKWebView as ready".to_owned()
+    });
+
+    open_portal_page(PortalPage::Wallpaper);
+    let portal = app.portal_window(45).expect("the Portal shows its Wallpaper page");
+    let window = window_server_windows(portal)
+        .into_iter()
+        .find(|window| window.layer == 0 && window.onscreen && window.bounds[2] > 300.0 && window.bounds[3] > 200.0)
+        .expect("the Portal's window");
+    // The window is there before the page has its settings and the engine report.
+    thread::sleep(Duration::from_secs(5));
+    let folder = app.evidence.clone().unwrap_or_else(|| app.data.join("shots"));
+    let capture = |name: &str| {
+        let path = folder.join(name);
+        if let Some(problem) = screenshot_problem("macos engines", 1, &path) {
+            panic!("{problem}");
+        }
+        path
+    };
+    // Right of the sidebar, in the lower half.
+    let at = (
+        (window.bounds[0] + window.bounds[2] * 0.65) as i32,
+        (window.bounds[1] + window.bounds[3] * 0.6) as i32,
+    );
+    let mut scroll = |points: i32| {
+        let answer = fixture.expect(&format!("scroll {} {} {points}", at.0, at.1), "scrolled");
+        println!("macos engines: {NAME}: scroll by {points}: {answer}");
+        thread::sleep(Duration::from_secs(2));
+    };
+    let top = capture("portal-wallpaper-top.png");
+    scroll(-TO_ENGINE_ROWS);
+    let rows = capture("portal-wallpaper-1.png");
+    scroll(TO_ENGINE_ROWS - TO_WEB_ENGINE_GROUP);
+    let group = capture("portal-wallpaper-2.png");
+    scroll(-5000);
+    capture("portal-wallpaper-bottom.png");
+    for (from, to, what) in [
+        (&top, &rows, "the engine rows"),
+        (&rows, &group, "the Web Engine Settings"),
+    ] {
+        let changed = picture_change(from, to).unwrap_or_else(|problem| panic!("{problem}"));
+        println!("macos engines: {NAME}: scrolling to {what} changed {changed:.3} of the middle");
+        app.check(changed >= 0.02, || {
+            format!("the scroll to {what} did not move the page: {changed:.4} changed")
+        });
+    }
+    app.end_portal();
+    app.close();
+    app.passed();
     passed(NAME);
 }
 
@@ -1321,33 +2192,8 @@ fn the_app_plays_a_web_theme_with_cef() {
     let display = main_display(&mut fixture);
 
     earlier_questions();
-    app.open();
-    app.wait_service();
-    // The service opens the Portal a moment after it looked for the engines. Without the wait for its window this test
-    // would end none, and the Portal would then answer in its place or lie over the wallpaper.
-    app.portal_window(45);
-    app.end_portal();
-    app.wait_service_log("engines detected", PAGE_LIMIT)
-        .unwrap_or_else(|problem| panic!("{problem}"));
-    let events = app.session(
-        "use the needle theme",
-        Some(PortalRequest::Use {
-            folder: "needle-web".to_owned(),
-        }),
-        |event| matches!(event, PortalEvent::UseResult { .. }),
-    );
-    let applied = events.as_ref().is_ok_and(|events| {
-        events.iter().any(|event| {
-            matches!(
-                event,
-                PortalEvent::UseResult {
-                    outcome: UseOutcome::Applied,
-                    ..
-                }
-            )
-        })
-    });
-    assert!(applied, "the theme was not applied: {events:?}");
+    open_and_end_the_portal(&app);
+    use_in_app(&app, "needle-web");
     wait_until("a CEF page in Sucrose.app", PLAY_LIMIT, || {
         let log = app.log("Renderer-");
         if log.contains("engine=\"Cef\"") && log.contains("page loaded") {
@@ -1494,6 +2340,45 @@ fn the_end_of_a_renderer_is_read_from_its_last_run() {
     let log = "INFO a renderer ended slot=0 class=Crashed(-1) decision=Restart(500ms)\n\
                INFO a renderer ended slot=0 class=Clean decision=Leave\n";
     assert_eq!(crashes(log), 1);
+}
+
+#[test]
+fn change_and_one_colour_are_read_from_pictures() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-pictures-{}", process::id()));
+    fs::create_dir_all(&folder).expect("the scratch folder can be created");
+    let save = |name: &str, pixel: &dyn Fn(u32, u32) -> [u8; 3]| {
+        let path = folder.join(name);
+        image::RgbImage::from_fn(100, 100, |x, y| image::Rgb(pixel(x, y)))
+            .save(&path)
+            .expect("a picture");
+        path
+    };
+    // A dark gradient with a bright patch, as a message of YouTube.
+    let gradient = |x: u32, y: u32| [16 + (x / 4) as u8, 14, 18 + (y / 4) as u8];
+    let message = save("message.png", &|x, y| {
+        if x < 30 && y < 30 {
+            [255, 255, 255]
+        } else {
+            gradient(x, y)
+        }
+    });
+    let black = save("black.png", &|_, _| [0, 0, 0]);
+    // The same message with a small part moved, and one that differs everywhere.
+    let ticked = save("ticked.png", &|x, y| match (x, y) {
+        (50, 50) => [255, 255, 255],
+        _ if x < 30 && y < 30 => [255, 255, 255],
+        _ => gradient(x, y),
+    });
+
+    let (one, other) = one_colour_and_other(&message).expect("readable");
+    assert!(one >= 0.8 && other >= 0.001, "{one} {other}");
+    let (one, other) = one_colour_and_other(&black).expect("readable");
+    assert!(one > 0.999 && other < 0.001, "{one} {other}");
+    assert_eq!(picture_change(&message, &message), Ok(0.0));
+    let small = picture_change(&message, &ticked).expect("readable");
+    assert!(small > 0.0 && small < 0.0005, "{small}");
+    assert!(picture_change(&message, &black).expect("readable") > 0.9);
+    fs::remove_dir_all(&folder).expect("the scratch folder can be removed");
 }
 
 #[test]
