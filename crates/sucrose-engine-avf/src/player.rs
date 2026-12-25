@@ -637,9 +637,14 @@ impl Published {
         self.lock().clock.is_some()
     }
 
-    /// Where the position is read from from now on.
+    /// Where the position is read from from now on. A clock where there was none wakes the clock thread: it looked for a
+    /// position when the file wrapped, and would otherwise look again only a period later.
     pub fn set_clock(&self, clock: Option<Arc<dyn TimeSource>>) {
-        self.lock().clock = clock;
+        if clock.is_some() && !self.has_clock() {
+            self.event(|state| state.clock = clock);
+        } else {
+            self.lock().clock = clock;
+        }
     }
 
     /// Starts a new file, or the same file again: no picture, no length and no position until the player has them.
@@ -685,9 +690,13 @@ impl Published {
         self.event(|state| state.first_frame = false);
     }
 
-    /// Counts a wrap from the end of the file to its start.
-    pub fn wrapped(&self) {
-        self.event(|state| state.loops = state.loops.saturating_add(1));
+    /// Counts a wrap from the end of the file to its start, together with the `clock` of the pass that begins (`None` until
+    /// its item has one). In one change: the clock thread must not read the end of the pass before with the new count.
+    pub fn wrapped(&self, clock: Option<Arc<dyn TimeSource>>) {
+        self.event(|state| {
+            state.loops = state.loops.saturating_add(1);
+            state.clock = clock;
+        });
     }
 
     /// Whether the first picture of the current file is shown.
@@ -888,6 +897,35 @@ mod tests {
         published.new_media();
         assert!(!published.has_started());
         assert_eq!(published.duration(), None);
+    }
+
+    #[test]
+    fn a_wrap_is_counted_together_with_the_clock_of_its_pass() {
+        let published = Arc::new(Published::default());
+        published.first_frame();
+        published.set_clock(Some(Arc::new(At(6.0))));
+        assert!(published.wait(Duration::ZERO));
+
+        // Whoever wakes for the wrap reads the new count and the new position, never the end of the pass before.
+        let waiting = Arc::clone(&published);
+        let thread = thread::spawn(move || {
+            let happened = waiting.wait(Duration::from_secs(20));
+            (happened, waiting.loops(), waiting.position())
+        });
+        published.wrapped(Some(Arc::new(At(0.1))));
+        assert_eq!(thread.join().expect("the thread ends"), (true, 1, Some(0.1)));
+
+        // An item that is not ready has no clock yet; its clock wakes the thread again.
+        published.wrapped(None);
+        assert!(published.wait(Duration::ZERO));
+        assert_eq!((published.loops(), published.position()), (2, None));
+        published.set_clock(Some(Arc::new(At(0.2))));
+        assert!(published.wait(Duration::ZERO));
+        assert_eq!(published.position(), Some(0.2));
+        // Another clock in its place, or none, is nothing to wake for.
+        published.set_clock(Some(Arc::new(At(0.3))));
+        published.set_clock(None);
+        assert!(!published.wait(Duration::ZERO));
     }
 
     #[test]

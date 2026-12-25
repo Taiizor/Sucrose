@@ -121,6 +121,15 @@ impl TimeSource for Timebase {
     }
 }
 
+/// The clock of an item that is ready to play.
+fn ready_clock(item: &AVPlayerItem) -> Option<Arc<dyn TimeSource>> {
+    // SAFETY: on the main thread.
+    if unsafe { item.status() } != AVPlayerItemStatus::ReadyToPlay {
+        return None;
+    }
+    core_media::timebase_of(item).map(|timebase| Arc::new(Timebase(timebase)) as Arc<dyn TimeSource>)
+}
+
 /// What NSNotificationCenter gives back for a block observer, and takes to remove it.
 type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
 
@@ -571,7 +580,7 @@ impl Player {
             LoopStep::Restart => {
                 self.remove_items();
                 self.load();
-                self.published.wrapped();
+                self.published.wrapped(None);
             }
             LoopStep::Reload => {
                 self.remove_items();
@@ -594,11 +603,13 @@ impl Player {
             LoopStep::Hold => self.hold(),
             LoopStep::Wrapped => {
                 self.seeking = None;
-                // The clock of the item before stands at its end.
-                self.published.set_clock(None);
+                let clock = self.item.as_deref().and_then(ready_clock);
                 if self.published.has_started() {
-                    self.published.wrapped();
+                    self.published.wrapped(clock);
                     tracing::debug!("the video starts over");
+                } else {
+                    // A looper at its set-up; the clock of the item before is not this one's.
+                    self.published.set_clock(clock);
                 }
             }
             LoopStep::Show => {
@@ -859,11 +870,8 @@ impl Player {
         if shown.width >= 0.5 && shown.height >= 0.5 {
             self.picture = Some(presented_size((shown.width, shown.height), [1.0, 0.0, 0.0, 1.0]));
         }
-        if !self.published.has_clock()
-            && !self.playback.replaying()
-            && let Some(timebase) = core_media::timebase_of(item)
-        {
-            self.published.set_clock(Some(Arc::new(Timebase(timebase))));
+        if !self.published.has_clock() && !self.playback.replaying() {
+            self.published.set_clock(ready_clock(item));
         }
         true
     }
