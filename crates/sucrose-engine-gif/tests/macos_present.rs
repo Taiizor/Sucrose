@@ -74,6 +74,8 @@ mod macos {
     const TICK: u32 = 1;
     /// What the last wait saw, for the watchdog: a main thread that hangs cannot say it.
     static SEEN: Mutex<String> = Mutex::new(String::new());
+    /// The longest time between two of the last wait's own timers, which are 10 ms apart.
+    static TICK_GAP: Mutex<Duration> = Mutex::new(Duration::ZERO);
 
     pub(super) fn run() {
         if !env::args().any(|argument| argument == "--ignored") {
@@ -351,6 +353,15 @@ mod macos {
                 gaps.iter().copied().fold(f64::MAX, f64::min),
                 gaps.len()
             );
+            // Where late frames come from: the renderer's own work on the main thread, or a loop whose timers come late.
+            let shows = shown[..21].iter().map(|frame| frame.took.as_secs_f64() * 1000.0);
+            eprintln!(
+                "macos_present: pace {name}: showing a frame took {:.1} ms at most and {:.1} ms on average, and the \
+                 loop's own timer of 10 ms came {:.1} ms after the one before at most",
+                shows.clone().fold(0.0, f64::max),
+                shows.sum::<f64>() / 21.0,
+                TICK_GAP.lock().unwrap_or_else(PoisonError::into_inner).as_secs_f64() * 1000.0
+            );
             // The first frame is noted a moment after the time its delay counts from. A frame that comes late moves the
             // ones after it, so one stall of a loaded runner is added to the pass: 0.5 s is left for it.
             assert!(
@@ -521,6 +532,8 @@ mod macos {
         number: u32,
         size: (u32, u32),
         at: Instant,
+        /// How long the presenter took for it, the transaction of Core Animation included.
+        took: Duration,
     }
 
     /// The layer presenter, noting what it is given.
@@ -531,12 +544,16 @@ mod macos {
 
     impl Presenter for Recording {
         fn present(&mut self, frame: DecodedFrame) -> Result<(), PresentError> {
+            let (number, size) = (frame_number(&frame.pixels), (frame.width, frame.height));
+            let at = Instant::now();
+            let presented = self.layer.present(frame);
             self.shown.borrow_mut().push(Shown {
-                number: frame_number(&frame.pixels),
-                size: (frame.width, frame.height),
-                at: Instant::now(),
+                number,
+                size,
+                at,
+                took: at.elapsed(),
             });
-            self.layer.present(frame)
+            presented
         }
 
         fn resize(&mut self, width: u32, height: u32) {
@@ -666,6 +683,8 @@ mod macos {
         let timers = running.timers();
         timers.set(TICK, 10);
         let since = Instant::now();
+        let mut last_tick = since;
+        let mut longest_gap = Duration::ZERO;
         let mut done = false;
         let mut seen = String::new();
         let end = running.run(|event| match event {
@@ -674,6 +693,8 @@ mod macos {
                 Flow::Continue
             }
             LoopEvent::Timer(TICK) => {
+                longest_gap = longest_gap.max(last_tick.elapsed());
+                last_tick = Instant::now();
                 let (ready, now) = autoreleasepool(|_| look(pump));
                 *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = format!("{what}: {now}");
                 done = ready;
@@ -691,6 +712,7 @@ mod macos {
             }
             _ => Flow::Continue,
         });
+        *TICK_GAP.lock().unwrap_or_else(PoisonError::into_inner) = longest_gap;
         assert_eq!(end, LoopEnd::Quit);
         assert!(done, "after {LIMIT:?} still no {what}: {seen}");
     }
