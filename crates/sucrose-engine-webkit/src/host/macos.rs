@@ -674,7 +674,8 @@ fn data_store(store: DataStore, mtm: MainThreadMarker) -> Retained<WKWebsiteData
         tracing::warn!("the identifier of the web data store is refused, the page keeps nothing this run");
         return nothing;
     };
-    // SAFETY: main thread; the identifier is a valid NSUUID that is not all zeros.
+    // SAFETY: main thread; the identifier is a valid NSUUID and none of the two WebKit raises an exception for, because
+    // `store::identifier` gives neither out.
     unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) }
 }
 

@@ -79,7 +79,7 @@ pub fn text(id: &[u8; 16]) -> String {
 }
 
 /// The identifier `text` holds: the canonical form in any case, surrounding blanks ignored. `None` for any other text
-/// and for all zeros, which WebKit does not take as the identifier of a store.
+/// and for the numbers 0 and 1, which WebKit does not take as the identifier of a store.
 #[must_use]
 pub fn parse(text: &str) -> Option<[u8; 16]> {
     let text = text.trim().as_bytes();
@@ -96,7 +96,13 @@ pub fn parse(text: &str) -> Option<[u8; 16]> {
             value = (value << 4) | u128::from(char::from(*byte).to_digit(16)?);
         }
     }
-    (value != 0).then(|| value.to_be_bytes())
+    Some(value.to_be_bytes()).filter(usable)
+}
+
+/// Whether WebKit takes `id` as the identifier of a store. The numbers 0 and 1 mean "no UUID" to it: it answers them
+/// with an Objective-C exception, which would end the renderer at every start.
+fn usable(id: &[u8; 16]) -> bool {
+    u128::from_be_bytes(*id) > 1
 }
 
 /// What lies where Store.id belongs.
@@ -131,7 +137,7 @@ fn look(place: &Path) -> io::Result<Kept> {
 ///
 /// # Errors
 /// Any I/O error of reading a Store.id that is there, or of writing the new one; the file is then left as it is.
-/// [`io::ErrorKind::InvalidInput`] when `fresh` gives all zeros.
+/// [`io::ErrorKind::InvalidInput`] when `fresh` gives an identifier WebKit does not take.
 pub fn identifier(folder: &Path, fresh: impl FnOnce() -> [u8; 16]) -> io::Result<[u8; 16]> {
     let place = folder.join(FILE);
     let kept = look(&place)?;
@@ -139,7 +145,7 @@ pub fn identifier(folder: &Path, fresh: impl FnOnce() -> [u8; 16]) -> io::Result
         return Ok(id);
     }
     let id = fresh();
-    if id == [0; 16] {
+    if !usable(&id) {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     let staged = folder.join(NEW_FILE);
@@ -250,6 +256,7 @@ mod tests {
             "no identifier",
             "",
             "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-000000000001",
             "0123456789abcdeffedcba9876543210",
             "01234567-89ab-cdef-fedc-ba987654321g",
             "01234567-89ab-cdef-fedc-ba98765432100",
@@ -264,6 +271,21 @@ mod tests {
             );
             assert_eq!(identifier(&scratch.0, none_wanted).expect("read"), FIRST, "{damaged:?}");
         }
+    }
+
+    /// WebKit takes neither of the two, so none is written; the next one up is an identifier like any other.
+    #[test]
+    fn a_fresh_identifier_webkit_does_not_take_is_not_written() {
+        for number in [0_u128, 1] {
+            let scratch = Scratch::new();
+            let refused = identifier(&scratch.0, || number.to_be_bytes()).expect_err("no identifier");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{number}");
+            assert!(!scratch.0.join(FILE).exists(), "{number}");
+        }
+        let scratch = Scratch::new();
+        let two = 2_u128.to_be_bytes();
+        assert_eq!(identifier(&scratch.0, || two).expect("written"), two);
+        assert_eq!(identifier(&scratch.0, none_wanted).expect("read"), two);
     }
 
     #[test]
