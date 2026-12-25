@@ -73,11 +73,13 @@ const SUCROSE_KIND: &str = "Sucrose";
 
 /// Where the level of a web renderer is applied (D-045, FLAG-04-51): a generated page applies it itself, a WebView2 theme page
 /// (Web or Url) takes it from Sucrose's page script, so the sessions of the shared `msedgewebview2.exe` are never lowered, and
-/// CEF's sessions, which belong to this process alone, carry it.
-fn volume_at(id: EngineId, generated: bool) -> VolumeAt {
+/// CEF's sessions, which belong to this process alone, carry it. Where the OS has no volume per process (`has_sessions`
+/// false, macOS), a CEF theme page takes it from the page script too.
+fn volume_at(id: EngineId, generated: bool, has_sessions: bool) -> VolumeAt {
     match (id, generated) {
         (_, true) => VolumeAt::GeneratedPage,
         (EngineId::OsWebView, false) => VolumeAt::PageScript,
+        _ if !has_sessions => VolumeAt::PageScript,
         _ => VolumeAt::Sessions,
     }
 }
@@ -283,7 +285,11 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             REAPPLY,
             assignment.settings.volume,
             start_levels,
-            volume_at(id, GeneratedPage::for_kind(assignment.kind).is_some()),
+            volume_at(
+                id,
+                GeneratedPage::for_kind(assignment.kind).is_some(),
+                sucrose_platform::current().capabilities().audio_session_volume,
+            ),
         )))
     } else if id == EngineId::Vlc {
         // libVLC's volume is the Windows audio session's level (measured in plan 04-74), so the controller carries the
@@ -1403,10 +1409,26 @@ mod tests {
 
     #[test]
     fn a_webview2_theme_page_applies_its_level_in_the_page_and_cef_and_generated_pages_keep_theirs() {
-        assert_eq!(volume_at(EngineId::OsWebView, false), VolumeAt::PageScript);
-        assert_eq!(volume_at(EngineId::Cef, false), VolumeAt::Sessions);
-        assert_eq!(volume_at(EngineId::OsWebView, true), VolumeAt::GeneratedPage);
-        assert_eq!(volume_at(EngineId::Cef, true), VolumeAt::GeneratedPage);
+        assert_eq!(volume_at(EngineId::OsWebView, false, true), VolumeAt::PageScript);
+        assert_eq!(volume_at(EngineId::Cef, false, true), VolumeAt::Sessions);
+        assert_eq!(volume_at(EngineId::OsWebView, true, true), VolumeAt::GeneratedPage);
+        assert_eq!(volume_at(EngineId::Cef, true, true), VolumeAt::GeneratedPage);
+    }
+
+    #[test]
+    fn a_web_page_takes_its_level_in_the_page_where_sessions_have_none() {
+        for has_sessions in [false, true] {
+            let theme = if has_sessions {
+                VolumeAt::Sessions
+            } else {
+                VolumeAt::PageScript
+            };
+            assert_eq!(volume_at(EngineId::Cef, false, has_sessions), theme);
+            assert_eq!(volume_at(EngineId::OsWebView, false, has_sessions), VolumeAt::PageScript);
+            for id in [EngineId::Cef, EngineId::OsWebView] {
+                assert_eq!(volume_at(id, true, has_sessions), VolumeAt::GeneratedPage);
+            }
+        }
     }
 
     fn audio_text() -> String {

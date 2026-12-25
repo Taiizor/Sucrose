@@ -13,7 +13,8 @@
 //! of 0 (which is how the two sound rules silence) and while the wallpaper is paused, and never mutes a session (PLAY-02..05).
 //! A WebView2 theme page takes its level from Sucrose's page script instead ([`VolumeAt::PageScript`], FLAG-04-51): the
 //! sessions belong to the `msedgewebview2.exe` that other WebView2 applications share, so they stay at full level and a
-//! renderer killed with its service leaves no lowered level behind.
+//! renderer killed with its service leaves no lowered level behind. A CEF theme page does the same where the OS has no
+//! volume per process (macOS).
 
 use std::{
     sync::{
@@ -32,16 +33,17 @@ use sucrose_platform::{Platform, PlatformError};
 /// Where the 0..100 level (the wallpaper volume times the Sucrose set's or the global volume) is applied (D-045).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VolumeAt {
-    /// On the audio sessions of this renderer's process tree: CEF's theme pages, whose sessions belong to `sucrose.exe`
-    /// alone, libVLC and Media Foundation. The engine is told the volume the user hears.
+    /// On the audio sessions of this renderer's process tree: CEF's theme pages on Windows, whose sessions belong to
+    /// `sucrose.exe` alone, libVLC and Media Foundation. The engine is told the volume the user hears.
     Sessions,
     /// In a generated Gif, Video or YouTube page, which applies the volume itself: the sessions stay at full level and the
     /// engine is told the global volume.
     GeneratedPage,
-    /// In the page script of a WebView2 theme page (FLAG-04-51): its sessions belong to the `msedgewebview2.exe` the other
-    /// WebView2 applications share and a killed renderer can restore nothing, so they stay at full level. The engine is
-    /// told the volume the user hears, which the page script applies as the factor of the page and its frames and which
-    /// a theme reads as `VolumeLevel`.
+    /// In the page script of a theme page: a WebView2 one (FLAG-04-51), whose sessions belong to the
+    /// `msedgewebview2.exe` the other WebView2 applications share and a killed renderer can restore nothing, so they stay
+    /// at full level, and a CEF one where the OS has no volume per process (macOS). The engine is told the volume the user
+    /// hears, which the page script applies as the factor of the page and its frames and which a theme reads as
+    /// `VolumeLevel`.
     PageScript,
 }
 

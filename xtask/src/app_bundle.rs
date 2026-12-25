@@ -1,8 +1,10 @@
 //! `cargo xtask app-bundle`: the development `Sucrose.app` of macOS (06-CONTEXT D-31, D-33, D-35).
 //!
-//! The task builds nothing. It takes the two programs of `target/<profile>` and the libmpv set `fetch-engines` placed beside
-//! them, lays out the bundle in a fresh folder, signs it inside out and moves it into place. The layout, both property
-//! lists and the signing order come from pure functions that are tested on every OS; only the signing needs a Mac.
+//! The task builds nothing. It takes the two programs of `target/<profile>`, the libmpv set and the CEF framework
+//! `fetch-engines` placed beside them, lays out the bundle in a fresh folder, signs it inside out and moves it into place.
+//! CEF gets the versioned form of a framework (`Versions/A` and links), which `codesign` wants and CEF's maker does not
+//! ship, and one helper app whose program is a copy of `sucrose`. The layout, the property lists and the signing order
+//! come from pure functions that are tested on every OS; the links and the signing need a Mac.
 
 use std::{
     fs, io,
@@ -13,7 +15,8 @@ use std::{
 use sucrose_core::version::LegacyVersion;
 use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, bundled_agent_plist};
 
-use crate::fetch_engines::is_plain_dylib_name;
+use crate::engines_mac::{FRAMEWORK, HELPER_APP, HELPER_NAME, SIDE_BUNDLE, helper_plist};
+use crate::fetch_engines::{is_plain_dylib_name, macos_cef_dist};
 
 const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--out <folder>] [--sign adhoc|identity]";
 
@@ -21,6 +24,18 @@ const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--
 const BUNDLE_NAME: &str = "Sucrose.app";
 /// The bundle identifier (D-35): macOS keys privacy grants and the login item by it, so it never changes.
 const IDENTIFIER: &str = "dev.sucrose.Sucrose";
+/// The identifier of CEF's helper app inside the bundle. The one of the side bundle is another (docs/DECISIONS.md D-082).
+const HELPER_IDENTIFIER: &str = "dev.sucrose.Sucrose.helper";
+/// The binary of CEF's framework, and the file of its resources without which the framework is not one.
+const CEF_BINARY: &str = "Chromium Embedded Framework";
+const CEF_DATA: &str = "Resources/icudtl.dat";
+/// The license texts of CEF, as its dist names them.
+const CEF_LICENSES: [(&str, &str); 2] = [
+    ("LICENSE.txt", "CEF-LICENSE.txt"),
+    ("CREDITS.html", "CEF-CREDITS.html"),
+];
+/// What fetches and places CEF, for the errors that need it.
+const FETCH_CEF: &str = "cargo xtask fetch-engines --engine cef";
 /// The oldest macOS Sucrose runs on (D-09).
 pub(crate) const MINIMUM_SYSTEM: &str = "14.2";
 /// The service, which is the program the bundle starts, and the Portal.
@@ -33,20 +48,37 @@ const IDENTITY_ENV: &str = "SUCROSE_MAC_SIGN_IDENTITY";
 const CODESIGN: &str = "/usr/bin/codesign";
 
 /// What the bundle is made of; every `to` is relative to the bundle and uses `/`.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct BundlePlan {
     /// Files copied as they are, with their permissions.
     files: Vec<(PathBuf, String)>,
+    /// Folder trees copied with their folders, links and modes.
+    trees: Vec<(PathBuf, String)>,
     /// Files written from a text.
     texts: Vec<(String, String)>,
+    /// Symbolic links made inside the bundle: where each one is, and what it names.
+    links: Vec<(String, String)>,
+    /// Nested code that is signed before the programs, in order: CEF's libraries, its framework and its helper app.
+    nested: Vec<String>,
 }
 
-/// The layout of `Sucrose.app` from the programs and the `mpv` folder of `profile_dir`. Every file is named one by one, so
-/// nothing else of a build folder (debug symbols, `.d` files) can come along.
+/// What the framework of the side bundle holds, by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CefParts {
+    /// The names at the root of the framework folder.
+    entries: Vec<String>,
+    /// The dylibs of its `Libraries` folder.
+    libraries: Vec<String>,
+}
+
+/// The layout of `Sucrose.app` from the programs, the `mpv` folder and the CEF framework of `profile_dir`. Every file is
+/// named one by one, the framework as one tree, so nothing else of a build folder (debug symbols, `.d` files) can come
+/// along.
 fn plan(
     profile_dir: &Path,
     icon: &Path,
     dylibs: &[String],
+    cef: &CefParts,
     licenses: &[(PathBuf, String)],
     version: LegacyVersion,
 ) -> BundlePlan {
@@ -60,6 +92,12 @@ fn plan(
             format!("Contents/Frameworks/mpv/{name}"),
         )
     }));
+    let helper = format!("Contents/Frameworks/{HELPER_APP}");
+    // A copy, never a link: CEF resolves the path it is given, so a link would start the program outside the helper app.
+    files.push((
+        profile_dir.join(SERVICE),
+        format!("{helper}/Contents/MacOS/{HELPER_NAME}"),
+    ));
     files.push((icon.to_path_buf(), "Contents/Resources/sucrose.icns".to_owned()));
     files.extend(
         licenses
@@ -68,27 +106,73 @@ fn plan(
     );
     let short = format!("{}.{}.{}", version.major, version.minor, version.build);
     let build = format!("{short}.{}", version.revision);
+    let side = profile_dir
+        .join("cef")
+        .join(SIDE_BUNDLE)
+        .join("Contents")
+        .join("Frameworks")
+        .join(FRAMEWORK);
+    let framework = format!("Contents/Frameworks/{FRAMEWORK}");
+    // A framework that is versioned already is copied as it is; the flat one of CEF's maker goes into `Versions/A`, with
+    // the links the maker's README names.
+    let (tree, links, libraries) = if cef.entries.iter().any(|name| name == "Versions") {
+        (framework.clone(), Vec::new(), format!("{framework}/Libraries"))
+    } else {
+        let links = [(format!("{framework}/Versions/Current"), "A".to_owned())]
+            .into_iter()
+            .chain(
+                cef.entries
+                    .iter()
+                    .map(|name| (format!("{framework}/{name}"), format!("Versions/A/{name}"))),
+            )
+            .collect();
+        (
+            format!("{framework}/Versions/A"),
+            links,
+            format!("{framework}/Versions/A/Libraries"),
+        )
+    };
+    let nested = cef
+        .libraries
+        .iter()
+        .map(|name| format!("{libraries}/{name}"))
+        .chain([framework, helper.clone()])
+        .collect();
     BundlePlan {
         files,
+        trees: vec![(side, tree)],
         texts: vec![
             ("Contents/Info.plist".to_owned(), info_plist(&short, &build)),
             (
                 format!("Contents/Library/LaunchAgents/{BUNDLED_AGENT_FILE}"),
                 bundled_agent_plist(BUNDLED_AGENT_LABEL),
             ),
+            (
+                format!("{helper}/Contents/Info.plist"),
+                helper_plist(HELPER_IDENTIFIER, &short, &build),
+            ),
         ],
+        links,
+        nested,
     }
 }
 
 /// The license texts of the bundle: Sucrose's GPL-3.0, which is also the text the libmpv set is distributed under
-/// (GPL-3.0-or-later), the source offer of that set and the license of each of its libraries.
-fn license_files(root: &Path) -> Vec<(PathBuf, String)> {
+/// (GPL-3.0-or-later), the source offer of that set and the license of each of its libraries, and CEF's license and
+/// credits from its dist.
+fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
     let of_xtask = |name: &str| (root.join("xtask").join("licenses").join(name), name.to_owned());
-    vec![
+    let mut files = vec![
         (root.join("LICENSE"), "Sucrose-GPL-3.0.txt".to_owned()),
         of_xtask("libmpv-macos-source-offer.txt"),
         of_xtask("libmpv-macos-licenses.md"),
-    ]
+    ];
+    files.extend(
+        CEF_LICENSES
+            .iter()
+            .map(|(from, name)| (cef_dist.join(from), (*name).to_owned())),
+    );
+    files
 }
 
 /// `Info.plist` of the bundle: `version` is `YY.M.D`, `build` the same with the revision, both plain numbers. The process is
@@ -131,16 +215,18 @@ fn info_plist(version: &str, build: &str) -> String {
     )
 }
 
-/// What `codesign` signs, in order, relative to the folder that holds the bundle: each library, then the Portal, then the
-/// service, then the bundle, which seals what is inside it. Code is signed before what contains it.
+/// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv, CEF's
+/// libraries, its framework and its helper app, then the Portal, then the service, then the bundle, which seals what is
+/// inside it. Code is signed before what contains it.
 fn sign_order(plan: &BundlePlan) -> Vec<String> {
     let inside = |to: &str| format!("{BUNDLE_NAME}/{to}");
     let mut order: Vec<String> = plan
         .files
         .iter()
-        .filter(|(_, to)| to.starts_with("Contents/Frameworks/"))
+        .filter(|(_, to)| to.starts_with("Contents/Frameworks/mpv/"))
         .map(|(_, to)| inside(to))
         .collect();
+    order.extend(plan.nested.iter().map(|to| inside(to)));
     for program in [PORTAL, SERVICE] {
         order.push(inside(&format!("Contents/MacOS/{program}")));
     }
@@ -251,6 +337,21 @@ fn build(options: &Options) -> Result<(), String> {
     let target = crate::target_dir();
     let profile_dir = target.join(options.profile);
     let dylibs = dylib_names(&profile_dir.join("mpv"))?;
+    let cef = cef_parts(
+        &profile_dir
+            .join("cef")
+            .join(SIDE_BUNDLE)
+            .join("Contents")
+            .join("Frameworks")
+            .join(FRAMEWORK),
+    )?;
+    let cef_dist = macos_cef_dist(std::env::consts::ARCH, &target)?;
+    if let Some((from, _)) = CEF_LICENSES.iter().find(|(from, _)| !cef_dist.join(from).is_file()) {
+        return Err(format!(
+            "{} is missing: run {FETCH_CEF}",
+            cef_dist.join(from).display()
+        ));
+    }
     let icon = root
         .join("apps")
         .join(SERVICE)
@@ -258,7 +359,14 @@ fn build(options: &Options) -> Result<(), String> {
         .join("macos")
         .join("sucrose.icns");
     let version = LegacyVersion::from_cargo(env!("CARGO_PKG_VERSION")).map_err(|error| error.to_string())?;
-    let plan = plan(&profile_dir, &icon, &dylibs, &license_files(&root), version);
+    let plan = plan(
+        &profile_dir,
+        &icon,
+        &dylibs,
+        &cef,
+        &license_files(&root, &cef_dist),
+        version,
+    );
     if let Some((from, _)) = plan.files.iter().find(|(from, _)| !from.is_file()) {
         let release = if options.profile == "release" { " --release" } else { "" };
         return Err(format!(
@@ -311,6 +419,33 @@ fn dylib_names(folder: &Path) -> Result<Vec<String>, String> {
     } else {
         Err(missing())
     }
+}
+
+/// The names of the CEF framework `fetch-engines` placed in the side bundle of a build folder.
+fn cef_parts(framework: &Path) -> Result<CefParts, String> {
+    let missing = || format!("{} is not the CEF framework: run {FETCH_CEF}", framework.display());
+    if !framework.join(CEF_BINARY).is_file() || !framework.join(CEF_DATA).is_file() {
+        return Err(missing());
+    }
+    let names = |folder: &Path| -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        for entry in fs::read_dir(folder).map_err(|_| missing())? {
+            let entry = entry.map_err(|error| format!("cannot read {}: {error}", folder.display()))?;
+            if let Some(name) = entry.file_name().to_str().filter(|name| !name.starts_with('.')) {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort();
+        Ok(names)
+    };
+    let libraries = names(&framework.join("Libraries"))?
+        .into_iter()
+        .filter(|name| is_plain_dylib_name(name))
+        .collect();
+    Ok(CefParts {
+        entries: names(framework)?,
+        libraries,
+    })
 }
 
 /// Whether the `Info.plist` text `plist` is of a bundle with Sucrose's identifier.
@@ -387,10 +522,49 @@ fn assemble(plan: &BundlePlan, bundle: &Path) -> Result<(), String> {
     for (from, to) in &plan.files {
         fs::copy(from, place(to)?).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
     }
+    for (from, to) in &plan.trees {
+        copy_tree_with_links(from, &place(to)?).map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+    }
     for (to, text) in &plan.texts {
         fs::write(place(to)?, text).map_err(|error| format!("cannot write {to}: {error}"))?;
     }
+    for (at, target) in &plan.links {
+        make_link(Path::new(target), &place(at)?).map_err(|error| format!("cannot link {at}: {error}"))?;
+    }
     Ok(())
+}
+
+/// Copies a folder tree as it is: folders (empty ones too), files with their modes (`fs::copy`, which clones on APFS) and
+/// symbolic links with the target they name, never followed: a followed link would break a framework's signature.
+fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let destination = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            make_link(&fs::read_link(entry.path())?, &destination)?;
+        } else if kind.is_dir() {
+            copy_tree_with_links(&entry.path(), &destination)?;
+        } else {
+            fs::copy(entry.path(), &destination)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_link(target: &Path, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, at)
+}
+
+/// The task runs on macOS only; elsewhere a link is an error, because making one on Windows needs a privilege.
+#[cfg(not(unix))]
+fn make_link(_target: &Path, at: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("a link is made on macOS only: {}", at.display()),
+    ))
 }
 
 /// Renames `staged` to `bundle`. A bundle of Sucrose that is there moves to `previous` first and comes back when the
@@ -448,14 +622,33 @@ mod tests {
         }
     }
 
+    /// The names of the flat framework CEF's maker ships.
+    fn flat_cef() -> CefParts {
+        CefParts {
+            entries: [CEF_BINARY, "Libraries", "Resources"].map(str::to_owned).to_vec(),
+            libraries: ["libEGL.dylib", "libGLESv2.dylib"].map(str::to_owned).to_vec(),
+        }
+    }
+
     fn sample() -> BundlePlan {
         plan(
             Path::new("build"),
             Path::new("icon.icns"),
             &["libass.9.dylib".to_owned(), LIBMPV.to_owned()],
-            &license_files(Path::new("root")),
+            &flat_cef(),
+            &license_files(Path::new("root"), Path::new("dist")),
             LegacyVersion::new(26, 11, 22, 1),
         )
+    }
+
+    const FRAMEWORK_IN: &str = "Contents/Frameworks/Chromium Embedded Framework.framework";
+    const HELPER_IN: &str = "Contents/Frameworks/Sucrose Helper.app";
+
+    /// Writes `text` to the file `name` below `folder`, with its folders.
+    fn put(folder: &Path, name: &str, text: &str) {
+        let file = folder.join(name);
+        fs::create_dir_all(file.parent().expect("a parent")).expect("create");
+        fs::write(file, text).expect("write");
     }
 
     fn text_of<'a>(plan: &'a BundlePlan, to: &str) -> &'a str {
@@ -512,10 +705,13 @@ mod tests {
                 "Contents/MacOS/sucrose-portal",
                 "Contents/Frameworks/mpv/libass.9.dylib",
                 "Contents/Frameworks/mpv/libmpv.2.dylib",
+                "Contents/Frameworks/Sucrose Helper.app/Contents/MacOS/Sucrose Helper",
                 "Contents/Resources/sucrose.icns",
                 "Contents/Resources/licenses/Sucrose-GPL-3.0.txt",
                 "Contents/Resources/licenses/libmpv-macos-source-offer.txt",
                 "Contents/Resources/licenses/libmpv-macos-licenses.md",
+                "Contents/Resources/licenses/CEF-LICENSE.txt",
+                "Contents/Resources/licenses/CEF-CREDITS.html",
             ]
         );
         assert_eq!(plan.files[0].0, Path::new("build").join("sucrose"));
@@ -525,7 +721,8 @@ mod tests {
             texts,
             [
                 "Contents/Info.plist",
-                "Contents/Library/LaunchAgents/dev.sucrose.Sucrose.login.plist"
+                "Contents/Library/LaunchAgents/dev.sucrose.Sucrose.login.plist",
+                "Contents/Frameworks/Sucrose Helper.app/Contents/Info.plist"
             ]
         );
         assert_eq!(
@@ -541,11 +738,204 @@ mod tests {
             [
                 "Sucrose.app/Contents/Frameworks/mpv/libass.9.dylib",
                 "Sucrose.app/Contents/Frameworks/mpv/libmpv.2.dylib",
+                "Sucrose.app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries/libEGL.dylib",
+                "Sucrose.app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries/libGLESv2.dylib",
+                "Sucrose.app/Contents/Frameworks/Chromium Embedded Framework.framework",
+                "Sucrose.app/Contents/Frameworks/Sucrose Helper.app",
                 "Sucrose.app/Contents/MacOS/sucrose-portal",
                 "Sucrose.app/Contents/MacOS/sucrose",
                 "Sucrose.app",
             ]
         );
+    }
+
+    #[test]
+    fn the_bundle_holds_cef_with_one_helper_app() {
+        let scratch = Scratch::new("cef");
+        let build = scratch.0.join("build");
+        let dist = scratch.0.join("dist");
+        let side = build
+            .join("cef")
+            .join(SIDE_BUNDLE)
+            .join("Contents")
+            .join("Frameworks")
+            .join(FRAMEWORK);
+        let message = cef_parts(&side).expect_err("nothing placed");
+        assert!(message.contains(FETCH_CEF), "{message}");
+        for name in [CEF_BINARY, CEF_DATA, "Libraries/libEGL.dylib", "Libraries/vk_swiftshader_icd.json"] {
+            put(&side, name, name);
+        }
+        for name in ["sucrose", "sucrose-portal", "mpv/libmpv.2.dylib"] {
+            put(&build, name, name);
+        }
+        for (from, _) in CEF_LICENSES {
+            put(&dist, from, from);
+        }
+        put(&scratch.0, "icon.icns", "icon");
+        for name in [
+            "LICENSE",
+            "xtask/licenses/libmpv-macos-source-offer.txt",
+            "xtask/licenses/libmpv-macos-licenses.md",
+        ] {
+            put(&scratch.0, name, name);
+        }
+
+        let cef = cef_parts(&side).expect("the framework");
+        assert_eq!(cef.entries, [CEF_BINARY, "Libraries", "Resources"]);
+        assert_eq!(cef.libraries, ["libEGL.dylib"], "only the dylibs are signed");
+        let plan = plan(
+            &build,
+            &scratch.0.join("icon.icns"),
+            &[LIBMPV.to_owned()],
+            &cef,
+            &license_files(&scratch.0, &dist),
+            LegacyVersion::new(26, 11, 22, 1),
+        );
+
+        let helper = format!("{HELPER_IN}/Contents/MacOS/Sucrose Helper");
+        assert!(
+            plan.files.contains(&(build.join("sucrose"), helper.clone())),
+            "the helper's program is a copy of sucrose"
+        );
+        let helpers = plan.files.iter().filter(|(_, to)| to.contains(".app/")).count();
+        assert_eq!(helpers, 1, "one helper app for every kind of child process");
+        let plist = text_of(&plan, &format!("{HELPER_IN}/Contents/Info.plist"));
+        for (key, value) in [
+            ("CFBundleIdentifier", "dev.sucrose.Sucrose.helper"),
+            ("CFBundleExecutable", "Sucrose Helper"),
+            ("CFBundleName", "Sucrose Helper"),
+            ("CFBundlePackageType", "APPL"),
+            ("LSUIElement", "true"),
+        ] {
+            assert_eq!(value_of(plist, key), Some(value), "{key}");
+        }
+        assert_eq!(plan.trees, [(side, format!("{FRAMEWORK_IN}/Versions/A"))]);
+        let links: Vec<(&str, &str)> = plan
+            .links
+            .iter()
+            .map(|(at, target)| {
+                let at = at.strip_prefix(FRAMEWORK_IN).expect("inside the framework");
+                (at, target.as_str())
+            })
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("/Versions/Current", "A"),
+                (
+                    "/Chromium Embedded Framework",
+                    "Versions/A/Chromium Embedded Framework"
+                ),
+                ("/Libraries", "Versions/A/Libraries"),
+                ("/Resources", "Versions/A/Resources"),
+            ]
+        );
+        for (_, name) in CEF_LICENSES {
+            let to = format!("Contents/Resources/licenses/{name}");
+            assert!(plan.files.iter().any(|(_, placed)| *placed == to), "{name}");
+        }
+
+        // Making the links needs a Unix host; the task itself runs on macOS only.
+        if cfg!(unix) {
+            let bundle = scratch.0.join("out").join(BUNDLE_NAME);
+            assemble(&plan, &bundle).expect("assembles");
+            let framework = bundle.join(FRAMEWORK_IN);
+            for through_a_link in [CEF_BINARY, CEF_DATA, "Libraries/libEGL.dylib", "Versions/Current/Resources"] {
+                assert!(framework.join(through_a_link).exists(), "{through_a_link}");
+            }
+            assert_eq!(fs::read_to_string(bundle.join(&helper)).expect("the helper"), "sucrose");
+        }
+
+        // A framework that is versioned already is copied as it is.
+        let versioned = CefParts {
+            entries: [CEF_BINARY, "Libraries", "Resources", "Versions"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..flat_cef()
+        };
+        let plan = super::plan(
+            &build,
+            Path::new("icon.icns"),
+            &[],
+            &versioned,
+            &[],
+            LegacyVersion::new(26, 11, 22, 1),
+        );
+        assert_eq!(plan.trees[0].1, FRAMEWORK_IN);
+        assert!(plan.links.is_empty());
+        assert_eq!(plan.nested[0], format!("{FRAMEWORK_IN}/Libraries/libEGL.dylib"));
+    }
+
+    #[test]
+    fn the_framework_and_the_helper_are_signed_before_the_app() {
+        let order = sign_order(&sample());
+        let at = |name: &str| {
+            let path = format!("{BUNDLE_NAME}/{name}");
+            order
+                .iter()
+                .position(|code| *code == path)
+                .unwrap_or_else(|| panic!("{path} is not signed"))
+        };
+        let framework = at(FRAMEWORK_IN);
+        let helper = at(HELPER_IN);
+        for library in ["libEGL.dylib", "libGLESv2.dylib"] {
+            assert!(at(&format!("{FRAMEWORK_IN}/Versions/A/Libraries/{library}")) < framework);
+        }
+        assert!(framework < helper && helper < at("Contents/MacOS/sucrose"));
+        assert_eq!(order.last().map(String::as_str), Some(BUNDLE_NAME), "the app last");
+        assert!(
+            !order.iter().any(|code| code.ends_with("Contents/MacOS/Sucrose Helper")),
+            "the helper's program is signed with its app"
+        );
+    }
+
+    #[test]
+    fn a_copied_tree_keeps_its_folders_files_and_empty_folders() {
+        let scratch = Scratch::new("tree");
+        let from = scratch.0.join("from");
+        put(&from, "Resources/en.lproj/locale.pak", "pak");
+        put(&from, CEF_BINARY, "binary");
+        fs::create_dir_all(from.join("Resources").join("empty.lproj")).expect("create");
+
+        let to = scratch.0.join("to").join("Versions").join("A");
+        copy_tree_with_links(&from, &to).expect("copied");
+
+        let read = |name: &str| fs::read_to_string(to.join(name)).expect(name);
+        assert_eq!(read("Resources/en.lproj/locale.pak"), "pak");
+        assert_eq!(read(CEF_BINARY), "binary");
+        assert!(to.join("Resources").join("empty.lproj").is_dir());
+        assert_eq!(fs::read_dir(to.join("Resources")).expect("read").count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_tree_keeps_its_links_and_modes() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let scratch = Scratch::new("links");
+        let from = scratch.0.join("from");
+        put(&from, "Versions/A/Program", "program");
+        put(&from, "Versions/A/Libraries/libEGL.dylib", "library");
+        put(&from, "Versions/A/Resources/Info.plist", "plist");
+        let program = from.join("Versions/A/Program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("mode");
+        symlink("A", from.join("Versions/Current")).expect("link");
+        for name in ["Program", "Libraries", "Resources"] {
+            symlink(format!("Versions/Current/{name}"), from.join(name)).expect("link");
+        }
+
+        let to = scratch.0.join("to");
+        copy_tree_with_links(&from, &to).expect("copied");
+
+        let link = |name: &str| fs::read_link(to.join(name)).expect("a link");
+        assert_eq!(link("Versions/Current"), Path::new("A"));
+        for name in ["Program", "Libraries", "Resources"] {
+            assert_eq!(link(name), Path::new("Versions/Current").join(name), "{name}");
+        }
+        let copied = fs::symlink_metadata(to.join("Versions/A/Program")).expect("the program");
+        assert!(copied.is_file());
+        assert_eq!(copied.permissions().mode() & 0o777, 0o755);
+        assert_eq!(fs::read_to_string(to.join("Program")).expect("through the links"), "program");
     }
 
     #[test]
@@ -648,6 +1038,7 @@ mod tests {
         let plan = BundlePlan {
             files: vec![(source, "Contents/MacOS/sucrose".to_owned())],
             texts: vec![("Contents/Info.plist".to_owned(), info_plist("1.2.3", "1.2.3.4"))],
+            ..BundlePlan::default()
         };
         let out = scratch.0.join("out");
         let bundle = out.join(BUNDLE_NAME);

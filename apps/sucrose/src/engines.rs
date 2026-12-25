@@ -34,8 +34,8 @@ pub const ALL: [EngineId; 7] = [
 /// What a Use or a start says when no engine can play the wallpaper's type (UI-SPEC, Use-disabled reason 4).
 pub const NO_ENGINE: &str = "No installed engine can play this wallpaper.";
 
-/// The files CEF needs next to the executable (D-028): the library, its Chromium helper, the data files and the
-/// V8 snapshot.
+/// The files CEF needs next to the executable on Windows (D-028): the library, its Chromium helper, the data files and
+/// the V8 snapshot. On macOS the framework's loader names them ([`sucrose_engine_cef::loader::locate`]).
 const CEF_FILES: [&str; 5] = [
     "libcef.dll",
     "chrome_elf.dll",
@@ -44,7 +44,7 @@ const CEF_FILES: [&str; 5] = [
     "v8_context_snapshot.bin",
 ];
 
-/// The folders CEF needs next to the executable.
+/// The folders CEF needs next to the executable on Windows.
 const CEF_DIRS: [&str; 1] = ["locales"];
 
 /// The name the user knows an engine by, for the log (the tray tooltip uses [`tray_label`]).
@@ -367,8 +367,9 @@ fn state_view(availability: &Availability) -> EngineState {
 
 /// Builds the report for this machine from files and the registry, without loading anything (D-028): libmpv and libVLC
 /// where their loaders look (on macOS a library without code for this processor, read from its header, counts as no
-/// build for it), CEF with its files next to the executable, WebView2 from the version of the installed runtime, and
-/// the built-in engines by what this build holds.
+/// build for it), CEF with its files next to the executable (on macOS its framework with its data and its helper app,
+/// in Sucrose.app or the side bundle of a build folder), WebView2 from the version of the installed runtime, and the
+/// built-in engines by what this build holds.
 pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     let found = platform.vc_redist(Arch::current());
     // The loader reads the installed runtime's version; no WebView is created in the service (D-008, D-028).
@@ -454,7 +455,7 @@ fn detect_with(
             sucrose_engine_vlc::loader::locate(exe_dir, path_var).as_deref(),
             lacks_code,
         ),
-        EngineId::Cef => cef_state(exe_dir, exists, vc_missing.clone()),
+        EngineId::Cef => cef_state(exe_dir, exists, lacks_code, vc_missing.clone()),
         EngineId::OsWebView => webview2_state(sucrose_engine_webview2::BUILT, webview2_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
         EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
@@ -500,10 +501,15 @@ fn built_in_video_state(built: bool) -> Availability {
     built_in_gif_state(built)
 }
 
-/// CEF: built for this architecture, its files next to the executable and its prerequisite installed.
-fn cef_state(exe_dir: &Path, exists: &dyn Fn(&Path) -> bool, vc_missing: Option<Hint>) -> Availability {
+/// CEF: built for this architecture, its files there ([`cef_files_state`]) and its prerequisite installed.
+fn cef_state(
+    exe_dir: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+    lacks_code: &dyn Fn(&Path) -> bool,
+    vc_missing: Option<Hint>,
+) -> Availability {
     if !sucrose_engine_cef::BUILT {
-        // Windows on another architecture has no pinned dist; the other systems get theirs in a later round.
+        // Windows and macOS on another architecture have no pinned dist; Linux gets CEF in a later phase.
         let why = if sucrose_engine_cef::NO_BUILD_FOR_ARCHITECTURE {
             Unsupported::Architecture
         } else {
@@ -511,11 +517,8 @@ fn cef_state(exe_dir: &Path, exists: &dyn Fn(&Path) -> bool, vc_missing: Option<
         };
         return Availability::Unsupported { why };
     }
-    let present = |name: &&str| exists(&exe_dir.join(name));
-    if !CEF_FILES.iter().all(present) || !CEF_DIRS.iter().all(present) {
-        return Availability::Missing {
-            hint: Hint::FilesMissing,
-        };
+    if let Some(state) = cef_files_state(cfg!(target_os = "macos"), exe_dir, exists, lacks_code) {
+        return state;
     }
     if let Some(hint) = vc_missing {
         return Availability::Missing { hint };
@@ -523,6 +526,30 @@ fn cef_state(exe_dir: &Path, exists: &dyn Fn(&Path) -> bool, vc_missing: Option<
     Availability::Installed {
         version: Some(sucrose_engine_cef::CEF_VERSION.to_owned()),
     }
+}
+
+/// What CEF's files say, `None` when everything is there. On Windows they lie next to the executable. On macOS (`mac`)
+/// they are the framework, its data and the helper app where the loader looks for them, and a framework without code
+/// for this processor means that there is no build for it (06-CONTEXT D-05).
+fn cef_files_state(
+    mac: bool,
+    exe_dir: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+    lacks_code: &dyn Fn(&Path) -> bool,
+) -> Option<Availability> {
+    let missing = Availability::Missing {
+        hint: Hint::FilesMissing,
+    };
+    if mac {
+        let Some(files) = sucrose_engine_cef::loader::locate(exe_dir, exists) else {
+            return Some(missing);
+        };
+        return lacks_code(&files.framework).then_some(Availability::Unsupported {
+            why: Unsupported::Architecture,
+        });
+    }
+    let present = |name: &&str| exists(&exe_dir.join(name));
+    (!CEF_FILES.iter().all(present) || !CEF_DIRS.iter().all(present)).then_some(missing)
 }
 
 /// WebView2: built for this system and a runtime installed that is newer than the legacy floor (D-15, ENG-06). The
@@ -1077,11 +1104,44 @@ mod tests {
             needed: "14.40.33816.0".to_owned(),
         };
 
-        let state = cef_state(Path::new("."), &everything_there, Some(hint.clone()));
+        let state = cef_state(Path::new("."), &everything_there, &nothing_lacks, Some(hint.clone()));
 
         if sucrose_engine_cef::BUILT {
             assert_eq!(state, Availability::Missing { hint });
         }
+    }
+
+    #[test]
+    fn cef_on_macos_needs_its_framework_its_data_and_its_helper_and_code_for_this_mac() {
+        let program = Path::new("Sucrose.app").join("Contents").join("MacOS");
+        let state = |exists: &dyn Fn(&Path) -> bool, lacks_code: &dyn Fn(&Path) -> bool| {
+            cef_files_state(true, &program, exists, lacks_code)
+        };
+        let missing = Some(Availability::Missing {
+            hint: Hint::FilesMissing,
+        });
+
+        assert_eq!(state(&everything_there, &nothing_lacks), None);
+        for name in [
+            "Chromium Embedded Framework",
+            "icudtl.dat",
+            "resources.pak",
+            "Sucrose Helper",
+        ] {
+            assert_eq!(state(&|path| !path.ends_with(name), &nothing_lacks), missing, "{name}");
+        }
+        // The files Windows needs are not what a Mac is asked for.
+        assert_eq!(
+            state(&|path| path.ends_with("libcef.dll"), &nothing_lacks),
+            missing
+        );
+        assert_eq!(
+            state(&everything_there, &|path| path
+                .ends_with("Chromium Embedded Framework")),
+            Some(Availability::Unsupported {
+                why: Unsupported::Architecture
+            })
+        );
     }
 
     #[test]

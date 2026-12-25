@@ -1452,6 +1452,19 @@ pub(crate) fn dist_fetched(target_dir: &Path, arch: &str) -> bool {
     })
 }
 
+/// The extracted macOS CEF dist of `arch` (a manifest name: `x86_64` or `aarch64`) below `target_dir`, which holds the
+/// license texts Sucrose.app ships; nothing is read from disk.
+///
+/// # Errors
+/// An architecture the manifest pins no macOS CEF for.
+pub(crate) fn macos_cef_dist(arch: &str, target_dir: &Path) -> Result<PathBuf, String> {
+    parse_manifest(MANIFEST)?
+        .iter()
+        .find(|pin| pin.is_cef() && pin.os() == "macos" && pin.arch == arch)
+        .map(|pin| cef_dist_dir(pin, target_dir))
+        .ok_or_else(|| format!("no macOS CEF is pinned for {arch}"))
+}
+
 /// Where `fetch-engines` keeps the files of one architecture, for the package (05-92): the libmpv DLL, the extracted CEF dist and
 /// the extracted libVLC dist (`libvlc.dll`, `libvlccore.dll`, `plugins/` and the `COPYING.txt` of its archive).
 pub(crate) struct EngineFolders {
