@@ -990,9 +990,14 @@ fn cef_asks_the_person_nothing() {
         &quadrant_blocks(Some(ARRIVED)),
         &folder.join("cef-asks.png"),
     );
+    let log = stage.slot_log(renderer.slot);
     println!(
         "macos engines: {NAME}: refused by Sucrose's handler: {}",
-        stage.slot_log(renderer.slot).contains("which is refused")
+        log.contains("which is refused")
+    );
+    assert!(
+        !log.contains("CEF did not take the preference"),
+        "Chromium's own lookup of a failed page stays on: {log}"
     );
     let helpers = helpers_of(&mut fixture, renderer.pid, &[CEF_HELPER]);
     assert!(!helpers.is_empty(), "no helper of CEF: {:?}", process_table());

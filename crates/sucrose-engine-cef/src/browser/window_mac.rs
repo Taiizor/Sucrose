@@ -69,16 +69,24 @@ pub(super) fn settings_paths(_start: &CefStart) -> Result<SettingsPaths, CefErro
 
 /// Sets what has to be set on the profile before the browser is made. Call it once CEF's context is ready.
 pub(super) fn prepare_context() {
+    // CEF refuses the call without a string for the error. An empty one made from text is a string; `CefString::default()`
+    // is handed over as null.
+    let mut error = CefString::from("");
     let set = request_context_get_global_context().is_some_and(|context| {
         let Some(mut off) = value_create() else {
             return false;
         };
         off.set_bool(0) == 1
-            && context.set_preference(Some(&CefString::from(ALTERNATE_ERROR_PAGES)), Some(&mut off), None) == 1
+            && context.set_preference(
+                Some(&CefString::from(ALTERNATE_ERROR_PAGES)),
+                Some(&mut off),
+                Some(&mut error),
+            ) == 1
     });
     if !set {
         tracing::warn!(
             preference = ALTERNATE_ERROR_PAGES,
+            %error,
             "CEF did not take the preference; macOS may ask about the local network after a page failed to load"
         );
     }
