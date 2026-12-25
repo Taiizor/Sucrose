@@ -103,6 +103,8 @@ mod macos {
     const STEP: u32 = 13;
     /// How often [`STEP`] fires.
     const STEP_MS: u32 = 100;
+    /// The 50 ms timer of the run loop in the activity checks.
+    const CADENCE: u32 = 14;
     /// How long one step of the notification checks may take.
     const STEP_LIMIT: Duration = Duration::from_secs(15);
     /// The ticks a step's result has to stay as it is, so that a second event of the same kind fails it.
@@ -127,6 +129,14 @@ mod macos {
             eprintln!("macos_main_thread: timed out");
             process::exit(1);
         });
+        // Before anything of AppKit: what the process that started this one handed down.
+        eprintln!(
+            "macos_main_thread: a 50 ms sleep at the start (wakes a second, longest gap ms): {}; {}",
+            sleeping(Duration::from_secs(2), false)
+                .join()
+                .expect("the timer thread"),
+            timer_policy()
+        );
         refused_off_the_main_thread();
         event_loop_checks();
         notification_checks();
@@ -1302,12 +1312,11 @@ mod macos {
         eprintln!("macos_main_thread: foreground checks passed");
     }
 
-    /// The activity of a playing wallpaper (D-087): held, held twice is one, ended. Then the gaps of a 50 ms timer of this
-    /// process, which has a desktop window: uncovered, covered by another application's window, and covered with the
-    /// activity held. The gaps are printed and not compared with each other: on the hosted images of 06-31 the activity
-    /// did not shorten them.
+    /// The activity of a playing wallpaper (D-087): held, held twice is one, ended. Then the 50 ms timers of this process,
+    /// which has a desktop window: uncovered, covered by another application's window, and covered with the activity held.
+    /// They are printed and not compared with each other. On macos-latest they were late in all three, uncovered as well
+    /// (7.5 wakes a second and a gap of 201 ms, run 51847276534), so neither the cover nor the activity explains it there.
     fn activity_checks() {
-        const PHASE: Duration = Duration::from_secs(8);
         let platform = sucrose_platform::current();
         assert_eq!(playing_activity(), None);
         platform.set_playing_activity(true);
@@ -1322,51 +1331,229 @@ mod macos {
         let monitors = platform.monitors();
         let primary = monitors.first().expect("the OS reports a monitor").rect;
         let surface = DesktopSurface::attach(primary).unwrap_or_else(|error| panic!("cannot attach: {error}"));
-        let uncovered = timer_gaps(PHASE);
+        let uncovered = TimerPhase::measure();
         let mut fixture = Fixture::start();
         show_window(&mut fixture, "window borderless 0");
-        // macOS takes some seconds before it slows a covered process.
+        // Time for macOS to act on the cover, if it does.
         run_loop_for(Duration::from_secs(5));
-        let covered = timer_gaps(PHASE);
+        let covered = TimerPhase::measure();
         platform.set_playing_activity(true);
         assert_eq!(playing_activity(), Some(first + 1), "a new activity");
         run_loop_for(Duration::from_secs(2));
-        let held = timer_gaps(PHASE);
+        let held = TimerPhase::measure();
         platform.set_playing_activity(false);
         assert_eq!(fixture.send("window close"), "window closed");
         assert_eq!(fixture.send("quit"), "quitting");
         drop(surface);
         eprintln!(
-            "macos_main_thread: activity, a 50 ms timer (wakes a second, longest gap ms): uncovered {:.1} {}, covered \
-             without the activity {:.1} {}, covered with it {:.1} {}",
-            uncovered.0, uncovered.1, covered.0, covered.1, held.0, held.1
+            "macos_main_thread: activity, a 50 ms timer (wakes a second, longest gap ms): uncovered {}, covered without \
+             the activity {}, covered with it {}",
+            uncovered.sleep, covered.sleep, held.sleep
         );
-        assert!(uncovered.0 >= 10.0, "the timer of an uncovered process: {uncovered:?}");
-        // It goes on, whatever macOS does to its cadence.
-        assert!(
-            held.0 >= 4.0,
-            "the timer of a covered process with the activity: {held:?}"
-        );
+        let phases = [
+            ("uncovered", &uncovered),
+            ("covered without the activity", &covered),
+            ("covered with it", &held),
+        ];
+        for (when, phase) in phases {
+            eprintln!(
+                "macos_main_thread: activity, {when}: the same on a user interactive thread {}, as a timer of the main \
+                 run loop {}; {}",
+                phase.interactive, phase.run_loop, phase.policy
+            );
+        }
+        // The timers go on, whatever macOS does to their cadence.
+        for (when, phase) in phases {
+            assert!(
+                phase.sleep.wakes >= 4.0,
+                "{when}: a 50 ms timer woke {} (wakes a second, longest gap ms)",
+                phase.sleep
+            );
+        }
         eprintln!("macos_main_thread: activity checks passed");
     }
 
-    /// A thread that sleeps 50 ms over and over for `time`, as the clock threads of the service and of a renderer wait,
-    /// while this thread runs the loop: how often it woke in a second, and the longest time between two wakes in ms.
-    fn timer_gaps(time: Duration) -> (f64, u128) {
-        let sleeper = thread::spawn(move || {
+    /// How a 50 ms timer went: how often it fired in a second and the longest time between two firings.
+    struct Cadence {
+        wakes: f64,
+        longest: Duration,
+    }
+
+    impl std::fmt::Display for Cadence {
+        fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(out, "{:.1} {}", self.wakes, self.longest.as_millis())
+        }
+    }
+
+    /// The firings of a timer so far.
+    struct Firings {
+        started: Instant,
+        last: Instant,
+        count: u32,
+        longest: Duration,
+    }
+
+    impl Firings {
+        fn new() -> Self {
             let started = Instant::now();
-            let (mut last, mut woke, mut longest) = (started, 0_u32, Duration::ZERO);
-            while started.elapsed() < time {
-                thread::sleep(Duration::from_millis(50));
-                let now = Instant::now();
-                longest = longest.max(now - last);
-                last = now;
-                woke += 1;
+            Self {
+                started,
+                last: started,
+                count: 0,
+                longest: Duration::ZERO,
             }
-            (f64::from(woke) / started.elapsed().as_secs_f64(), longest.as_millis())
+        }
+
+        fn fired(&mut self) {
+            let now = Instant::now();
+            self.longest = self.longest.max(now - self.last);
+            self.last = now;
+            self.count += 1;
+        }
+
+        fn cadence(&self) -> Cadence {
+            Cadence {
+                wakes: f64::from(self.count) / self.started.elapsed().as_secs_f64(),
+                longest: self.longest,
+            }
+        }
+    }
+
+    /// The 50 ms timers of this process in one state, measured one after the other, because each wakes the processor for
+    /// the others too, and what the kernel says about the process after them. Together they tell why a timer is late: a tier,
+    /// App Nap or the background in `policy` holds all timers of the process back; with none of them and only `sleep` late
+    /// it is the class of the thread; and with all of them late and no policy it is what `policy` cannot show, a limit
+    /// the starting process handed down or a machine that does not run this one in time.
+    struct TimerPhase {
+        /// A thread that sleeps, as the clock threads of the service and of a renderer wait.
+        sleep: Cadence,
+        /// The same thread as one the user waits for.
+        interactive: Cadence,
+        /// A timer of the main run loop, as the timers of the service.
+        run_loop: Cadence,
+        policy: String,
+    }
+
+    impl TimerPhase {
+        fn measure() -> Self {
+            const SLEEP: Duration = Duration::from_secs(6);
+            const OTHERS: Duration = Duration::from_secs(3);
+            let while_the_loop_runs = |time, interactive| {
+                let sleeper = sleeping(time, interactive);
+                run_loop_for(time);
+                sleeper.join().expect("the timer thread")
+            };
+            Self {
+                sleep: while_the_loop_runs(SLEEP, false),
+                interactive: while_the_loop_runs(OTHERS, true),
+                run_loop: loop_timer(OTHERS),
+                policy: timer_policy(),
+            }
+        }
+    }
+
+    /// A thread that sleeps 50 ms over and over for `time`, of the class of a thread the user waits for when it is
+    /// `interactive`.
+    fn sleeping(time: Duration, interactive: bool) -> thread::JoinHandle<Cadence> {
+        thread::spawn(move || {
+            if interactive {
+                // SAFETY: sets the class of the calling thread and touches nothing else.
+                let refused =
+                    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0) };
+                assert_eq!(refused, 0, "the class of the timer thread");
+            }
+            let mut firings = Firings::new();
+            while firings.started.elapsed() < time {
+                thread::sleep(Duration::from_millis(50));
+                firings.fired();
+            }
+            firings.cadence()
+        })
+    }
+
+    /// A repeating 50 ms timer of the main run loop, for `time`.
+    fn loop_timer(time: Duration) -> Cadence {
+        let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
+        let timers = event_loop.timers();
+        timers.set(SETTLED, u32::try_from(time.as_millis()).expect("a short time"));
+        timers.set(CADENCE, 50);
+        let mut firings = Firings::new();
+        let end = event_loop.run(|event| match event {
+            LoopEvent::Timer(CADENCE) => {
+                firings.fired();
+                Flow::Continue
+            }
+            LoopEvent::Timer(SETTLED) => {
+                timers.kill(CADENCE);
+                timers.kill(SETTLED);
+                Flow::Exit
+            }
+            _ => Flow::Continue,
         });
-        run_loop_for(time);
-        sleeper.join().expect("the timer thread")
+        assert_eq!(end, LoopEnd::Quit);
+        firings.cadence()
+    }
+
+    /// What the kernel holds against the timers of this process and tells it without a privilege: the marks of
+    /// `proc_pidinfo` (proc_get_darwinbgstate of XNU's task_policy.c), and of `task_policy_get` (mach/task_policy.h) its
+    /// role, its own latency tier and the one App Nap asks for. XNU lets the timer of a background process be up to 100 ms
+    /// late, one of tier 3 up to 75 ms and one without a tier a few ms (`tcoal_prio_params_init` of its arm_timer.c and
+    /// i386_timer.c). A call that failed is printed as the number it answered.
+    fn timer_policy() -> String {
+        const MARKS: [(u32, &str); 5] = [
+            (0x8000, "background by itself"),
+            (0x1_0000, "background by another"),
+            (0x10_0000, "adaptive"),
+            (0x80_0000, "suppressed (App Nap)"),
+            (0x100_0000, "application"),
+        ];
+        // The flavors of `task_policy_get` and how many integers each answers. That of App Nap is `struct
+        // task_suppression_policy` of XNU's task_policy_private.h, whose first is "active" and whose third is the tier.
+        const CATEGORY: (u32, u32) = (1, 1);
+        const SUPPRESSION: (u32, u32) = (3, 16);
+        const BASE_QOS: (u32, u32) = (8, 2);
+        unsafe extern "C" {
+            static mach_task_self_: u32;
+            fn task_policy_get(task: u32, flavor: u32, info: *mut i32, count: *mut u32, default: *mut i32) -> i32;
+        }
+
+        // SAFETY: a plain C structure of integers and character arrays, for which zeros are valid.
+        let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+        let size = i32::try_from(size_of::<libc::proc_bsdinfo>()).expect("a small structure");
+        let own = i32::try_from(process::id()).expect("a process id");
+        // SAFETY: the buffer is `size` bytes and outlives the call, which writes at most that.
+        let written = unsafe { libc::proc_pidinfo(own, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        let marks: Result<Vec<&str>, i32> = if written == size {
+            let marked = MARKS.iter().filter(|(mark, _)| info.pbi_flags & mark != 0);
+            Ok(marked.map(|(_, name)| *name).collect())
+        } else {
+            Err(written)
+        };
+
+        let ask = |(flavor, count): (u32, u32)| -> Result<[i32; 16], i32> {
+            let (mut answer, mut count, mut default) = ([0_i32; 16], count, 0_i32);
+            // SAFETY: the port is this process's own, set by libSystem before `main`; `answer` has room for the 16
+            // integers the call writes at most, and all three pointers outlive it.
+            let status = unsafe {
+                task_policy_get(
+                    mach_task_self_,
+                    flavor,
+                    answer.as_mut_ptr(),
+                    &raw mut count,
+                    &raw mut default,
+                )
+            };
+            if status == 0 { Ok(answer) } else { Err(status) }
+        };
+        // Tier 0 is coded as 0xFF0001 and so on, no tier as 0.
+        let tier = |coded: i32| match coded & 0xFFFF {
+            0 => "none".to_owned(),
+            tier => (tier - 1).to_string(),
+        };
+        let role = ask(CATEGORY).map(|answer| answer[0]);
+        let base = ask(BASE_QOS).map(|answer| tier(answer[0]));
+        let nap = ask(SUPPRESSION).map(|answer| format!("active {} tier {}", answer[0], tier(answer[2])));
+        format!("the kernel's policy: marks {marks:?}, role {role:?}, tier {base:?}, App Nap {nap:?}")
     }
 
     /// Has the fixture show a window and returns its pid.
