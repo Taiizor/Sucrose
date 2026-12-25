@@ -143,7 +143,7 @@ mod macos {
         // writes the next one.
         let files: [(&str, &[(u32, u32)]); 3] = [
             ("tone.mp4", &[(1280, 720)]),
-            ("odd.mp4", &[(853, 479), (852, 478), (854, 480)]),
+            ("odd.mp4", &[(853, 479), (852, 478)]),
             ("rotated.mp4", &[(720, 1280)]),
         ];
         for monitor in displays {
@@ -163,7 +163,7 @@ mod macos {
     /// file plays from its start again, and a change during a pass counts from its end. The gap at a wrap is measured,
     /// not judged: no loop is claimed gapless (06-PROBE.md, c_avf_loop).
     fn loop_checks(monitor: &MonitorInfo) {
-        for (file, wraps) in [("tone.mp4", 1), ("short.mp4", 4), ("silent.mp4", 1)] {
+        for (file, wraps, exact) in [("tone.mp4", 1, true), ("short.mp4", 4, false), ("silent.mp4", 1, true)] {
             let mut playing = Playing::start(monitor, file, PlaybackSettings::default());
             playing.wait_first_frame();
             let mut last = None;
@@ -189,6 +189,9 @@ mod macos {
                 playing.clock().loop_gen(),
                 longest.as_millis()
             );
+            // Half a second into the next 6 s a wrap was counted once.
+            let loops = playing.clock().loop_gen();
+            assert!(loops == wraps || (!exact && loops > wraps), "{file}: {loops} wraps");
         }
 
         // Off from the start: the pass ends and stays; on again: from the start; off: it stays again.
@@ -210,10 +213,9 @@ mod macos {
         playing.run_for(Duration::from_millis(800));
         playing.wait_at_end("the end after Loop Mode was turned off");
         let loops = playing.clock().loop_gen();
-        // Past the time in which the looper that was told to stop puts the queue back.
-        playing.run_for(Duration::from_secs(3));
+        playing.run_for(Duration::from_secs(1));
         assert_eq!(playing.clock().loop_gen(), loops, "the ended file stays");
-        playing.shows_picture("the last frame after a looper");
+        playing.shows_picture("the last frame after Loop Mode was on");
         eprintln!(
             "macos_player: loop off and on: loop_gen {loops}, position {:?}",
             playing.clock().position_s()
@@ -243,7 +245,73 @@ mod macos {
         let to = playing.position();
         assert!(to > from, "it plays on: {from} then {to}");
         eprintln!("macos_player: loop off and on within a pass: {before:.3}, {after:.3}, then {from:.3} to {to:.3}");
+        moved_checks(monitor);
         eprintln!("macos_player: loop checks passed");
+    }
+
+    /// A pass that did not play from its start to its end still wraps once or ends once: after a jump, after a Heavy
+    /// pause in the middle and at the end, and with Loop Mode turned off right after a wrap and right before one.
+    fn moved_checks(monitor: &MonitorInfo) {
+        let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+        playing.wait_first_frame();
+        playing.jump(5.0);
+        playing.wraps_once("a jump");
+        playing.pause(true, PauseLevel::Light);
+        playing.jump(5.0);
+        playing.run_for(Duration::from_millis(500));
+        playing.pause(true, PauseLevel::Heavy);
+        playing.run_for(Duration::from_millis(500));
+        playing.pause(false, PauseLevel::Heavy);
+        playing.wait_first_frame();
+        playing.wraps_once("a heavy pause");
+
+        // The copy that was sought comes round again.
+        let mut playing = Playing::start(monitor, "short.mp4", PlaybackSettings::default());
+        playing.wait_first_frame();
+        playing.jump(0.25);
+        playing.wait("wraps after a jump in a short file", |playing| {
+            let loops = playing.clock().loop_gen();
+            (loops >= 6, format!("loop_gen {loops}"))
+        });
+
+        // The end is no place to go to: the last frame is.
+        let settings = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
+        };
+        let mut playing = Playing::start(monitor, "short.mp4", settings);
+        playing.wait_first_frame();
+        playing.wait_at_end("the end before a heavy pause");
+        playing.pause(true, PauseLevel::Light);
+        playing.pause(true, PauseLevel::Heavy);
+        playing.run_for(Duration::from_millis(500));
+        playing.pause(false, PauseLevel::Heavy);
+        playing.wait_first_frame();
+        playing.wait_at_end("the end after a heavy pause");
+        playing.shows_picture("the last frame after a heavy pause");
+        assert_eq!(playing.clock().loop_gen(), 0, "an ended file stays ended");
+
+        for after in [Duration::ZERO, Duration::from_millis(400)] {
+            let mut playing = Playing::start(monitor, "short.mp4", PlaybackSettings::default());
+            playing.wait_first_frame();
+            playing.wait("a wrap", |playing| {
+                let loops = playing.clock().loop_gen();
+                (loops >= 1, format!("loop_gen {loops}"))
+            });
+            playing.run_for(after);
+            playing.engine.set_loop(false).expect("Loop Mode off");
+            playing.wait_at_end("the end after Loop Mode was turned off at a wrap");
+            // Past the time in which the looper puts the queue back as it found it.
+            playing.run_for(Duration::from_millis(2500));
+            playing.wait_at_end("the end once the looper is done");
+            eprintln!(
+                "macos_player: loop off {} ms after a wrap: loop_gen {}, position {:?}",
+                after.as_millis(),
+                playing.clock().loop_gen(),
+                playing.clock().position_s()
+            );
+            playing.shows_picture("the last frame after a loop turned off at a wrap");
+        }
     }
 
     /// Light stops and goes on from the same frame; Heavy lets the file go and keeps the position; both also before the
@@ -348,8 +416,8 @@ mod macos {
         eprintln!("macos_player: pause checks passed");
     }
 
-    /// The byte rule on the real files, and what the player itself does with the files it may not know: a picture or the
-    /// sentence that names mpv, never a hang.
+    /// The byte rule on the real files, and what the player itself does with a file the rule lets through and with
+    /// one it does not: a picture, and the sentence that names mpv, never a hang.
     fn refusal_checks(monitor: &MonitorInfo) {
         let tone_video = workspace_target().join("tone-video/Library/tone-video/tone.avi");
         assert!(
@@ -369,8 +437,8 @@ mod macos {
         assert_eq!(read(&video("webm-named.mp4")), Some(Refusal::Matroska));
         eprintln!("macos_player: refusal by the bytes checked, AV1 decoder {av1}");
 
-        // The expectations are c_avf_plays of 06-PROBE.md: the hosted images play the tone AVI and not the WebM header.
-        for (file, expected) in [(tone_video, "a picture"), (video("header.webm"), "a failure")] {
+        // As c_avf_plays of 06-PROBE.md measured on all four hosted images: the tone AVI plays, the WebM header does not.
+        for (file, plays) in [(tone_video, true), (video("header.webm"), false)] {
             let name = file.file_name().expect("a file").to_string_lossy().into_owned();
             let mut playing = Playing::start_file(monitor, &file, PlaybackSettings::default());
             let since = Instant::now();
@@ -381,18 +449,14 @@ mod macos {
                 (done, format!("started {}", playing.clock().has_started()))
             });
             let took = since.elapsed();
+            eprintln!(
+                "macos_player: {name} after {} ms: {}",
+                took.as_millis(),
+                failure.as_deref().unwrap_or("a picture")
+            );
             match &failure {
-                Some(failure) => {
-                    eprintln!(
-                        "macos_player: {name} after {} ms (expected {expected}): {failure}",
-                        took.as_millis()
-                    );
-                    assert!(failure.contains("Choose mpv"), "{failure}");
-                }
-                None => eprintln!(
-                    "macos_player: {name} after {} ms (expected {expected}): a picture",
-                    took.as_millis()
-                ),
+                Some(failure) => assert!(!plays && failure.contains("Choose mpv"), "{name}: {failure}"),
+                None => assert!(plays, "{name} has no picture to show"),
             }
             assert!(
                 took < Duration::from_secs(10),
@@ -557,6 +621,23 @@ mod macos {
         fn pause(&mut self, paused: bool, level: PauseLevel) {
             self.engine.set_paused(paused, level).expect("a pause or a resume");
             self.pump.on_wake();
+        }
+
+        /// Waits until the 6 s file is over, and checks that its next pass was counted once and plays on.
+        fn wraps_once(&mut self, after: &str) {
+            let before = self.clock().loop_gen();
+            self.wait(&format!("the wrap after {after}"), |playing| {
+                let (position, loops) = (playing.clock().position_s(), playing.clock().loop_gen());
+                (
+                    loops > before && position.is_some_and(|position| position < 3.0),
+                    format!("loop_gen {loops}, position {position:?}"),
+                )
+            });
+            let from = self.position();
+            self.run_for(Duration::from_millis(500));
+            let (to, loops) = (self.position(), self.clock().loop_gen());
+            eprintln!("macos_player: the wrap after {after}: {from:.3} to {to:.3}, loop_gen {before} to {loops}");
+            assert!(to > from && loops == before + 1, "one wrap after {after}");
         }
 
         /// Jumps to `position` and lets the player carry it out.
