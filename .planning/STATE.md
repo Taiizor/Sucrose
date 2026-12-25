@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-43-PLAN.md
-last_updated: "2026-12-25T09:50:00.178Z"
+stopped_at: Completed 06-44-PLAN.md
+last_updated: "2026-12-25T10:58:03.293Z"
 last_activity: 2026-12-25
 last_activity_desc: Phase 06 execution started
-state_head: b7596649745798da7f6f3bd738c17c062e15849e
+state_head: 76d765bef2efa545dd4a6426fa6582ea20c25aef
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 335
+  completed_plans: 336
   percent: 63
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 44 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Plan: 45 of 51 planned plans (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute
-Last activity: 2026-12-25 - 06-43 executed: NebulaLive on macOS is AVFoundation; a video it cannot decode (by its bytes) plays with the next engine for that run and the Portal says why and offers mpv (Portal protocol 20, D-085); tested on Windows, macOS code linted only, not run before push 4
-Next step: `/gsd-execute-phase 6` for Round C, next 06-44 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to 24dbf69e are on origin (push 2). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2026-12-25 - 06-44 executed: libVLC on macOS (two search folders, NSView, own volume as the cube root of the level, timed stop off the main thread, failed start without a video output, in Sucrose.app; D-047 amended); tested on Windows, macOS code linted only, not run before push 4
+Next step: `/gsd-execute-phase 6` for Round C, next 06-45 (06-30 and 06-31 ran the Round C probe at push 1; its verdict is in 06-PROBE.md, run 51661443686, and D-58 answers stop A). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. Commits up to 24dbf69e are on origin (push 2). MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -392,6 +392,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P41 | 3h 36min | 3 tasks | 24 files |
 | Phase 06 P42 | 43min | 2 tasks | 12 files |
 | Phase 06 P43 | 22 min | 2 tasks | 15 files |
+| Phase 06 P44 | 26 min | 2 tasks | 16 files |
 
 ## Accumulated Context
 
@@ -914,6 +915,7 @@ Recent decisions affecting current work:
 - [Phase 06]: D-085: the built-in video player of macOS is AVFoundation; a file it cannot decode plays with the next engine (D-048 amended)
 - [Phase 06]: VideoToolbox is asked about AV1 only for an AV1 file, so no other video makes the service load it
 - [Phase 06]: The Video Player row of macOS shows the built-in status line while Built-in is chosen and ready, so that text is seen
+- [Phase 06]: 06-44: on macOS libVLC's own volume gets the cube root of the level (libVLC cubes it; D-047 amended), a picture counts only with a video output (8 s, then a failed start), and app-bundle keeps VideoLAN's signatures where they verify
 
 ### Pending Todos
 
@@ -1037,6 +1039,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-25T09:49:06.207Z
-Stopped at: Completed 06-43-PLAN.md
+Last session: 2026-12-25T10:57:05.532Z
+Stopped at: Completed 06-44-PLAN.md
 Resume file: None
