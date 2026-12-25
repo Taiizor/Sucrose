@@ -492,7 +492,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 current_rect = [rect.left, rect.top, rect.right, rect.bottom];
                 place_surface(&surface, rect, picture);
                 if let Some(pump) = pump.as_mut() {
-                    pump.set_rect([rect.left, rect.top, rect.right, rect.bottom]);
+                    pump.set_rect(view_rect(rect, picture));
                 }
             }
             if let Some(pump) = pump.as_mut() {
@@ -676,6 +676,18 @@ fn rect_px([left, top, right, bottom]: [i32; 4]) -> RectPx {
         right,
         bottom,
     }
+}
+
+/// The rectangle of the view the engine draws into, as [`Assignment::view_rect`] says it for the start: the whole picture
+/// when the surface shows a part of one (D-075), else the surface's own.
+fn view_rect(rect: RectPx, picture: Option<RectPx>) -> [i32; 4] {
+    let RectPx {
+        left,
+        top,
+        right,
+        bottom,
+    } = picture.unwrap_or(rect);
+    [left, top, right, bottom]
 }
 
 /// Moves the surface onto `rect`, showing its part of `picture` when there is one, and logs where it landed.
@@ -1463,6 +1475,16 @@ mod tests {
                 assert_eq!(volume_at(id, true, has_sessions), VolumeAt::GeneratedPage);
             }
         }
+    }
+
+    #[test]
+    fn an_engine_is_told_the_picture_its_view_holds_and_not_the_part_the_surface_shows() {
+        // Two displays of 1920x1080 side by side, the second one's surface.
+        let part = rect_px([1920, 0, 3840, 1080]);
+        let picture = rect_px([0, 0, 3840, 1080]);
+
+        assert_eq!(view_rect(part, Some(picture)), [0, 0, 3840, 1080]);
+        assert_eq!(view_rect(part, None), [1920, 0, 3840, 1080]);
     }
 
     fn audio_text() -> String {

@@ -42,17 +42,14 @@ pub fn prepare_process() {
 /// surface's view, after [`prepare_process`]): on Windows in a
 /// child window of the surface ([`VideoWindow`]) that keeps libVLC's own windows below the frame the surface holds
 /// during a Heavy pause. libVLC follows its parent window by itself; the returned [`SurfacePump`] gives that window and
-/// the player the surface's new size, which the stretch mode needs (DESK-05). The calling thread must own the surface.
+/// the player the new size, which the stretch mode needs (DESK-05): the surface's, or the whole picture's where the
+/// surface shows a part of one (D-075). The calling thread must own the surface.
 ///
 /// # Errors
 /// When libVLC is missing, the window cannot be created or libVLC cannot play the file.
 pub fn start(wid: u64, assignment: &Assignment) -> Result<Started, EngineError> {
     let vlc = loader::load_default().map_err(load_failure)?;
-    let [left, top, right, bottom] = assignment.rect;
-    let size = (
-        u32::try_from(right.saturating_sub(left)).unwrap_or(0),
-        u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
-    );
+    let size = view_size(assignment);
     #[cfg(windows)]
     let window = VideoWindow::create(wid, size)?;
     #[cfg(windows)]
@@ -114,6 +111,19 @@ fn load_failure(error: LoadError) -> EngineError {
     }
 }
 
+/// The size of the view the assignment gives libVLC: the surface's, or that of the picture the surface shows a part of.
+fn view_size(assignment: &Assignment) -> (u32, u32) {
+    size_of(assignment.view_rect())
+}
+
+/// The width and height of a rectangle (left, top, right, bottom) in pixels.
+fn size_of([left, top, right, bottom]: [i32; 4]) -> (u32, u32) {
+    (
+        u32::try_from(right.saturating_sub(left)).unwrap_or(0),
+        u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
+    )
+}
+
 /// The part of the engine the surface thread drives: the new size of the surface, for the window libVLC plays in and
 /// the stretch mode.
 struct SizePump {
@@ -131,11 +141,7 @@ impl SurfacePump for SizePump {
     }
 
     fn set_rect(&mut self, rect: [i32; 4]) {
-        let [left, top, right, bottom] = rect;
-        let size = (
-            u32::try_from(right.saturating_sub(left)).unwrap_or(0),
-            u32::try_from(bottom.saturating_sub(top)).unwrap_or(0),
-        );
+        let size = size_of(rect);
         #[cfg(windows)]
         self.window.resize(size);
         self.engine.player.set_size(size);
@@ -298,7 +304,46 @@ impl EngineClock for VlcEngine {
 
 #[cfg(test)]
 mod tests {
+    use sucrose_core::{settings::EngineType, theme::WallpaperType};
+    use sucrose_engine_web::profile::ProfileKind;
+    use sucrose_ipc::protocol::{InputSettings, WebOptions};
+
     use super::*;
+    use crate::options::stretch_args;
+
+    #[test]
+    fn a_part_of_a_span_is_fitted_to_the_whole_picture_its_view_holds() {
+        // Two displays of 1920x1080 side by side: the view is as large as both, the surface shows the second one's half.
+        let part = Assignment {
+            slot: 1,
+            monitor: "test".to_owned(),
+            rect: [1920, 0, 3840, 1080],
+            source: "/themes/clip.mp4".to_owned(),
+            settings: PlaybackSettings::default(),
+            kind: WallpaperType::Video,
+            engine: EngineType::VlcPlayerLive,
+            theme_dir: "/themes".to_owned(),
+            web: WebOptions::default(),
+            input: InputSettings::default(),
+            web_profile: ProfileKind::Ephemeral,
+            time_base: None,
+            properties: None,
+            properties_kind: None,
+            arguments: None,
+            picture: Some([0, 0, 3840, 1080]),
+        };
+
+        let size = view_size(&part);
+
+        assert_eq!(size, (3840, 1080));
+        assert_eq!(
+            stretch_args(Stretch::UniformToFill, size).crop.as_deref(),
+            Some("3840:1080"),
+            "a crop of one display would leave black bars"
+        );
+        let alone = Assignment { picture: None, ..part };
+        assert_eq!(view_size(&alone), (1920, 1080));
+    }
 
     #[test]
     fn a_missing_libvlc_is_reported_as_missing_with_its_repair_hint() {

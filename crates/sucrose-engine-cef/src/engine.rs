@@ -147,7 +147,8 @@ pub struct CefPump {
     url_page: bool,
     /// The non-empty templates of the theme, read when the first snapshot arrives.
     templates: Option<Vec<(CompatibleKey, String)>>,
-    /// The left and top of the surface on the virtual screen: forwarded positions are made relative to it.
+    /// The left and top of the page on the virtual screen, which are the surface's, or those of the picture the surface shows
+    /// a part of (D-075): forwarded positions are made relative to it.
     origin: (i32, i32),
     /// What the page shows, for the listener of its property changes.
     page_kind: PageKind,
@@ -332,7 +333,8 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             }
         }
     };
-    let host = CefHost::start(wid, assignment.rect, &url, &start).map_err(|error| {
+    let view = assignment.view_rect();
+    let host = CefHost::start(wid, view, &url, &start).map_err(|error| {
         tracing::error!(%error, "cannot start CEF");
         start_failure(&error)
     })?;
@@ -357,7 +359,7 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
             generated,
             url_page,
             templates: None,
-            origin: (assignment.rect[0], assignment.rect[1]),
+            origin: (view[0], view[1]),
             page_kind,
             listener: None,
             pause: PauseState::default(),

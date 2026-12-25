@@ -201,7 +201,8 @@ pub trait SurfacePump {
     fn on_wake(&mut self);
     /// A loop timer fired. `true` when the pump owns that timer id.
     fn on_timer(&mut self, id: u32) -> bool;
-    /// The surface moved onto `rect` (left, top, right, bottom, physical pixels): move the engine's own window too.
+    /// The view the engine draws into moved onto `rect` (left, top, right, bottom, physical pixels): move the engine's own
+    /// window too. It is the surface's rectangle, or the whole picture when the surface shows a part of one (macOS, D-075).
     fn set_rect(&mut self, rect: [i32; 4]);
     /// Closes the engine's window and releases its resources; called before the surface is dropped.
     fn close(self: Box<Self>);

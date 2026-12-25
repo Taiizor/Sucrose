@@ -329,6 +329,15 @@ pub struct Assignment {
     pub picture: Option<[i32; 4]>,
 }
 
+impl Assignment {
+    /// The rectangle of the view the engine draws into: the picture when the surface shows a part of one, else the
+    /// surface's own. An engine that works out a size or a position from the assignment takes this one (D-075).
+    #[must_use]
+    pub fn view_rect(&self) -> [i32; 4] {
+        self.picture.unwrap_or(self.rect)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,7 +452,7 @@ mod tests {
 
     #[test]
     fn an_assignment_with_a_picture_survives_the_wire() {
-        let message = ToRenderer::Assign(Assignment {
+        let assignment = Assignment {
             slot: 1,
             monitor: "CGDisplay2".to_owned(),
             rect: [1920, 0, 3286, 768],
@@ -460,7 +469,18 @@ mod tests {
             properties_kind: None,
             arguments: None,
             picture: Some([0, 0, 3286, 1080]),
-        });
+        };
+        assert_eq!(
+            assignment.view_rect(),
+            [0, 0, 3286, 1080],
+            "the engine draws the whole picture"
+        );
+        let whole = Assignment {
+            picture: None,
+            ..assignment.clone()
+        };
+        assert_eq!(whole.view_rect(), whole.rect);
+        let message = ToRenderer::Assign(assignment);
 
         let bytes = postcard::to_stdvec(&message).expect("encode");
 
