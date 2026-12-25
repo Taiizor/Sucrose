@@ -2865,11 +2865,8 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
         answer(&mut portal),
         "the web renderer confirms that it opened the developer tools"
     );
-    assert!(
-        renderer_logs(&service).contains("devtools opened"),
-        "the renderer logs it: {}",
-        renderer_logs(&service)
-    );
+    // The renderer logs it before it answers, but its log file is written by a thread of its own and can lag behind.
+    wait_for_renderer_log(&service, "devtools opened", 10);
 }
 
 /// The next runtime state that names the engine of a wallpaper that runs, skipping the other events.
@@ -3667,6 +3664,22 @@ fn wait_for_renderer_log(service: &TestService, needle: &str, seconds: u64) {
     }
 }
 
+/// Waits until the renderer log of every monitor slot holds `needle`, up to `seconds`, and returns the logs by slot.
+fn wait_for_line_on_every_slot(service: &TestService, needle: &str, seconds: u64) -> BTreeMap<u32, String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        let by_slot = renderer_logs_by_slot(service);
+        if by_slot.values().filter(|log| log.contains(needle)).count() >= monitor_slots() {
+            return by_slot;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the renderer logs of every slot never held {needle}: {by_slot:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// A Web theme's customization survives a restart on WebView2 (PROP-02, PROP-05, D-20): a slider change of the `calls`
 /// fixture is applied to the running page and saved in `Properties/callsBase`; the first renderer started without a copy
 /// (it logs no `properties from working copy`); after `RestartWallpapers` the new renderer's assignment names the copy
@@ -3723,11 +3736,11 @@ fn a_web_theme_on_webview2_applies_a_change_and_restarts_with_it() {
     portal.request(&PortalRequest::RestartWallpapers {
         engines: vec![EngineType::WebViewLive],
     });
-    let after = wait_for_engine_starts_on_every_slot(&service, 2);
-    wait_for_renderer_log(&service, "properties from working copy", os_secs(10, 30));
-    for (slot, log) in &after {
+    // The page reads the copy when it loads, up to some seconds after the engine started.
+    wait_for_engine_starts_on_every_slot(&service, 2);
+    for (slot, log) in &wait_for_line_on_every_slot(&service, "properties from working copy", os_secs(10, 30)) {
         assert!(
-            log.contains("properties from working copy") && log.contains("callsBase"),
+            log.contains("callsBase"),
             "the restarted renderer of slot {slot} starts from the copy: {log}"
         );
     }

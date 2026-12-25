@@ -16,8 +16,8 @@ use std::{
 };
 
 use common::{
-    PortalClient, TestService, service_log, service_runs, tone_video_file, use_theme,
-    wait_for_engine_starts_on_every_slot, wait_for_service_log, write_gif_theme,
+    PortalClient, TestService, service_runs, tone_video_file, use_theme, wait_for_engine_starts_on_every_slot,
+    wait_for_service_log, write_gif_theme,
 };
 use serde_json::json;
 use sucrose_core::archive::{CompatibilityType, compress_theme, validate_archive};
@@ -846,8 +846,8 @@ fn themes_delete_of_the_playing_theme_is_refused() {
             .is_file(),
         "the folder stays whole"
     );
-    let log = service_log(&service);
-    assert!(log.contains("theme delete refused folder=gif-anim"), "{log}");
+    // The service logs before it answers, but its log file can lag behind.
+    let log = wait_for_service_log(&service, "theme delete refused folder=gif-anim", 10);
     assert!(log.contains("reason=\"playing\""), "{log}");
     assert!(
         !log.contains("theme worker started"),
