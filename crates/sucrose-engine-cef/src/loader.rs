@@ -66,6 +66,31 @@ fn library_in(frameworks: &Path) -> PathBuf {
     frameworks.join(FRAMEWORK).join(BINARY)
 }
 
+/// Whether the file `path` of CEF is there, for [`locate`]: a file, and one CEF can start when it is the helper program
+/// ([`helper_can_start`]).
+#[must_use]
+pub fn present(path: &Path) -> bool {
+    path.is_file() && helper_can_start(path)
+}
+
+/// Whether `path` is not the program of CEF's helper app, or is one with an execute bit. Without that bit CEF starts, but
+/// none of its processes does, and Chromium then ends the renderer. The service's report asks the same.
+#[must_use]
+pub fn helper_can_start(path: &Path) -> bool {
+    !path.ends_with(HELPER_NAME) || can_run(path)
+}
+
+#[cfg(unix)]
+fn can_run(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn can_run(_: &Path) -> bool {
+    true
+}
+
 /// The files of CEF for the program in `program_dir`, found by files only: nothing is read or loaded. `exists` says
 /// whether a file is there. `None` when one of them is missing from the folder [`load`] would take the framework from.
 #[must_use]
@@ -273,5 +298,36 @@ mod tests {
         assert_eq!(without("Chromium Embedded Framework"), None);
         assert_eq!(without("Resources/icudtl.dat"), None);
         assert_eq!(without("Resources/resources.pak"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_without_an_execute_bit_makes_cef_missing() {
+        use std::{fs, os::unix::fs::PermissionsExt as _};
+
+        /// A program folder of this test process, removed on drop.
+        struct Scratch(PathBuf);
+
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let scratch = Scratch(std::env::temp_dir().join(format!("sucrose-cef-helper-{}", std::process::id())));
+        let files = locate(&scratch.0, &|path| path.starts_with(scratch.0.join("cef"))).expect("the side bundle");
+        for file in [&files.framework, &files.icu_data, &files.resources, &files.helper] {
+            fs::create_dir_all(file.parent().expect("a folder")).expect("create the folder");
+            fs::write(file, b"x").expect("write");
+        }
+        let mode = |mode| fs::set_permissions(&files.helper, fs::Permissions::from_mode(mode)).expect("mode");
+
+        mode(0o755);
+        assert_eq!(locate(&scratch.0, &present).as_ref(), Some(&files));
+        mode(0o644);
+        assert_eq!(locate(&scratch.0, &present), None);
+        assert!(present(&files.icu_data), "only the helper needs the bit");
+        mode(0o100);
+        assert!(present(&files.helper), "one bit is enough");
     }
 }

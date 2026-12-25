@@ -51,8 +51,10 @@ pub(super) fn settings_paths(_start: &CefStart) -> Result<SettingsPaths, CefErro
         .map_err(|error| CefError::Load(format!("the program's own path cannot be read: {error}")))?;
     let files = program
         .parent()
-        .and_then(|folder| loader::locate(folder, &|path| path.is_file()))
-        .ok_or_else(|| CefError::Load("the CEF framework or its helper app is missing".to_owned()))?;
+        .and_then(|folder| loader::locate(folder, &loader::present))
+        .ok_or_else(|| {
+            CefError::Load("the CEF framework or its helper app is missing, or the helper app cannot be run".to_owned())
+        })?;
     // `<bundle>/Contents/Frameworks/<name>.framework/<name>`: the framework folder is the parent of its library, and the
     // bundle is four steps up.
     let framework = files.framework.parent();

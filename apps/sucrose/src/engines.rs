@@ -47,9 +47,6 @@ const CEF_FILES: [&str; 5] = [
 /// The folders CEF needs next to the executable on Windows.
 const CEF_DIRS: [&str; 1] = ["locales"];
 
-/// The file name of CEF's helper program on macOS.
-const CEF_HELPER: &str = "Sucrose Helper";
-
 /// The name the user knows an engine by, for the log (the tray tooltip uses [`tray_label`]).
 pub fn label(engine: EngineId) -> &'static str {
     match engine {
@@ -396,21 +393,10 @@ pub fn detect(exe_dir: &Path, platform: &dyn Platform) -> EngineReport {
     report
 }
 
-/// Whether a file or folder is there. CEF's helper program on macOS also has to have an execute bit: without one CEF
-/// cannot start its processes and ends the renderer, so it counts as missing.
+/// Whether a file or folder is there. CEF's helper program on macOS also has to be one CEF can start, as the engine asks
+/// it: without an execute bit it counts as missing.
 fn present(path: &Path) -> bool {
-    path.exists() && (!path.ends_with(CEF_HELPER) || can_run(path))
-}
-
-#[cfg(unix)]
-fn can_run(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::metadata(path).is_ok_and(|file| file.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn can_run(_: &Path) -> bool {
-    true
+    path.exists() && sucrose_engine_cef::loader::helper_can_start(path)
 }
 
 /// The two log lines on the prerequisites only Windows has, each only where there is something to say: the
@@ -1136,8 +1122,8 @@ mod tests {
     fn a_helper_of_cef_without_an_execute_bit_is_not_there() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let folder = Folder::with(&[CEF_HELPER, "resources.pak"]);
-        let helper = folder.0.join(CEF_HELPER);
+        let folder = Folder::with(&["Sucrose Helper", "resources.pak"]);
+        let helper = folder.0.join("Sucrose Helper");
         let mode = |mode| std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(mode)).expect("mode");
 
         mode(0o644);
