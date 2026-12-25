@@ -30,10 +30,7 @@ const HELPER_IDENTIFIER: &str = "dev.sucrose.Sucrose.helper";
 const CEF_BINARY: &str = "Chromium Embedded Framework";
 const CEF_DATA: &str = "Resources/icudtl.dat";
 /// The license texts of CEF, as its dist names them.
-const CEF_LICENSES: [(&str, &str); 2] = [
-    ("LICENSE.txt", "CEF-LICENSE.txt"),
-    ("CREDITS.html", "CEF-CREDITS.html"),
-];
+const CEF_LICENSES: [(&str, &str); 2] = [("LICENSE.txt", "CEF-LICENSE.txt"), ("CREDITS.html", "CEF-CREDITS.html")];
 /// What fetches and places CEF, for the errors that need it.
 const FETCH_CEF: &str = "cargo xtask fetch-engines --engine cef";
 /// The oldest macOS Sucrose runs on (D-09).
@@ -347,10 +344,7 @@ fn build(options: &Options) -> Result<(), String> {
     )?;
     let cef_dist = macos_cef_dist(std::env::consts::ARCH, &target)?;
     if let Some((from, _)) = CEF_LICENSES.iter().find(|(from, _)| !cef_dist.join(from).is_file()) {
-        return Err(format!(
-            "{} is missing: run {FETCH_CEF}",
-            cef_dist.join(from).display()
-        ));
+        return Err(format!("{} is missing: run {FETCH_CEF}", cef_dist.join(from).display()));
     }
     let icon = root
         .join("apps")
@@ -762,7 +756,12 @@ mod tests {
             .join(FRAMEWORK);
         let message = cef_parts(&side).expect_err("nothing placed");
         assert!(message.contains(FETCH_CEF), "{message}");
-        for name in [CEF_BINARY, CEF_DATA, "Libraries/libEGL.dylib", "Libraries/vk_swiftshader_icd.json"] {
+        for name in [
+            CEF_BINARY,
+            CEF_DATA,
+            "Libraries/libEGL.dylib",
+            "Libraries/vk_swiftshader_icd.json",
+        ] {
             put(&side, name, name);
         }
         for name in ["sucrose", "sucrose-portal", "mpv/libmpv.2.dylib"] {
@@ -822,10 +821,7 @@ mod tests {
             links,
             [
                 ("/Versions/Current", "A"),
-                (
-                    "/Chromium Embedded Framework",
-                    "Versions/A/Chromium Embedded Framework"
-                ),
+                ("/Chromium Embedded Framework", "Versions/A/Chromium Embedded Framework"),
                 ("/Libraries", "Versions/A/Libraries"),
                 ("/Resources", "Versions/A/Resources"),
             ]
@@ -840,7 +836,12 @@ mod tests {
             let bundle = scratch.0.join("out").join(BUNDLE_NAME);
             assemble(&plan, &bundle).expect("assembles");
             let framework = bundle.join(FRAMEWORK_IN);
-            for through_a_link in [CEF_BINARY, CEF_DATA, "Libraries/libEGL.dylib", "Versions/Current/Resources"] {
+            for through_a_link in [
+                CEF_BINARY,
+                CEF_DATA,
+                "Libraries/libEGL.dylib",
+                "Versions/Current/Resources",
+            ] {
                 assert!(framework.join(through_a_link).exists(), "{through_a_link}");
             }
             assert_eq!(fs::read_to_string(bundle.join(&helper)).expect("the helper"), "sucrose");
@@ -935,7 +936,10 @@ mod tests {
         let copied = fs::symlink_metadata(to.join("Versions/A/Program")).expect("the program");
         assert!(copied.is_file());
         assert_eq!(copied.permissions().mode() & 0o777, 0o755);
-        assert_eq!(fs::read_to_string(to.join("Program")).expect("through the links"), "program");
+        assert_eq!(
+            fs::read_to_string(to.join("Program")).expect("through the links"),
+            "program"
+        );
     }
 
     #[test]

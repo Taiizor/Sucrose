@@ -1424,7 +1424,10 @@ mod tests {
                 VolumeAt::PageScript
             };
             assert_eq!(volume_at(EngineId::Cef, false, has_sessions), theme);
-            assert_eq!(volume_at(EngineId::OsWebView, false, has_sessions), VolumeAt::PageScript);
+            assert_eq!(
+                volume_at(EngineId::OsWebView, false, has_sessions),
+                VolumeAt::PageScript
+            );
             for id in [EngineId::Cef, EngineId::OsWebView] {
                 assert_eq!(volume_at(id, true, has_sessions), VolumeAt::GeneratedPage);
             }
