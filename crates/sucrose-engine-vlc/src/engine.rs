@@ -156,8 +156,12 @@ impl Engine for VlcEngine {
     }
 
     /// libVLC's volume is the Windows audio session's level (measured, plan 04-74), which the renderer's audio controller
-    /// sets for the process tree (PLAY-02, D-045); the player's own volume stays at 100.
-    fn set_volume(&self, _volume: u8) -> Result<(), EngineError> {
+    /// sets for the process tree (PLAY-02, D-045); there the player's own volume stays at 100. macOS has no volume per
+    /// process, so there the player's own volume carries the level the person hears ([`Player::set_volume`]).
+    fn set_volume(&self, volume: u8) -> Result<(), EngineError> {
+        if cfg!(target_os = "macos") {
+            self.player.set_volume(volume)?;
+        }
         Ok(())
     }
 
@@ -187,10 +191,11 @@ impl Engine for VlcEngine {
 
     /// After a Heavy pause libVLC creates its windows again, shows them black and then the start of the file until its
     /// seek lands, and raises them above their siblings; so the held frame stays above the window libVLC plays in (as
-    /// for Media Foundation and CEF) and goes once libVLC plays past the saved position. On Windows only, where that
-    /// window exists.
+    /// for Media Foundation and CEF) and goes once libVLC plays past the saved position. macOS too: libVLC makes its view
+    /// again and shows black until its first picture. Where the surface's copy has no picture, nothing is held and the
+    /// pause stays at Light by itself.
     fn held_frame_above(&self) -> bool {
-        cfg!(windows)
+        cfg!(any(windows, target_os = "macos"))
     }
 
     fn shows_resumed_picture(&self) -> bool {

@@ -1,7 +1,8 @@
 //! `cargo xtask app-bundle`: the development `Sucrose.app` of macOS (06-CONTEXT D-31, D-33, D-35).
 //!
-//! The task builds nothing. It takes the two programs of `target/<profile>`, the libmpv set and the CEF framework
-//! `fetch-engines` placed beside them, lays out the bundle in a fresh folder, signs it inside out and moves it into place.
+//! The task builds nothing. It takes the two programs of `target/<profile>`, the libmpv set, libVLC with its plugins and
+//! the CEF framework `fetch-engines` placed beside them, lays out the bundle in a fresh folder, signs it inside out and
+//! moves it into place. libVLC's files keep VideoLAN's signature where it verifies.
 //! CEF gets the versioned form of a framework (`Versions/A` and links), which `codesign` wants and CEF's maker does not
 //! ship, and one helper app whose program is a copy of `sucrose`. The layout, the property lists and the signing order
 //! come from pure functions that are tested on every OS; the links and the signing need a Mac.
@@ -41,6 +42,13 @@ const SERVICE: &str = "sucrose";
 const PORTAL: &str = "sucrose-portal";
 /// The library the renderer loads; the other dylibs of the set are its dependencies.
 const LIBMPV: &str = "libmpv.2.dylib";
+/// libVLC, its core, and the folder of its plugins, in the `vlc` folder.
+const VLC_LIBRARIES: [&str; 2] = ["libvlc.dylib", "libvlccore.dylib"];
+const VLC_PLUGINS: &str = "plugins";
+/// Where libVLC's files are inside the bundle, the folder the player and the run path of `sucrose` name.
+const VLC_IN_BUNDLE: &str = "Contents/Frameworks/vlc/";
+/// How many files one run of `codesign` is given.
+const SIGN_AT_ONCE: usize = 50;
 /// The SHA-1 of the certificate `--sign identity` signs with. Nothing else about a certificate is read.
 const IDENTITY_ENV: &str = "SUCROSE_MAC_SIGN_IDENTITY";
 const CODESIGN: &str = "/usr/bin/codesign";
@@ -73,8 +81,8 @@ struct CefParts {
     libraries: Vec<String>,
 }
 
-/// The layout of `Sucrose.app` from the programs, the `mpv` folder and the CEF framework of `profile_dir`. Every file is
-/// named one by one, the framework as one tree, so nothing else of a build folder (debug symbols, `.d` files) can come
+/// The layout of `Sucrose.app` from the programs, the `mpv` and `vlc` folders and the CEF framework of `profile_dir`. Every
+/// file is named one by one, the framework as one tree, so nothing else of a build folder (debug symbols, `.d` files) can come
 /// along.
 fn plan(
     profile_dir: &Path,
@@ -95,7 +103,10 @@ fn plan(
             format!("Contents/Frameworks/mpv/{name}"),
         )
     }));
-    let _ = vlc;
+    files.extend(
+        vlc.iter()
+            .map(|name| (profile_dir.join("vlc").join(name), format!("{VLC_IN_BUNDLE}{name}"))),
+    );
     let helper = format!("Contents/Frameworks/{HELPER_APP}");
     // A copy, never a link: CEF resolves the path it is given, so a link would start the program outside the helper app.
     files.push((
@@ -162,14 +173,20 @@ fn plan(
 }
 
 /// The license texts of the bundle: Sucrose's GPL-3.0, which is also the text the libmpv set is distributed under
-/// (GPL-3.0-or-later), the source offer of that set and the license of each of its libraries, and CEF's license and
-/// credits from its dist.
+/// (GPL-3.0-or-later), the source offer of that set and the license of each of its libraries, libVLC's source offer and
+/// GPL text, and CEF's license and credits from its dist.
 fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
     let of_xtask = |name: &str| (root.join("xtask").join("licenses").join(name), name.to_owned());
     let mut files = vec![
         (root.join("LICENSE"), "Sucrose-GPL-3.0.txt".to_owned()),
         of_xtask("libmpv-macos-source-offer.txt"),
         of_xtask("libmpv-macos-licenses.md"),
+        of_xtask("libvlc-macos-source-offer.txt"),
+        // VideoLAN's dmg holds no licence file: the GPL text of its Windows archive of the same version (D-082).
+        (
+            root.join("xtask").join("licenses").join("libvlc-COPYING.txt"),
+            "libVLC-COPYING.txt".to_owned(),
+        ),
     ];
     files.extend(
         CEF_LICENSES
@@ -225,7 +242,7 @@ fn info_plist(version: &str, build: &str) -> String {
     )
 }
 
-/// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv, CEF's
+/// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv and libVLC, CEF's
 /// libraries, its framework and its helper app, then the Portal, then the service, then the bundle, which seals what is
 /// inside it. Code is signed before what contains it.
 fn sign_order(plan: &BundlePlan) -> Vec<String> {
@@ -233,7 +250,7 @@ fn sign_order(plan: &BundlePlan) -> Vec<String> {
     let mut order: Vec<String> = plan
         .files
         .iter()
-        .filter(|(_, to)| to.starts_with("Contents/Frameworks/mpv/"))
+        .filter(|(_, to)| to.starts_with("Contents/Frameworks/mpv/") || to.starts_with(VLC_IN_BUNDLE))
         .map(|(_, to)| inside(to))
         .collect();
     order.extend(plan.nested.iter().map(|to| inside(to)));
@@ -242,6 +259,13 @@ fn sign_order(plan: &BundlePlan) -> Vec<String> {
     }
     order.push(BUNDLE_NAME.to_owned());
     order
+}
+
+/// Whether `code` of the signing order is one of libVLC's files.
+fn is_libvlc(code: &str) -> bool {
+    code.strip_prefix(BUNDLE_NAME)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| rest.starts_with(VLC_IN_BUNDLE))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,7 +431,15 @@ fn build(options: &Options) -> Result<(), String> {
                 return Ok(Some(format!("{name} is not what it is in {}", from.display())));
             }
         }
-        for code in &order {
+        // libVLC's files come from VideoLAN signed, so only those whose signature does not verify are signed.
+        let (vendor, own): (Vec<&String>, Vec<&String>) = order.iter().partition(|code| is_libvlc(code));
+        let vendor: Vec<PathBuf> = vendor.iter().map(|code| staging.0.join(code)).collect();
+        let signed = sign_what_does_not_verify(&vendor, &identity)?;
+        println!(
+            "libVLC: {} files keep a signature that verifies, {signed} signed",
+            vendor.len() - signed
+        );
+        for code in own {
             let path = staging.0.join(code);
             codesign(&["--force", "--timestamp=none", "--sign", &identity], &path, &identity)?;
         }
@@ -537,9 +569,32 @@ fn codesign_says(args: &[&str], path: &Path, identity: &str) -> (bool, String) {
     }
 }
 
-/// The dylibs of the `vlc` folder `fetch-engines` placed beside the programs, by their path in that folder.
-fn vlc_parts(_folder: &Path) -> Result<Vec<String>, String> {
-    Ok(Vec::new())
+/// The dylibs of the `vlc` folder `fetch-engines` placed beside the programs, by their path in that folder: libVLC, its
+/// core and every plugin (D-057 (8) of 06-CONTEXT). Anything else there, a plugin cache among it, stays behind.
+fn vlc_parts(folder: &Path) -> Result<Vec<String>, String> {
+    let missing = |what: &str| {
+        format!(
+            "{} holds no {what}: run cargo xtask fetch-engines --engine libvlc",
+            folder.display()
+        )
+    };
+    if let Some(name) = VLC_LIBRARIES.iter().find(|name| !folder.join(name).is_file()) {
+        return Err(missing(name));
+    }
+    let plugins = folder.join(VLC_PLUGINS);
+    let entries = fs::read_dir(&plugins).map_err(|_| missing(VLC_PLUGINS))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read {}: {error}", plugins.display()))?;
+        if let Some(name) = entry.file_name().to_str().filter(|name| is_plain_dylib_name(name)) {
+            names.push(format!("{VLC_PLUGINS}/{name}"));
+        }
+    }
+    if names.is_empty() {
+        return Err(missing("plugin"));
+    }
+    names.sort();
+    Ok(VLC_LIBRARIES.map(str::to_owned).into_iter().chain(names).collect())
 }
 
 /// The dylibs of the `mpv` folder `fetch-engines` placed beside the programs, by name.
@@ -738,17 +793,55 @@ fn move_into_place(staged: &Path, bundle: &Path, previous: &Path) -> Result<(), 
     })
 }
 
+/// Signs those of `paths` whose signature does not verify, [`SIGN_AT_ONCE`] of them to a run of `codesign`, and returns how
+/// many it signed. A signature that holds stays: making it again would change the file, and a plugin cache made of
+/// libVLC's files goes by their times.
+fn sign_what_does_not_verify(paths: &[PathBuf], identity: &str) -> Result<usize, String> {
+    const VERIFY: [&str; 2] = ["--verify", "--strict"];
+    let mut signed = 0;
+    for batch in paths.chunks(SIGN_AT_ONCE) {
+        let batch: Vec<&Path> = batch.iter().map(PathBuf::as_path).collect();
+        if codesign_all(&VERIFY, &batch, identity).is_ok() {
+            continue;
+        }
+        let unverified: Vec<&Path> = batch
+            .into_iter()
+            .filter(|path| codesign(&VERIFY, path, identity).is_err())
+            .collect();
+        if !unverified.is_empty() {
+            codesign_all(
+                &["--force", "--timestamp=none", "--sign", identity],
+                &unverified,
+                identity,
+            )?;
+            signed += unverified.len();
+        }
+    }
+    Ok(signed)
+}
+
 /// Runs `codesign <args> <path>` and returns what it wrote to standard output.
 fn codesign(args: &[&str], path: &Path, identity: &str) -> Result<String, String> {
+    codesign_all(args, &[path], identity)
+}
+
+/// [`codesign`] with several paths in one run.
+fn codesign_all(args: &[&str], paths: &[&Path], identity: &str) -> Result<String, String> {
     let output = Command::new(CODESIGN)
         .args(args)
-        .arg(path)
+        .args(paths)
         .output()
         .map_err(|error| format!("cannot run {CODESIGN}: {error}"))?;
     if !output.status.success() {
+        let first = paths
+            .first()
+            .map_or_else(String::new, |path| path.display().to_string());
+        let more = match paths.len() {
+            0 | 1 => String::new(),
+            count => format!(" and {} more", count - 1),
+        };
         return Err(format!(
-            "codesign failed on {}: {}",
-            path.display(),
+            "codesign failed on {first}{more}: {}",
             redact(String::from_utf8_lossy(&output.stderr).trim(), identity)
         ));
     }
@@ -888,6 +981,8 @@ mod tests {
                 "Contents/Resources/licenses/Sucrose-GPL-3.0.txt",
                 "Contents/Resources/licenses/libmpv-macos-source-offer.txt",
                 "Contents/Resources/licenses/libmpv-macos-licenses.md",
+                "Contents/Resources/licenses/libvlc-macos-source-offer.txt",
+                "Contents/Resources/licenses/libVLC-COPYING.txt",
                 "Contents/Resources/licenses/CEF-LICENSE.txt",
                 "Contents/Resources/licenses/CEF-CREDITS.html",
             ]
@@ -959,6 +1054,8 @@ mod tests {
             "LICENSE",
             "xtask/licenses/libmpv-macos-source-offer.txt",
             "xtask/licenses/libmpv-macos-licenses.md",
+            "xtask/licenses/libvlc-macos-source-offer.txt",
+            "xtask/licenses/libvlc-COPYING.txt",
         ] {
             put(&scratch.0, name, name);
         }

@@ -84,6 +84,17 @@ fn volume_at(id: EngineId, generated: bool, has_sessions: bool) -> VolumeAt {
     }
 }
 
+/// Where the level of a video player's wallpaper is applied (libVLC, the built-in video player): on the audio sessions
+/// of the renderer's process, and where the OS has no volume per process (`has_sessions` false, macOS) in the player's
+/// own volume.
+fn player_volume_at(has_sessions: bool) -> VolumeAt {
+    if has_sessions {
+        VolumeAt::Sessions
+    } else {
+        VolumeAt::Engine
+    }
+}
+
 /// The values the Sucrose set starts with: the working copy's when there is one and it can be read, else the set as shipped.
 /// An unreadable copy is reported once and the shipped values play (T-04-108 for this set).
 fn sucrose_start_levels(copy: Option<&str>) -> SucroseLevels {
@@ -279,7 +290,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // YouTube) applies the volume in the page, so its sessions are only kept at full volume, and so is a WebView2 theme
     // page, which takes its level from Sucrose's page script because its sessions belong to the msedgewebview2.exe other
     // WebView2 applications share (D-045, FLAG-04-51). libVLC's and Media Foundation's
-    // volume is their session's level, so the controller carries it (below); AVFoundation's is its player's own. mpv applies the volume in its
+    // volume is their session's level, so the controller carries it (below); on macOS libVLC's and AVFoundation's is their
+    // player's own. mpv applies the volume in its
     // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
     // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
     // built-in GIF renderer plays no sound.
@@ -301,6 +313,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // libVLC's volume is the Windows audio session's level (measured in plan 04-74), so the controller carries the
         // wallpaper volume on the sessions and mutes the page with libVLC's audio track, never a session (D-045). The
         // renderer starts as a follower: it plays sound once the service names it the master.
+        // macOS has no volume per process, so there libVLC's player takes the same level as its own volume.
         // The set's volume and mute (D-06) are carried the same way; its picture controls and speed are the player's.
         let set = sucrose_engine_vlc::properties::start_set(
             assignment.properties.as_deref().map(Path::new),
@@ -315,7 +328,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 REAPPLY,
                 assignment.settings.volume,
                 Some(SucroseLevels { volume, muted }),
-                VolumeAt::Sessions,
+                player_volume_at(sucrose_platform::current().capabilities().audio_session_volume),
             )
             .with_engine_set(),
         );
@@ -327,11 +340,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // carries the wallpaper volume on the sessions like libVLC's and mutes the media engine's stream, never a session
         // (D-045). The renderer starts as a follower: it plays sound once the service names it the master.
         // macOS has no volume per process, so AVFoundation's player takes the same level as its own volume.
-        let at = if sucrose_platform::current().capabilities().audio_session_volume {
-            VolumeAt::Sessions
-        } else {
-            VolumeAt::Engine
-        };
+        let at = player_volume_at(sucrose_platform::current().capabilities().audio_session_volume);
         let controller = Arc::new(AudioController::new(
             Arc::from(sucrose_platform::current()),
             Arc::clone(&engine),
@@ -1013,8 +1022,9 @@ fn wait_for_close(
                 if let Some(audio) = audio.filter(|audio| audio.controls_engine()) {
                     audio.set_global(settings.volume);
                 }
-                // libVLC's set carries the volume and mute on the audio sessions: the new theme's values replace the old ones
-                // before the engine takes the picture controls, so the level follows at once and no session is muted (D-045).
+                // libVLC's set carries the volume and mute as the controller's level (the audio sessions on Windows, the player's
+                // own volume on macOS): the new theme's values replace the old ones before the engine takes the picture
+                // controls, so the level follows at once and no session is muted (D-045).
                 if let Some(audio) = audio.filter(|audio| audio.engine_set()) {
                     let set = sucrose_engine_vlc::properties::start_set(
                         properties.as_deref().map(Path::new),
@@ -1058,7 +1068,8 @@ fn wait_for_close(
             // A property changed in the editor (PROP-02). The key is logged, the control never: a passwordbox holds a secret.
             Ok(ToRenderer::ApplyProperty { key, control }) => {
                 // The Sucrose set is the audio controller's: the page is never told (D-06). libVLC's set is shared: the
-                // controller carries `volume` and `mute` on the sessions, the player takes the rest.
+                // controller carries `volume` and `mute` (on the sessions; on macOS as the player's volume and track mute),
+                // the player takes the rest.
                 if let Some(audio) = audio.filter(|audio| audio.has_set()) {
                     if audio.apply_change(&key, &control) {
                         tracing::info!(key = %key, "property applied");

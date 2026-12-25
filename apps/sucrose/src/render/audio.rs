@@ -15,7 +15,7 @@
 //! sessions belong to the `msedgewebview2.exe` that other WebView2 applications share, so they stay at full level and a
 //! renderer killed with its service leaves no lowered level behind. A CEF theme page does the same where the OS has no
 //! volume per process (macOS). Where there is none, a controller whose page applies its level itself starts no worker,
-//! and the built-in video player takes the level as its own volume ([`VolumeAt::Engine`]).
+//! and the built-in video player and libVLC take the level as their player's own volume ([`VolumeAt::Engine`]).
 
 use std::{
     sync::{
@@ -46,8 +46,8 @@ pub enum VolumeAt {
     /// hears, which the page script applies as the factor of the page and its frames and which a theme reads as
     /// `VolumeLevel`.
     PageScript,
-    /// In the engine's own volume: the built-in video player of macOS, where the OS has no volume per process. The sessions
-    /// are left alone and the engine is told the volume the user hears.
+    /// In the engine's own volume: the built-in video player and libVLC on macOS, where the OS has no volume per process.
+    /// The sessions are left alone and the engine is told the volume the user hears.
     Engine,
 }
 
@@ -342,8 +342,9 @@ impl AudioController {
         controller
     }
 
-    /// Marks the set as the player's own (libVLC): the controller carries its `volume` and `mute` on the sessions and the
-    /// engine takes every other control (PROP-05, D-06).
+    /// Marks the set as the player's own (libVLC): the controller carries its `volume` and `mute` (on the sessions, or in
+    /// the engine's own volume where the OS has no volume per process) and the engine takes every other control (PROP-05,
+    /// D-06).
     #[must_use]
     pub fn with_engine_set(mut self) -> Self {
         self.engine_set = true;

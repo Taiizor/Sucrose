@@ -1115,6 +1115,13 @@ impl Player {
         }
     }
 
+    /// Whether a Loop Mode change during a pass still sets the repeat count of the input that plays, through libvlccore
+    /// (D-047): `false` once that did not hold, and such a change then builds a new media.
+    #[must_use]
+    pub fn loop_control_available(&self) -> bool {
+        self.loop_control.usable()
+    }
+
     /// Plays `source` instead of the current file with `settings` (D-26): the player, its window and its sound role stay.
     ///
     /// # Errors
@@ -1371,12 +1378,16 @@ impl Player {
 const FULL_VOLUME: c_int = 100;
 
 /// libVLC's own volume (0 to 100) for a wallpaper at `level`. Where an audio session carries the level (`has_sessions`,
-/// Windows) it is always [`FULL_VOLUME`]. Where none does (macOS) it carries the level while the player is `audible`.
+/// Windows) it is always [`FULL_VOLUME`]. Where none does (macOS) it carries the level while the player is `audible`,
+/// as the cube root of it: libVLC cubes its volume (modules/audio_output/auhal.c, `VolumeSet`, sets
+/// `kHALOutputParam_Volume` to `volume * volume * volume`; D-047 measured the same cube on Windows), while a session's
+/// level is linear, so 30 % sounds as loud as 30 % on Windows.
 fn own_volume(has_sessions: bool, audible: bool, level: u8) -> c_int {
     if has_sessions {
         FULL_VOLUME
     } else if audible {
-        c_int::from(level.min(100))
+        // Between 0 and 100, so the cast keeps the value.
+        ((f64::from(level.min(100)) / 100.0).cbrt() * 100.0).round() as c_int
     } else {
         0
     }
