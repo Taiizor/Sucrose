@@ -776,6 +776,8 @@ jobs:
           SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-engines
         run: |
+          # Turns a display on that went off all the same: the caffeinate above only keeps one on.
+          caffeinate -u -t 2 || true
           rm -rf target/macos-engines
           mkdir -p target/macos-engines
           names=target/macos-engines/names.txt
@@ -862,6 +864,7 @@ jobs:
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/service-pictures
         run: |
+          caffeinate -u -t 2 || true
           tests=(
             # CEF
             use_plays_a_web_theme

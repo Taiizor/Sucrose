@@ -3355,13 +3355,27 @@ fn covered_video(engine: &Engine, fixture: &mut Fixture, display: &FixtureDispla
         "{name}: the video went {video:.2} s in {wall:.2} s: {readings:?}"
     );
     thread::sleep(Duration::from_secs(2));
-    sees_steps(display, 2, PICTURE_LIMIT, &folder.join(format!("{name}-uncovered.png")));
+    let uncovered = folder.join(format!("{name}-uncovered.png"));
+    sees_steps(display, 2, PICTURE_LIMIT, &uncovered);
     let log = stage.slot_log(renderer.slot);
+    // The assertion above judges the clock. Whether the picture kept up with it is only printed: a software renderer can
+    // be seconds behind its own clock.
+    println!(
+        "macos engines: {name}: after the uncover the picture shows step {:?} and the clock says {:?} s",
+        step_seen(&uncovered, display),
+        clock_readings(&log).last().map(|(_, position)| *position)
+    );
     assert!(
         log.contains(ACTIVITY_BEGAN),
         "{name}: the renderer holds no activity: {log}"
     );
-    format!("clock {video:.1} frames none timers none{}", stage.drawn())
+    // mpv's file has 3 frames a second, so a cover that only made each frame slower than 33 ms would not show here.
+    let file = if engine.engine_type == EngineType::MpvPlayerLive {
+        " (3 fps file)"
+    } else {
+        ""
+    };
+    format!("clock {video:.1} frames none timers none{file}{}", stage.drawn())
 }
 
 /// The cover test of the built-in GIF renderer, which has no clock and no page: its steps move afterwards.
@@ -3886,7 +3900,7 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         "macos engines measurement sync {name} same {same}/10 drift {drift}{}",
         stage.drawn()
     );
-    if let Some(problem) = sync_problem(&samples) {
+    if let Some(problem) = sync_problem(&samples, engine.soft_gl) {
         panic!("{name}: {problem}");
     }
 

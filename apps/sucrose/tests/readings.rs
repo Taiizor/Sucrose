@@ -255,32 +255,54 @@ fn two_displays_in_step_are_told_from_drifting_and_frozen_ones() {
     let looks: Vec<u64> = (0..10).map(|look| 8_000 + look * 1_100).collect();
     let behind = |ms: u64| -> Vec<[usize; 2]> { looks.iter().map(|at| [step_at(*at), step_at(at - ms)]).collect() };
     // In step, and as far apart as libVLC's follower was in run 51815984029.
-    assert_eq!(sync_problem(&behind(0)), None);
+    assert_eq!(sync_problem(&behind(0), false), None);
     assert_eq!(same_steps(&behind(0)), 10);
-    assert_eq!(sync_problem(&behind(440)), None);
+    assert_eq!(sync_problem(&behind(440), false), None);
     // The first and the last step are neighbours, whichever display is ahead.
     let swapped: Vec<[usize; 2]> = behind(440).into_iter().map(|[one, other]| [other, one]).collect();
-    assert_eq!(sync_problem(&swapped), None);
+    assert_eq!(sync_problem(&swapped, false), None);
     assert!(
-        sync_problem(&behind(800))
+        sync_problem(&behind(800), false)
             .expect("0.8 s apart")
             .contains("same step in only")
     );
     assert!(
-        sync_problem(&behind(2_500))
+        sync_problem(&behind(2_500), false)
             .expect("2.5 s apart")
             .contains("more than one step apart")
     );
     // Both stand still on the same step, or one stands while the other shows only its neighbours.
     assert!(
-        sync_problem(&[[3, 3]; 10])
+        sync_problem(&[[3, 3]; 10], false)
             .expect("both frozen")
             .contains("shows only the steps")
     );
     assert!(
-        sync_problem(&[[3, 3], [3, 4], [3, 3], [3, 2]])
+        sync_problem(&[[3, 3], [3, 4], [3, 3], [3, 2]], false)
             .expect("one frozen")
             .contains("display 0")
+    );
+}
+
+#[test]
+fn a_slow_picture_may_show_fewer_steps_but_no_frozen_display() {
+    // Ten looks of 1.1 s at a picture that needs 5 s for a step, the other display half a step behind it.
+    let slow: Vec<[usize; 2]> = (0..10_u64)
+        .map(|look| [step_at(look * 1_100 / 5), step_at((look * 1_100 + 7_500) / 5)])
+        .map(|[one, other]| [one + 1, other])
+        .collect();
+    assert_eq!(sync_problem(&slow, true), None, "{slow:?}");
+    assert!(sync_problem(&slow, false).is_some(), "{slow:?}");
+    // Frozen or two steps apart stays wrong, however slow the picture is.
+    assert!(
+        sync_problem(&[[3, 3]; 10], true)
+            .expect("both frozen")
+            .contains("shows only the steps")
+    );
+    assert!(
+        sync_problem(&[[1, 3]; 10], true)
+            .expect("two steps")
+            .contains("more than one step apart")
     );
 }
 
