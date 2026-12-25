@@ -5,7 +5,9 @@ mod common;
 
 use std::path::Path;
 
-use common::readings::{LOOKS_APART, STEP_MS, STEPS, STEPS_SECONDS, clock_steps, kept_its_time, step_of, went_by};
+use common::readings::{
+    LOOKS_APART, STEP_MS, STEPS, STEPS_SECONDS, clock_steps, kept_its_time, says_pause_changed, step_of, went_by,
+};
 
 /// The program that writes `steps.mp4`.
 fn swift() -> String {
@@ -158,4 +160,12 @@ fn one_of_two_looks_shows_that_a_picture_moves() {
             }
         }
     }
+}
+
+#[test]
+fn a_clock_line_is_no_pause() {
+    let clock = "2026-12-25T17:58:10.123456Z DEBUG sucrose::render: clock published position_s=3.2 paused=true";
+    let paused = "2026-12-25T17:58:10.123456Z  INFO sucrose::render: pause changed paused=true level=Light";
+    assert!(says_pause_changed(paused, true) && !says_pause_changed(paused, false));
+    assert!(!says_pause_changed(clock, true));
 }

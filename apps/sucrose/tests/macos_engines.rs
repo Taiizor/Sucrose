@@ -52,7 +52,7 @@ use common::{
         write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
-    readings::{LOOKS_APART, clock_steps, kept_its_time, went_by},
+    readings::{LOOKS_APART, clock_steps, kept_its_time, says_pause_changed, went_by},
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
 };
@@ -3724,49 +3724,51 @@ struct Paused<'a> {
 }
 
 impl Paused<'_> {
-    /// How many lines of the renderer's log hold one of `needles`.
-    fn lines(&self, needles: &[&str]) -> usize {
+    /// How many lines of the renderer's log are `wanted`.
+    fn lines(&self, wanted: impl Fn(&str) -> bool) -> usize {
         self.stage
             .slot_log(self.slot)
             .lines()
-            .filter(|line| needles.iter().any(|needle| line.contains(needle)))
+            .filter(|line| wanted(line))
             .count()
     }
 
-    /// Waits for a new line with one of `needles` after the `before` there were.
-    fn wait_line(&self, needles: &[&str], before: usize) {
-        wait_until(&format!("a new line with {needles:?}"), PICTURE_LIMIT, || {
-            (self.lines(needles) > before)
-                .then_some(())
-                .ok_or_else(|| self.stage.slot_log(self.slot))
-        });
+    /// Waits for one more line that is `wanted` than the `before` there were, and returns the newest.
+    fn wait_line(&self, what: &str, wanted: impl Fn(&str) -> bool, before: usize) -> String {
+        wait_until(what, PICTURE_LIMIT, || {
+            let log = self.stage.slot_log(self.slot);
+            let lines: Vec<&str> = log.lines().filter(|line| wanted(line)).collect();
+            match lines.last() {
+                Some(newest) if lines.len() > before => Ok((*newest).to_owned()),
+                _ => Err(log),
+            }
+        })
     }
 
     fn path(&self, what: &str) -> PathBuf {
         self.folder.join(format!("{}-pause-{what}.png", self.name))
     }
 
-    /// Locks and waits for the pause; with `heavy` also for its second step, whichever way it went.
+    /// Locks and waits for the pause; with `heavy` also for its second step, which has to be carried out: a renderer that
+    /// finds no picture to hold stays at Light and says so instead.
     fn pause(&mut self, heavy: Option<&Engine>) {
-        let changed = self.lines(&["paused=true"]);
+        let paused = |line: &str| says_pause_changed(line, true);
+        let changed = self.lines(paused);
         let held = heavy.map(|engine| {
-            let needles = [
-                format!("heavy pause engine=\"{}\"", engine.log_name),
-                "heavy pause keeps the picture".to_owned(),
-            ];
-            let before = self.lines(&[&needles[0], &needles[1]]);
-            (needles, before)
+            let done = format!("heavy pause engine=\"{}\"", engine.log_name);
+            let wanted = {
+                let done = done.clone();
+                move |line: &str| line.contains(&done) || line.contains("heavy pause keeps the picture")
+            };
+            let before = self.lines(&wanted);
+            (done, wanted, before)
         });
         self.fixture.expect("post lock", "posted ");
-        self.wait_line(&["paused=true"], changed);
-        if let Some((needles, before)) = held {
-            self.wait_line(&[&needles[0], &needles[1]], before);
-            let log = self.stage.slot_log(self.slot);
-            let line = log
-                .lines()
-                .rfind(|line| needles.iter().any(|needle| line.contains(needle)))
-                .unwrap_or_default();
+        self.wait_line("the pause in the renderer's log", paused, changed);
+        if let Some((done, wanted, before)) = held {
+            let line = self.wait_line("the Heavy step in the renderer's log", wanted, before);
             println!("macos engines: {}: {line}", self.name);
+            assert!(line.contains(&done), "{}: no Heavy pause: {line}", self.name);
         }
     }
 
@@ -3795,9 +3797,10 @@ impl Paused<'_> {
 
     /// Unlocks, and sees the picture move again.
     fn resume(&mut self) {
-        let changed = self.lines(&["paused=false"]);
+        let resumed = |line: &str| says_pause_changed(line, false);
+        let changed = self.lines(resumed);
         self.fixture.expect("post unlock", "posted ");
-        self.wait_line(&["paused=false"], changed);
+        self.wait_line("the resume in the renderer's log", resumed, changed);
         // Three steps: the held one and two that only a picture that moves can show.
         sees_steps(&self.display, 3, MOVES_WITHIN, &self.path("resumed"));
     }
@@ -3916,8 +3919,10 @@ fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: 
         paused.stage.drawn()
     );
     let quiet = playing.1.max(CPU_NOISE);
+    // libVLC draws a paused picture again every 80 ms (VOUT_REDISPLAY_DELAY of its video_output.c). Where a hosted Mac
+    // draws it in software, that alone can cost as much as playing, so there Light's number is only printed above.
     assert!(
-        light.1 < quiet && heavy.1 < quiet,
+        (engine.soft_gl || light.1 < quiet) && heavy.1 < quiet,
         "{name}: paused {light:?} and {heavy:?} against playing {playing:?}"
     );
     paused.stage.stop();

@@ -84,3 +84,9 @@ pub fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
 pub fn kept_its_time(video: f64, wall: f64) -> bool {
     video >= 0.8 * wall && video <= wall + 1.0
 }
+
+/// Whether `line` of a renderer's log says that the wallpaper was paused (`paused`) or resumed. Its clock lines have a
+/// field `paused` too.
+pub fn says_pause_changed(line: &str, paused: bool) -> bool {
+    line.contains(&format!("pause changed paused={paused}"))
+}
