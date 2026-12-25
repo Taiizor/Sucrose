@@ -55,27 +55,13 @@ pub fn instance_args_for(macos: bool, extra: &[&str]) -> Vec<CString> {
 /// The options of one media (the legacy `BuildMedia`): the repeat count while the wallpaper loops, and whether it may
 /// decode on the GPU. An animated GIF (`gif`, see [`is_gif`]) is read by the FFmpeg demuxer and decoded in software, as the
 /// legacy player did: libVLC's own image demuxer ranks above it and shows the first frame only, as a still picture. A GIF
-/// also gets [`GIF_FRAMES_COPIED`], except on Windows, which plays it with the legacy player's options alone.
+/// also gets [`GIF_FRAMES_COPIED`], which the legacy player lacked.
 #[must_use]
 pub fn media_options(looping: bool, hardware_decoding: bool, gif: bool) -> Vec<String> {
-    media_options_for(cfg!(windows), looping, hardware_decoding, gif)
-}
-
-/// The option that makes libVLC copy each decoded frame. Without it FFmpeg's GIF decoder draws every frame into the
-/// picture libVLC already queued for the frames before, so the newest decoded frame is shown instead of the due one: of a
-/// GIF of ten green and ten red frames of 100 ms the green ones were on screen for at most 0.25 s of their second, with
-/// the copy for all of it (measured 2026-12-25 on Windows, libVLC 3.0.24 with its memory output).
-pub const GIF_FRAMES_COPIED: &str = ":no-avcodec-dr";
-
-/// [`media_options`] of Windows (`windows`) or of any other OS.
-#[must_use]
-pub fn media_options_for(windows: bool, looping: bool, hardware_decoding: bool, gif: bool) -> Vec<String> {
     let mut options = Vec::new();
     if gif {
         options.push(":demux=avformat".to_owned());
-        if !windows {
-            options.push(GIF_FRAMES_COPIED.to_owned());
-        }
+        options.push(GIF_FRAMES_COPIED.to_owned());
     }
     if looping {
         options.push(format!(":input-repeat={REPEAT}"));
@@ -87,6 +73,12 @@ pub fn media_options_for(windows: bool, looping: bool, hardware_decoding: bool, 
     });
     options
 }
+
+/// The option that makes libVLC copy each decoded frame. Without it FFmpeg's GIF decoder draws every frame into the
+/// picture libVLC already queued for the frames before, so the newest decoded frame is shown instead of the due one: of a
+/// GIF of ten green and ten red frames of 100 ms the green ones were on screen for at most 0.25 s of their second, with
+/// the copy for all of it (measured 2026-12-25 on Windows, libVLC 3.0.24 with its memory output).
+pub const GIF_FRAMES_COPIED: &str = ":no-avcodec-dr";
 
 /// Whether `head`, the first bytes of a file, are those of a GIF. An animated PNG keeps libVLC's own demuxer: FFmpeg's
 /// opens it too, but libVLC 3.0.24 has no decoder for what comes out (its codec is `undf`), so the picture that stays would
@@ -228,23 +220,9 @@ mod tests {
             media_options(true, false, false),
             [":input-repeat=65535", ":avcodec-hw=none"]
         );
-        // A GIF is never decoded on the GPU.
+        // A GIF is never decoded on the GPU, and its frames are copied.
         assert_eq!(
-            media_options_for(true, true, true, true),
-            [":demux=avformat", ":input-repeat=65535", ":avcodec-hw=none"]
-        );
-        assert_eq!(
-            media_options_for(true, false, false, true),
-            [":demux=avformat", ":avcodec-hw=none"]
-        );
-        assert!(is_gif(b"GIF89a\x80") && is_gif(b"GIF87a"));
-        assert!(!is_gif(b"GIF8") && !is_gif(b"\x89PNG\r\n") && !is_gif(b""));
-    }
-
-    #[test]
-    fn the_frames_of_a_gif_are_copied_except_on_windows() {
-        assert_eq!(
-            media_options_for(false, true, true, true),
+            media_options(true, true, true),
             [
                 ":demux=avformat",
                 ":no-avcodec-dr",
@@ -252,12 +230,12 @@ mod tests {
                 ":avcodec-hw=none"
             ]
         );
-        let video = [":input-repeat=65535", ":avcodec-hw=any"];
-        for windows in [false, true] {
-            assert_eq!(media_options_for(windows, true, true, false), video, "a video is not");
-            let this = media_options_for(cfg!(windows), windows, false, true);
-            assert_eq!(media_options(windows, false, true), this);
-        }
+        assert_eq!(
+            media_options(false, false, true),
+            [":demux=avformat", ":no-avcodec-dr", ":avcodec-hw=none"]
+        );
+        assert!(is_gif(b"GIF89a\x80") && is_gif(b"GIF87a"));
+        assert!(!is_gif(b"GIF8") && !is_gif(b"\x89PNG\r\n") && !is_gif(b""));
     }
 
     #[test]
