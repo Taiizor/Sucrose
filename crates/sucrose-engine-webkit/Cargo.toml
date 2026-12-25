@@ -1,0 +1,74 @@
+[package]
+name = "sucrose-engine-webkit"
+description = "WKWebView engine: the macOS web view, for web wallpapers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-channel = { workspace = true }
+sucrose-core = { workspace = true }
+sucrose-engine = { workspace = true }
+sucrose-engine-web = { workspace = true }
+sucrose-ipc = { workspace = true }
+sucrose-platform = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+dispatch2 = { workspace = true, features = ["objc2", "std"] }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "NSColor",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-foundation = { workspace = true, features = [
+    "NSData",
+    "NSDictionary",
+    "NSError",
+    "NSString",
+    "NSURL",
+    "NSURLAuthenticationChallenge",
+    "NSURLError",
+    "NSURLRequest",
+    "NSURLResponse",
+    "NSUUID",
+] }
+objc2-security = { workspace = true, features = ["SecTrust"] }
+objc2-web-kit = { workspace = true, features = [
+    "WKFrameInfo",
+    "WKNavigation",
+    "WKNavigationAction",
+    "WKNavigationDelegate",
+    "WKNavigationResponse",
+    "WKPreferences",
+    "WKSecurityOrigin",
+    "WKUIDelegate",
+    "WKURLSchemeHandler",
+    "WKURLSchemeTask",
+    "WKUserContentController",
+    "WKUserScript",
+    "WKWebView",
+    "WKWebViewConfiguration",
+    "WKWebpagePreferences",
+    "WKWebsiteDataStore",
+    "block2",
+    "objc2-app-kit",
+    "objc2-core-foundation",
+    "objc2-security",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tracing-subscriber = { workspace = true }
+
+[[test]]
+name = "macos_page"
+harness = false
+
+[lints]
+workspace = true

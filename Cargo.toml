@@ -82,8 +82,13 @@ objc2-core-graphics = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
 # D-011: IOKit's power assertions and power sources for Stay Awake and the battery signals on macOS; already in Cargo.lock, so no new package.
 objc2-io-kit = { version = "0.3.2", default-features = false }
+# D-011: WKWebView, the OS web view of macOS (sucrose-engine-webkit, 06-CONTEXT D-57 (10)): the one new package of this
+# crate, of the objc2 family already in Cargo.lock.
+objc2-web-kit = { version = "0.3.2", default-features = false }
 # D-011: the Mac's GPUs for the Performance page and the GPU capability; already in Cargo.lock through gpui-pre-apple, so no new package.
 objc2-metal = { version = "0.3.2", default-features = false }
+# D-011: Security's SecTrust, the server trust of a certificate challenge of the macOS web view; already in Cargo.lock, so no new package.
+objc2-security = { version = "0.3.2", default-features = false }
 # D-011: the layer that shows the held picture of a Heavy pause on macOS; already in Cargo.lock through gpui-pre-macos, so no new package.
 objc2-quartz-core = { version = "0.3.2", default-features = false }
 # macOS start at login (06-23, D-07, D-50): SMAppService, the login item inside Sucrose.app. The one new package of the
