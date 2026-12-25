@@ -11,6 +11,7 @@
 
 pub mod engine;
 pub mod host;
+pub mod store;
 
 /// Whether this build contains WKWebView: only macOS has it (D-002).
 pub const BUILT: bool = cfg!(target_os = "macos");

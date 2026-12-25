@@ -939,6 +939,17 @@ mod tests {
     }
 
     #[test]
+    fn open_devtools_is_refused_because_only_safari_opens_the_inspector() {
+        let (engine, queue, wakes) = handle(2);
+
+        let result = engine.open_devtools();
+
+        assert!(matches!(result, Err(EngineError::Unsupported { .. })));
+        assert_eq!(queue.try_iter().count(), 0, "nothing is queued");
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_web_page_cannot_be_replaced_in_place_and_has_no_clock() {
         let (engine, _queue, _) = handle(1);
 
