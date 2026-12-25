@@ -34,14 +34,13 @@ const HOLD_DELAY_MS: u32 = 300;
 const RELEASE_DELAY_MS: u32 = 1000;
 /// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether the engine shows its own picture.
 const RELEASE_POLL_MS: u32 = 50;
-/// How long the held frame waits at most for the engine's picture after a resume; then it goes anyway.
-const RELEASE_TIMEOUT: Duration = release_limit(cfg!(target_os = "macos"));
 
-/// [`RELEASE_TIMEOUT`] on macOS and elsewhere. Wide elsewhere: a page draws although it is covered, and an mpv reload of a
-/// 4K clip took up to 4.7 s (D-044). Short on macOS, where a page draws nothing while its window cannot be seen (D-087),
-/// so its answer may not come at all: a person who then uncovers the wallpaper must not look at an old picture for long.
-const fn release_limit(macos: bool) -> Duration {
-    Duration::from_secs(if macos { 3 } else { 30 })
+/// How long the held frame waits at most for the engine's picture after a resume; then it goes anyway. Wide: an mpv reload
+/// of a 4K clip took up to 4.7 s (D-044). Short only for a page on macOS, that is for an engine without a clock: it draws
+/// nothing while its window cannot be seen (D-087), so its answer may not come at all, and a person who then uncovers the
+/// wallpaper must not look at an old picture for long.
+const fn release_limit(macos: bool, has_clock: bool) -> Duration {
+    Duration::from_secs(if macos && !has_clock { 3 } else { 30 })
 }
 
 /// What the IPC thread asks of the surface thread.
@@ -233,7 +232,8 @@ impl Step {
                     return true;
                 }
                 let waited = self.resumed.elapsed();
-                match release_step(shows_picture(engine.as_ref()), waited, RELEASE_TIMEOUT) {
+                let limit = release_limit(cfg!(target_os = "macos"), engine.clock().is_some());
+                match release_step(shows_picture(engine.as_ref()), waited, limit) {
                     Release::Wait => {
                         timers.set(RELEASE_TIMER, RELEASE_POLL_MS);
                         return true;
@@ -477,28 +477,37 @@ mod tests {
     #[test]
     fn the_held_frame_waits_for_the_picture_and_goes_with_it() {
         let ms = Duration::from_millis;
-        for macos in [false, true] {
-            let step = |picture, waited| release_step(picture, waited, release_limit(macos));
+        for (macos, has_clock) in [(false, false), (false, true), (true, false), (true, true)] {
+            let step = |picture, waited| release_step(picture, waited, release_limit(macos, has_clock));
             assert_eq!(step(false, ms(0)), Release::Wait);
             assert_eq!(step(false, ms(u64::from(RELEASE_DELAY_MS))), Release::Wait);
             assert_eq!(step(true, ms(u64::from(RELEASE_DELAY_MS))), Release::Now);
             assert_eq!(step(true, ms(4_050)), Release::Now);
         }
-        // A reload of 2-4 s (04-71 H1: 2.1-2.9 s, a 4K clip on two monitors 4.0 s) keeps the frame on Windows.
-        assert_eq!(release_step(false, ms(4_000), release_limit(false)), Release::Wait);
+        // A reload of 2-4 s (04-71 H1: 2.1-2.9 s, a 4K clip on two monitors 4.0 s) keeps the frame, on macOS too.
+        for macos in [false, true] {
+            assert_eq!(
+                release_step(false, ms(4_000), release_limit(macos, true)),
+                Release::Wait
+            );
+        }
     }
 
     #[test]
     fn the_held_frame_goes_anyway_after_the_timeout() {
         let one = Duration::from_millis(1);
-        for (macos, seconds) in [(false, 30), (true, 3)] {
+        for (macos, has_clock, seconds) in [
+            (false, false, 30),
+            (false, true, 30),
+            (true, true, 30),
+            (true, false, 3),
+        ] {
             let limit = Duration::from_secs(seconds);
-            let step = |picture, waited| release_step(picture, waited, release_limit(macos));
+            let step = |picture, waited| release_step(picture, waited, release_limit(macos, has_clock));
             assert_eq!(step(false, limit - one), Release::Wait);
             assert_eq!(step(false, limit), Release::GiveUp);
             assert_eq!(step(false, limit + one), Release::GiveUp);
             assert_eq!(step(true, limit + one), Release::Now);
         }
-        assert_eq!(RELEASE_TIMEOUT, release_limit(cfg!(target_os = "macos")));
     }
 }
