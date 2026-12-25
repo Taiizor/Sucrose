@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 47/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
+**Plans**: 48/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1061,7 +1061,7 @@ Plans:
 - [ ] 06-48-PLAN.md — the 22 waiting service tests on CEF, WKWebView, libVLC and the GIF renderer; mpv closes without an error line (push 5)
 
 **Wave 46** *(blocked on Wave 45 completion)*
-- [ ] 06-49-PLAN.md — the 16 new Portal texts in ar, he, cs, da, de, el, es, fr, hi, id, it, ja
+- [x] 06-49-PLAN.md — the 16 new Portal texts in ar, he, cs, da, de, el, es, fr, hi, id, it, ja
 
 **Wave 47** *(blocked on Wave 46 completion)*
 - [ ] 06-50-PLAN.md — the 16 new Portal texts in ko, ms, nb, nl, pl, pt, ro, ru, sv, tr, uk, zh; the awaited-translation filter removed
@@ -1123,7 +1123,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 47/51 | In Progress | - |
+| 6. M5 — macOS | 48/51 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
