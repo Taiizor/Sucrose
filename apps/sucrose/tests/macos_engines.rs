@@ -51,8 +51,10 @@ use common::{
         steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webm_fixture, with_duration,
         write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
-    process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
-    wait_for_engines, wait_until_gone, write_video_theme,
+    process_alive,
+    readings::{LOOKS_APART, clock_steps, kept_its_time, went_by},
+    renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
+    wait_until_gone, write_video_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -3371,9 +3373,6 @@ fn measured_name(engine: &Engine) -> &'static str {
 /// How long the covering window of the cover test stays.
 const COVERED: Duration = Duration::from_secs(20);
 
-/// The length of `silent.mp4` of `MakeVideo.swift`, in seconds: the clock engines play it in the cover test.
-const SILENT_SECONDS: f64 = 6.0;
-
 /// The line of the platform that says a process holds the activity of a playing wallpaper (D-087).
 const ACTIVITY_BEGAN: &str = "the playing activity began";
 
@@ -3463,39 +3462,13 @@ fn clock_readings(log: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// How far a video of [`SILENT_SECONDS`] that loops went from the first of `readings` to the last, and how long that
-/// took by the log, both in seconds. Two readings are about a second apart, so a step back of more than half the video is
-/// its end.
-fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
-    let video: f64 = readings
-        .windows(2)
-        .map(|pair| {
-            let step = pair[1].1 - pair[0].1;
-            if step < -SILENT_SECONDS / 2.0 {
-                step + SILENT_SECONDS
-            } else {
-                step
-            }
-        })
-        .sum();
-    let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
-        return (0.0, 0.0);
-    };
-    (video, log_span(first.0, last.0))
-}
-
 /// The cover test of an engine with a clock: its video goes on as the clock does while nothing of it can be seen, and
-/// shows and moves afterwards. Returns the measurement line's words.
-fn covered_video(engine: &Engine, fixture: &mut Fixture, stage: &mut Stage) -> String {
+/// shows and moves afterwards. The step video ends only after 64 s, so no end of the file falls into the time that is
+/// measured. Returns the measurement line's words.
+fn covered_video(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay, stage: &mut Stage) -> String {
     let name = measured_name(engine);
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/silent.mp4");
-    assert!(
-        file.is_file(),
-        "no video at {}: run the make-video step of MakeVideo.swift",
-        file.display()
-    );
-    write_video_theme(&stage.service, "needle-silent", &file);
-    stage.apply("needle-silent");
+    write_video_theme(&stage.service, "needle-steps", &steps_video());
+    stage.apply("needle-steps");
     let renderer = stage.playing(1, engine)[0];
     let folder = shot_folder(&stage.service.dir);
     // The last reading before the cover is the first one counted.
@@ -3520,11 +3493,11 @@ fn covered_video(engine: &Engine, fixture: &mut Fixture, stage: &mut Stage) -> S
         stage.drawn()
     );
     assert!(
-        (18.0..=23.0).contains(&video) && (video - wall).abs() <= 2.0,
+        kept_its_time(video, wall),
         "{name}: the video went {video:.2} s in {wall:.2} s: {readings:?}"
     );
     thread::sleep(Duration::from_secs(2));
-    sees_the_bar_move(&folder.join(format!("{name}-uncovered.png")));
+    sees_steps(display, 2, PICTURE_LIMIT, &folder.join(format!("{name}-uncovered.png")));
     let log = stage.slot_log(renderer.slot);
     assert!(
         log.contains(ACTIVITY_BEGAN),
@@ -3587,24 +3560,24 @@ fn covered_page(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay
     let (came, went) = cover_for_a_while(fixture, &folder.join(format!("{name}-covered.png")));
     thread::sleep(Duration::from_secs(2));
     let path = folder.join(format!("{name}-uncovered.png"));
-    // Twice, so that an old picture that stayed cannot pass by its step alone.
-    for look in 0..2 {
+    // Twice, half a round of the steps apart, so that an old picture that stayed cannot pass by its step alone.
+    let first = Instant::now();
+    let looks = [0, 4].map(|steps_later| {
+        thread::sleep(Duration::from_millis(steps_later * u64::from(STEP_MS)).saturating_sub(first.elapsed()));
         let before = unix_ms();
         if let Some(problem) = screenshot_problem("macos engines", 1, &path) {
             panic!("{problem}");
         }
-        let after = unix_ms();
-        let allowed: Vec<usize> = (before / u64::from(STEP_MS) - 1..=after / u64::from(STEP_MS) + 1)
-            .map(|step| usize::try_from(step % 8).expect("a small step"))
-            .collect();
+        let allowed = clock_steps(before, unix_ms());
         let seen = step_seen(&path, display);
         assert!(
             seen.is_some_and(|seen| allowed.contains(&seen)),
-            "{name}: look {look} {} ms after the uncover shows step {seen:?}, the clock gives {allowed:?}",
+            "{name}: {} ms after the uncover the page shows step {seen:?}, the clock gives {allowed:?}",
             before.saturating_sub(went)
         );
-        thread::sleep(Duration::from_millis(700));
-    }
+        seen
+    });
+    assert_ne!(looks[0], looks[1], "{name}: the picture stood still after the uncover");
     // Frames again in the two whole seconds after the one the window went in.
     let counts = wait_until("counts after the uncover", PICTURE_LIMIT, || {
         let counts = counts(&server)?;
@@ -3650,7 +3623,7 @@ fn a_covered_wallpaper_keeps_its_time_and_comes_back() {
         } else if engine.engine_type == EngineType::XavierLive {
             covered_gif(&mut fixture, &display, &mut stage)
         } else {
-            covered_video(engine, &mut fixture, &mut stage)
+            covered_video(engine, &mut fixture, &display, &mut stage)
         };
         let service = service_log(&stage.service);
         assert!(
@@ -3810,24 +3783,29 @@ impl Paused<'_> {
         let held = step_now(&self.display, &self.path(what), what);
         let pids = processes_now(engine, self.fixture, renderer, before);
         let measured = cost(&pids);
-        // A loop lasts 4 s, so a picture that moved shows another step 5 s later, and again 700 ms after that.
-        for again in ["later", "last"] {
+        // The steps come round after 8 s, so a picture that moves can show the same one again at one of these two looks, but
+        // not at both.
+        for (again, wait) in [("later", Duration::ZERO), ("last", LOOKS_APART)] {
+            thread::sleep(wait);
             let step = step_now(&self.display, &self.path(&format!("{what}-{again}")), what);
             assert_eq!(step, held, "{}: the picture moved in the {what} pause", self.name);
-            thread::sleep(Duration::from_millis(700));
         }
         measured
     }
 
-    /// Unlocks, and sees the picture move again within 10 s.
+    /// Unlocks, and sees the picture move again.
     fn resume(&mut self) {
         let changed = self.lines(&["paused=false"]);
         self.fixture.expect("post unlock", "posted ");
         self.wait_line(&["paused=false"], changed);
         // Three steps: the held one and two that only a picture that moves can show.
-        sees_steps(&self.display, 3, 10, &self.path("resumed"));
+        sees_steps(&self.display, 3, MOVES_WITHIN, &self.path("resumed"));
     }
 }
+
+/// How long the picture may take after a resume to show two new steps, in seconds: it moves again within 10 s, and the two
+/// steps take 2 s of their own.
+const MOVES_WITHIN: u64 = 10 + 2;
 
 /// Below this share of one core, in percent, what a process uses is the noise of its own threads: there a paused engine
 /// only has to be as quiet.
@@ -3842,7 +3820,7 @@ fn rests_in_both_pauses(fixture: &mut Fixture, display: FixtureDisplay, engine: 
         engine,
         &json!({ "Backgroundog": { "LockPerformance": "Pause" } }),
     );
-    // The GIF's frames of 20 ms give its renderer work that a pause takes away.
+    // The GIF's frames of 40 ms give its renderer work that a pause takes away.
     let theme = write_steps_theme(&stage, engine, 25);
     stage.apply(theme);
     let renderer = stage.playing(1, engine)[0];

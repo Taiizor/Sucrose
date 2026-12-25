@@ -1,0 +1,86 @@
+//! How the macOS engine tests judge what they read from pictures and logs: the step fixtures (06-47) and the position of
+//! a video. Nothing here is macOS's own, so `tests/readings.rs` checks it on every OS.
+
+use std::time::Duration;
+
+use super::log_span;
+
+/// The eight colours of the step videos and pictures, each shown for [`STEP_MS`]: the corners of the cube from 60 to 190,
+/// which no conversion of a video moves near another one or near black. `stepColours` of
+/// `xtask/data/macos-fixtures/MakeVideo.swift` holds the same in the same order.
+pub const STEPS: [[u8; 3]; 8] = [
+    [60, 60, 60],
+    [190, 60, 60],
+    [60, 190, 60],
+    [60, 60, 190],
+    [190, 190, 60],
+    [190, 60, 190],
+    [60, 190, 190],
+    [190, 190, 190],
+];
+
+/// How long each step shows, in ms: the number of the page, the GIF and the WebM. `stepFrames` of `MakeVideo.swift` is the
+/// same length in frames (30 at 30 frames a second). Long enough that two displays 0.4 s apart show the same step more
+/// often than not.
+pub const STEP_MS: u32 = 1000;
+
+/// How long `steps.mp4` is, in seconds: `stepsSeconds` of `MakeVideo.swift`, eight times through the steps. Longer than any
+/// test measures without a pause, because libVLC stands at the end of a file for up to 3 s before it plays it again (run
+/// 51815984029) and mpv does not catch up what it loses there. The GIF and the WebM hold the steps once, 8 s.
+pub const STEPS_SECONDS: u32 = 64;
+
+/// How far each channel of a read colour may be from a step's. The hosted Macs show an H.264 picture made with the colour
+/// matrix of BT.709 as one of BT.601, up to 22 off for these colours, and the players round on top of that. The steps are
+/// 130 apart in a channel and 60 away from black, so 40 tells them apart.
+pub const STEP_TOLERANCE: u8 = 40;
+
+/// How far apart two looks at a picture that should stand still are at least: with that and less than seven steps between
+/// them, one of the two shows another step than the picture had when it moves.
+pub const LOOKS_APART: Duration = Duration::from_millis(1500);
+
+/// The step all of `found` show, as its index in [`STEPS`]; `None` when no one step does.
+pub fn step_of(found: &[[u8; 3]]) -> Option<usize> {
+    let shows = |step: &[u8; 3]| {
+        found.iter().all(|got| {
+            got.iter()
+                .zip(step)
+                .all(|(got, want)| got.abs_diff(*want) <= STEP_TOLERANCE)
+        })
+    };
+    if found.is_empty() {
+        return None;
+    }
+    STEPS.iter().position(shows)
+}
+
+/// The steps a page that draws the step of the wall clock can show in a picture taken between `before` and `after`, both in
+/// ms since the Unix epoch: the step of those moments and one on each side.
+pub fn clock_steps(before: u64, after: u64) -> Vec<usize> {
+    let step_ms = u64::from(STEP_MS);
+    (before / step_ms - 1..=after / step_ms + 1)
+        .map(|step| usize::try_from(step % STEPS.len() as u64).expect("a small step"))
+        .collect()
+}
+
+/// How far `steps.mp4` went from the first of `readings` (the time of day and the position, both in seconds) to the last,
+/// and how long that took. Two readings are about a second apart, so a step back of more than half the video is its end.
+pub fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
+    let length = f64::from(STEPS_SECONDS);
+    let video: f64 = readings
+        .windows(2)
+        .map(|pair| {
+            let step = pair[1].1 - pair[0].1;
+            if step < -length / 2.0 { step + length } else { step }
+        })
+        .sum();
+    let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
+        return (0.0, 0.0);
+    };
+    (video, log_span(first.0, last.0))
+}
+
+/// Whether a video that went `video` seconds in `wall` seconds kept its time: a fifth may be missing, because the hosted
+/// Macs draw in software, and it may not run ahead.
+pub fn kept_its_time(video: f64, wall: f64) -> bool {
+    video >= 0.8 * wall && video <= wall + 1.0
+}

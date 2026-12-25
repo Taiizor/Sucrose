@@ -11,8 +11,9 @@
 //     rotated.mp4      the same picture as tone.mp4 with a preferred transform of 90 degrees
 //     short.mp4        0.5 s
 //     vfr.mp4          6 s of frame times that alternate between 1/30 and 1/10 s
-//     steps.mp4        4 s: eight flat colours of 500 ms each, without a sound track, for the pause and sync tests
-//                      (the colours and their order are STEPS of apps/sucrose/tests/common/macos.rs)
+//     steps.mp4        64 s: eight flat colours of 1 s each, over and over, without a sound track, for the cover, pause and
+//                      sync tests (the colours, their order and both lengths are STEPS, STEP_MS and STEPS_SECONDS of
+//                      apps/sucrose/tests/common/readings.rs; apps/sucrose/tests/readings.rs compares them)
 //     header.webm      64 bytes: an EBML header with the DocType webm, then zeros
 //     webm-named.mp4   the same bytes under the other name
 //
@@ -68,15 +69,19 @@ enum Fixtures {
         Movie(file: "rotated.mp4", seconds: 6, pattern: [1], tone: true, rotated: true, sizes: large),
         Movie(file: "short.mp4", seconds: 0.5, pattern: [1], tone: true, rotated: false, sizes: large),
         Movie(file: "vfr.mp4", seconds: 6, pattern: [1, 3], tone: true, rotated: false, sizes: large),
-        Movie(file: "steps.mp4", seconds: 4, pattern: [1], tone: false, rotated: false, steps: true, sizes: large),
+        Movie(
+            file: "steps.mp4", seconds: stepsSeconds, pattern: [1], tone: false, rotated: false, steps: true,
+            sizes: large),
     ]
     // Red, green and blue of each step, of 255: the corners of the cube from 60 to 190.
     static let stepColours: [(CGFloat, CGFloat, CGFloat)] = [
         (60, 60, 60), (190, 60, 60), (60, 190, 60), (60, 60, 190), (190, 190, 60), (190, 60, 190), (60, 190, 190),
         (190, 190, 190),
     ]
-    // Frames of one step, at 30 frames a second.
-    static let stepFrames = 15
+    // Frames of one step, at 30 frames a second: STEP_MS (1000) of the tests.
+    static let stepFrames = 30
+    // The length of steps.mp4: STEPS_SECONDS of the tests.
+    static let stepsSeconds = 64.0
 }
 
 func printLine(_ facts: JSON) {

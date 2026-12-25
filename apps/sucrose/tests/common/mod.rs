@@ -38,6 +38,8 @@ use sucrose_ipc::{
 /// The waits, screenshots and fixture driver of the macOS tests.
 #[cfg(target_os = "macos")]
 pub mod macos;
+/// How the macOS engine tests judge what they read from pictures and logs.
+pub mod readings;
 
 /// How long the service gets to open its endpoint. Wide: a hosted macOS runner, an Intel one above all, starts several
 /// services at once and loads AppKit for each.

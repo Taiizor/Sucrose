@@ -30,6 +30,9 @@ use sucrose_ipc::{
 };
 use sucrose_platform::autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL};
 
+use super::readings::step_of;
+pub use super::readings::{STEP_MS, STEPS};
+
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
 pub const WAIT_SECONDS: u64 = 60;
@@ -1054,25 +1057,8 @@ pub fn wrong_blocks(
     Ok(wrong)
 }
 
-/// The eight colours of the step videos and pictures of the pause and sync tests (06-47), each shown for [`STEP_MS`], so
-/// that a loop lasts 4 s: the corners of the cube from 60 to 190, which no conversion of a video moves near another one
-/// or near black. `MakeVideo.swift` writes them in this order.
-pub const STEPS: [[u8; 3]; 8] = [
-    [60, 60, 60],
-    [190, 60, 60],
-    [60, 190, 60],
-    [60, 60, 190],
-    [190, 190, 60],
-    [190, 60, 190],
-    [60, 190, 190],
-    [190, 190, 190],
-];
-
-/// How long each step shows, in ms.
-pub const STEP_MS: u32 = 500;
-
 /// The step the capture `picture` of `display` shows, as its index in [`STEPS`], `None` when no one step fills it: five
-/// points clear of the menu bar and the Dock, each within [`TOLERANCE`] of the same colour. Prints what it read.
+/// points clear of the menu bar and the Dock, all of the same colour as [`step_of`] tells them apart. Prints what it read.
 pub fn step_seen(picture: &Path, display: &FixtureDisplay) -> Option<usize> {
     const POINTS: [(f64, f64); 5] = [(0.25, 0.3), (0.75, 0.3), (0.5, 0.5), (0.25, 0.7), (0.75, 0.7)];
     let shot = match image::open(in_srgb(picture)) {
@@ -1091,12 +1077,7 @@ pub fn step_seen(picture: &Path, display: &FixtureDisplay) -> Option<usize> {
         .iter()
         .filter_map(|&(x, y)| shot.get_pixel_checked(at(x, width), at(y, height)).map(|pixel| pixel.0))
         .collect();
-    let step = STEPS.iter().position(|step| {
-        found.len() == POINTS.len()
-            && found
-                .iter()
-                .all(|got| got.iter().zip(step).all(|(got, want)| got.abs_diff(*want) <= TOLERANCE))
-    });
+    let step = step_of(&found).filter(|_| found.len() == POINTS.len());
     println!("macos engines: CGDisplay{} shows step {step:?}: {found:?}", display.id);
     step
 }
@@ -1872,7 +1853,7 @@ pub fn webm_fixture() -> PathBuf {
         .clone()
 }
 
-/// The WebM twin of `steps.mp4`, for CEF: the [`STEPS`] over 4 s, recorded by CEF itself as [`webm_fixture`] is, written
+/// The WebM twin of `steps.mp4`, for CEF: the [`STEPS`] once, 8 s, recorded by CEF itself as [`webm_fixture`] is, written
 /// once a run into `target/macos-video/steps.webm`.
 pub fn steps_webm() -> PathBuf {
     static FIXTURE: OnceLock<PathBuf> = OnceLock::new();
@@ -1881,7 +1862,7 @@ pub fn steps_webm() -> PathBuf {
         .clone()
 }
 
-/// `steps.mp4` of `MakeVideo.swift`: the [`STEPS`] as an H.264 video, a loop of 4 s.
+/// `steps.mp4` of `MakeVideo.swift`: the [`STEPS`] over and over as an H.264 video of `STEPS_SECONDS` (readings.rs).
 pub fn steps_video() -> PathBuf {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/steps.mp4");
     assert!(
@@ -1901,13 +1882,17 @@ pub fn recorder_page() -> String {
     recording_page(&QUADRANTS, draw, 3000)
 }
 
-/// The page that records the [`STEPS`] for one loop of them.
+/// How long the recorder page may take to post: up to 90 s for the first start of CEF on a runner (`PLAY_LIMIT` of
+/// macos_engines.rs), then its longest recording, the [`STEPS`] once, and the one playback that measures its length.
+const RECORDER_LIMIT: u64 = 90 + 2 * STEPS.len() as u64 * STEP_MS as u64 / 1000;
+
+/// The page that records the [`STEPS`] once.
 fn step_recorder_page() -> String {
     let draw = format!(
         "const step = started ? Math.floor((performance.now() - started) / {STEP_MS}) % colours.length : 0;\n  \
          context.fillStyle = colours[step]; context.fillRect(0, 0, canvas.width, canvas.height);"
     );
-    recording_page(&STEPS, &draw, STEP_MS * 8)
+    recording_page(&STEPS, &draw, STEP_MS * STEPS.len() as u32)
 }
 
 /// The page that records: `draw` paints a frame on a canvas with `colours`, the page records `record_ms`, plays the
@@ -1979,7 +1964,7 @@ function video(url) {
 
 /// What the recorder page posted as `name` to `server`, waited for; its own error ends the wait.
 fn recorded(server: &WebServer, name: &str, logs: impl Fn() -> String) -> (String, Vec<u8>) {
-    wait_seen(&format!("the recorder's {name}"), 90, || {
+    wait_seen(&format!("the recorder's {name}"), RECORDER_LIMIT, || {
         if let Some((_, error)) = server.posted("error") {
             return Ok(Err(String::from_utf8_lossy(&error).into_owned()));
         }
