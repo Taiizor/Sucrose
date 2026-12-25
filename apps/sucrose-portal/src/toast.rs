@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use sucrose_core::settings::EngineType;
-use sucrose_ipc::portal::FallbackView;
+use sucrose_ipc::portal::{FallbackCauseView, FallbackView};
 
 use crate::theme;
 
@@ -128,14 +128,17 @@ pub fn show_warning(
         .content(move |_, _, cx| {
             let buttons = actions.iter().enumerate().map(|(index, action)| {
                 let run = action.run.clone();
-                Button::new(("toast-action", index))
+                let button = Button::new(("toast-action", index))
                     .ghost()
                     .small()
                     .label(action.label.clone())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         run(window, cx);
                         this.dismiss(window, cx);
-                    }))
+                    }));
+                div()
+                    .debug_selector(move || format!("toast-action-{index}"))
+                    .child(button)
             });
             theme::row().mt_2().gap_2().children(buttons).into_any_element()
         });
@@ -155,10 +158,12 @@ pub fn fresh_fallbacks(fallbacks: &[FallbackView], shown: &mut Vec<EngineType>) 
     fresh
 }
 
-/// Whether the codec toast of `fallback` offers to make mpv the video player.
+/// Whether the toast of `fallback` offers to make mpv the video player: the file is the reason and mpv is what plays it
+/// now, so choosing it changes no picture and ends the fallback. Where another engine stands in, mpv is not there to be
+/// chosen (06-CONTEXT D-57 (8)).
+#[must_use]
 pub fn offers_mpv(fallback: &FallbackView) -> bool {
-    let _ = fallback;
-    false
+    fallback.cause == FallbackCauseView::Codec && fallback.playing == EngineType::MpvPlayerLive
 }
 
 fn show(kind: Kind, note: Notification, window: &mut Window, cx: &mut App) {

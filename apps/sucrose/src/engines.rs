@@ -181,7 +181,10 @@ impl EngineReport {
                     configured: note.configured.to_legacy(),
                     playing: note.playing.to_legacy(),
                     notify: !snoozed(warehouse, note.configured, now),
-                    cause: FallbackCauseView::Unavailable,
+                    cause: match note.cause {
+                        FallbackCause::Unavailable => FallbackCauseView::Unavailable,
+                        FallbackCause::Codec => FallbackCauseView::Codec,
+                    },
                 })
                 .collect(),
         }

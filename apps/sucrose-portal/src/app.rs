@@ -9,7 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{Backdrop, EngineType, ThemeMode};
 use sucrose_ipc::portal::{
-    EngineReportView, NoticesView, PortalEvent, PortalRequest, PortalSettings, RuntimeState, SettingChange,
+    EngineReportView, FallbackCauseView, NoticesView, PortalEvent, PortalRequest, PortalSettings, RuntimeState,
+    SettingChange,
 };
 
 use sucrose_ipc::portal::UseOutcome;
@@ -1267,9 +1268,23 @@ impl PortalApp {
                         let engine = fallback.configured;
                         let link = self.link.clone();
                         let engine_name = tr(engine_label_key(engine, std::env::consts::OS));
+                        let playing_name = tr(engine_label_key(fallback.playing, std::env::consts::OS));
+                        // A file the engine cannot decode is told apart from an engine that is not there (06-CONTEXT D-57).
+                        let codec = fallback.cause == FallbackCauseView::Codec;
                         let mut actions = Vec::new();
+                        if toast::offers_mpv(&fallback) {
+                            let link = link.clone();
+                            actions.push(toast::ToastAction::new(
+                                tr("Portal.FallbackToast.Codec.UseMpv"),
+                                move |_, _| {
+                                    link.send(PortalRequest::Change(SettingChange::VideoEngine(
+                                        EngineType::MpvPlayerLive,
+                                    )));
+                                },
+                            ));
+                        }
                         // Install or Repair only when the service can install the missing part itself (UI-SPEC E3).
-                        if let Some(action) = engine_install_action(Some(&report), engine) {
+                        if !codec && let Some(action) = engine_install_action(Some(&report), engine) {
                             let link = link.clone();
                             let key = if action.repair {
                                 "Portal.FallbackToast.Repair"
@@ -1287,14 +1302,17 @@ impl PortalApp {
                                 link.send(PortalRequest::SnoozeFallback { engine });
                             },
                         ));
-                        let title = tr_with("Portal.FallbackToast.Title", &[("engine", &engine_name)]);
-                        let body = tr_with(
-                            "Portal.FallbackToast.Body",
-                            &[(
-                                "fallback",
-                                &tr(engine_label_key(fallback.playing, std::env::consts::OS)),
-                            )],
-                        );
+                        let (title, body) = if codec {
+                            (
+                                tr("Portal.FallbackToast.Codec.Title"),
+                                tr_with("Portal.FallbackToast.Codec.Body", &[("fallback", &playing_name)]),
+                            )
+                        } else {
+                            (
+                                tr_with("Portal.FallbackToast.Title", &[("engine", &engine_name)]),
+                                tr_with("Portal.FallbackToast.Body", &[("fallback", &playing_name)]),
+                            )
+                        };
                         // The report follows the Welcome in the same pass of the service, so it can be among the events
                         // applied inside the constructor, where the window has no Root for the toast yet: it is raised
                         // when the current effect cycle ends.

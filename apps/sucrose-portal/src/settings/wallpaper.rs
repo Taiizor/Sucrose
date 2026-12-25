@@ -16,8 +16,8 @@ use sucrose_core::{
     theme::WallpaperType,
 };
 use sucrose_ipc::portal::{
-    EngineReportView, EngineState, HintView, PortalRequest, PortalSettings, PrerequisiteView, RuntimeState,
-    SettingChange, SwitchView,
+    EngineReportView, EngineState, FallbackCauseView, HintView, PortalRequest, PortalSettings, PrerequisiteView,
+    RuntimeState, SettingChange, SwitchView,
 };
 
 use super::arguments::{ArgumentsEditor, saved_list};
@@ -525,7 +525,12 @@ pub fn status_line(engine: EngineType, state: Option<&EngineState>, os: &str) ->
     match state {
         None => StatusLine::Checking,
         Some(EngineState::Ready { version }) => StatusLine::Ready {
-            text: tr_with("Portal.WallpaperSettingPage.Engine.Ready", &[("engine", &name)]).to_string(),
+            // The built-in player of macOS is the system's own and says which one it is (06-CONTEXT D-20).
+            text: if os == "macos" && engine == EngineType::NebulaLive {
+                tr("Portal.WallpaperSettingPage.Engine.BuiltIn.Ready").to_string()
+            } else {
+                tr_with("Portal.WallpaperSettingPage.Engine.Ready", &[("engine", &name)]).to_string()
+            },
             version: version.as_deref().map(|version| {
                 tr_with("Portal.WallpaperSettingPage.Engine.Version", &[("version", version)]).to_string()
             }),
@@ -565,7 +570,8 @@ fn fallback_engine(report: &EngineReportView, kind: WallpaperType, chosen: Engin
 
 /// The alert under the row of `row`, when the engine the settings chose for its type cannot be used. It has no snooze:
 /// it stays until the engine is available (D-16). Nothing shows before the report arrives or for an engine it does not
-/// list.
+/// list, nor while another engine plays only because the chosen one cannot decode the wallpaper's file: the engine is
+/// there, and the codec toast and the row's codec note say so (06-CONTEXT D-57 (2)).
 pub fn row_alert(
     row: EngineRow,
     settings: &PortalSettings,
@@ -574,7 +580,12 @@ pub fn row_alert(
 ) -> Option<SharedString> {
     let chosen = row.value(settings);
     let state = state_of(report, chosen)?;
-    if matches!(state, EngineState::Ready { .. }) {
+    let undecodable = report.is_some_and(|report| {
+        report.fallbacks.iter().any(|fallback| {
+            fallback.kind == row.kind() && fallback.configured == chosen && fallback.cause == FallbackCauseView::Codec
+        })
+    });
+    if undecodable || matches!(state, EngineState::Ready { .. }) {
         return None;
     }
     let fallback = report.and_then(|report| fallback_engine(report, row.kind(), chosen));
@@ -1346,7 +1357,31 @@ impl WallpaperPage {
         if let Some(text) = alert {
             built = built.footer(warning_alert(row, text, self.alert_button(row), cx));
         }
+        if row == EngineRow::Video && self.chose_built_in_video_on_macos() {
+            // The status line only while the player is ready: the alert above speaks for every other state.
+            let line = status_line(
+                EngineType::NebulaLive,
+                state_of(self.engines.as_ref(), EngineType::NebulaLive),
+                self.os,
+            );
+            if matches!(line, StatusLine::Ready { .. }) {
+                built = built.status(status_view(&line, cx));
+            }
+            built = built.footer(marked(
+                "wallpaper-codec-note",
+                label_info_alert(tr("Portal.WallpaperSettingPage.Engine.Hint.CodecBuiltIn"), cx),
+            ));
+        }
         built.build(cx)
+    }
+
+    /// Whether the Video Player is the built-in one of a Mac, which cannot decode every video (UI-SPEC, Engines on macOS).
+    fn chose_built_in_video_on_macos(&self) -> bool {
+        self.os == "macos"
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.video_engine == EngineType::NebulaLive)
     }
 
     /// The button the alert of `row` ends in: Open Release Page for an engine without a build for this Mac, else Install or
@@ -1560,6 +1595,15 @@ fn muted_line(selector: &'static str, text: SharedString, cx: &App) -> AnyElemen
 
 /// An info alert: the info icon and the text on a quiet fill (UI-SPEC "alert style, info").
 pub(super) fn info_alert(text: SharedString, cx: &App) -> AnyElement {
+    info_box(text, false, cx)
+}
+
+/// [`info_alert`] with its text in the Label size (06-UI-SPEC "Permission note", the Info look).
+fn label_info_alert(text: SharedString, cx: &App) -> AnyElement {
+    info_box(text, true, cx)
+}
+
+fn info_box(text: SharedString, label: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     crate::theme::row()
         .id("info-alert")
@@ -1581,7 +1625,7 @@ pub(super) fn info_alert(text: SharedString, cx: &App) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_sm()
+                .map(|body| if label { body.text_xs() } else { body.text_sm() })
                 .text_color(theme.foreground)
                 .child(text),
         )
