@@ -983,6 +983,45 @@ mod imp {
         }
     }
 
+    wrap_jsdialog_handler! {
+        struct NoDialogs;
+
+        impl JsdialogHandler {
+            // CEF's own dialog on macOS is modal for the whole application and runs inside the pump call: the wallpaper
+            // would take no pause, no volume and no Quit until somebody clicked. Suppressed, `alert()` returns at once,
+            // `confirm()` answers false and `prompt()` null.
+            fn on_jsdialog(
+                &self,
+                _browser: Option<&mut Browser>,
+                _origin_url: Option<&CefString>,
+                dialog_type: JsdialogType,
+                _message_text: Option<&CefString>,
+                _default_prompt_text: Option<&CefString>,
+                _callback: Option<&mut JsdialogCallback>,
+                suppress_message: Option<&mut ::std::os::raw::c_int>,
+            ) -> ::std::os::raw::c_int {
+                tracing::debug!(kind = dialog_type.get_raw(), "a page asked for a dialog, which is not shown");
+                if let Some(suppress) = suppress_message {
+                    *suppress = 1;
+                }
+                0
+            }
+
+            // The page may always be left: a theme change never waits for an answer.
+            fn on_before_unload_dialog(
+                &self,
+                _browser: Option<&mut Browser>,
+                _message_text: Option<&CefString>,
+                _is_reload: ::std::os::raw::c_int,
+                callback: Option<&mut JsdialogCallback>,
+            ) -> ::std::os::raw::c_int {
+                let Some(callback) = callback else { return 0 };
+                callback.cont(1, None);
+                1
+            }
+        }
+    }
+
     wrap_client! {
         struct HostClient {
             life_span: LifeSpanHandler,
@@ -1026,6 +1065,11 @@ mod imp {
             // The handler keeps nothing, so one is made when CEF asks for it.
             fn permission_handler(&self) -> Option<PermissionHandler> {
                 Some(PagePermissions::new())
+            }
+
+            // Windows keeps CEF's own dialogs.
+            fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+                cfg!(target_os = "macos").then(NoDialogs::new)
             }
         }
     }
@@ -1532,6 +1576,70 @@ mod imp {
 
             handler.on_before_close(None);
             assert!(shared.closed.load(Ordering::SeqCst));
+        }
+
+        #[test]
+        fn a_dialog_of_a_page_is_suppressed_and_only_macos_has_the_handler() {
+            let handler = NoDialogs::new();
+
+            for kind in [JsdialogType::ALERT, JsdialogType::CONFIRM, JsdialogType::PROMPT] {
+                let mut suppress = 0;
+                let handled = handler.on_jsdialog(None, None, kind, None, None, None, Some(&mut suppress));
+                assert_eq!(
+                    (handled, suppress),
+                    (0, 1),
+                    "CEF ends the process for a dialog that is both handled and suppressed"
+                );
+            }
+            let client = HostClient::new(
+                SpanHandler::new(shared()),
+                PageLoadHandler::new(shared()),
+                NoDownloads::new(),
+                PageMenu::new(false),
+                PageKeys::new(false),
+                PageFocus::new(),
+                PageRequests::new(RefererFill::new()),
+            );
+            assert_eq!(client.jsdialog_handler().is_some(), cfg!(target_os = "macos"));
+        }
+
+        // Not on 32-bit Windows, whose bindings have another calling convention: the handler is the same code there.
+        #[cfg(not(all(windows, target_arch = "x86")))]
+        #[test]
+        fn a_page_that_wants_to_ask_before_it_is_left_is_left_at_once() {
+            use cef::{
+                rc::{ConvertReturnValue as _, RcImpl},
+                sys::{_cef_jsdialog_callback_t, cef_string_t},
+            };
+
+            static CONTINUED: Mutex<Vec<(i32, bool)>> = Mutex::new(Vec::new());
+
+            unsafe extern "C" fn continued(
+                _callback: *mut _cef_jsdialog_callback_t,
+                success: ::std::os::raw::c_int,
+                user_input: *const cef_string_t,
+            ) {
+                CONTINUED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((success, user_input.is_null()));
+            }
+
+            // SAFETY: a table of optional function pointers and a size, for all of which zero is a value.
+            let mut table: _cef_jsdialog_callback_t = unsafe { std::mem::zeroed() };
+            table.cont = Some(continued);
+            // A counted object as CEF makes one; the wrapper owns its one reference.
+            let raw = RcImpl::new(table, ()).cast::<_cef_jsdialog_callback_t>();
+            let mut callback: JsdialogCallback = raw.wrap_result();
+
+            let handled = NoDialogs::new().on_before_unload_dialog(None, None, 0, Some(&mut callback));
+
+            assert_eq!(handled, 1);
+            assert_eq!(
+                *CONTINUED.lock().unwrap_or_else(PoisonError::into_inner),
+                [(1, true)],
+                "the page is left, without a text"
+            );
         }
     }
 }

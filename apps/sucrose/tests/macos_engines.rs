@@ -1011,6 +1011,13 @@ fn cef_asks_the_person_nothing() {
             "{name} was not refused: {answer}"
         );
     }
+    // A dialog that is shown answers nobody here: the read of the page would run into its time limit.
+    let dialogs = page_value(
+        port,
+        "[alert('needle') === undefined, confirm('needle'), prompt('needle', 'text')]",
+    );
+    println!("macos engines: {NAME}: alert, confirm and prompt gave the page {dialogs:?}");
+    assert_eq!(dialogs, Ok(json!([true, false, null])), "a dialog of the page");
     shows(
         renderer.pid,
         &display,
