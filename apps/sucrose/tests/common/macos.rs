@@ -987,13 +987,38 @@ fn in_srgb(path: &Path) -> PathBuf {
 
 /// Why the picture at `path`, which shows `display`, does not have the colours of `blocks`, or `None`. Prints what it read.
 pub fn blocks_problem(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> Option<String> {
-    let id = display.id;
-    let shot = match image::open(in_srgb(path)) {
-        Ok(shot) => shot.to_rgb8(),
-        Err(error) => return Some(format!("the picture of CGDisplay{id} cannot be read: {error}")),
+    let wrong = match wrong_blocks(path, display, blocks) {
+        Ok(wrong) => wrong,
+        Err(problem) => return Some(problem),
     };
+    (!wrong.is_empty()).then(|| {
+        format!(
+            "CGDisplay{}: {} of {} colours differ: {wrong:?}",
+            display.id,
+            wrong.len(),
+            blocks.len()
+        )
+    })
+}
+
+/// A point of a picture that has another colour than it should.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WrongBlock {
+    /// The point and the colour it should have.
+    pub block: Block,
+    /// The colour it has, `None` outside the picture.
+    pub found: Option<[u8; 3]>,
+}
+
+/// The points of `blocks` whose colour the picture at `path`, which shows `display`, does not have. Prints what it read; an
+/// error when the picture cannot be read.
+pub fn wrong_blocks(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -> Result<Vec<WrongBlock>, String> {
+    let id = display.id;
+    let shot = image::open(in_srgb(path))
+        .map_err(|error| format!("the picture of CGDisplay{id} cannot be read: {error}"))?
+        .to_rgb8();
     let (width, height) = shot.dimensions();
-    let mut wrong = 0;
+    let mut wrong = Vec::new();
     let read: Vec<String> = blocks
         .iter()
         .map(|block| {
@@ -1006,16 +1031,19 @@ pub fn blocks_problem(path: &Path, display: &FixtureDisplay, blocks: &[Block]) -
                     .zip(block.rgb)
                     .all(|(got, want)| got.abs_diff(want) <= TOLERANCE)
             });
-            wrong += usize::from(!right);
+            if !right {
+                wrong.push(WrongBlock { block: *block, found });
+            }
             let mark = if right { "" } else { " WRONG" };
             format!("({:.2},{:.2}) {found:?} wants {:?}{mark}", block.x, block.y, block.rgb)
         })
         .collect();
     println!(
-        "macos engines: picture of CGDisplay{id}, {width}x{height} pixels, {wrong} wrong of {}: {read:?}",
+        "macos engines: picture of CGDisplay{id}, {width}x{height} pixels, {} wrong of {}: {read:?}",
+        wrong.len(),
         read.len()
     );
-    (wrong > 0).then(|| format!("CGDisplay{id}: {wrong} of {} colours differ: {read:?}", read.len()))
+    Ok(wrong)
 }
 
 /// Writes `SucroseInfo.json` of a theme into `<library>/<name>`, made if needed, and returns the folder.

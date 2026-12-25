@@ -37,7 +37,7 @@ use common::{
         blocks_problem, connected_renderer, evidence_dir, free_developer_port, helpers_of, needle_apng, needle_gif,
         needle_page, needle_theme, page_value, page_value_at, pid_of, process_table, program_name, quadrant_blocks,
         run_tool, screenshot_problem, send_signal, virtual_displays, wait_seen, webm_fixture, with_duration,
-        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme,
+        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
     wait_for_engines, wait_until_gone, write_video_theme,
@@ -78,6 +78,11 @@ const PICTURE_LIMIT: u64 = 30;
 const HELPER_END_LIMIT: u64 = 10;
 /// How long a renderer may take to end after its service stopped.
 const END_LIMIT: f64 = 10.0;
+/// How long the displays have to stay as they are to count as at rest: on a runner the main one takes another size about
+/// 3 s after a virtual one came or went.
+const DISPLAY_REST: Duration = Duration::from_secs(5);
+/// How far around a window its shadow may change the colours behind it, in points.
+const SHADOW: f64 = 80.0;
 
 fn passed(test: &str) {
     println!("macos engines: {test} passed");
@@ -125,6 +130,44 @@ fn ordered(fixture: &mut Fixture) -> Vec<FixtureDisplay> {
 
 fn main_display(fixture: &mut Fixture) -> FixtureDisplay {
     ordered(fixture)[0]
+}
+
+/// Waits until there are `count` displays and they are at rest.
+fn displays_rest(fixture: &mut Fixture, count: usize) -> Result<Vec<FixtureDisplay>, String> {
+    let mut last = ordered(fixture);
+    let mut since = Instant::now();
+    wait_seen("displays at rest", 30, || {
+        thread::sleep(Duration::from_millis(800));
+        let now = ordered(fixture);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        if last.len() == count && since.elapsed() >= DISPLAY_REST {
+            Ok(last.clone())
+        } else {
+            Err(format!("{last:?}"))
+        }
+    })
+}
+
+/// Adds a display of 1920 x 1080 points at `scale` and waits until the displays are at rest: a renderer started before that
+/// would be given one size and moved to another. Returns the id of the new one.
+fn add_display(fixture: &mut Fixture, scale: u32) -> u32 {
+    let count = fixture.displays().len() + 1;
+    let added = fixture.add_display(1920, 1080, scale);
+    let displays = displays_rest(fixture, count).unwrap_or_else(|problem| panic!("{problem}"));
+    println!("macos engines: displays with CGDisplay{added}: {displays:?}");
+    added
+}
+
+/// Takes the added display away and waits until the displays are at rest again, so that the next test finds them so.
+fn remove_display(fixture: &mut Fixture) {
+    let count = fixture.displays().len().saturating_sub(1);
+    fixture.expect("display remove", "display removed");
+    if let Err(problem) = displays_rest(fixture, count) {
+        println!("macos engines: after the display was removed: {problem}");
+    }
 }
 
 /// Prints once how the side bundle beside the program is laid out and signed: it starts here for the first time.
@@ -352,22 +395,43 @@ fn windows_over(renderer: u32, display: &FixtureDisplay, blocks: &[Block]) -> Ve
     over
 }
 
+/// Whether the point of `block` on a display with the bounds `display` lies behind a window with the bounds `window` or in
+/// its shadow.
+fn behind(block: &Block, display: [f64; 4], window: [f64; 4]) -> bool {
+    let (x, y) = (display[0] + block.x * display[2], display[1] + block.y * display[3]);
+    (window[0] - SHADOW..window[0] + window[2] + SHADOW).contains(&x)
+        && (window[1] - SHADOW..window[1] + window[3] + SHADOW).contains(&y)
+}
+
 /// Waits until `display` (number `number` of `screencapture`) shows `blocks` on the wallpaper of `renderer`, and keeps
-/// the picture in `path`. The screenshot is what a person sees. When a question of macOS lies over the wallpaper, as a
-/// runner may show one, the window server's copy of the wallpaper window counts instead, and that is said.
-fn shows(renderer: u32, display: &FixtureDisplay, number: u32, blocks: &[Block], path: &Path) {
+/// the picture in `path`. The screenshot is what a person sees. A runner may show a question of macOS over the wallpaper:
+/// when every point with another colour lies behind one or in its shadow, the window server's copy of the wallpaper window
+/// counts instead, and that is said. `fixture` tells the size the display has by then.
+fn shows(fixture: &mut Fixture, renderer: u32, display: &FixtureDisplay, number: u32, blocks: &[Block], path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(PICTURE_LIMIT);
-    let problem = loop {
-        let problem =
-            screenshot_problem("macos engines", number, path).or_else(|| blocks_problem(path, display, blocks));
-        match problem {
-            None => return,
-            Some(problem) if Instant::now() >= deadline => break problem,
-            Some(_) => thread::sleep(Duration::from_secs(1)),
+    let wrong = loop {
+        let wrong = match screenshot_problem("macos engines", number, path) {
+            Some(problem) => Err(problem),
+            None => wrong_blocks(path, display, blocks),
+        };
+        match wrong {
+            Ok(wrong) if wrong.is_empty() => return,
+            wrong if Instant::now() >= deadline => break wrong,
+            _ => thread::sleep(Duration::from_secs(1)),
         }
     };
+    let questions = question_windows();
+    let displays = fixture.displays();
+    let display = displays.iter().find(|now| now.id == display.id).unwrap_or(display);
     let over = windows_over(renderer, display, blocks);
-    println!("macos engines: windows over the wallpaper: {over:?}");
+    println!("macos engines: windows over the wallpaper: {over:?}, questions of macOS: {questions:?}");
+    let asked = wrong.as_ref().is_ok_and(|wrong| {
+        wrong.iter().all(|wrong| {
+            questions
+                .iter()
+                .any(|(_, window)| behind(&wrong.block, display.bounds, window.bounds))
+        })
+    });
     let copy = path.with_extension("window.png");
     let copy_problem = match surface_of(renderer, display) {
         Some(window) => {
@@ -384,14 +448,11 @@ fn shows(renderer: u32, display: &FixtureDisplay, number: u32, blocks: &[Block],
             window_server_windows(renderer)
         )),
     };
-    let asked = over
-        .iter()
-        .any(|(program, _)| QUESTION_OWNERS.contains(&program.as_str()));
     match copy_problem {
         None if asked => println!(
             "macos engines: a question of macOS covers the wallpaper; the window server's own copy of it shows the picture"
         ),
-        copy_problem => panic!("the screen: {problem}; the wallpaper window: {copy_problem:?}"),
+        copy_problem => panic!("the screen: {wrong:?}; the wallpaper window: {copy_problem:?}"),
     }
 }
 
@@ -529,6 +590,7 @@ fn cef_is_reported_ready_and_plays_a_web_theme() {
     page_until(stage.port_of(renderer.slot), "needle.property && needle.loop");
     let folder = shot_folder(&stage.service.dir);
     shows(
+        &mut fixture,
         renderer.pid,
         &display,
         1,
@@ -562,6 +624,7 @@ fn cef_plays_every_type_it_supports() {
         "document.getElementById('player').width === 640 && document.getElementById('player').height === 360",
     );
     shows(
+        &mut fixture,
         renderer.pid,
         &display,
         1,
@@ -589,6 +652,7 @@ fn cef_plays_every_type_it_supports() {
         )
     );
     shows(
+        &mut fixture,
         renderer.pid,
         &display,
         1,
@@ -615,6 +679,7 @@ fn cef_plays_every_type_it_supports() {
     });
     println!("macos engines: {NAME}: the Url page said {query}");
     shows(
+        &mut fixture,
         renderer.pid,
         &display,
         1,
@@ -633,7 +698,6 @@ fn cef_plays_a_youtube_theme() {
     const NAME: &str = "cef_plays_a_youtube_theme";
     const EMBED: &str = "https://www.youtube.com/embed/";
     let mut fixture = Fixture::start();
-    let display = main_display(&mut fixture);
     let mut stage = Stage::start("youtube", &CEF, &json!({}));
     copy_web_fixture(&stage.service, "youtube");
     stage.apply("youtube");
@@ -711,7 +775,7 @@ fn cef_plays_a_youtube_theme() {
     }
     println!(
         "macos engines: {NAME}: surface {:?}",
-        surface_of(renderer.pid, &display)
+        surface_of(renderer.pid, &main_display(&mut fixture))
     );
     stage.stop();
     passed(NAME);
@@ -765,7 +829,7 @@ fn cef_draws_sharp_on_a_2x_display_and_its_part_of_a_span() {
         return;
     }
     let mut fixture = Fixture::start();
-    let added = fixture.add_display(1920, 1080, 2);
+    let added = add_display(&mut fixture, 2);
     let mut stage = Stage::start(
         "span",
         &CEF,
@@ -813,7 +877,7 @@ fn cef_draws_sharp_on_a_2x_display_and_its_part_of_a_span() {
             "too few points to tell the part of {monitor}: {blocks:?}"
         );
         let shot = folder.join(format!("cef-span-{number}.png"));
-        shows(renderer.pid, display, number, &blocks, &shot);
+        shows(&mut fixture, renderer.pid, display, number, &blocks, &shot);
         let size = image::image_dimensions(&shot).expect("the screenshot's size");
         println!(
             "macos engines: {NAME}: {monitor}: screenshot {size:?} pixels of {:?} points at {}x",
@@ -826,7 +890,7 @@ fn cef_draws_sharp_on_a_2x_display_and_its_part_of_a_span() {
         "the two parts of the picture do not differ"
     );
     stage.stop();
-    fixture.expect("display remove", "display removed");
+    remove_display(&mut fixture);
     passed(NAME);
 }
 
@@ -838,7 +902,7 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
         return;
     }
     let mut fixture = Fixture::start();
-    fixture.add_display(1920, 1080, 1);
+    add_display(&mut fixture, 1);
     let mut stage = Stage::start("profiles", &CEF, &json!({}));
     write_needle_web_theme(&stage.library(), "needle-web");
     stage.apply("needle-web");
@@ -854,6 +918,7 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
             .unwrap_or_else(|| panic!("no renderer for {monitor} among {renderers:?}"));
         page_until(stage.port_of(renderer.slot), "needle.property && needle.loop");
         shows(
+            &mut fixture,
             renderer.pid,
             display,
             number,
@@ -881,7 +946,7 @@ fn cef_runs_on_two_displays_with_one_persistent_profile() {
         );
     }
     stage.stop();
-    fixture.expect("display remove", "display removed");
+    remove_display(&mut fixture);
     passed(NAME);
 }
 
@@ -1019,6 +1084,7 @@ fn cef_asks_the_person_nothing() {
     println!("macos engines: {NAME}: alert, confirm and prompt gave the page {dialogs:?}");
     assert_eq!(dialogs, Ok(json!([true, false, null])), "a dialog of the page");
     shows(
+        &mut fixture,
         renderer.pid,
         &display,
         1,
@@ -1214,6 +1280,7 @@ fn the_app_plays_a_web_theme_with_cef() {
     let renderer = connected_renderer(&app.service_log()).expect("a connected renderer");
     let folder = app.evidence.clone().unwrap_or_else(|| app.data.join("shots"));
     shows(
+        &mut fixture,
         renderer,
         &display,
         1,
@@ -1316,6 +1383,25 @@ fn the_needle_images_hold_the_quadrants() {
         }
         assert_ne!(frames[0].buffer(), frames[1].buffer(), "an animation");
     }
+}
+
+#[test]
+fn a_point_in_the_shadow_of_a_question_counts_as_behind_it() {
+    // The question of macos-latest: it ends 16 points above the centre, and its shadow darkens the centre.
+    let display = [0.0, 0.0, 1024.0, 768.0];
+    let question = [382.0, 150.0, 260.0, 218.0];
+    let hidden: Vec<bool> = quadrant_blocks(Some(ARRIVED))
+        .iter()
+        .map(|block| behind(block, display, question))
+        .collect();
+    assert_eq!(hidden, [false, false, false, false, true]);
+    // The same question says nothing about a display beside it.
+    let beside = [1024.0, 0.0, 1920.0, 1080.0];
+    assert!(
+        !quadrant_blocks(Some(ARRIVED))
+            .iter()
+            .any(|block| behind(block, beside, question))
+    );
 }
 
 #[test]
