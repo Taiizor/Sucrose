@@ -28,9 +28,12 @@ mod macos {
         time::{Duration, Instant},
     };
 
-    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::{
+        MainThreadMarker,
+        rc::{Retained, autoreleasepool},
+    };
     use objc2_app_kit::NSView;
-    use objc2_av_foundation::AVPlayerLayer;
+    use objc2_av_foundation::{AVPlayerLayer, AVQueuePlayer};
     use sucrose_core::{
         settings::{EngineType, Stretch},
         theme::WallpaperType,
@@ -52,6 +55,8 @@ mod macos {
     const WATCHDOG: Duration = Duration::from_secs(300);
     /// How long one wait may take: the player gives a file 8 s to its first picture, and the hosted images are slow.
     const LIMIT: Duration = Duration::from_secs(20);
+    /// How long the desktop may be black where a frame should stay.
+    const BLACK_LIMIT: Duration = Duration::from_millis(1500);
     /// The timer that looks at the player.
     const TICK: u32 = 1;
     /// What the last wait saw, for the watchdog: a main thread that hangs cannot say it.
@@ -646,17 +651,55 @@ mod macos {
             self.pump.on_wake();
         }
 
-        /// Checks that the window server shows a picture for the surface: a black desktop is what no clock tells.
+        /// Checks that the window server shows a picture for the surface: a black desktop is what no clock tells. One that
+        /// is black gets [`BLACK_LIMIT`], the time a file needs that is loaded again, and each look at it says what the
+        /// player holds meanwhile.
         fn shows_picture(&mut self, what: &str) {
             // A first frame that is ready is not yet on the screen.
             self.run_for(Duration::from_millis(300));
-            let share = self
-                .surface
-                .hold_frame()
-                .unwrap_or_else(|error| panic!("no picture of the surface for {what}: {error}"));
-            self.surface.release_frame();
-            eprintln!("macos_player: {what}: {share:.3} of the surface is not black");
+            let since = Instant::now();
+            let share = loop {
+                let looked = since.elapsed();
+                let share = self
+                    .surface
+                    .hold_frame()
+                    .unwrap_or_else(|error| panic!("no picture of the surface for {what}: {error}"));
+                self.surface.release_frame();
+                eprintln!(
+                    "macos_player: {what}: {share:.3} of the surface is not black (after {} ms, {})",
+                    looked.as_millis(),
+                    self.held_by_the_player()
+                );
+                if share > 0.5 || looked > BLACK_LIMIT {
+                    break share;
+                }
+                self.run_for(Duration::from_millis(100));
+            };
             assert!(share > 0.5, "the desktop is black at {what}: {share}");
+        }
+
+        /// What the video layer and its queue say now.
+        fn held_by_the_player(&self) -> String {
+            let layer = self.video_layer();
+            let mtm = MainThreadMarker::new().expect("the test runs on the main thread");
+            // SAFETY: on the main thread, where the layer and its player live.
+            unsafe {
+                let ready = layer.isReadyForDisplay();
+                let Some(queue) = layer
+                    .player(mtm)
+                    .and_then(|player| player.downcast::<AVQueuePlayer>().ok())
+                else {
+                    return format!("ready for display {ready}, no player");
+                };
+                format!(
+                    "ready for display {ready}, {} items, a current one {}, action {}, rate {}, position {:?}",
+                    queue.items().count(),
+                    queue.currentItem().is_some(),
+                    queue.actionAtItemEnd().0,
+                    queue.rate(),
+                    self.clock().position_s()
+                )
+            }
         }
 
         /// Lets the loop run and checks that the position does not move; where it stands.

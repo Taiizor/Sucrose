@@ -622,12 +622,17 @@ impl Player {
         }
     }
 
-    /// Leaves the last frame standing. A looper that was told to stop puts the queue back as it was before it, and an
-    /// item it took away then comes back at its last frame.
+    /// Leaves the last frame standing. A looper that was told to stop puts the queue back as it was before it: an item it
+    /// left there is sought to its last frame, and one it took away comes back there.
     fn hold(&mut self) {
         // SAFETY: on the main thread.
         if unsafe { self.queue.currentItem() }.is_some() {
-            tracing::info!("the video ended, its last frame stays");
+            let again = self.playback.last_frame_stands();
+            tracing::info!(drawn_anew = again, "the video ended, its last frame stays");
+            if again {
+                // The next look seeks; a frame that does not come fails like one of a file that was loaded.
+                self.loaded = Instant::now();
+            }
             self.held = Some(Instant::now());
             self.apply_rate();
             self.published.wake();

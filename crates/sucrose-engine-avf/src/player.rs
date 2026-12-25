@@ -28,8 +28,10 @@ pub const PLAYING_MS: u32 = 100;
 pub const END_GRACE: Duration = Duration::from_millis(500);
 
 /// How long a file that ended is still looked at. A looper that was told to stop puts the queue back as it was after
-/// its last pass, and that can take the item away whose last frame should stay.
-pub const SETTLE: Duration = Duration::from_secs(2);
+/// its last pass, and that can take the item away whose last frame should stay. Wide: nothing tells when it does so, and
+/// on an Intel image the desktop was black 4 s after the end, with the item still there half a second before (run
+/// 51793481297).
+pub const SETTLE: Duration = Duration::from_secs(10);
 
 /// How soon after a file was loaded once more a second failure ends the tries.
 pub const RELOAD_AGAIN: Duration = Duration::from_secs(30);
@@ -152,6 +154,8 @@ pub struct Playback {
     stage: Stage,
     looping: bool,
     looper: bool,
+    /// The queue was filled by a looper that was told to stop since.
+    looper_stopped: bool,
     /// The last pass ended with Loop Mode off.
     ended: bool,
     /// Where the file goes on: sought before the item is shown, and kept by a Heavy pause.
@@ -168,6 +172,7 @@ impl Playback {
             stage: Stage::Loading,
             looping,
             looper: looping,
+            looper_stopped: false,
             ended: false,
             resume: None,
             refused: false,
@@ -226,6 +231,7 @@ impl Playback {
     fn start_loading(&mut self) {
         self.stage = Stage::Loading;
         self.looper = self.looping;
+        self.looper_stopped = false;
         self.refused = false;
     }
 
@@ -257,6 +263,7 @@ impl Playback {
         }
         if !looping && self.looper && !self.loading() {
             self.looper = false;
+            self.looper_stopped = true;
             return Some(LoopStep::DisableLooper);
         }
         None
@@ -332,6 +339,17 @@ impl Playback {
         self.resume = None;
         self.start_loading();
         LoopStep::Restart
+    }
+
+    /// The file ended and its item is still in the queue. Whether the item is to be sought to its last frame, which draws
+    /// that frame anew: in the queue of a looper that was told to stop near the end of a copy the item can stand at its
+    /// end while the layer shows nothing.
+    pub fn last_frame_stands(&mut self) -> bool {
+        if self.looper_stopped {
+            self.resume = Some(f64::MAX);
+            self.refused = false;
+        }
+        self.looper_stopped
     }
 
     /// The queue let the item go that should stay at its last frame: the file is loaded again and sought there.
@@ -1171,6 +1189,41 @@ mod tests {
         // An item that goes before its end is given again.
         let mut playback = playing(false);
         assert_eq!(playback.queue_seen(QueueItem::Gone, false), Some(LoopStep::Reload));
+    }
+
+    #[test]
+    fn the_last_frame_in_the_queue_of_a_stopped_looper_is_drawn_anew() {
+        let mut playback = playing(true);
+        assert_eq!(playback.set_loop(false), Some(LoopStep::DisableLooper));
+        assert_eq!(playback.looper_disabled(true), None);
+        assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
+        assert!(playback.last_frame_stands());
+        assert_eq!(playback.poll(true, false, Some(Duration::ZERO)), Some(STARTING_MS));
+        assert_eq!(playback.resume_target(6.0, 0.5), Some(5.5));
+        assert_eq!(playback.rate(false, 1.0), 0.0, "it stays ended");
+        assert_eq!(ends(&mut playback), None, "the end is reported once");
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert!(playback.ended() && !playback.resuming() && playback.rate(false, 1.0) == 0.0);
+        // The looper takes the item away after all.
+        assert_eq!(playback.queue_seen(QueueItem::Gone, false), Some(LoopStep::Hold));
+        assert_eq!(playback.last_frame_lost(), LoopStep::Reload);
+        playback.loaded();
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert!(!playback.last_frame_stands(), "no looper filled this queue");
+
+        // Loop Mode turned on while the frame is drawn anew: the file goes on from its start.
+        let mut playback = playing(true);
+        playback.set_loop(false);
+        ends(&mut playback);
+        playback.last_frame_stands();
+        assert_eq!(playback.set_loop(true), Some(LoopStep::SeekAgain));
+        assert_eq!(playback.resume_target(6.0, 0.5), Some(0.0));
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert_eq!(playback.rate(false, 1.0), 1.0);
+
+        // A file that never had a looper keeps the frame it has.
+        let mut playback = ended();
+        assert!(!playback.last_frame_stands() && !playback.resuming());
     }
 
     #[test]
