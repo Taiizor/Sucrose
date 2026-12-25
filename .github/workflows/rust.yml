@@ -465,11 +465,20 @@ jobs:
         run: |
           log=target/macos-page-test.log
           cargo test --workspace --test macos_page -- --ignored 2>&1 | tee "$log"
-          # The script that hides what YouTube draws over its player, checked in a frame of another origin.
-          if ! grep -qF 'macos_page: player frame checks passed' "$log"; then
-            echo "::error::macos page test: no line 'macos_page: player frame checks passed'"
-            exit 1
-          fi
+          lines=(
+            # The script that hides what YouTube draws over its player, checked in a frame of another origin.
+            'macos_page: player frame checks passed'
+            # The properties of a YouTube theme, with a player frame the page can reach into and one it cannot.
+            'macos_page: player property checks passed'
+          )
+          status=0
+          for line in "${lines[@]}"; do
+            if ! grep -qF -- "$line" "$log"; then
+              echo "::error::macos page test: no line '$line'"
+              status=1
+            fi
+          done
+          exit "$status"
       # The player tests of the three engines of Round C that play video and GIF (06-42, 06-44, 06-45): programs without
       # the test harness that do nothing without --ignored, so "Test" above does not run them. `--test macos_player` is a
       # test of two packages, sucrose-engine-avf (its lines start with "macos_player:") and sucrose-engine-vlc
@@ -480,7 +489,7 @@ jobs:
       # part of a check says that could be left out without any of those going missing.
       - name: macOS player tests (Round C)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 15
+        timeout-minutes: 20
         shell: bash
         run: |
           log=target/macos-player-tests.log
@@ -501,9 +510,14 @@ jobs:
             sleep 1
           done
           cat "$answers"
+          # On a runner the main display takes another size about 3 s after a virtual one came, and the tests begin with
+          # the size they find.
+          sleep 6
           status=0
-          cargo test --workspace --no-fail-fast --test macos_player --test macos_present -- --ignored 2>&1 \
-            | tee "$log" || status=$?
+          # Without the pipe (3>&-): at a time limit only this shell is ended, and a test that still held the pipe's
+          # write end would keep the fixture, and its display, for every later step.
+          cargo test --workspace --no-fail-fast --test macos_player --test macos_present -- --ignored 2>&1 3>&- \
+            | tee "$log" 3>&- || status=$?
           lines=(
             'macos_player: play checks passed'
             'macos_player: fit checks passed'
@@ -511,6 +525,8 @@ jobs:
             'macos_player: pause checks passed'
             'macos_player: refusal checks passed'
             'macos_player: file checks passed'
+            'macos_player: 192 dpi: duration '
+            'rectangle: view 1280x800 at 2, host layer'
             'vlc_player: play checks passed'
             'vlc_player: end checks passed'
             'vlc_player: control checks passed'
@@ -524,6 +540,8 @@ jobs:
             'macos_present: pace pace: the largest gap between two frames'
             'macos_present: pace fast: the largest gap between two frames'
             'macos_present: pace zero: the largest gap between two frames'
+            'vlc_player: the first open of libVLC took '
+            'vlc_player: the pictures were drawn by '
             'vlc_player: the player outlived its surface by 3 s'
             'vlc_player: waiting checks passed'
             'vlc_player: tone.mp4 volume read back 79'
@@ -538,7 +556,7 @@ jobs:
           for line in "${lines[@]}"; do
             if ! grep -qF -- "$line" "$log"; then
               echo "::error::macos player tests: no line '$line'"
-              exit 1
+              status=1
             fi
           done
           exit "$status"
