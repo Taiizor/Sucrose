@@ -246,9 +246,10 @@ impl Shared {
 
     /// A time event: the first picture, or a wrap back to the start of the file. Events of one player arrive one at a
     /// time on libVLC's input thread, so the previous reading is the one before. While a position is held, only a time
-    /// past it (or a wrap, from a position near the end of a looping file) says the input plays there: libVLC sends a
-    /// seek's own time back at once, measured 150 to 260 ms before the picture at that time is shown, and libVLC's time
-    /// events come about every 250 ms, so the picture is announced shortly after it is on screen.
+    /// past it (or a wrap, from a position near the end of a looping file, or any time once the input can have played
+    /// to the end) says the input plays there: libVLC sends a seek's own time back at once, measured 150 to 260 ms
+    /// before the picture at that time is shown, and libVLC's time events come about every 250 ms, so the picture is
+    /// announced shortly after it is on screen.
     fn time_changed(&self, now_ms: i64) {
         self.time_changed_at(now_ms, elapsed_ms(self.base));
     }
@@ -261,6 +262,10 @@ impl Shared {
     /// released the held frame before libVLC played at the position. So while a position is held, a jump back counts as
     /// the wrap only once the input can have played from the position to the end since its video output came, at the
     /// fastest speed a property set may ask for; an earlier one is not a wrap and is not kept as the previous reading.
+    ///
+    /// From then on any time ends the hold, because the last 0.3 to 0.4 s of a pass of a GIF are never reported: one of
+    /// 600 ms reports about 310 ms in every pass (measured, libVLC 3.0.24), which is neither past a position held there
+    /// nor a jump back by more than half the length, and the held frame stayed on the surface.
     fn time_changed_at(&self, now_ms: i64, at_ms: u64) {
         let held = self.hold_ms.load(Ordering::Acquire);
         let length_ms = self.length_ms.load(Ordering::Acquire);
@@ -280,7 +285,7 @@ impl Shared {
             self.wake();
         }
         if held >= 0 {
-            if now_ms > held || wrap {
+            if now_ms > held || wrap || (length_ms > 0 && self.can_have_played_to_the_end(held, length_ms, at_ms)) {
                 tracing::info!(
                     target = seconds(held),
                     at = seconds(now_ms),
@@ -2122,6 +2127,44 @@ mod tests {
         assert_eq!(held_at(114), 0, "14 ms of play at speed 5 reach 4.998 s");
         assert_eq!(held_at(115), 1, "15 ms reach the end");
         assert_eq!(held_at(101), 0);
+    }
+
+    #[test]
+    fn a_held_position_that_no_time_ever_passes_is_reached_once_the_input_can_have_played_to_the_end() {
+        // What libVLC 3.0.24 reports of a looping GIF of 600 ms: about 310 ms in every pass, never a time near its end.
+        let (shared, events) = shared();
+        shared.length_ms.store(600, Ordering::Release);
+        shared.hold(317);
+        shared.time_changed_at(317, 0);
+        shared.video_out_at(100);
+        while events.try_recv().is_ok() {}
+
+        // 283 ms are left at the position: at the fastest speed (5) 56.6 ms of play.
+        shared.time_changed_at(308, 156);
+        assert!(
+            !shared.started.load(Ordering::Acquire),
+            "the input may still be on its way"
+        );
+        assert_eq!(shared.hold_target(), Some(317));
+
+        shared.time_changed_at(314, 157);
+        assert!(shared.started.load(Ordering::Acquire), "the held frame does not stay");
+        assert_eq!(shared.hold_target(), None);
+        assert_eq!(shared.loop_gen.load(Ordering::Acquire), 0, "that was no wrap");
+        assert!(events.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_held_position_of_a_file_of_unknown_length_waits_for_a_time_past_it() {
+        let (shared, _events) = shared();
+        shared.hold(317);
+        shared.video_out_at(100);
+
+        shared.time_changed_at(300, 5000);
+        assert!(!shared.started.load(Ordering::Acquire), "nothing says where its end is");
+
+        shared.time_changed_at(320, 5250);
+        assert!(shared.started.load(Ordering::Acquire));
     }
 
     #[test]

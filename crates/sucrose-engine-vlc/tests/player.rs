@@ -5,7 +5,7 @@
 #![allow(clippy::print_stderr)]
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
@@ -53,6 +53,14 @@ fn tone_video() -> PathBuf {
         .join("tone.avi")
 }
 
+/// A GIF of six frames of 100 ms. libVLC reports about 310 ms in every pass of it and no later time.
+fn short_gif() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("short.gif")
+}
+
 fn open(looping: bool) -> Player {
     open_with(looping, true)
 }
@@ -60,6 +68,10 @@ fn open(looping: bool) -> Player {
 /// `open`, optionally without libvlccore's variable functions: a Loop Mode change during a pass then builds a new media
 /// (the fallback of `Player::set_loop`).
 fn open_with(looping: bool, core: bool) -> Player {
+    open_file(&tone_video(), looping, core)
+}
+
+fn open_file(file: &Path, looping: bool, core: bool) -> Player {
     let mut vlc = loader::load(&fetched_dll()).unwrap_or_else(|error| panic!("{error} ({})", error.hint()));
     assert!(vlc.core.is_some(), "the fetched libvlccore has the variable functions");
     if !core {
@@ -70,7 +82,7 @@ fn open_with(looping: bool, core: bool) -> Player {
         volume: 100,
         ..PlaybackSettings::default()
     };
-    Player::open_for_tests(vlc, &tone_video(), &settings, (1920, 1080)).expect("the tone video plays")
+    Player::open_for_tests(vlc, file, &settings, (1920, 1080)).expect("the file plays")
 }
 
 fn wait_until(seconds: u64, what: &str, mut condition: impl FnMut() -> bool) {
@@ -271,6 +283,28 @@ fn a_heavy_pause_stops_the_player_and_the_resume_goes_on_from_its_position() {
         (1.2..3.5).contains(&position),
         "playback went on near 1.5 s: {position}"
     );
+}
+
+/// No time libVLC reports of a short GIF is past the position it was paused at, and no jump back is long enough for a wrap,
+/// so the frame the surface holds stayed after a Heavy resume (review of plan 06-46).
+#[test]
+#[ignore = "needs cargo xtask fetch-engines --engine libvlc"]
+fn a_heavy_resume_of_a_short_gif_announces_its_picture() {
+    let player = open_file(&short_gif(), true, true);
+    wait_until(12, "position", || player.position_s().is_some_and(|p| p > 0.2));
+    for round in 1..=5 {
+        let held = player.position_s().expect("a position");
+        player.set_paused(true, true).expect("Heavy pause");
+        let resumed = Instant::now();
+        player.set_paused(false, true).expect("resume");
+        wait_until(2, "first picture after the resume", || player.has_started());
+        eprintln!(
+            "round {round}: held at {held:.3} s, its picture {} ms after the resume, loop_gen {}",
+            resumed.elapsed().as_millis(),
+            player.loop_gen()
+        );
+        wait_until(5, "position", || player.position_s().is_some_and(|p| p > 0.2));
+    }
 }
 
 #[test]
