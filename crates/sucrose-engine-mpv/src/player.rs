@@ -848,7 +848,15 @@ impl Player {
             return;
         }
         let asked = Instant::now();
-        while !self.shared.ended_closing.load(Ordering::SeqCst) && asked.elapsed() < CLOSE_WAIT {
+        while !self.shared.ended_closing.load(Ordering::SeqCst) {
+            if asked.elapsed() >= CLOSE_WAIT {
+                // The only trace of a file that was still open when the render context went: its end is no error any more.
+                tracing::info!(
+                    waited_ms = u64::try_from(CLOSE_WAIT.as_millis()).unwrap_or(u64::MAX),
+                    "mpv did not end the file before the close"
+                );
+                return;
+            }
             thread::sleep(std::time::Duration::from_millis(5));
         }
     }

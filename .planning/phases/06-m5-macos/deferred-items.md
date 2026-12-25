@@ -32,7 +32,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** seen in the desktop logs of CI run 51236971579 (06-13): 15 times `playback ended with an error error=video output initialization failed`, each just before `the renderer stopped` (after the service asked it to close or closed the connection). The renderers ended as expected; the cause was not investigated.
   **Again (06-29):** still in the job logs of CI run 51462151886.
   **Again (push 5):** still in the job logs of CI run 51606664000.
-  **Fixed in code (06-48, `f40731b9`):** the error came with the close. The render context was freed with a file open; a closing player now stops the file first, and an end that comes after the close began is no error. Resolved once push 5 of Round C shows no such line.
+  **Fixed in code (06-48, `f40731b9`):** the error came with the close. The render context was freed with a file open; a closing player now stops the file first, and an end that comes after the close began is no error. That error text is no longer logged for a closing player, so its absence proves nothing: a file that did not end within the second the close waits is logged as `mpv did not end the file before the close`. Resolved once the renderer logs of push 5 of Round C show neither line.
 
 - The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
   status: open
