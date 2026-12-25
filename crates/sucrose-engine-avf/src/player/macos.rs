@@ -495,17 +495,36 @@ impl Player {
             resume.sought = None;
             return;
         }
+        // A jump that cannot be taken now is dropped; a follower that is still off asks again.
+        if !position.is_finite() || !self.can_seek() {
+            return;
+        }
         let published = Arc::clone(&self.published);
         let done = RcBlock::new(move |_finished: Bool| published.wake());
         core_media::seek(&self.queue, position, &done);
     }
 
+    /// Whether the player takes a seek that reports its end: AVFoundation raises an exception, which ends the program,
+    /// for one sent before the player and its item are ready to play.
+    fn can_seek(&self) -> bool {
+        // SAFETY: on the main thread.
+        unsafe {
+            self.queue.status() == AVPlayerStatus::ReadyToPlay
+                && self
+                    .queue
+                    .currentItem()
+                    .is_some_and(|item| item.status() == AVPlayerItemStatus::ReadyToPlay)
+        }
+    }
+
     /// Takes a resume one step on once the item is ready: the seek first, then the layer and the play.
     fn go_on_resuming(&mut self) {
+        let can_seek = self.can_seek();
         let Some(resume) = &mut self.resume else {
             return;
         };
         match &resume.sought {
+            None if !can_seek => {}
             None => {
                 let sought = Arc::new(AtomicBool::new(false));
                 let told = Arc::clone(&sought);

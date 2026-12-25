@@ -324,6 +324,18 @@ mod macos {
             eprintln!("macos_player: paused before the first frame, heavy {heavy}: {from:.3} to {to:.3}");
             assert!(from < 1.0 && to > from + 0.5, "it plays from the start: {from} {to}");
         }
+        // A jump asked for before the player is ready is dropped and ends nothing; one asked for later is exact.
+        let mut playing = Playing::start(monitor, "tone.mp4", PlaybackSettings::default());
+        playing.clock().seek_exact(2.0).expect("a seek");
+        playing.pump.on_wake();
+        playing.wait_first_frame();
+        playing.pause(true, PauseLevel::Light);
+        playing.clock().seek_exact(4.0).expect("a seek");
+        playing.pump.on_wake();
+        playing.run_for(Duration::from_secs(1));
+        let sought = playing.position();
+        eprintln!("macos_player: a seek to 4 s while paused stands at {sought:.3}");
+        assert!((sought - 4.0).abs() < 0.1, "an exact seek: {sought}");
         eprintln!("macos_player: pause checks passed");
     }
 
