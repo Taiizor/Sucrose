@@ -1686,8 +1686,9 @@ pub fn last_run(log: &str) -> &str {
     log.rfind("assignment received").map_or(log, |at| &log[at..])
 }
 
-/// What is wrong with how the last renderer of `log`, the log of one slot, ended, or `None`. A browser that CEF was shut
-/// down over ("did not close in time") has no line that it closed, and a renderer that crashed at its end no last line.
+/// What is wrong with how the last renderer of `log`, the log of one slot, ran and ended, or `None`. A browser that CEF was
+/// shut down over ("did not close in time") has no line that it closed, and a renderer that crashed at its end no last
+/// line. WKWebView's host loads a page again whose content process crashed, so only its log line shows such a crash.
 pub fn end_problem(log: &str) -> Option<&'static str> {
     let run = last_run(log);
     let cef = run
@@ -1695,6 +1696,8 @@ pub fn end_problem(log: &str) -> Option<&'static str> {
         .any(|line| line.contains("engine started") && line.contains("engine=\"Cef\""));
     if cef && !run.contains("the CEF browser closed") {
         Some("CEF was shut down with its browser open")
+    } else if run.contains("the web content process of the page ended") {
+        Some("the web content process of the page ended and was started again")
     } else if !run.contains("the renderer stopped") {
         Some("the renderer did not come to its end")
     } else {

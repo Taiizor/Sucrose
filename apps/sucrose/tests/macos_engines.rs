@@ -2320,6 +2320,7 @@ fn the_end_of_a_renderer_is_read_from_its_last_run() {
     const CLOSED: &str = "INFO the CEF browser closed elapsed_ms=40\n";
     const GAVE_UP: &str = "WARN the CEF browser did not close in time, CEF shuts down anyway\n";
     const LAST: &str = "INFO the renderer stopped\n";
+    const RESTARTED: &str = "WARN the web content process of the page ended, the page is loaded again\n";
     let good = [START, CLOSED, LAST].concat();
     assert_eq!(end_problem(&good), None);
     for bad in [
@@ -2332,6 +2333,13 @@ fn the_end_of_a_renderer_is_read_from_its_last_run() {
     }
     let mpv = START.replace("Cef", "Mpv") + LAST;
     assert_eq!(end_problem(&mpv), None, "another engine has no such browser");
+    // A page that crashed and was loaded again plays on: the pictures after it look right.
+    let webkit = START.replace("Cef", "WebKit");
+    assert_eq!(end_problem(&[&webkit, LAST].concat()), None);
+    assert_eq!(
+        end_problem(&[&webkit, RESTARTED, LAST].concat()),
+        Some("the web content process of the page ended and was started again")
+    );
     assert_eq!(
         last_run(&[&good, mpv.as_str()].concat()),
         mpv.trim_start_matches("INFO ")
