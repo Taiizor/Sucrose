@@ -2867,6 +2867,22 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
     );
     // The renderer logs it before it answers, but its log file is written by a thread of its own and can lag behind.
     wait_for_renderer_log(&service, "devtools opened", 10);
+
+    // The answer says that the engine took the command, not that a window opened. CEF opens it in the renderer's process a
+    // moment later, and the service starts a new renderer at once when that one crashes.
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let log = service_log(&service);
+        assert_eq!(
+            common::macos::crashes(&log),
+            0,
+            "the renderer ended after it opened the developer tools: {log}"
+        );
+        for (slot, log) in &renderer_logs_by_slot(&service) {
+            assert_eq!(starts(log).len(), 1, "the renderer of slot {slot} started again: {log}");
+        }
+    }
 }
 
 /// The next runtime state that names the engine of a wallpaper that runs, skipping the other events.
