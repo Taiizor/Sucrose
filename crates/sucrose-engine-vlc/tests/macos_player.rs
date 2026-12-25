@@ -31,7 +31,7 @@ mod macos {
         process::{self, Command, Stdio},
         sync::{
             Arc,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         },
         thread,
         time::{Duration, Instant},
@@ -39,18 +39,25 @@ mod macos {
 
     use objc2_core_foundation::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
     use sucrose_core::settings::Stretch;
-    use sucrose_engine_vlc::{loader, player::Player, properties::Adjust};
+    use sucrose_engine_vlc::{
+        loader,
+        player::{Player, STOP_LIMIT, stops_at_work},
+        properties::Adjust,
+    };
     use sucrose_ipc::protocol::PlaybackSettings;
     use sucrose_platform::{DesktopSurface, EventLoop};
 
     /// A run that never ends fails instead of hanging; the two runs it starts end earlier by themselves.
-    const WATCHDOG: Duration = Duration::from_secs(300);
-    const BARE_WATCHDOG: Duration = Duration::from_secs(90);
-    const DRAWN_WATCHDOG: Duration = Duration::from_secs(180);
+    const WATCHDOG: Duration = Duration::from_secs(600);
+    const BARE_WATCHDOG: Duration = Duration::from_secs(180);
+    const DRAWN_WATCHDOG: Duration = Duration::from_secs(360);
     /// How long a first picture may take. Wide: the software renderer of a loaded runner is slow.
     const PICTURE_LIMIT: Duration = Duration::from_secs(30);
-    /// How long ending a player may take.
-    const END_LIMIT: Duration = Duration::from_secs(5);
+    /// How long ending a player may take: it goes on without libVLC after [`STOP_LIMIT`].
+    const END_LIMIT: Duration = STOP_LIMIT.saturating_add(Duration::from_secs(2));
+    /// How long libVLC itself may take to stop. Wide: a stop right after a start waits until the start is through, which
+    /// took more than [`STOP_LIMIT`] on an Intel image (run 51793481297).
+    const LIBVLC_STOP_LIMIT: Duration = Duration::from_secs(40);
     /// Which of the two runs a started program is.
     const PHASE: &str = "SUCROSE_VLC_PLAYER_PHASE";
 
@@ -136,7 +143,11 @@ mod macos {
     /// What one run needs: the loop of the main thread and a surface on the primary monitor.
     struct Stage {
         surface: DesktopSurface,
+        /// The size of the monitor's rectangle, which the renderer gives the player.
         size: (u32, u32),
+        /// The size of the surface in the pixels of its own display. The rectangles count in those of the display with the
+        /// largest scale, so beside a 2x display one at 1x is half as large as its rectangle says.
+        pixels: (f64, f64),
         library: PathBuf,
         _event_loop: EventLoop,
     }
@@ -160,15 +171,23 @@ mod macos {
                 .unwrap_or_else(|| panic!("no primary monitor in {monitors:?}"));
             let surface = DesktopSurface::attach(primary.rect).unwrap_or_else(|error| panic!("cannot attach: {error}"));
             let side = |length: i32| u32::try_from(length).unwrap_or(0);
-            Self {
+            let largest = monitors.iter().map(|monitor| monitor.dpi).max().unwrap_or(primary.dpi);
+            let own = |length: i32| f64::from(length) * f64::from(primary.dpi) / f64::from(largest);
+            let stage = Self {
                 surface,
-                size: (
-                    side(primary.rect.right - primary.rect.left),
-                    side(primary.rect.bottom - primary.rect.top),
-                ),
+                size: (side(primary.rect.width()), side(primary.rect.height())),
+                pixels: (own(primary.rect.width()), own(primary.rect.height())),
                 library,
                 _event_loop: event_loop,
-            }
+            };
+            eprintln!(
+                "vlc_player: the surface is {:?} on a display of {} dpi, {} display(s), largest {largest} dpi: {:?} pixels",
+                stage.size,
+                primary.dpi,
+                monitors.len(),
+                stage.pixels
+            );
+            stage
         }
 
         /// A player of `source` in the surface, opened on this thread as the renderer does, with a clock thread.
@@ -194,31 +213,73 @@ mod macos {
             .unwrap_or_else(|error| panic!("cannot open the player: {error}"));
             let opening = opened.elapsed();
             let player = Arc::new(player);
-            let stop = Arc::new(AtomicBool::new(false));
-            let clock = {
-                let player = Arc::clone(&player);
-                let stop = Arc::clone(&stop);
-                thread::spawn(move || {
-                    while !stop.load(Ordering::SeqCst) {
-                        player.wait_event(Duration::from_millis(50));
-                    }
-                })
-            };
             Playing {
+                clock: Clock::start(&player),
                 player,
-                stop,
-                clock,
                 opened,
                 opening,
             }
         }
     }
 
+    /// What the clock thread of the renderer asks a player for, in its order.
+    const CLOCK_CALLS: [&str; 3] = ["wait_event", "position_s", "speed"];
+
+    /// Which of [`CLOCK_CALLS`] runs now, and how long the longest of each took so far.
+    #[derive(Default)]
+    struct ClockCalls {
+        now: AtomicUsize,
+        longest_us: [AtomicU64; 3],
+    }
+
+    impl ClockCalls {
+        fn time<T>(&self, which: usize, call: impl FnOnce() -> T) -> T {
+            self.now.store(which, Ordering::SeqCst);
+            let started = Instant::now();
+            let answer = call();
+            let us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+            self.longest_us[which].fetch_max(us, Ordering::SeqCst);
+            answer
+        }
+
+        fn text(&self) -> String {
+            let longest = CLOCK_CALLS.iter().zip(&self.longest_us);
+            let longest: Vec<String> = longest
+                .map(|(name, us)| format!("{name} {} us", us.load(Ordering::SeqCst)))
+                .collect();
+            format!("longest {}", longest.join(", "))
+        }
+    }
+
+    /// The one thread that waits for a player's events, as the renderer has it.
+    struct Clock {
+        stop: Arc<AtomicBool>,
+        calls: Arc<ClockCalls>,
+        thread: thread::JoinHandle<()>,
+    }
+
+    impl Clock {
+        fn start(player: &Arc<Player>) -> Self {
+            let stop = Arc::new(AtomicBool::new(false));
+            let calls = Arc::new(ClockCalls::default());
+            let thread = {
+                let (player, stop, calls) = (Arc::clone(player), Arc::clone(&stop), Arc::clone(&calls));
+                thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        calls.time(0, || player.wait_event(Duration::from_millis(50)));
+                        calls.time(1, || player.position_s());
+                        calls.time(2, || player.speed());
+                    }
+                })
+            };
+            Self { stop, calls, thread }
+        }
+    }
+
     /// A player and the thread that waits for its events.
     struct Playing {
         player: Arc<Player>,
-        stop: Arc<AtomicBool>,
-        clock: thread::JoinHandle<()>,
+        clock: Clock,
         opened: Instant,
         /// How long `Player::open` took.
         opening: Duration,
@@ -237,11 +298,11 @@ mod macos {
 
         /// Drops the player on this, the main thread, as the renderer does, and returns how long that took.
         fn end(self) -> Duration {
-            self.stop.store(true, Ordering::SeqCst);
-            while !self.clock.is_finished() {
+            self.clock.stop.store(true, Ordering::SeqCst);
+            while !self.clock.thread.is_finished() {
                 turn(Duration::from_millis(10));
             }
-            self.clock.join().expect("the clock thread");
+            self.clock.thread.join().expect("the clock thread");
             let player = Arc::into_inner(self.player).expect("the last handle of the player");
             let started = Instant::now();
             drop(player);
@@ -287,10 +348,19 @@ mod macos {
         })
     }
 
+    /// The player comes back in time, and libVLC itself ends too: one that is only slow ends while the run loop goes on
+    /// turning, one that waits for something that never comes does not.
     fn ends_in_time(playing: Playing, when: &str) {
+        let started = Instant::now();
         let took = playing.end();
-        eprintln!("vlc_player: ended {when} in {} ms", took.as_millis());
+        let stopped = wait_until(LIBVLC_STOP_LIMIT, || stops_at_work() == 0);
+        eprintln!(
+            "vlc_player: ended {when} in {} ms, libVLC stopped: {stopped}, {} ms after the call",
+            took.as_millis(),
+            started.elapsed().as_millis()
+        );
         assert!(took < END_LIMIT, "ending {when} took {took:?}");
+        assert!(stopped, "libVLC never stopped {when}");
     }
 
     /// The Mac as it is: the player draws, or says that it cannot, and ends either way.
@@ -398,10 +468,13 @@ mod macos {
     /// A new source that comes while the output of the old input opens: the command holds the player's lock until this, the
     /// main thread, has made libVLC's view. The new size of the surface comes on this thread, and the renderer joins its
     /// clock thread here at its end, so neither may wait for the command, else all of them stand still for ever.
+    ///
+    /// The player's own clock thread is the one that is joined: a second thread in `Player::wait_event` waits for the first
+    /// one's turn at the event channel, for seconds and with nothing of libVLC in it (run 51793481297).
     fn nobody_waits_for_a_command(stage: &Stage) {
         const COME_BACK: Duration = Duration::from_secs(5);
         let video = tone_mp4();
-        let playing = stage.open(&video);
+        let mut playing = stage.open(&video);
         // The run loop stands still, so libVLC gets as far as the view it wants from this thread.
         thread::sleep(Duration::from_secs(3));
         let loading = {
@@ -420,25 +493,27 @@ mod macos {
         playing.player.set_size((width, height / 2));
         playing.player.set_size(stage.size);
         let resized = asked.elapsed();
-        // What the renderer's clock thread calls, and the join of it without a turn of the run loop.
-        let clock = {
-            let player = Arc::clone(&playing.player);
-            thread::spawn(move || {
-                player.wait_event(Duration::from_millis(50));
-                (player.position_s(), player.speed())
-            })
-        };
-        while !clock.is_finished() && asked.elapsed() < COME_BACK {
+        // The end of the clock thread without a turn of the run loop.
+        playing.clock.stop.store(true, Ordering::SeqCst);
+        while !playing.clock.thread.is_finished() && asked.elapsed() < COME_BACK {
             thread::sleep(Duration::from_millis(10));
         }
         eprintln!(
-            "vlc_player: under a new source that waits, a size took {} us and the clock's calls {} ms, still waiting: {}",
+            "vlc_player: under a new source that waits, a size took {} us and the clock thread ended after {} ms ({}), \
+             still waiting: {}",
             resized.as_micros(),
             asked.elapsed().as_millis(),
+            playing.clock.calls.text(),
             !loading.is_finished()
         );
-        assert!(clock.is_finished(), "the clock's calls wait for the command");
-        clock.join().expect("the clock's calls");
+        assert!(
+            playing.clock.thread.is_finished(),
+            "the clock thread waits for the command in {}",
+            CLOCK_CALLS[playing.clock.calls.now.load(Ordering::SeqCst)]
+        );
+        let next = Clock::start(&playing.player);
+        let ended = std::mem::replace(&mut playing.clock, next);
+        ended.thread.join().expect("the clock thread");
 
         assert!(
             wait_until(PICTURE_LIMIT, || loading.is_finished()),
@@ -477,7 +552,7 @@ mod macos {
     /// UniformToFill cover the surface, Uniform keeps the picture's shape, None puts a pixel on a pixel.
     fn stretch_modes(stage: &Stage, player: &Player) {
         const NEAR: f64 = 0.02;
-        let (width, height) = (f64::from(stage.size.0), f64::from(stage.size.1));
+        let (width, height) = stage.pixels;
         let covers = |scale: f64| (1280.0 * scale).min(width) * (720.0 * scale).min(height) / (width * height);
         let expected = [
             (Stretch::Fill, 1.0),

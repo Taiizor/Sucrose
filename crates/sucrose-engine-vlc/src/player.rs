@@ -36,6 +36,9 @@ use std::{
 };
 
 #[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicUsize;
+
+#[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, rc::Retained, runtime::AnyObject};
 use sucrose_core::settings::Stretch;
 use sucrose_engine::{engine::EngineError, sync::frame_period};
@@ -1560,7 +1563,8 @@ impl Player {
         self.shared.loop_gen.load(Ordering::Acquire)
     }
 
-    /// Waits up to `timeout` for something the clock cares about. Only the clock thread calls it; it also applies the
+    /// Waits up to `timeout` for something the clock cares about. Only the clock thread calls it: the wait holds the lock of
+    /// the event channel, and a second caller hardly ever gets it between two waits of the first. It also applies the
     /// sound settings libVLC could not take before its tracks and audio output existed and a size that came while a command
     /// was at work, and plays a repeating media from the start once an input ends with Loop Mode on (a pass that played
     /// when it was turned on, see [`Player::set_loop`], or the last repeat). It never waits for a command: what is due
@@ -1713,6 +1717,18 @@ fn end(teardown: Teardown) -> bool {
     true
 }
 
+/// How many of the threads that stop libVLC for the main thread have not ended yet.
+#[cfg(target_os = "macos")]
+static STOPS_AT_WORK: AtomicUsize = AtomicUsize::new(0);
+
+/// How many stops of libVLC still run, those that went on after their [`STOP_LIMIT`] included. For the crate's own tests:
+/// only this tells a stop that was slow from one that never ends.
+#[cfg(all(target_os = "macos", feature = "test-support"))]
+#[must_use]
+pub fn stops_at_work() -> usize {
+    STOPS_AT_WORK.load(Ordering::Acquire)
+}
+
 /// Ends a player's libVLC objects. On the main thread they end on a helper thread while the main run loop turns, because
 /// libVLC's video output dispatches to the main thread as it closes (and, while it keeps failing to open, without end):
 /// a stop on the main thread can then never return. `false` when that thread is not done after [`STOP_LIMIT`]; it is left
@@ -1727,15 +1743,21 @@ fn end(teardown: Teardown) -> bool {
     }
     let done = Arc::new(AtomicBool::new(false));
     let told = Arc::clone(&done);
+    let started = Instant::now();
+    STOPS_AT_WORK.fetch_add(1, Ordering::AcqRel);
     let spawned = thread::Builder::new().name("vlc-stop".to_owned()).spawn(move || {
         teardown.run();
+        if started.elapsed() >= STOP_LIMIT {
+            tracing::info!(elapsed_ms = elapsed_ms(started), "libVLC stopped after its limit");
+        }
+        STOPS_AT_WORK.fetch_sub(1, Ordering::AcqRel);
         told.store(true, Ordering::Release);
     });
     if let Err(error) = spawned {
+        STOPS_AT_WORK.fetch_sub(1, Ordering::AcqRel);
         tracing::warn!(%error, "cannot start the thread that stops libVLC, the player is left to the end of the process");
         return false;
     }
-    let started = Instant::now();
     while !done.load(Ordering::Acquire) {
         if started.elapsed() >= STOP_LIMIT {
             tracing::warn!(
