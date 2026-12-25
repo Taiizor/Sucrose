@@ -44,11 +44,14 @@ pub enum DevToolsState {
     Single(String),
     /// Several monitors play one: the Screen select picks the target.
     Choose(Vec<String>),
+    /// macOS, only WKWebView wallpapers run: Safari's Web Inspector inspects them, so the button is disabled with a tooltip
+    /// that says so.
+    InspectorOnly,
 }
 
 /// The state of the button for `running`, the monitor and the engine of each wallpaper the service reports. A monitor is
 /// listed once, in the service's order. The developer-mode switch does not matter (D-13).
-pub fn open_devtools_state(running: &[(String, EngineType)]) -> DevToolsState {
+pub fn open_devtools_state(running: &[(String, EngineType)], _os: &str) -> DevToolsState {
     let mut monitors: Vec<String> = Vec::new();
     for (monitor, engine) in running {
         if matches!(engine, EngineType::WebViewLive | EngineType::CefSharpLive) && !monitors.contains(monitor) {
@@ -60,6 +63,11 @@ pub fn open_devtools_state(running: &[(String, EngineType)]) -> DevToolsState {
         1 => DevToolsState::Single(monitors.remove(0)),
         _ => DevToolsState::Choose(monitors),
     }
+}
+
+/// The engines of `running` a committed developer setting is asked about on the OS `os`.
+fn prompted_engines(running: &[(String, EngineType)], _setting: RestartSetting, _os: &str) -> Vec<EngineType> {
+    running.iter().map(|(_, engine)| *engine).collect()
 }
 
 /// The most characters the Internet Agent field shows (the maximum length of the legacy field, UI-SPEC E2).
@@ -233,6 +241,8 @@ pub struct OtherPage {
     installation_id: Entity<InputState>,
     /// Where Copy ID puts the ID.
     clipboard: ClipboardSink,
+    /// The OS the page words itself for (`std::env::consts::OS`; a test may set another).
+    os: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -333,6 +343,7 @@ impl OtherPage {
             agent,
             installation_id,
             clipboard: system_clipboard(),
+            os: std::env::consts::OS,
             _subscriptions: vec![
                 subscription,
                 port_commit,
@@ -344,6 +355,12 @@ impl OtherPage {
                 limit_commit,
             ],
         }
+    }
+
+    /// The page as it is on the OS `os`, whatever machine the test runs on.
+    #[cfg(test)]
+    pub(crate) fn as_on(&mut self, os: &'static str) {
+        self.os = os;
     }
 
     /// Whether the service is connected.
@@ -444,7 +461,7 @@ impl OtherPage {
         if let Some(previous) = previous
             && let Some((setting, committed, stored)) = restart_trigger(change, &previous, settings)
         {
-            let running: Vec<EngineType> = self.running.iter().map(|(_, engine)| *engine).collect();
+            let running = prompted_engines(&self.running, setting, self.os);
             if should_prompt(setting, &committed, &stored, &running) {
                 let engines = affected_engines(setting, &running);
                 open_restart_prompt(setting, engines, self.link.clone(), window, cx);
@@ -537,7 +554,7 @@ impl OtherPage {
     /// The service reported what runs (Welcome and Runtime): the Screen select lists the monitors of the web wallpapers.
     pub fn set_runtime(&mut self, runtime: &RuntimeState, window: &mut Window, cx: &mut Context<Self>) {
         self.running.clone_from(&runtime.running_engines);
-        if let DevToolsState::Choose(monitors) = open_devtools_state(&self.running) {
+        if let DevToolsState::Choose(monitors) = open_devtools_state(&self.running, self.os) {
             if !self.chosen.as_ref().is_some_and(|chosen| monitors.contains(chosen)) {
                 self.chosen = monitors.first().cloned();
             }
@@ -590,8 +607,8 @@ impl OtherPage {
 
     /// The monitor Open DevTools goes to now, if there is one.
     fn target(&self) -> Option<String> {
-        match open_devtools_state(&self.running) {
-            DevToolsState::Disabled => None,
+        match open_devtools_state(&self.running, self.os) {
+            DevToolsState::Disabled | DevToolsState::InspectorOnly => None,
             DevToolsState::Single(monitor) => Some(monitor),
             DevToolsState::Choose(monitors) => self
                 .chosen
@@ -614,7 +631,7 @@ impl OtherPage {
     /// The footer of the Developer Tools row: the Screen select when several wallpapers run, then Open DevTools.
     fn open_devtools_lines(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let state = self.state();
-        let devtools = open_devtools_state(&self.running);
+        let devtools = open_devtools_state(&self.running, self.os);
         let enabled = !state.disabled() && devtools != DevToolsState::Disabled;
         let mut lines = Vec::new();
         if matches!(devtools, DevToolsState::Choose(_)) {
@@ -633,11 +650,15 @@ impl OtherPage {
             let reason = tr("Portal.OtherSettingPage.Developer.OpenDevTools.Disabled");
             div()
                 .id("open-devtools-box")
+                .debug_selector(|| "open-devtools-box".to_owned())
                 .tooltip(text_tooltip(reason.clone()))
                 .child(button)
                 .into_any_element()
         } else {
-            div().child(button).into_any_element()
+            div()
+                .debug_selector(|| "open-devtools-box".to_owned())
+                .child(button)
+                .into_any_element()
         };
         lines.push(
             crate::theme::row()
@@ -1036,13 +1057,13 @@ mod tests {
     use sucrose_core::settings::{UpdateAutoType, UpdateChannelType, UpdateExtensionType};
 
     use gpui_kit::component::{WindowExt as _, input::SelectAll};
-    use gpui_kit::{Focusable as _, SharedString};
+    use gpui_kit::{Focusable as _, Modifiers, SharedString, px, size};
     use sucrose_core::language::{Language, Source};
-    use sucrose_ipc::portal::{PortalSettings, SettingChange};
+    use sucrose_ipc::portal::{PortalRequest, PortalSettings, RuleState, RuntimeState, SettingChange};
 
     use super::{
         AGENT_MAX_CHARS, DevToolsState, OtherPage, hint_text, internet_agent_display, label_text, open_devtools_state,
-        restart_trigger, screen_label,
+        prompted_engines, restart_trigger, screen_label,
     };
     use crate::{
         dialogs::restart::RestartSetting,
@@ -1060,9 +1081,9 @@ mod tests {
 
     #[test]
     fn other_open_devtools_is_disabled_when_no_web_engine_wallpaper_runs() {
-        assert_eq!(open_devtools_state(&[]), DevToolsState::Disabled);
+        assert_eq!(open_devtools_state(&[], "windows"), DevToolsState::Disabled);
         assert_eq!(
-            open_devtools_state(&running(&[("D1", MpvPlayerLive), ("D2", MpvPlayerLive)])),
+            open_devtools_state(&running(&[("D1", MpvPlayerLive), ("D2", MpvPlayerLive)]), "windows"),
             DevToolsState::Disabled
         );
     }
@@ -1070,12 +1091,12 @@ mod tests {
     #[test]
     fn other_open_devtools_targets_the_only_web_wallpaper_directly() {
         assert_eq!(
-            open_devtools_state(&running(&[("D1", CefSharpLive)])),
+            open_devtools_state(&running(&[("D1", CefSharpLive)]), "windows"),
             DevToolsState::Single("D1".to_owned())
         );
         // Another engine's wallpaper does not make a Screen select necessary.
         assert_eq!(
-            open_devtools_state(&running(&[("D1", MpvPlayerLive), ("D2", WebViewLive)])),
+            open_devtools_state(&running(&[("D1", MpvPlayerLive), ("D2", WebViewLive)]), "windows"),
             DevToolsState::Single("D2".to_owned())
         );
     }
@@ -1083,13 +1104,173 @@ mod tests {
     #[test]
     fn other_open_devtools_asks_for_the_screen_when_several_web_wallpapers_run() {
         assert_eq!(
-            open_devtools_state(&running(&[
-                ("D1", CefSharpLive),
-                ("D3", CefSharpLive),
-                ("D1", CefSharpLive)
-            ])),
+            open_devtools_state(
+                &running(&[("D1", CefSharpLive), ("D3", CefSharpLive), ("D1", CefSharpLive)]),
+                "windows"
+            ),
             DevToolsState::Choose(vec!["D1".to_owned(), "D3".to_owned()]),
             "a monitor is listed once, in the service's order"
+        );
+    }
+
+    /// A connected page as it is on `os` with the default settings and the wallpapers `list` running.
+    fn developer_page<'a>(
+        cx: &'a mut gpui_kit::TestAppContext,
+        os: &'static str,
+        list: &[(&str, sucrose_core::settings::EngineType)],
+    ) -> (
+        gpui_kit::Entity<OtherPage>,
+        &'a mut gpui_kit::VisualTestContext,
+        crossbeam_channel::Receiver<PortalRequest>,
+    ) {
+        cx.update(gpui_kit::init);
+        let (link, queue) = ServiceLink::recording();
+        let (page, window) = cx.add_window_view(move |window, cx| OtherPage::new(link, window, cx));
+        let runtime = RuntimeState {
+            selected: None,
+            running: true,
+            rule: RuleState::None,
+            rule_condition: None,
+            library_moving: false,
+            tray_visible: false,
+            running_engines: running(list),
+            displays: Vec::new(),
+        };
+        page.update_in(window, |page, window, cx| {
+            page.as_on(os);
+            page.set_connected(true, cx);
+            page.load(&settings(), window, cx);
+            page.set_runtime(&runtime, window, cx);
+        });
+        window.simulate_resize(size(px(900.), px(3000.)));
+        window.run_until_parked();
+        let _ = queue.try_iter().count();
+        (page, window, queue)
+    }
+
+    /// The keys of one frame of `page`, drawn again.
+    fn drawn_keys(page: &gpui_kit::Entity<OtherPage>, window: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+        test_log::start();
+        page.update_in(window, |_, _, cx| cx.notify());
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        test_log::take().into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// Presses the Open DevTools button where it was drawn last and returns what the page sent.
+    fn press_open_devtools(
+        window: &mut gpui_kit::VisualTestContext,
+        queue: &crossbeam_channel::Receiver<PortalRequest>,
+    ) -> Vec<PortalRequest> {
+        let at = window
+            .debug_bounds("open-devtools-box")
+            .expect("Open DevTools")
+            .center();
+        window.simulate_click(at, Modifiers::none());
+        window.run_until_parked();
+        queue.try_iter().collect()
+    }
+
+    const TIP: &str = "Portal.OtherSettingPage.Developer.InspectorTip";
+    const NOTES: [&str; 2] = [
+        "Portal.OtherSettingPage.Developer.PortNote",
+        "Portal.OtherSettingPage.Developer.WebKitNote",
+    ];
+
+    #[gpui_kit::test]
+    fn other_open_devtools_is_disabled_for_wkwebview_alone_on_macos(cx: &mut gpui_kit::TestAppContext) {
+        assert_eq!(open_devtools_state(&[], "macos"), DevToolsState::Disabled);
+        assert_eq!(
+            open_devtools_state(&running(&[("D1", WebViewLive), ("D2", MpvPlayerLive)]), "macos"),
+            DevToolsState::InspectorOnly
+        );
+        assert_eq!(
+            open_devtools_state(&running(&[("D1", WebViewLive), ("D2", CefSharpLive)]), "macos"),
+            DevToolsState::Single("D2".to_owned())
+        );
+        assert_eq!(
+            open_devtools_state(
+                &running(&[("D1", WebViewLive), ("D2", CefSharpLive), ("D3", CefSharpLive)]),
+                "macos"
+            ),
+            DevToolsState::Choose(vec!["D2".to_owned(), "D3".to_owned()]),
+            "the Screen select lists the CEF wallpapers only"
+        );
+        // WKWebView has no debugging port: a new one is asked about the CEF wallpapers only.
+        let both = running(&[("D1", WebViewLive), ("D2", CefSharpLive)]);
+        assert_eq!(
+            prompted_engines(&both, RestartSetting::DeveloperPort, "macos"),
+            [CefSharpLive]
+        );
+        assert_eq!(
+            prompted_engines(&both, RestartSetting::DeveloperMode, "macos"),
+            [WebViewLive, CefSharpLive]
+        );
+        assert_eq!(
+            prompted_engines(&both, RestartSetting::DeveloperPort, "windows"),
+            [WebViewLive, CefSharpLive]
+        );
+
+        let (page, window, queue) = developer_page(cx, "macos", &[("D1", WebViewLive)]);
+        let drawn = drawn_keys(&page, window);
+        for key in [TIP, NOTES[0], NOTES[1]] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        assert!(
+            !drawn
+                .iter()
+                .any(|key| key == "Portal.OtherSettingPage.Developer.OpenDevTools.Disabled"),
+            "{drawn:?}"
+        );
+        assert_eq!(press_open_devtools(window, &queue), [], "the button is off");
+
+        // A CEF wallpaper beside it: the button opens its tools.
+        page.update_in(window, |page, _, _| {
+            page.running = running(&[("D1", WebViewLive), ("D2", CefSharpLive)])
+        });
+        let drawn = drawn_keys(&page, window);
+        assert!(!drawn.iter().any(|key| key == TIP), "{drawn:?}");
+        assert_eq!(
+            press_open_devtools(window, &queue),
+            [PortalRequest::OpenDevTools {
+                monitor: "D2".to_owned()
+            }]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn other_open_devtools_counts_both_web_engines_on_windows(cx: &mut gpui_kit::TestAppContext) {
+        for os in ["windows", "linux"] {
+            assert_eq!(
+                open_devtools_state(&running(&[("D1", WebViewLive)]), os),
+                DevToolsState::Single("D1".to_owned()),
+                "{os}"
+            );
+            assert_eq!(
+                open_devtools_state(&running(&[("D1", WebViewLive), ("D2", CefSharpLive)]), os),
+                DevToolsState::Choose(vec!["D1".to_owned(), "D2".to_owned()]),
+                "{os}"
+            );
+        }
+        let (page, window, queue) = developer_page(cx, "windows", &[("D1", WebViewLive)]);
+        for os in ["windows", "linux"] {
+            page.update_in(window, |page, _, _| page.as_on(os));
+            let drawn = drawn_keys(&page, window);
+            assert!(
+                drawn
+                    .iter()
+                    .any(|key| key == "Portal.OtherSettingPage.Developer.OpenDevTools.Note"),
+                "{os}: {drawn:?}"
+            );
+            for key in [TIP, NOTES[0], NOTES[1]] {
+                assert!(!drawn.iter().any(|drawn| drawn == key), "{os} {key}: {drawn:?}");
+            }
+        }
+        assert_eq!(
+            press_open_devtools(window, &queue),
+            [PortalRequest::OpenDevTools {
+                monitor: "D1".to_owned()
+            }]
         );
     }
 

@@ -90,7 +90,7 @@ pub fn should_prompt<T: PartialEq>(setting: RestartSetting, committed: &T, store
 
 /// The engines as the body names them: "CEF", "WebView2 and CEF", "A, B and C". The built-in Gif engines share a label,
 /// which is named once.
-pub fn engines_text(engines: &[EngineType]) -> String {
+pub fn engines_text(engines: &[EngineType], _os: &str) -> String {
     let mut names: Vec<String> = Vec::new();
     for engine in engines {
         let name = tr(engine_label_key(*engine, std::env::consts::OS)).to_string();
@@ -110,10 +110,10 @@ pub fn engines_text(engines: &[EngineType]) -> String {
 }
 
 /// The body of the prompt: "The certificate setting applies when the CEF wallpapers restart."
-pub fn prompt_text(setting: RestartSetting, engines: &[EngineType]) -> String {
+pub fn prompt_text(setting: RestartSetting, engines: &[EngineType], os: &str) -> String {
     tr_with(
         "Portal.RestartPrompt.Body",
-        &[("setting", &tr(setting.key())), ("engines", &engines_text(engines))],
+        &[("setting", &tr(setting.key())), ("engines", &engines_text(engines, os))],
     )
     .to_string()
 }
@@ -128,7 +128,7 @@ pub fn open_restart_prompt(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let text = prompt_text(setting, &engines);
+    let text = prompt_text(setting, &engines, std::env::consts::OS);
     let restart_focus = cx.focus_handle();
     let focus_on_open = restart_focus.clone();
     window.open_dialog(cx, move |dialog, window, _cx| {
@@ -268,19 +268,19 @@ mod tests {
     #[test]
     fn restart_the_body_names_the_setting_and_the_engines() {
         assert_eq!(
-            prompt_text(RestartSetting::Certificates, &[CefSharpLive]),
+            prompt_text(RestartSetting::Certificates, &[CefSharpLive], "windows"),
             "The certificate setting applies when the CEF wallpapers restart."
         );
         assert_eq!(
-            prompt_text(RestartSetting::Certificates, &[WebViewLive, CefSharpLive]),
+            prompt_text(RestartSetting::Certificates, &[WebViewLive, CefSharpLive], "windows"),
             "The certificate setting applies when the WebView2 and CEF wallpapers restart."
         );
         assert_eq!(
-            prompt_text(RestartSetting::Arguments(CefSharpLive), &[CefSharpLive]),
+            prompt_text(RestartSetting::Arguments(CefSharpLive), &[CefSharpLive], "windows"),
             "The new arguments applies when the CEF wallpapers restart."
         );
         assert_eq!(
-            prompt_text(RestartSetting::HardwareAcceleration, &[MpvPlayerLive]),
+            prompt_text(RestartSetting::HardwareAcceleration, &[MpvPlayerLive], "windows"),
             "The hardware acceleration setting applies when the mpv wallpapers restart."
         );
     }
@@ -288,11 +288,14 @@ mod tests {
     #[test]
     fn restart_three_engines_are_listed_with_commas_and_the_built_in_gif_engines_once() {
         assert_eq!(
-            engines_text(&[WebViewLive, CefSharpLive, MpvPlayerLive]),
+            engines_text(&[WebViewLive, CefSharpLive, MpvPlayerLive], "windows"),
             "WebView2, CEF and mpv"
         );
-        assert_eq!(engines_text(&[VexanaLive, VexanaLive]), engines_text(&[VexanaLive]));
-        assert_eq!(engines_text(&[]), "");
+        assert_eq!(
+            engines_text(&[VexanaLive, VexanaLive], "windows"),
+            engines_text(&[VexanaLive], "windows")
+        );
+        assert_eq!(engines_text(&[], "windows"), "");
     }
 
     #[test]
@@ -325,12 +328,15 @@ mod tests {
             [WebViewLive]
         );
         assert_eq!(
-            prompt_text(RestartSetting::Arguments(WebViewLive), &[WebViewLive]),
+            prompt_text(RestartSetting::Arguments(WebViewLive), &[WebViewLive], "windows"),
             "The new arguments applies when the WebView2 wallpapers restart."
         );
-        assert_eq!(engines_text(&[WebViewLive]), "WebView2");
-        assert_eq!(engines_text(&[CefSharpLive]), "CEF");
-        assert_eq!(engines_text(&[WebViewLive, CefSharpLive]), "WebView2 and CEF");
+        assert_eq!(engines_text(&[WebViewLive], "windows"), "WebView2");
+        assert_eq!(engines_text(&[CefSharpLive], "windows"), "CEF");
+        assert_eq!(
+            engines_text(&[WebViewLive, CefSharpLive], "windows"),
+            "WebView2 and CEF"
+        );
         assert!(should_prompt(
             RestartSetting::Arguments(WebViewLive),
             &vec![1],
@@ -362,7 +368,7 @@ mod tests {
         assert!(!should_prompt(RestartSetting::SmartScreen, &true, &true, &running));
         assert!(should_prompt(RestartSetting::SmartScreen, &true, &false, &running));
         assert_eq!(
-            prompt_text(RestartSetting::SmartScreen, &[WebViewLive]),
+            prompt_text(RestartSetting::SmartScreen, &[WebViewLive], "windows"),
             "The SmartScreen setting applies when the WebView2 wallpapers restart."
         );
     }
@@ -425,5 +431,19 @@ mod tests {
             &9222,
             &[CefSharpLive]
         ));
+    }
+
+    #[test]
+    fn restart_prompt_names_wkwebview_on_macos() {
+        assert_eq!(engines_text(&[WebViewLive], "macos"), "WKWebView");
+        assert_eq!(engines_text(&[CefSharpLive], "macos"), "CEF");
+        assert_eq!(engines_text(&[WebViewLive, CefSharpLive], "macos"), "WKWebView and CEF");
+        assert_eq!(
+            prompt_text(RestartSetting::Certificates, &[WebViewLive, CefSharpLive], "macos"),
+            "The certificate setting applies when the WKWebView and CEF wallpapers restart."
+        );
+        for os in ["windows", "linux"] {
+            assert_eq!(engines_text(&[WebViewLive], os), "WebView2", "{os}");
+        }
     }
 }
