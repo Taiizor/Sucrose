@@ -201,13 +201,36 @@ No name of the plan was renamed. New:
 
 ## Next
 
-For 06-48 (push 5). Not proven yet, with the line that will prove it:
+For 06-48 (push 5). Not proven yet, with the line that will prove it (bounds as the post-execution review below left them):
 
 - **The effect of the activity:** `macos_main_thread: activity, a 50 ms timer (wakes a second, longest gap ms): uncovered …, covered without the activity …, covered with it …` on each macOS leg. If "with" again shows no difference from "without", raise a `checkpoint:decision` to the maintainer: leave the call out (code without a measured effect), or keep it for the real Mac (RM-91). The test asserts only that the timer goes on (at least 4 wakes a second with the activity, 10 uncovered).
-- **The three engine tests:** `macos engines: <test> passed` for each, in "macOS engine tests (Round C)". They add several minutes to that step (six engines, each covered for 20 s, and five states in the pause test); its limit is 45 minutes and it took 5.8 to 8.9 minutes in run 51815984029.
-- **Where a first run is most likely to need a fix** (none seen yet): the bounds of the video position over the cover (18 to 23 s), libVLC's and the built-in player's Heavy pause through the service (never run), the colours of the CEF step recording within 24, and the paused CPU of libVLC with the software renderer.
+- **The three engine tests:** `macos engines: <test> passed` for each, in "macOS engine tests (Round C)". They add about 20 minutes to that step by the reviewer's estimate (up to about 30 of its 45 minutes on macos-15-intel); it took 5.8 to 8.9 minutes in run 51815984029.
+- **Where a first run is most likely to need a fix** (none seen yet): the position of the video over the cover (at least 0.8 of the wall clock and at most 1 s more), the held picture in the surface's own window over each engine (finding 1 below; never run), libVLC's and the built-in player's Heavy pause through the service (never run), and libVLC's sync (the same step in at least 5 of 10 samples). The steps are now read within 40 a channel, and libVLC's CPU in the Light pause is printed only.
 - After the run: FEATURES still says "built, first run at push 5" in this row, and the numbers of D-087's "Checked by" line and MEASUREMENTS follow it.
 - MAC-02 stays out of `requirements-completed`: only 06-51 decides it. REQUIREMENTS.md is unchanged.
+
+## Post-execution review
+
+A read-only review of 730915e2 (eleven findings, nothing run on a Mac) was applied on 2026-12-25 before push 5. All eleven held when checked against the code and the sources.
+
+| Finding | Commit | What push 5 will show |
+|---|---|---|
+| 1 A page never draws again under the held window | `a2062450` | `macos_main_thread: held: held at … window visible=true`, and `held above a new view of the engine: the surface shows […]` still red; `macos_page: pause painted again after … ms` with the frame held; in the pause test one `held frame released … after_ms=` line per resume, and for CEF and WKWebView not twice "the held frame goes anyway" |
+| 2 Steps read within 24 | `c137b093` | `CGDisplay… shows step Some(…)` for the built-in player, WKWebView and libVLC on macos-latest |
+| 3 Loop ends inside the cover | `c137b093` | `macos engines: <engine>: … the video went … s in … s`, at least 0.8 of the wall clock |
+| 4 Drift and 7 of 10 | `b5ef9615` (the 64 s file: `c137b093`) | `the steps of both displays […]` and `measurement sync <engine> same <n>/10`, n at least 5; late seeks of mpv and libVLC are printed |
+| 5 Samples a whole step apart | `b5ef9615` | the same line: the samples do not all agree or all differ by their moment |
+| 6 Light's CPU of libVLC | `b2cd0214` | `measurement pause libvlc … light <MB>/<cpu>%`, printed, not required |
+| 7 10 s for the removed display | `b5ef9615` | `the renderer … of the removed display ended after …`, limit 20 s |
+| 8 A Heavy pause that did not happen passed | `b2cd0214` | `macos engines: <engine>: … heavy pause engine="…"` for all six, twice |
+| 9 Two frozen displays passed | `b5ef9615` | the steps line: at least three different steps per display |
+| 10 An old picture could pass both looks | `c137b093` | two `shows step` lines four steps apart in the cover test of the pages |
+| 11 "paused=" of the clock lines | `b2cd0214` | nothing of its own |
+
+- **Finding 1, the route:** the held picture is a view of the surface's own window, not a second window with an alpha of 0.999. What an alpha does to occlusion is documented nowhere. That occlusion is between windows is: Apple's `NSWindow.OcclusionState.visible` ("if not set, the entire window is occluded"), WebKit's `PageClientImpl::isViewVisible` and Chromium's `WindowOcclusionCheckerMac`, which also compares the windows of its own process by their frames. Checked for that route: every engine adds its views and layers to the surface's engine view and none to the window's content view; AppKit shows an `NSOpenGLContext` through a layer of its view (Qt's `qnsview_drawing.mm` and SDL issue 3111 describe it), so mpv and libVLC lie below it too; only `hold.rs` copies the surface's window, and the renderer copies at least 300 ms after a release; a Span and a 2x display keep the copy's size, because it is the window's. D-044 has a dated line. The limit of the wait is 3 s on macOS and stays 30 s elsewhere.
+- **Run on this machine:** `cargo test -p sucrose --test readings` (11 passed, on Windows and in the Linux container), `cargo test -p sucrose --bin sucrose -- render::heavy` (5 passed), `cargo clippy --workspace --all-targets -- -D warnings` on Windows and Linux, and clippy with the tests of `sucrose-platform`, `sucrose-engine-webkit` and `apps/sucrose` for both Apple targets. **Not run:** everything on a Mac, and `MakeVideo.swift` with its 64 s file.
+- **New names:** `apps/sucrose/tests/common/readings.rs` (`STEPS`, `STEP_MS`, `STEPS_SECONDS`, `STEP_TOLERANCE`, `LOOKS_APART`, `step_of`, `clock_steps`, `went_by`, `kept_its_time`, `next_look`, `same_steps`, `sync_problem`, `says_pause_changed`) and its tests `apps/sucrose/tests/readings.rs`. `common/macos.rs` still gives `STEPS` and `STEP_MS`. `STEP_MS` is 1000 now.
+- **For 06-48:** `steps.mp4` lasts 64 s now, so its test that plays the clip to its end with Loop Mode off (`a_loop_turned_on_after_the_end_plays_the_web_video_again_on_webview2`) needs a shorter clip of the same steps, one more `Movie` line in `MakeVideo.swift`.
 
 ## Threat Model
 
