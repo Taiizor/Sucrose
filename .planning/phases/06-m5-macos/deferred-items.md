@@ -123,8 +123,10 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** found while revising 06-43, read from the code, not run. `snooze_field` in `apps/sucrose/src/engines.rs` gives a stored time only to CEF and WebView2; for mpv, libVLC and the built-in players the toast stays quiet only until the Portal restarts, so the button (`Portal.FallbackToast.Snooze`) promises more than it does, on Windows too. The codec toast of 06-43 uses the same button. The fix needs a stored time per engine in the settings.
 
 - The answer to the setup's close request can be lost when Sucrose ends
-  status: open
+  status: resolved in code (2026-12-25, `fix(06-46)`), not yet run on a Mac
   **What:** CI run 51698067987 (commit 91dcccd4, started by a push and cancelled by push 2), check (macos-15-intel, x86_64), step "macOS app tests (Round B)": `the_temp_cleaning_leaves_the_service_reachable` failed in the close that ends it, `close request answered Ok(Err("the connection is closed"))` (`apps/sucrose/tests/common/macos.rs:757`). The connection ended before the `Closing` answer reached the sender. The same test passed on all three images in run 51703266066. A race to look at, in the test helper or in the quit path (the Portal ends before its answer is flushed, by the orchestrator's reading of the log; not investigated here): an answer lost on quit would reach the setup's close request too. Not fixed in 06-37.
+  **Again:** CI run 51793481297, `the_temp_cleaning_leaves_the_service_reachable` (macos-15-intel) and `the_app_shows_the_engines_of_this_mac` (macos-26-intel).
+  **Resolved:** it is the service that answers, not the Portal. With no renderer and no Portal left its main thread was through 3 to 6 ms after it had handed the answer to the connection's thread, and the end of the process took that thread along. The end of the service now waits until the answer is written, for at most 2 s, on every OS (`answers_written` in `service.rs`). `the_setup_close_is_answered_when_nothing_is_left_to_close` fails on Windows without the wait when the writing thread is held back by 50 ms.
 
 - The reason of a disabled Open DevTools is not the button's accessible description when no web wallpaper runs
   status: open

@@ -179,6 +179,9 @@ enum Event {
     SetupClose {
         /// Where the main thread puts the answer for the launcher's connection.
         reply: Sender<LaunchReply>,
+        /// Closed once the connection's thread has written the answer, which the end of the service waits for
+        /// ([`answers_written`]).
+        written: Receiver<()>,
     },
     /// The library-ops worker finished a maintenance run.
     LibraryOps(LibraryDone),
@@ -3174,6 +3177,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // until the desktop icons are given back (D-23): the shutdown worker waits for it, for at most OS_PICTURE_EXIT_WAIT,
     // before it repaints the desktop (`start_shutdown`).
     let mut os_picture_exit: Option<Sender<()>> = None;
+    // The answers to close requests of the setup that their connections' threads may still have to write.
+    let mut answers_due: Vec<Receiver<()>> = Vec::new();
     // The sound rules exist only while one of them is on (D-008): nothing runs until the user turns one on.
     let mut sound = SoundModule::new();
     // Cycling exists only while Cycling.Active is on (D-008): off, nothing is created and the module says so once. The cycle
@@ -4972,12 +4977,13 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                     // that the setup finds no Sucrose process running.
                     event @ (Event::Tray(TrayAction::Exit) | Event::SetupClose { .. }) => {
                         let mut setup_closes = false;
-                        if let Event::SetupClose { reply } = event {
+                        if let Event::SetupClose { reply, written } = event {
                             tracing::info!("the setup asked Sucrose to close for its install");
                             let answer = setup_close_reply(quitting, fleet.library_move.is_some());
                             setup_closes = answer == LaunchReply::Closing;
                             // The setup's connection thread may have given up waiting; nothing to do then.
                             let _ = reply.send(answer);
+                            answers_due.push(written);
                         }
                         if quitting {
                             tracing::debug!("Exit chosen while the service stops, ignored");
@@ -5765,6 +5771,11 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     update::reset_state(&mut host);
     // What the editor changed last is saved before the service ends.
     log_property_writes(props.close_all());
+    // With no renderer and no Portal to close the loop ends within milliseconds of the answer, and the end of the process
+    // would take the thread along that still has to write it.
+    if !answers_written(&answers_due, ANSWER_EXIT_WAIT) {
+        tracing::warn!("the answer to the setup's close request was not written in time");
+    }
     if loop_end == LoopEnd::Failed {
         // Not a Quit: the renderers die with the job object, and the failure must reach the exit code and the log.
         anyhow::bail!("the message loop failed, the service cannot run without it");
@@ -6598,9 +6609,10 @@ const LAUNCH_REPLY_WAIT: Duration = Duration::from_secs(5);
 /// ends with the launcher.
 fn serve_launcher(mut connection: Connection, notifier: &Notifier, launch: Launch) {
     let (reply, answer) = crossbeam_channel::bounded(1);
+    let (writing, written) = crossbeam_channel::bounded(0);
     let sent = match launch_route(launch) {
         LaunchRoute::OpenPortal { page } => notifier.send(Event::Launch { page, reply }),
-        LaunchRoute::CloseForUpdate => notifier.send(Event::SetupClose { reply }),
+        LaunchRoute::CloseForUpdate => notifier.send(Event::SetupClose { reply, written }),
         // The login start does not wait for an answer.
         LaunchRoute::LoginStart => {
             notifier.send(Event::LoginStart);
@@ -6614,19 +6626,44 @@ fn serve_launcher(mut connection: Connection, notifier: &Notifier, launch: Launc
     if !sent {
         return;
     }
+    let reply = write_answer(&mut connection, &answer, writing);
+    // A launcher that found the Portal open passes the foreground right on and expects it to come to the front.
+    if matches!(reply, Some(LaunchReply::PortalRunning { .. })) {
+        read_foreground_grant(&mut connection, notifier);
+    }
+}
+
+/// Waits for the main thread's `answer` and writes it to the launcher; `None` when it cannot be written. `writing` is let
+/// go once that is over, either way.
+fn write_answer(
+    connection: &mut Connection,
+    answer: &Receiver<LaunchReply>,
+    writing: Sender<()>,
+) -> Option<LaunchReply> {
     let reply = answer
         .recv_timeout(LAUNCH_REPLY_WAIT)
         .unwrap_or_else(|_| LaunchReply::Refused {
             reason: "the service did not answer in time".to_owned(),
         });
-    if let Err(error) = connection.send(&reply) {
+    let sent = connection.send(&reply);
+    drop(writing);
+    if let Err(error) = sent {
         tracing::warn!(%error, "cannot answer a launcher");
-        return;
+        return None;
     }
-    // A launcher that found the Portal open passes the foreground right on and expects it to come to the front.
-    if matches!(reply, LaunchReply::PortalRunning { .. }) {
-        read_foreground_grant(&mut connection, notifier);
-    }
+    Some(reply)
+}
+
+/// How long the end of the service waits for the answers it still owes ([`answers_written`]). Writing one takes no time once
+/// its thread runs; a launcher that reads nothing holds the exit no longer than this.
+const ANSWER_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// Waits until every answer in `due` is written ([`write_answer`]), at most `limit` for all of them; whether they are.
+fn answers_written(due: &[Receiver<()>], limit: Duration) -> bool {
+    let deadline = Instant::now() + limit;
+    // Nothing is ever sent: the other end is only let go.
+    due.iter()
+        .all(|written| written.recv_deadline(deadline) == Err(RecvTimeoutError::Disconnected))
 }
 
 /// Reads the one message that follows a refusal or a `PortalRunning` answer: the foreground grant. The Portal that is
@@ -13103,6 +13140,37 @@ mod tests {
         assert!(warned);
         assert_eq!(log.matches("WARN").count(), 1, "{log}");
         assert!(log.contains("another Sucrose holds the service endpoint now"), "{log}");
+    }
+
+    #[test]
+    fn the_exit_waits_until_the_answer_to_the_setup_is_written() {
+        assert!(answers_written(&[], Duration::ZERO), "nobody asked");
+        let name = format!("Sucrose.Test.CloseAnswer.{}", std::process::id());
+        let listener = Listener::bind(&name, None).expect("the test endpoint");
+        let mut setup = sucrose_ipc::connect(&name).expect("the setup connects");
+        let mut connection = listener.accept().expect("the connection is taken");
+
+        let (reply, answer) = crossbeam_channel::bounded(1);
+        let (writing, written) = crossbeam_channel::bounded(0);
+        let launcher = thread::spawn(move || write_answer(&mut connection, &answer, writing));
+        let due = [written];
+        assert!(
+            !answers_written(&due, Duration::from_millis(50)),
+            "it is not written yet"
+        );
+        reply.send(LaunchReply::Closing).expect("the thread waits for it");
+        assert!(answers_written(&due, Duration::from_secs(30)));
+        // What was written stays readable after the service's end of the connection is gone.
+        let sent = launcher.join().expect("the thread ends");
+        assert_eq!(sent, Some(LaunchReply::Closing));
+        assert_eq!(setup.recv::<LaunchReply>().expect("the answer"), LaunchReply::Closing);
+
+        // One that cannot be written does not hold the exit for longer than the bound.
+        let (writing, stuck) = crossbeam_channel::bounded(0);
+        let due = [due[0].clone(), stuck];
+        assert!(!answers_written(&due, Duration::from_millis(50)));
+        drop(writing);
+        assert!(answers_written(&due, Duration::ZERO));
     }
 
     #[test]

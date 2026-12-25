@@ -349,6 +349,31 @@ fn portal_that_leaves_at_close(service: &TestService, pid: u32) -> std::sync::mp
     gone
 }
 
+/// A service with no wallpaper and no Portal ends a few milliseconds after it took the setup's close request. The setup has its
+/// answer all the same: the end of the process waits until the connection's thread wrote it (CI runs 51698067987 and
+/// 51793481297, where the connection ended first).
+#[test]
+fn the_setup_close_is_answered_when_nothing_is_left_to_close() {
+    let test = "the_setup_close_is_answered_when_nothing_is_left_to_close";
+    if !service_runs(test) {
+        return;
+    }
+    let mut service = TestService::start("setup-close-answer", &json!({}));
+    let mut setup = service.connect().expect("the service accepts the setup");
+    setup
+        .send(&ToService::Launch(Launch::CloseForUpdate))
+        .expect("the request is sent");
+    let reply: LaunchReply = setup
+        .recv()
+        .unwrap_or_else(|error| panic!("no answer: {error}\n{}", service_log(&service)));
+    assert_eq!(reply, LaunchReply::Closing);
+    assert!(
+        service.exits_within(std::time::Duration::from_secs(10)),
+        "the service did not close: {}",
+        service_log(&service)
+    );
+}
+
 /// The setup's close request (05-103) closes the Portal and then the service. A Portal ends its connection as soon as it reads the
 /// Close (its link does, before its window has quit), so the service waits for the Portal's process, not for its connection: a service
 /// that exited at the disconnect left the compact Update window running, and the setup waited its 10 s and terminated it (debug
