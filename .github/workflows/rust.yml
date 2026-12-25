@@ -226,9 +226,8 @@ jobs:
           # so a missed bump reuses the old tree or re-extracts it on every run. Runtime placement does not change the dist.
           key: cef-dist-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('xtask/engines.toml') }}
       # Runs on every CEF job, also after a cache hit, where it only finds the dist up to date and places its runtime files
-      # next to target/<profile> and target/<triple>/<profile>: rust-cache deletes the files beside the executables before
-      # it saves, and the cef-dll-sys build script, the only other step that places them, does not run again when the
-      # restored cache holds its output (debug session windows-ci-red-05-18-f2).
+      # next to target/<profile> and target/<triple>/<profile>, where these folders exist: rust-cache deletes the files
+      # beside the executables before it saves (debug session windows-ci-red-05-18-f2), and no build puts them back.
       - name: Fetch the pinned CEF and place its runtime
         if: matrix.cef
         run: cargo xtask fetch-engines --engine cef --arch ${{ matrix.arch }}
@@ -381,6 +380,21 @@ jobs:
             exit 1
           fi
           ls -l "$helper"
+      # The i686 leg has no build folder of its own before its first build: with a cold Rust cache the fetch above found none
+      # and placed nothing, and CEF's build script copies the files into the profile's build/ folder, not beside the
+      # executables (CI run 51733164595). The x86_64 and arm64 legs build into target/debug, which xtask's own build has
+      # made before that fetch, so there this only finds the files in place.
+      - name: Place CEF with the tests just built (Windows)
+        if: ${{ !cancelled() && matrix.cef && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          cargo xtask fetch-engines --engine cef --arch ${{ matrix.arch }}
+          library="target/${{ matrix.target && format('{0}/', matrix.target) || '' }}debug/libcef.dll"
+          if ! test -f "$library"; then
+            echo "::error::CEF is not beside the programs the tests start: $library"
+            exit 1
+          fi
       # The video tests (apps/sucrose/tests/themes.rs, crates/sucrose-engine-mf/tests/frames.rs) read the tone video that
       # synth-library writes and fail when it is missing, so the Windows legs make it before the tests (05-45).
       - name: Make the tone video fixture

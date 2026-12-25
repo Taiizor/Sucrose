@@ -1538,10 +1538,11 @@ fn fetch_cef(pin: &Pin, from: Option<&Path>, target_dir: &Path, host: Host) -> R
     if host.os != Some(pin.os()) {
         println!("{}: CEF for {} is not placed on this machine", pin.arch, pin.os());
     } else if folders.is_empty() {
-        // No build folder of this architecture yet: its first build runs the cef-dll-sys build script, which places
-        // the runtime files itself.
+        // The first build of this architecture makes the folder, but nothing places the runtime files in it: the
+        // cef-dll-sys build script looks for it three folders above its own, which is `build` in today's Cargo layout.
         println!(
-            "{}: no build folder of this architecture yet, so the CEF runtime is not placed",
+            "{}: no build folder of this architecture yet, so the CEF runtime is not placed: run this command again after \
+             the first build",
             pin.arch
         );
     }
@@ -1573,10 +1574,9 @@ struct Placed {
 }
 
 /// Copies the CEF runtime of `dist` into `folder`: every file at the top of the dist and every file of `locales/`,
-/// the set the `cef-dll-sys` build script copies next to the executables. That script runs only when `cef-dll-sys` is
-/// built, and a restored build cache can hold a fresh `cef-dll-sys` without these files (CI's `Swatinem/rust-cache`
-/// keeps a profile's `build/`, `deps/` and `.fingerprint/` and deletes the files beside the executables), so
-/// `fetch-engines` places them itself. A file that is already there with the same length and modified time is left
+/// the set the `cef-dll-sys` build script means to copy next to the executables. In today's Cargo layout
+/// (`build/<package>/<hash>/out`) that script copies them into the profile's `build` folder instead, and it runs only when
+/// `cef-dll-sys` is built, so `fetch-engines` places them itself. A file that is already there with the same length and modified time is left
 /// alone, so a second run copies nothing and a running Sucrose that holds `libcef.dll` does not block it.
 fn place_cef(dist: &Path, folder: &Path) -> Result<Placed, String> {
     let mut placed = Placed::default();
