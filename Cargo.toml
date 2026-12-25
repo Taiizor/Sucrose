@@ -75,8 +75,14 @@ md-5 = "0.10.6"
 objc2 = "0.6.5"
 # D-011: AppKit (NSApplication and its events) for the macOS platform layer.
 objc2-app-kit = { version = "0.3.2", default-features = false }
+# D-011: AVFoundation's queue player, looper and layer, the built-in video player of macOS (sucrose-engine-avf, D-006,
+# 06-CONTEXT D-57 (10)); new, audited in 06-RESEARCH, of the objc2 family already in Cargo.lock.
+objc2-av-foundation = { version = "0.3.2", default-features = false }
 # D-011: the run loop, its timers and CoreFoundation types for the macOS platform layer.
 objc2-core-foundation = { version = "0.3.2", default-features = false }
+# D-011: CoreMedia's times and timebases, which give the built-in video player of macOS its clock (sucrose-engine-avf,
+# 06-CONTEXT D-57 (10)); new, audited in 06-RESEARCH, of the objc2 family already in Cargo.lock.
+objc2-core-media = { version = "0.3.2", default-features = false }
 # D-011: the window server session and displays for the macOS platform layer.
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 # D-011: Foundation value types for the macOS platform layer.

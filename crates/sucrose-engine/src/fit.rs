@@ -47,6 +47,29 @@ pub fn fit(stretch: Stretch, source: (u32, u32), surface: (u32, u32)) -> (Rect, 
     )
 }
 
+/// The rectangle, in points as left, top, right, bottom, of a layer that holds the whole `picture` (its sides in video
+/// pixels) in a view of `view_points` points on a display with `scale` pixels to a point: [`fit`] in the view's pixels,
+/// grown back to the whole picture and divided by the scale. What [`fit`] crops lies outside the view, so the layer that
+/// holds this one has to clip it. Every mode centres the picture, so the rectangle is the same whether the view counts
+/// from its top or from its bottom. For the engines that draw through a layer instead of into a window.
+#[must_use]
+pub fn layer_rect(stretch: Stretch, picture: (u32, u32), view_points: (f64, f64), scale: f64) -> Rect {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    // A float cast saturates, and view sizes are far inside the range of u32.
+    let pixels = |points: f64| (points * scale).round().max(1.0) as u32;
+    let (dest, src) = fit(stretch, picture, (pixels(view_points.0), pixels(view_points.1)));
+    // One axis: where the whole side of the picture starts and ends, from the part of it that `fit` draws.
+    let whole = |from: f32, to: f32, src_from: f32, src_to: f32, side: u32| {
+        let per_pixel = f64::from(to - from) / f64::from(src_to - src_from).max(f64::EPSILON);
+        let start = f64::from(from) - f64::from(src_from) * per_pixel;
+        let end = start + f64::from(side.max(1)) * per_pixel;
+        ((start / scale) as f32, (end / scale) as f32)
+    };
+    let (left, right) = whole(dest[0], dest[2], src[0], src[2], picture.0);
+    let (top, bottom) = whole(dest[1], dest[3], src[1], src[3], picture.1);
+    [left, top, right, bottom]
+}
+
 /// A rectangle as whole pixels (x, y, width, height), each side at least one pixel, for the GDI presenter.
 #[must_use]
 pub fn pixels(rect: Rect) -> (i32, i32, i32, i32) {
@@ -133,6 +156,48 @@ mod tests {
                 assert!(dest[0] >= 0.0 && dest[1] >= 0.0 && dest[2] <= 1920.0 && dest[3] <= 1080.0);
                 assert!(src[0] >= 0.0 && src[1] >= 0.0 && src[2] <= source.0 as f32 && src[3] <= source.1 as f32);
                 assert!(dest[2] > dest[0] && dest[3] > dest[1] && src[2] > src[0] && src[3] > src[1]);
+            }
+        }
+    }
+
+    /// Whether `got` is `want` to within a hundredth of a point.
+    fn close(got: Rect, want: Rect) -> bool {
+        got.iter().zip(want).all(|(got, want)| (got - want).abs() < 0.01)
+    }
+
+    #[test]
+    fn none_is_one_video_pixel_to_one_display_pixel_at_2x() {
+        let rect = layer_rect(Stretch::None, (640, 360), (960.0, 540.0), 2.0);
+
+        assert!(close(rect, [320.0, 180.0, 640.0, 360.0]), "{rect:?}");
+    }
+
+    #[test]
+    fn a_layer_holds_the_whole_picture_also_where_the_view_shows_only_a_part() {
+        // None with a picture larger than the view: all of it, centred, and the view shows the middle.
+        let rect = layer_rect(Stretch::None, (3840, 2160), (960.0, 540.0), 2.0);
+        assert!(close(rect, [-480.0, -270.0, 1440.0, 810.0]), "{rect:?}");
+
+        // UniformToFill of a square on a wide view overhangs at the top and the bottom.
+        let rect = layer_rect(Stretch::UniformToFill, (1000, 1000), (1920.0, 1080.0), 1.0);
+        assert!(close(rect, [0.0, -420.0, 1920.0, 1500.0]), "{rect:?}");
+
+        let rect = layer_rect(Stretch::Uniform, (1000, 1000), (1920.0, 1080.0), 1.0);
+        assert!(close(rect, [420.0, 0.0, 1500.0, 1080.0]), "{rect:?}");
+
+        let rect = layer_rect(Stretch::Fill, (1000, 1000), (1920.0, 1080.0), 1.0);
+        assert!(close(rect, [0.0, 0.0, 1920.0, 1080.0]), "{rect:?}");
+    }
+
+    #[test]
+    fn a_layer_rectangle_of_a_degenerate_size_is_finite() {
+        for stretch in Stretch::ALL {
+            for scale in [0.0, 1.0, f64::NAN] {
+                let rect = layer_rect(*stretch, (0, 0), (0.0, 0.0), scale);
+                assert!(
+                    rect.iter().all(|value| value.is_finite()),
+                    "{stretch:?} {scale}: {rect:?}"
+                );
             }
         }
     }

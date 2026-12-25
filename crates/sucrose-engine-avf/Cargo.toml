@@ -1,0 +1,83 @@
+[package]
+name = "sucrose-engine-avf"
+description = "Built-in video player of macOS: AVFoundation's queue player on a player layer in the desktop surface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crossbeam-channel = { workspace = true }
+sucrose-core = { workspace = true }
+sucrose-engine = { workspace = true }
+sucrose-ipc = { workspace = true }
+sucrose-platform = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+objc2-av-foundation = { workspace = true, features = [
+    "std",
+    "AVAnimation",
+    "AVAsset",
+    "AVAssetTrack",
+    "AVMediaFormat",
+    "AVPlayer",
+    "AVPlayerItem",
+    "AVPlayerItemTrack",
+    "AVPlayerLayer",
+    "AVPlayerLooper",
+    "block2",
+    "objc2-core-foundation",
+    # Not "objc2-core-media": it turns on CoreMedia's "objc2" feature, whose weak features add objc2-core-audio and
+    # objc2-core-audio-types to Cargo.lock; the three calls that take a CoreMedia type are declared in player/macos.rs.
+    "objc2-quartz-core",
+] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFCGTypes"] }
+objc2-core-media = { workspace = true, features = [
+    "std",
+    "CMSync",
+    "CMTime",
+] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSGeometry",
+    "NSKeyValueObserving",
+    "NSNotification",
+    "NSOperation",
+    "NSString",
+    "NSURL",
+    "block2",
+    "objc2-core-foundation",
+] }
+objc2-quartz-core = { workspace = true, features = [
+    "std",
+    "CALayer",
+    "CATransaction",
+    "objc2-core-foundation",
+] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The job the player test builds names a web profile, which every job carries.
+sucrose-engine-web = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# AVFoundation's player and the desktop surface live on the process main thread.
+[[test]]
+name = "macos_player"
+harness = false
+
+[lints]
+workspace = true
