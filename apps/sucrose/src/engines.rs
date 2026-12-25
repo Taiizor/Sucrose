@@ -471,7 +471,7 @@ fn detect_with(
         EngineId::Cef => cef_state(exe_dir, exists, lacks_code, vc_missing.clone()),
         EngineId::OsWebView => os_web_view_state(sucrose_engine_webkit::BUILT, os_web_view_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
-        EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT),
+        EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT, None),
         EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
     })
 }
@@ -510,7 +510,8 @@ fn built_in_gif_state(built: bool) -> Availability {
 
 /// The built-in video player (Media Foundation): part of the executable like the GIF renderer, so it is installed wherever it is
 /// built (Windows, D-002) and has no files and no version of its own; which codecs it plays is the Windows installation's.
-fn built_in_video_state(built: bool) -> Availability {
+fn built_in_video_state(built: bool, system: Option<&str>) -> Availability {
+    let _ = system;
     built_in_gif_state(built)
 }
 
@@ -648,6 +649,15 @@ fn reason_text(engine: EngineId, availability: &Availability) -> String {
     }
 }
 
+/// Why the configured engine does not play a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FallbackCause {
+    /// It cannot be used on this machine or in this build.
+    Unavailable,
+    /// It is here and cannot decode this file.
+    Codec,
+}
+
 /// A job that plays with another engine than the configured one, for this run only (D-11).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FallbackNote {
@@ -659,6 +669,8 @@ pub struct FallbackNote {
     pub playing: EngineId,
     /// Why the configured engine could not be used, one clause.
     pub reason: String,
+    /// Whether the engine or the file is the reason.
+    pub cause: FallbackCause,
 }
 
 /// What [`pick`] chose.
@@ -673,7 +685,13 @@ pub struct Picked {
 /// Chooses the engine that plays a wallpaper of `kind` from `report` (D-11): the configured engine when it is
 /// available, otherwise the first of the fallback order that is. With no engine available the error is the sentence
 /// the tray and the Portal show, with the hint for the configured engine when it has one.
-pub fn pick(report: &EngineReport, kind: WallpaperType, configured: EngineType) -> Result<Picked, String> {
+pub fn pick(
+    report: &EngineReport,
+    kind: WallpaperType,
+    configured: EngineType,
+    refusal: &dyn Fn(EngineId) -> Option<String>,
+) -> Result<Picked, String> {
+    let _ = refusal;
     let choice = choose_engine(kind, configured, &|engine| report.availability_for(kind, engine));
     let Some(engine) = choice.engine else {
         let hint = choice
@@ -695,6 +713,7 @@ pub fn pick(report: &EngineReport, kind: WallpaperType, configured: EngineType) 
         configured: wanted,
         playing: engine,
         reason: reason_text(wanted, &availability),
+        cause: FallbackCause::Unavailable,
     });
     Ok(Picked { engine, fallback })
 }
@@ -1233,6 +1252,7 @@ mod tests {
                 configured: EngineId::OsWebView,
                 playing: EngineId::Cef,
                 reason: "x".to_owned(),
+                cause: FallbackCause::Unavailable,
             }),
         );
 
@@ -1395,6 +1415,7 @@ mod tests {
                 configured: EngineId::OsWebView,
                 playing: EngineId::Cef,
                 reason: "x".to_owned(),
+                cause: FallbackCause::Unavailable,
             }),
         );
         let mut warehouse = Warehouse::default();
@@ -1459,7 +1480,7 @@ mod tests {
         assert!(EngineId::AppEmbedder.supports(WallpaperType::Application));
         assert_eq!(EngineId::AppEmbedder.to_legacy(), EngineType::AuroraLive);
         if cfg!(windows) {
-            let picked = pick(&report, WallpaperType::Application, EngineType::AuroraLive).expect("Application plays");
+            let picked = pick(&report, WallpaperType::Application, EngineType::AuroraLive, &refuses_nothing).expect("Application plays");
             assert_eq!(picked.engine, EngineId::AppEmbedder);
             assert!(picked.fallback.is_none());
         }
@@ -1467,17 +1488,31 @@ mod tests {
 
     #[test]
     fn the_built_in_video_player_is_installed_where_it_is_built() {
-        assert_eq!(built_in_video_state(true), Availability::Installed { version: None });
+        // macOS: the player is the system's and carries its version. Windows has none to give.
         assert_eq!(
-            built_in_video_state(false),
+            built_in_video_state(true, Some("15.7.1")),
+            Availability::Installed {
+                version: Some("15.7.1".to_owned())
+            }
+        );
+        assert_eq!(
+            built_in_video_state(true, None),
+            Availability::Installed { version: None }
+        );
+        assert_eq!(
+            built_in_video_state(false, Some("15.7.1")),
             Availability::Unsupported {
                 why: Unsupported::NotInThisBuild
             }
         );
-        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, None);
+        let system = Some("15.7.1");
+        let report = detect_with(Path::new("."), None, &everything_there, &nothing_lacks, None, system);
         assert_eq!(
             report.availability(EngineId::BuiltInVideo),
-            built_in_video_state(sucrose_engine_mf::BUILT)
+            built_in_video_state(
+                sucrose_engine_mf::BUILT || sucrose_engine_avf::BUILT,
+                system.filter(|_| sucrose_engine_avf::BUILT)
+            )
         );
     }
 
@@ -1629,10 +1664,95 @@ mod tests {
 
     #[test]
     fn an_available_configured_engine_plays_without_a_fallback() {
-        let picked = pick(&only(&[EngineId::Cef]), WallpaperType::Web, EngineType::CefSharpLive).expect("an engine");
+        let picked = pick(
+            &only(&[EngineId::Cef]),
+            WallpaperType::Web,
+            EngineType::CefSharpLive,
+            &refuses_nothing,
+        )
+        .expect("an engine");
 
         assert_eq!(picked.engine, EngineId::Cef);
         assert_eq!(picked.fallback, None);
+    }
+
+    /// What the built-in player of macOS says about a WebM file.
+    const WEBM: &str = "the file is WebM and macOS's own player does not decode it";
+
+    fn refuses_nothing(_: EngineId) -> Option<String> {
+        None
+    }
+
+    fn refuses_the_built_in(engine: EngineId) -> Option<String> {
+        (engine == EngineId::BuiltInVideo).then(|| WEBM.to_owned())
+    }
+
+    #[test]
+    fn a_webm_set_to_the_built_in_player_plays_with_mpv_for_this_run() {
+        use EngineId::{BuiltInVideo, Cef, Mpv, OsWebView, Vlc};
+
+        let pick_video = |available, refusal: &dyn Fn(EngineId) -> Option<String>| {
+            pick(&only(available), WallpaperType::Video, EngineType::NebulaLive, refusal).expect("an engine")
+        };
+        let stand_ins: [(&'static [EngineId], EngineId); 4] = [
+            (&[BuiltInVideo, Mpv, Vlc, Cef, OsWebView], Mpv),
+            (&[BuiltInVideo, Vlc, Cef, OsWebView], Vlc),
+            (&[BuiltInVideo, Cef, OsWebView], Cef),
+            (&[BuiltInVideo, OsWebView], OsWebView),
+        ];
+        for (available, playing) in stand_ins {
+            let picked = pick_video(available, &refuses_the_built_in);
+
+            assert_eq!(picked.engine, playing);
+            let note = picked.fallback.expect("a fallback");
+            assert_eq!(
+                (note.configured, note.playing, note.cause),
+                (BuiltInVideo, playing, FallbackCause::Codec)
+            );
+            assert_eq!(note.reason, WEBM);
+        }
+        // The next file the player can decode is its own again, and the note of the type ends.
+        let available: &'static [EngineId] = &[BuiltInVideo, Mpv];
+        let mut fallbacks = Fallbacks::default();
+        fallbacks.set(
+            WallpaperType::Video,
+            pick_video(available, &refuses_the_built_in).fallback,
+        );
+        assert_eq!(fallbacks.notes().len(), 1);
+        let picked = pick_video(available, &refuses_nothing);
+        assert_eq!((picked.engine, &picked.fallback), (BuiltInVideo, &None));
+        fallbacks.set(WallpaperType::Video, picked.fallback);
+        assert!(fallbacks.notes().is_empty());
+    }
+
+    #[test]
+    fn a_refused_file_never_stands_in_with_the_built_in_player() {
+        let report = only(&[EngineId::BuiltInVideo, EngineId::Vlc]);
+
+        let picked = pick(
+            &report,
+            WallpaperType::Video,
+            EngineType::MpvPlayerLive,
+            &refuses_the_built_in,
+        )
+        .expect("an engine");
+
+        assert_eq!(picked.engine, EngineId::Vlc);
+        let note = picked.fallback.expect("a fallback");
+        assert_eq!(
+            (note.configured, note.cause),
+            (EngineId::Mpv, FallbackCause::Unavailable)
+        );
+        assert!(note.reason.contains("files of mpv are missing"), "{}", note.reason);
+        // The file is not read for a choice that never considers the built-in player.
+        let picked = pick(
+            &only(&[EngineId::Mpv, EngineId::BuiltInVideo]),
+            WallpaperType::Video,
+            EngineType::MpvPlayerLive,
+            &|_| panic!("the file is read although mpv plays it"),
+        )
+        .expect("an engine");
+        assert_eq!(picked.engine, EngineId::Mpv);
     }
 
     #[test]
@@ -1644,7 +1764,7 @@ mod tests {
             },
         });
 
-        let picked = pick(&report, WallpaperType::Web, EngineType::WebViewLive).expect("an engine");
+        let picked = pick(&report, WallpaperType::Web, EngineType::WebViewLive, &refuses_nothing).expect("an engine");
 
         assert_eq!(picked.engine, EngineId::Cef);
         let note = picked.fallback.expect("a fallback");
@@ -1670,7 +1790,7 @@ mod tests {
             (WallpaperType::Web, settings.engine.web, EngineId::Cef),
             (WallpaperType::Video, settings.engine.video, EngineId::Mpv),
         ] {
-            let picked = pick(&mac, kind, stored).expect("an engine");
+            let picked = pick(&mac, kind, stored, &refuses_nothing).expect("an engine");
             assert_eq!(picked.engine, playing, "{kind:?}");
             let note = picked.fallback.expect("a fallback");
             assert_eq!(
@@ -1681,7 +1801,12 @@ mod tests {
             assert!(note.reason.contains("does not play"), "{kind:?}: {}", note.reason);
         }
         assert_eq!(
-            pick(&mac, WallpaperType::Application, settings.engine.application),
+            pick(
+                &mac,
+                WallpaperType::Application,
+                settings.engine.application,
+                &refuses_nothing
+            ),
             Err(NO_ENGINE.to_owned())
         );
 
@@ -1699,7 +1824,13 @@ mod tests {
 
     #[test]
     fn a_type_no_available_engine_can_play_is_refused_with_its_own_sentence_and_the_hint() {
-        let refused = pick(&only(&[]), WallpaperType::Video, EngineType::MpvPlayerLive).expect_err("no engine");
+        let refused = pick(
+            &only(&[]),
+            WallpaperType::Video,
+            EngineType::MpvPlayerLive,
+            &refuses_nothing,
+        )
+        .expect_err("no engine");
 
         assert!(refused.starts_with(NO_ENGINE), "{refused}");
         assert!(refused.contains("files of mpv are missing"), "{refused}");
@@ -1709,6 +1840,7 @@ mod tests {
             }),
             WallpaperType::Video,
             EngineType::MpvPlayerLive,
+            &refuses_nothing,
         )
         .expect_err("no engine");
         assert_eq!(bare, NO_ENGINE);
@@ -1721,6 +1853,7 @@ mod tests {
             configured: EngineId::OsWebView,
             playing,
             reason: "x".to_owned(),
+            cause: FallbackCause::Unavailable,
         };
         let mut fallbacks = Fallbacks::default();
 

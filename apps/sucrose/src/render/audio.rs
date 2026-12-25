@@ -45,6 +45,9 @@ pub enum VolumeAt {
     /// hears, which the page script applies as the factor of the page and its frames and which a theme reads as
     /// `VolumeLevel`.
     PageScript,
+    /// In the engine's own volume: the built-in video player of macOS, where the OS has no volume per process. The sessions
+    /// are left alone and the engine is told the volume the user hears.
+    Engine,
 }
 
 impl VolumeAt {
@@ -739,6 +742,36 @@ mod tests {
             80,
             "a generated page is silenced by its own audio flag"
         );
+    }
+
+    #[test]
+    fn an_engine_that_carries_its_volume_is_told_what_the_person_hears() {
+        assert_eq!(
+            audio_state(80, None, false, VolumeAt::Engine),
+            AudioState {
+                session: None,
+                muted: false
+            }
+        );
+        // A platform that could set session volumes is not asked to.
+        let recorder = Recorder::new(1, false);
+        let page = Arc::new(Page::default());
+        let audio = controller_for(&recorder, &page, 80, levels(50.0, false), VolumeAt::Engine);
+        audio.set_follower(true);
+        audio.set_follower(false);
+        audio.set_global(50);
+        audio.set_global(0);
+        audio.set_global(60);
+        settle();
+
+        assert_eq!(page.volumes(), [40, 0, 40, 25, 0, 30]);
+        assert_eq!(page.mutes(), [true, false, true, false]);
+        assert!(
+            audio.worker.lock().unwrap_or_else(PoisonError::into_inner).is_none(),
+            "no session worker starts"
+        );
+        audio.stop();
+        assert_eq!(recorder.calls(), []);
     }
 
     /// A platform that records the calls it gets.

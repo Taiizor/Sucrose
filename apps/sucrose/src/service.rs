@@ -68,7 +68,7 @@ use crate::{
     data_hub::{DataModule, DataSettings, Delivery, Thumbnails, system_sampling_with_thumbnails},
     desktop_icons::IconsKeeper,
     discord::{DiscordModule, unix_now},
-    engines::{self, EngineReport, FallbackNote, Fallbacks},
+    engines::{self, EngineReport, FallbackCause, FallbackNote, Fallbacks},
     fullscreen::{RuleAction, covered_monitors, covered_surfaces},
     governor::{GOVERNOR_POLL_MS, GOVERNOR_TIMER, Governor, RuleSet, Signals, desktop_has_focus},
     i18n,
@@ -10222,7 +10222,7 @@ fn job_for(
         .to_owned();
     let kind = theme.info.kind;
     let configured = configured_engine(engine, kind);
-    let picked = engines::pick(engines, kind, configured)?;
+    let picked = engines::pick(engines, kind, configured, &|_| None)?;
     let chosen = picked.engine;
     let properties_kind = properties::kind_for(kind, chosen, &theme.dir);
     let properties = properties_kind.and_then(|properties_kind| working_copy_path(&theme.dir, properties_kind));
@@ -10414,6 +10414,7 @@ mod tests {
             configured: EngineId::OsWebView,
             playing: EngineId::Cef,
             reason: "this build of Sucrose does not play this wallpaper with WebView2".to_owned(),
+            cause: FallbackCause::Unavailable,
         }
     }
 
@@ -10520,6 +10521,7 @@ mod tests {
                     configured,
                     playing,
                     reason: "x".to_owned(),
+                    cause: FallbackCause::Unavailable,
                 }),
             }
             .tooltip()
@@ -10588,6 +10590,91 @@ mod tests {
             ..use_job("C:/themes/page/index.html")
         });
 
+        assert!(fleet.fallbacks.notes().is_empty());
+    }
+
+    fn codec_note() -> FallbackNote {
+        FallbackNote {
+            kind: WallpaperType::Video,
+            configured: EngineId::BuiltInVideo,
+            playing: EngineId::Mpv,
+            reason: "the file is WebM and macOS's own player does not decode it".to_owned(),
+            cause: FallbackCause::Codec,
+        }
+    }
+
+    #[test]
+    fn a_codec_fallback_leaves_the_tooltip_of_the_playing_theme() {
+        let playing = |fallback| Status::Playing {
+            title: "Cyber Samurai".to_owned(),
+            fallback,
+        };
+        let plain = playing(None).tooltip();
+
+        assert_eq!(playing(Some(codec_note())).tooltip(), plain);
+        // The player is there: only an engine that is not says so.
+        let unavailable = FallbackNote {
+            cause: FallbackCause::Unavailable,
+            ..codec_note()
+        };
+        assert_eq!(
+            playing(Some(unavailable)).tooltip(),
+            "Playing with mpv (the built-in video player isn't available)"
+        );
+    }
+
+    #[test]
+    fn the_note_of_a_type_stays_while_any_of_its_wallpapers_has_one() {
+        // Per display: a WebM on one monitor, an H.264 file on the other, both set to the built-in player.
+        let webm = Job {
+            fallback: Some(codec_note()),
+            theme_dir: "C:/themes/webm".to_owned(),
+            ..use_job("C:/themes/webm/video.webm")
+        };
+        let h264 = Job {
+            engine: EngineType::NebulaLive,
+            theme_dir: "C:/themes/h264".to_owned(),
+            ..use_job("C:/themes/h264/video.mp4")
+        };
+        let per_display = || Placement {
+            mode: DisplayScreenType::PerDisplay,
+            ..Placement::everywhere("h264".to_owned())
+        };
+        let targets = || BTreeMap::from([("a".to_owned(), "webm".to_owned()), ("b".to_owned(), "h264".to_owned())]);
+        for order in [[&webm, &h264], [&h264, &webm]] {
+            let mut fleet = Fleet::new(None, 100, SharedAssignments::default(), installed_engines());
+            fleet.placement = per_display();
+            fleet.targets = targets();
+            for job in order {
+                fleet.adopt_job(job.clone());
+            }
+            assert_eq!(fleet.fallbacks.notes(), [codec_note()]);
+        }
+        // The same at the start of Sucrose, where the selected theme's job comes first.
+        let mut fleet = Fleet::new(Some(webm.clone()), 100, SharedAssignments::default(), installed_engines());
+        fleet.configure(
+            Placement {
+                selected: "webm".to_owned(),
+                ..per_display()
+            },
+            BTreeMap::from([("h264".to_owned(), h264.clone())]),
+        );
+        assert_eq!(fleet.fallbacks.notes(), [codec_note()]);
+
+        // The WebM's job replaced by a playable one ends the note.
+        fleet.targets = targets();
+        fleet.adopt_job(Job {
+            engine: EngineType::NebulaLive,
+            fallback: None,
+            ..webm.clone()
+        });
+        assert!(fleet.fallbacks.notes().is_empty());
+        // So does dropping it: monitor a now plays the other theme.
+        fleet.placement = per_display();
+        fleet.adopt_job(webm);
+        assert_eq!(fleet.fallbacks.notes(), [codec_note()]);
+        fleet.targets.insert("a".to_owned(), "h264".to_owned());
+        fleet.prune_jobs();
         assert!(fleet.fallbacks.notes().is_empty());
     }
 

@@ -16,6 +16,7 @@ publish = false
 sucrose-config = { path = "crates/sucrose-config" }
 sucrose-core = { path = "crates/sucrose-core" }
 sucrose-engine = { path = "crates/sucrose-engine" }
+sucrose-engine-avf = { path = "crates/sucrose-engine-avf" }
 sucrose-engine-cef = { path = "crates/sucrose-engine-cef" }
 sucrose-engine-gif = { path = "crates/sucrose-engine-gif" }
 sucrose-engine-mf = { path = "crates/sucrose-engine-mf" }

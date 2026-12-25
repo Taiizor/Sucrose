@@ -7674,6 +7674,7 @@ dependencies = [
  "sucrose-config",
  "sucrose-core",
  "sucrose-engine",
+ "sucrose-engine-avf",
  "sucrose-engine-cef",
  "sucrose-engine-gif",
  "sucrose-engine-mf",
