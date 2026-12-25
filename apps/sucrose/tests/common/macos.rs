@@ -3,14 +3,16 @@
 //! windows and the lock notifications, and [`AppUnderTest`], the installed `Sucrose.app` on a CI runner's own home
 //! folder. From 06-37 also what the engine tests share, whatever the engine: themes of flat colour blocks and the check of
 //! a picture against them, a loopback web server, a WebM recorded by CEF itself, a page read through the developer port
-//! and the processes a renderer started.
+//! and the processes a renderer started. From 06-48 also what the service tests of `portal.rs`, `engines.rs` and
+//! `themes.rs` need on macOS: a second display, the software renderer libVLC draws with and a program folder that lacks
+//! an engine.
 
 // What the helpers see is printed for the CI log. Every test target of the package that includes `common` compiles them,
 // not only the two macOS tests that call them.
 #![allow(clippy::print_stdout)]
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
@@ -28,7 +30,10 @@ use sucrose_ipc::{
     protocol::ToService,
     service_endpoint_for,
 };
-use sucrose_platform::autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL};
+use sucrose_platform::{
+    MonitorInfo, RectPx,
+    autostart::{BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL},
+};
 
 use super::readings::step_of;
 pub use super::readings::{STEP_MS, STEPS};
@@ -1621,6 +1626,16 @@ pub fn page_targets(port: u16) -> Result<Vec<Value>, String> {
 /// What `expression` gives in the first page whose address starts with `prefix` behind the developer port `port`: a
 /// promise is awaited, and the call counts as a gesture of the user.
 pub fn page_value_at(port: u16, prefix: &str, expression: &str) -> Result<Value, String> {
+    evaluate(port, prefix, expression, true)
+}
+
+/// [`page_value`] without a gesture of the user, for a test that reads whether a page plays by itself: a gesture would let
+/// it play from then on.
+pub fn page_value_without_gesture(port: u16, expression: &str) -> Result<Value, String> {
+    evaluate(port, "https://sucrose.wallpaper.engine/", expression, false)
+}
+
+fn evaluate(port: u16, prefix: &str, expression: &str, gesture: bool) -> Result<Value, String> {
     let targets = page_targets(port)?;
     let socket = targets
         .iter()
@@ -1637,7 +1652,7 @@ pub fn page_value_at(port: u16, prefix: &str, expression: &str) -> Result<Value,
     let request = json!({
         "id": 1,
         "method": "Runtime.evaluate",
-        "params": { "expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": true },
+        "params": { "expression": expression, "returnByValue": true, "awaitPromise": true, "userGesture": gesture },
     });
     let answer = websocket_call(port, path, &request)?;
     if let Some(problem) = answer.get("error") {
@@ -1864,7 +1879,26 @@ pub fn steps_webm() -> PathBuf {
 
 /// `steps.mp4` of `MakeVideo.swift`: the [`STEPS`] over and over as an H.264 video of `STEPS_SECONDS` (readings.rs).
 pub fn steps_video() -> PathBuf {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/steps.mp4");
+    made_video("steps.mp4")
+}
+
+/// `steps-once.mp4`: the [`STEPS`] once (`STEPS_ONCE_SECONDS`), for the test that lets a video play to its end.
+pub fn steps_once_video() -> PathBuf {
+    made_video("steps-once.mp4")
+}
+
+/// `steps-long.mp4`: the [`STEPS`] for `STEPS_LONG_SECONDS`, longer than a follower takes to log its second drift
+/// summary, so that no end of the file lies in what is measured: libVLC stands at an end for up to 3 s (run
+/// 51815984029), each of two players for its own length.
+pub fn steps_long_video() -> PathBuf {
+    made_video("steps-long.mp4")
+}
+
+/// The video `name` of `MakeVideo.swift` in `target/macos-video`.
+fn made_video(name: &str) -> PathBuf {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/macos-video")
+        .join(name);
     assert!(
         file.is_file(),
         "no step video at {}: run swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o <program>, \
@@ -2045,4 +2079,320 @@ fn record_webm(name: &str, page: String, file: &str) -> PathBuf {
     drop(portal);
     stop_service(service, 0);
     out
+}
+
+/// The programs of WebKit's processes.
+pub const WEBKIT_PROGRAMS: [&str; 3] = [
+    "com.apple.WebKit.WebContent",
+    "com.apple.WebKit.GPU",
+    "com.apple.WebKit.Networking",
+];
+
+/// How long the displays have to stay as they are to count as at rest: on a runner the main one takes another size about
+/// 3 s after a virtual one came or went.
+pub const DISPLAY_REST: Duration = Duration::from_secs(5);
+
+/// The displays, the main one first: `screencapture -D` counts it as 1.
+pub fn ordered(fixture: &mut Fixture) -> Vec<FixtureDisplay> {
+    let mut displays = fixture.displays();
+    displays.sort_by_key(|display| display.bounds[0] != 0.0 || display.bounds[1] != 0.0);
+    displays
+}
+
+pub fn main_display(fixture: &mut Fixture) -> FixtureDisplay {
+    ordered(fixture)[0]
+}
+
+/// Waits until there are `count` displays and they are at rest.
+pub fn displays_rest(fixture: &mut Fixture, count: usize) -> Result<Vec<FixtureDisplay>, String> {
+    let mut last = ordered(fixture);
+    let mut since = Instant::now();
+    wait_seen("displays at rest", 30, || {
+        thread::sleep(Duration::from_millis(800));
+        let now = ordered(fixture);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        if last.len() == count && since.elapsed() >= DISPLAY_REST {
+            Ok(last.clone())
+        } else {
+            Err(format!("{last:?}"))
+        }
+    })
+}
+
+/// Adds a display of 1920 x 1080 points at `scale` and waits until the displays are at rest: a renderer started before that
+/// would be given one size and moved to another. Returns the id of the new one.
+pub fn add_display(fixture: &mut Fixture, scale: u32) -> u32 {
+    let count = fixture.displays().len() + 1;
+    let added = fixture.add_display(1920, 1080, scale);
+    let displays = displays_rest(fixture, count).unwrap_or_else(|problem| panic!("{problem}"));
+    println!("macos engines: displays with CGDisplay{added}: {displays:?}");
+    added
+}
+
+/// Takes the added display away and waits until the displays are at rest again, so that the next test finds them so.
+pub fn remove_display(fixture: &mut Fixture) {
+    let count = fixture.displays().len().saturating_sub(1);
+    fixture.expect("display remove", "display removed");
+    if let Err(problem) = displays_rest(fixture, count) {
+        println!("macos engines: after the display was removed: {problem}");
+    }
+}
+
+/// The library of test code that lets libVLC draw on a hosted Mac (`xtask/data/macos-probe/RoundCSoftGl.c`): when the
+/// accelerated pixel format is refused, it asks for Apple's software renderer. Built with `clang` into a folder of this
+/// process, removed on drop, and inserted with `DYLD_INSERT_LIBRARIES` into a program the test starts itself.
+pub struct SoftGl {
+    folder: PathBuf,
+}
+
+impl SoftGl {
+    pub fn build(name: &str) -> Self {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-soft-gl-{}", process::id()));
+        fs::create_dir_all(&folder).expect("the scratch folder can be created");
+        let library = Self { folder };
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/data/macos-probe/RoundCSoftGl.c");
+        let (built, said) = run_tool(
+            "/usr/bin/clang",
+            &[
+                "-dynamiclib",
+                "-framework",
+                "OpenGL",
+                "-o",
+                &library.path().to_string_lossy(),
+                &source.to_string_lossy(),
+            ],
+        );
+        assert!(built, "clang cannot build {}: {said}", source.display());
+        library
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.folder.join("soft-gl.dylib")
+    }
+
+    /// The variable that inserts the library.
+    pub fn variable(&self) -> (String, PathBuf) {
+        ("DYLD_INSERT_LIBRARIES".to_owned(), self.path())
+    }
+}
+
+impl Drop for SoftGl {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.folder) {
+            println!("macos engines: cannot remove {}: {error}", self.folder.display());
+        }
+    }
+}
+
+/// Which renderer drew, by the standard error in `file`: [`SoftGl`] says when it asked for the software one.
+pub fn drawn_by(file: &Path) -> &'static str {
+    let said = fs::read(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    let said = String::from_utf8_lossy(&said);
+    let asked = said.lines().filter(|line| line.contains("soft-gl:")).count();
+    println!("macos engines: the inserted library asked for the software renderer {asked} times");
+    if asked > 0 {
+        "Apple's software renderer, asked for by the library this test inserts"
+    } else {
+        "this Mac's accelerated renderer"
+    }
+}
+
+/// The WebKit processes that run, by their process id: launchd starts them, so they are children of nobody that could be
+/// asked.
+pub fn webkit_processes() -> BTreeMap<u32, String> {
+    process_table()
+        .into_iter()
+        .filter_map(|(pid, _, program)| {
+            let name = program_name(&program);
+            WEBKIT_PROGRAMS.contains(&name).then(|| (pid, name.to_owned()))
+        })
+        .collect()
+}
+
+/// The WebKit processes that run now and did not in `before`: those of the renderers started since.
+pub fn new_webkit_processes(before: &BTreeMap<u32, String>) -> BTreeMap<u32, String> {
+    let mut now = webkit_processes();
+    now.retain(|pid, _| !before.contains_key(pid));
+    now
+}
+
+/// Requires a WebContent process among `processes`: without one, what is said about them would say nothing.
+pub fn require_web_content(processes: &BTreeMap<u32, String>) {
+    assert!(
+        processes.values().any(|name| name == WEBKIT_PROGRAMS[0]),
+        "no WebContent process of the renderer was found: {processes:?}"
+    );
+}
+
+/// A copy of the program folder below the test's scratch folder, removed on drop.
+pub struct ProgramCopy(pub PathBuf);
+
+impl ProgramCopy {
+    /// [`ProgramCopy::new`] with CEF's framework renamed away: a service of this copy has no CEF.
+    pub fn without_cef(name: &str) -> Self {
+        let copy = Self::new(name);
+        let framework = copy.frameworks().join("Chromium Embedded Framework.framework");
+        fs::rename(&framework, copy.frameworks().join("renamed.framework")).expect("the framework can be renamed");
+        copy
+    }
+
+    /// The program of the copy.
+    pub fn program(&self) -> PathBuf {
+        self.0.join("sucrose")
+    }
+
+    /// Copies the built program with the libmpv, CEF and libVLC folders beside it, cloning the files where the disk can.
+    pub fn new(name: &str) -> Self {
+        let built = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+        let folder =
+            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-{name}-program-{}", process::id()));
+        fs::create_dir_all(&folder).expect("the scratch folder can be created");
+        let copy = Self(folder);
+        for name in ["sucrose", "mpv", "cef", "vlc"] {
+            let from = built.with_file_name(name);
+            let (copied, said) = run_tool("/bin/cp", &["-Rc", &from.to_string_lossy(), &copy.0.to_string_lossy()]);
+            assert!(copied, "cannot copy {}: {said}", from.display());
+        }
+        copy
+    }
+
+    /// The `Frameworks` folder of the copy's CEF bundle.
+    pub fn frameworks(&self) -> PathBuf {
+        self.0
+            .join("cef")
+            .join("Sucrose CEF.app")
+            .join("Contents")
+            .join("Frameworks")
+    }
+}
+
+impl Drop for ProgramCopy {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            println!("macos engines: cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
+/// Waits up to `seconds` until captures of the main display have shown `count` different steps.
+pub fn sees_steps(display: &FixtureDisplay, count: usize, seconds: u64, path: &Path) {
+    let since = Instant::now();
+    let mut seen = Vec::new();
+    wait_seen(&format!("{count} different steps"), seconds, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            return Err(problem);
+        }
+        if let Some(step) = step_seen(path, display)
+            && !seen.contains(&step)
+        {
+            seen.push(step);
+        }
+        (seen.len() >= count)
+            .then_some(())
+            .ok_or_else(|| format!("steps {seen:?}"))
+    })
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    println!(
+        "macos engines: steps {seen:?} seen within {} ms",
+        since.elapsed().as_millis()
+    );
+}
+
+/// The step the main display shows now; a picture without one, black among them, fails.
+pub fn step_now(display: &FixtureDisplay, path: &Path, what: &str) -> usize {
+    if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+        panic!("{problem}");
+    }
+    step_seen(path, display).unwrap_or_else(|| panic!("{what}: no step on the screen, see {}", path.display()))
+}
+
+/// [`super::TestService::start`] with [`SoftGl`] inserted into the service, whose renderers inherit it, and with the
+/// service's standard error kept in its `Log` folder, where the library says when it asked for the software renderer.
+pub fn start_with_soft_gl(name: &str, overrides: &Value) -> (SoftGl, super::TestService) {
+    let library = SoftGl::build(name);
+    let stderr = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("portal")
+        .join(name)
+        .join("Log")
+        .join("stderr.txt");
+    let extras = super::Extras {
+        envs: vec![library.variable()],
+        stderr: Some(stderr),
+    };
+    let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+    let service = super::TestService::start_program_with(program, name, overrides, "info", extras);
+    (library, service)
+}
+
+/// The second display of a two-display service test: a virtual one where only one is there, taken away again when
+/// dropped. While it is kept, [`super::monitors`] answers with the displays a new service listed.
+pub struct SecondDisplay {
+    fixture: Fixture,
+    added: bool,
+}
+
+/// Makes sure two displays are there, or `None` where only one is and `SUCROSE_TEST_VIRTUAL_DISPLAY` does not allow a
+/// virtual one.
+pub fn second_display() -> Option<SecondDisplay> {
+    let mut fixture = Fixture::start();
+    let added = fixture.displays().len() < 2;
+    if added {
+        if !virtual_displays() {
+            return None;
+        }
+        add_display(&mut fixture, 1);
+    }
+    // Made before the list is read, so that a failure there still takes the display away.
+    let second = SecondDisplay { fixture, added };
+    super::report_monitors(Some(monitors_of_a_service()));
+    Some(second)
+}
+
+impl Drop for SecondDisplay {
+    fn drop(&mut self) {
+        super::report_monitors(None);
+        if self.added {
+            remove_display(&mut self.fixture);
+        }
+    }
+}
+
+/// The displays as a service that starts now lists them: its AppKit loop hears of a display that came, and this process
+/// runs none.
+fn monitors_of_a_service() -> Vec<MonitorInfo> {
+    let service = super::TestService::start("two-displays-probe", &json!({}));
+    let (_portal, welcome) = super::PortalClient::hello(&service, None);
+    let PortalEvent::Welcome { runtime, .. } = welcome else {
+        panic!("the first event is the Welcome: {welcome:?}");
+    };
+    let monitors: Vec<MonitorInfo> = runtime
+        .displays
+        .into_iter()
+        .filter(|display| display.connected)
+        .map(|display| {
+            let [left, top, right, bottom] = display.rect;
+            let rect = RectPx {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            MonitorInfo {
+                device_path: (display.monitor_id != display.device_name).then_some(display.monitor_id),
+                id: display.device_name,
+                edid: None,
+                friendly: None,
+                rect,
+                work: rect,
+                dpi: 96,
+                primary: display.primary,
+            }
+        })
+        .collect();
+    println!("macos engines: the service lists the displays {monitors:?}");
+    assert!(monitors.len() >= 2, "a service lists two displays: {monitors:?}");
+    monitors
 }

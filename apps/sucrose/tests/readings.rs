@@ -6,11 +6,11 @@ mod common;
 use std::{path::Path, time::Duration};
 
 use common::readings::{
-    LOOKS_APART, STEP_MS, STEPS, STEPS_SECONDS, clock_steps, kept_its_time, next_look, same_steps, says_pause_changed,
-    step_of, sync_problem, went_by,
+    LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps, kept_its_time,
+    next_look, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 
-/// The program that writes `steps.mp4`.
+/// The program that writes `steps.mp4` and its shorter and longer twins.
 fn swift() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/data/macos-fixtures/MakeVideo.swift");
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
@@ -29,16 +29,24 @@ fn the_step_video_is_written_as_the_tests_read_it() {
     let text = swift();
     // 30 frames a second.
     assert_eq!(number(&text, "stepFrames") * 1000.0 / 30.0, f64::from(STEP_MS));
-    assert_eq!(number(&text, "stepsSeconds"), f64::from(STEPS_SECONDS));
-    let movie = text
-        .split_once("file: \"steps.mp4\"")
-        .and_then(|(_, rest)| rest.split_once("sizes:"))
-        .expect("MakeVideo.swift writes steps.mp4")
-        .0;
-    assert!(
-        movie.contains("seconds: stepsSeconds,") && movie.contains("steps: true"),
-        "{movie}"
-    );
+    for (file, name, seconds) in [
+        ("steps.mp4", "stepsSeconds", STEPS_SECONDS),
+        ("steps-once.mp4", "stepsOnceSeconds", STEPS_ONCE_SECONDS),
+        ("steps-long.mp4", "stepsLongSeconds", STEPS_LONG_SECONDS),
+    ] {
+        assert_eq!(number(&text, name), f64::from(seconds));
+        let movie = text
+            .split_once(&format!("file: \"{file}\""))
+            .and_then(|(_, rest)| rest.split_once("sizes:"))
+            .unwrap_or_else(|| panic!("MakeVideo.swift writes {file}"))
+            .0;
+        assert!(
+            movie.contains(&format!("seconds: {name},")) && movie.contains("steps: true"),
+            "{movie}"
+        );
+    }
+    // The video that plays to its end holds every step once.
+    assert_eq!(STEPS_ONCE_SECONDS * 1000, STEPS.len() as u32 * STEP_MS);
     let colours: String = STEPS
         .iter()
         .map(|[red, green, blue]| format!("({red},{green},{blue}),"))

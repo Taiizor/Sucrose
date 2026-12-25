@@ -6,9 +6,9 @@ mod common;
 use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
-    ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, PortalClient, TestService, copy_fixture_library,
-    copy_web_fixture, launch_reply, needs, open_properties, service_runs, skipped, use_theme, wait_for_engines,
-    write_gif_theme,
+    ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_ENGINE, PortalClient, TestService,
+    copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs, service_runs, skipped,
+    start_for_libvlc, use_theme, wait_for_engines, write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -1038,7 +1038,7 @@ fn every_slot_started(by_slot: &BTreeMap<u32, String>, slots: usize, count: usiz
 /// How many renderer slots a Use starts: the service starts one renderer per connected monitor (apps/sucrose/src/service.rs),
 /// and the OS list reaches this process too. Never less than one.
 fn monitor_slots() -> usize {
-    sucrose_platform::current().monitors().len().max(1)
+    common::monitor_slots()
 }
 
 /// Waits until the renderer of every monitor slot logged at least `count` engine starts and returns the logs by slot.
@@ -1054,7 +1054,7 @@ fn wait_for_engine_starts_polling(
     poll: std::time::Duration,
 ) -> BTreeMap<u32, String> {
     let slots = monitor_slots();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(60, 90));
     loop {
         let by_slot = renderer_logs_by_slot(service);
         if every_slot_started(&by_slot, slots, count) {
@@ -1127,6 +1127,12 @@ fn every_monitor_slot_has_to_reach_the_count() {
 /// that cannot start it here fails the test with the reason, because Web would then play on WebView2 and the test
 /// would fail later on the engine name instead (CI run 47465463502, debug session windows-ci-red-05-18-f2).
 fn cef_runs_here(test: &str, report: &EngineReportView) -> bool {
+    // The engine that would stand in for a missing CEF on this OS.
+    let other = if cfg!(target_os = "macos") {
+        "WKWebView"
+    } else {
+        "WebView2"
+    };
     let cef = report
         .engines
         .iter()
@@ -1138,17 +1144,15 @@ fn cef_runs_here(test: &str, report: &EngineReportView) -> bool {
             hint: HintView::FilesMissing,
             ..
         }) => panic!(
-            "{test}: CEF is not installed next to the executable, so Web would play on WebView2. Run \
+            "{test}: CEF is not installed next to the executable, so Web would play on {other}. Run \
              `cargo xtask fetch-engines --engine cef` (add `--arch i686` for an i686 build): it places the CEF runtime \
              next to target/<profile> and target/<triple>/<profile>. Engine report: {report:?}"
         ),
         Some(EngineState::Missing { hint, .. }) => {
-            panic!(
-                "{test}: CEF is not usable here ({hint:?}), so Web would play on WebView2. Engine report: {report:?}"
-            )
+            panic!("{test}: CEF is not usable here ({hint:?}), so Web would play on {other}. Engine report: {report:?}")
         }
         Some(EngineState::NotLoadable { reason, .. }) => panic!(
-            "{test}: CEF is next to the executable but cannot be loaded ({reason}), so Web would play on WebView2. \
+            "{test}: CEF is next to the executable but cannot be loaded ({reason}), so Web would play on {other}. \
              Engine report: {report:?}"
         ),
         Some(EngineState::Unsupported { .. }) | None => false,
@@ -1193,6 +1197,10 @@ fn the_cef_tests_fail_with_the_reason_where_the_cef_files_are_missing() {
 /// It skips only where this build has no CEF; a build with CEF whose files are not next to the executable fails with
 /// that reason ([`cef_runs_here`]).
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "plays on the runner's desktop; the step macOS service tests on the new engines runs it"
+)]
 fn use_plays_a_web_theme() {
     const NAME: &str = "use_plays_a_web_theme";
     if !service_runs(NAME) || !needs(NAME, Need::Cef) {
@@ -1216,7 +1224,8 @@ fn use_plays_a_web_theme() {
 
     assert_eq!(outcome, UseOutcome::Applied);
     assert_eq!(service.settings_file()["Library"]["Selected"], "hello");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // A hosted Mac's first start of CEF reads a framework of 300 MB (PLAY_LIMIT of macos_engines.rs).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 90));
     let started = loop {
         let logs = renderer_logs(&service);
         if logs.contains("engine started") {
@@ -1365,8 +1374,12 @@ fn webview2_is_ready(report: &EngineReportView) -> bool {
 /// `engines::tests::a_missing_configured_engine_falls_back_for_this_run_and_says_why`.) It plays a real wallpaper, so
 /// it skips where this build has no CEF or the WebView2 Runtime is missing; a build with CEF whose files are not next to
 /// the executable fails with that reason ([`cef_runs_here`]). With several monitors every monitor's renderer restarts
-/// on the engine chosen.
+/// on the engine chosen. On macOS the engine chosen is WKWebView, the OS web view there.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "plays on the runner's desktop; the step macOS service tests on the new engines runs it"
+)]
 fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
     const NAME: &str = "an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen";
     if !service_runs(NAME) || !needs(NAME, Need::Cef) {
@@ -1401,8 +1414,10 @@ fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
     for (slot, log) in &after {
         let restarted = &starts(log)[1..];
         assert!(
-            restarted.iter().all(|line| line.contains("engine=\"WebView2\"")),
-            "the renderer of slot {slot} after the change plays on WebView2: {log}"
+            restarted
+                .iter()
+                .all(|line| line.contains(&format!("engine=\"{OS_WEB_VIEW_ENGINE}\""))),
+            "the renderer of slot {slot} after the change plays on {OS_WEB_VIEW_ENGINE}: {log}"
         );
     }
 }
@@ -1411,14 +1426,16 @@ fn an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen() {
 /// as `XavierLive`) ends that renderer and starts one on the built-in GIF renderer with no fallback; choosing libVLC,
 /// which this build lacks, keeps the stored value, plays on the built-in renderer and reports the fallback. It plays a real
 /// wallpaper on the desktop from a scratch data folder, so it runs on purpose and skips where mpv is not installed.
+/// A Mac's package always has libVLC (06-CONTEXT D-54), so on macOS the last choice plays the GIF on libVLC, with no
+/// fallback and the setting as chosen.
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 36 runs it"]
 fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
     const NAME: &str = "a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer";
-    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) || !needs(NAME, Need::Vlc) {
         return;
     }
-    let service = TestService::start("gif-engine", &json!({ "Engine": { "Gif": "MpvPlayerLive" } }));
+    let (_draws, service) = start_for_libvlc("gif-engine", &json!({ "Engine": { "Gif": "MpvPlayerLive" } }));
     write_gif_theme(&service, "gif-anim");
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
@@ -1476,23 +1493,56 @@ fn a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer() {
         EngineType::VlcPlayerLive,
     )));
 
-    let fallback = wait_for_fallback(&portal, |fallback| fallback.kind == WallpaperType::Gif);
-    assert_eq!(fallback.configured, EngineType::VlcPlayerLive);
-    assert_eq!(
-        fallback.playing,
-        EngineType::XavierLive,
-        "the built-in renderer plays instead (its one canonical name)"
-    );
-    assert_eq!(
-        service.settings_file()["Engine"]["Gif"],
-        "VlcPlayerLive",
-        "the fallback keeps the setting (D-11)"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let fallback = wait_for_fallback(&portal, |fallback| fallback.kind == WallpaperType::Gif);
+        assert_eq!(fallback.configured, EngineType::VlcPlayerLive);
+        assert_eq!(
+            fallback.playing,
+            EngineType::XavierLive,
+            "the built-in renderer plays instead (its one canonical name)"
+        );
+        assert_eq!(
+            service.settings_file()["Engine"]["Gif"],
+            "VlcPlayerLive",
+            "the fallback keeps the setting (D-11)"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 3) {
+            let line = starts(log)[2];
+            assert!(
+                line.contains("engine=\"Vlc\""),
+                "libVLC plays the GIF on slot {slot}: {log}"
+            );
+        }
+        // Its picture first: a fallback would follow a start that fails.
+        wait_for_renderer_log(&service, "vlc first frame", 40);
+        portal.request(&PortalRequest::DetectEngines);
+        // Every report since the change is read, the answer to DetectEngines last.
+        let mut reports = 0;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Some(PortalEvent::Engines(report)) = portal.next_event_before(deadline) {
+                reports += 1;
+                assert!(
+                    !report
+                        .fallbacks
+                        .iter()
+                        .any(|fallback| fallback.kind == WallpaperType::Gif),
+                    "libVLC is the configured engine and it plays, so nothing falls back: {report:?}"
+                );
+            }
+        }
+        assert!(reports > 0, "an engine report followed the change to libVLC");
+        assert_eq!(service.settings_file()["Engine"]["Gif"], "VlcPlayerLive");
+    }
 }
 
 /// A Stretch Mode change and a Screen Layout change on a GIF wallpaper (DESK-04, DESK-05): the renderers refit their content
 /// and the service moves the surfaces, with no restart (one engine start per slot) and with both values stored under their
-/// legacy names. The GIF plays on the built-in renderer, and on mpv on macOS, where the built-in renderer comes in Round C.
+/// legacy names. The GIF plays on the built-in renderer, and on macOS on mpv, the default there.
 /// It plays a real wallpaper on the desktop from a scratch data folder, so it runs on purpose.
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 45 runs it"]
@@ -1569,7 +1619,7 @@ fn wait_for_runtime(
     wanted: impl Fn(&RuntimeState) -> bool,
 ) -> RuntimeState {
     let mut seen = first;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 60));
     loop {
         if let Some(runtime) = &seen
             && wanted(runtime)
@@ -1589,16 +1639,19 @@ fn wait_for_runtime(
 /// Per display on two monitors: the Portal sees both of them with their themes (`RuntimeState.displays`), moves the target
 /// monitor with `ScreenDevice`, uses a theme there (only that monitor's renderer restarts) and removes it again with
 /// `RemoveWallpaper` (its renderer ends and its entry leaves the file; the other monitor plays on). It plays real
-/// wallpapers on two monitors from a scratch data folder, so it runs on purpose and skips with fewer than two.
+/// wallpapers on two monitors from a scratch data folder, so it runs on purpose and skips with fewer than two. On macOS
+/// it makes the second one a virtual display where it may.
 #[test]
 #[ignore = "plays wallpapers on two monitors from a scratch data folder; plan 42 runs it"]
 #[allow(clippy::print_stderr)]
 fn the_target_monitor_gets_the_use_and_remove_frees_it() {
     const NAME: &str = "the_target_monitor_gets_the_use_and_remove_frees_it";
-    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
+    if !service_runs(NAME) {
         return;
     }
-    let mut monitors = sucrose_platform::current().monitors();
+    #[cfg(target_os = "macos")]
+    let _second = common::macos::second_display();
+    let mut monitors = common::monitors();
     monitors.sort_by(|a, b| a.id.cmp(&b.id));
     if monitors.len() < 2 {
         eprintln!("{NAME}: skipped: fewer than two monitors are connected");
@@ -1797,7 +1850,7 @@ fn total_engine_starts(service: &TestService) -> usize {
 
 /// Waits until the renderer logs hold `count` engine starts altogether, and returns the logs by slot.
 fn wait_for_total_engine_starts(service: &TestService, count: usize) -> BTreeMap<u32, String> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 60));
     loop {
         if total_engine_starts(service) >= count {
             return renderer_logs_by_slot(service);
@@ -1812,20 +1865,54 @@ fn wait_for_total_engine_starts(service: &TestService, count: usize) -> BTreeMap
     }
 }
 
+/// Waits until the surface of the renderer of every one of `slots` slots was placed last with `picture`, which the line
+/// the macOS surface logs for it holds.
+#[cfg(target_os = "macos")]
+fn wait_for_pictures(service: &TestService, slots: usize, picture: &str) {
+    let last_placement = |log: &str| -> Option<String> {
+        common::macos::last_run(log)
+            .lines()
+            .rfind(|line| {
+                line.contains("desktop surface attached") || line.contains("the view of the desktop surface placed")
+            })
+            .map(str::to_owned)
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let by_slot = renderer_logs_by_slot(service);
+        let placed: Vec<Option<String>> = by_slot.values().map(|log| last_placement(log)).collect();
+        if placed.len() == slots
+            && placed
+                .iter()
+                .all(|line| line.as_ref().is_some_and(|line| line.contains(picture)))
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not every one of {slots} surfaces was placed with {picture}: {placed:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
 /// Per display on two monitors, then Span, Duplicate and Per display again through `SettingChange::DisplayScreenType`:
 /// Span runs one renderer over the union of the monitors (the service log's `wallpaper placed` line names `span:all`
 /// and the union), Duplicate one renderer on each monitor with the selected theme, and Per display gives each monitor
 /// its own theme back. It plays real wallpapers on two monitors from a scratch data folder, so it runs on purpose and
-/// skips with fewer than two.
+/// skips with fewer than two. On macOS, where a window shows on one display only, Span keeps one renderer per monitor,
+/// each with the union as its picture, and Duplicate takes the picture away again with no new renderer (D-075).
 #[test]
 #[ignore = "plays wallpapers on two monitors from a scratch data folder; plan 43 runs it"]
 #[allow(clippy::print_stderr)]
 fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
     const NAME: &str = "a_display_mode_change_moves_the_wallpaper_to_the_union_and_back";
-    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
+    if !service_runs(NAME) {
         return;
     }
-    let mut monitors = sucrose_platform::current().monitors();
+    #[cfg(target_os = "macos")]
+    let _second = common::macos::second_display();
+    let mut monitors = common::monitors();
     monitors.sort_by(|a, b| a.id.cmp(&b.id));
     if monitors.len() < 2 {
         eprintln!("{NAME}: skipped: fewer than two monitors are connected");
@@ -1872,7 +1959,8 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
     assert_eq!(theme_of(&runtime, &first).as_deref(), Some("gif-anim"));
     assert_eq!(theme_of(&runtime, &last).as_deref(), Some("gif-two"));
 
-    // Span: one renderer over the union of the monitors, playing the selected theme.
+    // Span: one renderer over the union of the monitors, playing the selected theme. On macOS one renderer per monitor
+    // stays, each with the union as its picture.
     portal.request(&PortalRequest::Change(SettingChange::DisplayScreenType(
         DisplayScreenType::SpanAcross,
     )));
@@ -1897,21 +1985,28 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
             .map(|monitor| monitor.rect.bottom)
             .max()
             .expect("a monitor");
-        format!("rect=[{left}, {top}, {right}, {bottom}]")
+        if cfg!(target_os = "macos") {
+            format!("picture=Some(RectPx {{ left: {left}, top: {top}, right: {right}, bottom: {bottom} }})")
+        } else {
+            format!("rect=[{left}, {top}, {right}, {bottom}]")
+        }
     };
-    let log = wait_for_service_log(&service, "the span placement", |log| {
-        log.lines()
-            .any(|line| line.contains("wallpaper placed") && line.contains("monitor=span:all"))
-    });
-    let placed = log
-        .lines()
-        .rev()
-        .find(|line| line.contains("wallpaper placed") && line.contains("monitor=span:all"))
-        .expect("the span line");
-    assert!(
-        placed.contains(&union),
-        "the span covers the union of the monitors ({union}): {placed}"
-    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let log = wait_for_service_log(&service, "the span placement", |log| {
+            log.lines()
+                .any(|line| line.contains("wallpaper placed") && line.contains("monitor=span:all"))
+        });
+        let placed = log
+            .lines()
+            .rev()
+            .find(|line| line.contains("wallpaper placed") && line.contains("monitor=span:all"))
+            .expect("the span line");
+        assert!(
+            placed.contains(&union),
+            "the span covers the union of the monitors ({union}): {placed}"
+        );
+    }
     let runtime = wait_for_runtime(&portal, None, |runtime| {
         runtime
             .displays
@@ -1925,30 +2020,46 @@ fn a_display_mode_change_moves_the_wallpaper_to_the_union_and_back() {
         slots + 1,
         "exactly one renderer started for the span: {by_slot:?}"
     );
+    #[cfg(not(target_os = "macos"))]
     assert!(
         by_slot.values().any(|log| log.contains("monitor=span:all")),
         "the new renderer was assigned the span target: {by_slot:?}"
     );
+    #[cfg(target_os = "macos")]
+    wait_for_pictures(&service, slots, &union);
     assert_eq!(service.settings_file()["Engine"]["DisplayScreenType"], "SpanAcross");
 
     // Duplicate: the span renderer ends and every monitor gets a renderer with the selected theme.
     portal.request(&PortalRequest::Change(SettingChange::DisplayScreenType(
         DisplayScreenType::SameDuplicate,
     )));
-    let runtime = wait_for_runtime(&portal, None, |runtime| {
-        runtime.displays.len() == slots
-            && runtime
-                .displays
-                .iter()
-                .all(|display| display.running && display.theme.as_deref() == Some("gif-anim"))
-            && runtime.displays.iter().all(|display| display.engine.is_some())
-    });
-    assert_eq!(
-        theme_of(&runtime, &last).as_deref(),
-        Some("gif-anim"),
-        "both monitors play the selected theme"
-    );
-    wait_for_total_engine_starts(&service, slots + 1 + slots);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let runtime = wait_for_runtime(&portal, None, |runtime| {
+            runtime.displays.len() == slots
+                && runtime
+                    .displays
+                    .iter()
+                    .all(|display| display.running && display.theme.as_deref() == Some("gif-anim"))
+                && runtime.displays.iter().all(|display| display.engine.is_some())
+        });
+        assert_eq!(
+            theme_of(&runtime, &last).as_deref(),
+            Some("gif-anim"),
+            "both monitors play the selected theme"
+        );
+        wait_for_total_engine_starts(&service, slots + 1 + slots);
+    }
+    // No runtime state changes on macOS: the same renderers go on with the same theme and lose the picture.
+    #[cfg(target_os = "macos")]
+    {
+        wait_for_pictures(&service, slots, "picture=None");
+        assert_eq!(
+            total_engine_starts(&service),
+            slots + 1,
+            "Duplicate keeps the renderers of the span"
+        );
+    }
     let log = service_log(&service);
     for monitor in &monitors {
         assert!(
@@ -2617,7 +2728,7 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
         return;
     }
     assert_eq!(use_theme(&mut portal, "hello"), UseOutcome::Applied);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 90));
     while !renderer_logs(&service).contains("engine started") {
         assert!(
             std::time::Instant::now() < deadline,
@@ -2683,7 +2794,7 @@ fn runtime_with_an_engine(portal: &PortalClient) -> RuntimeState {
 fn wait_for_fallback(portal: &PortalClient, wanted: impl Fn(&FallbackView) -> bool) -> FallbackView {
     portal.wait_for(
         "engine report with the expected fallback",
-        std::time::Duration::from_secs(15),
+        std::time::Duration::from_secs(os_secs(15, 30)),
         |event| match event {
             PortalEvent::Engines(report) => report.fallbacks.into_iter().find(&wanted),
             _ => None,
@@ -3325,7 +3436,7 @@ fn a_property_change_reaches_the_running_web_wallpaper() {
         return;
     }
     assert_eq!(use_theme(&mut portal, "calls"), UseOutcome::Applied);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 90));
     while !renderer_logs(&service).contains("engine started") {
         assert!(
             std::time::Instant::now() < deadline,
@@ -3363,7 +3474,7 @@ fn a_property_change_reaches_the_running_web_wallpaper() {
     });
 
     let copy = service.dir.join("Properties").join("callsBase");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(3, 10));
     let saved = loop {
         if let Ok(text) = std::fs::read_to_string(&copy)
             && text.contains("\"value\": 2.5")
@@ -3381,7 +3492,7 @@ fn a_property_change_reaches_the_running_web_wallpaper() {
         saved.contains("\"PropertyListener\""),
         "the working copy is a whole property file"
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(5, 20));
     while !renderer_logs(&service).contains("property applied") {
         assert!(
             std::time::Instant::now() < deadline,
@@ -3550,8 +3661,8 @@ fn a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy() {
         control: json!({"type": "slider", "text": "Zoom", "min": -5, "max": 5, "step": 0.5, "value": 2}).to_string(),
     });
 
-    wait_for_renderer_log(&service, "property applied", 5);
-    let saved = wait_for_copy(&copy, "\"value\": 2", 3);
+    wait_for_renderer_log(&service, "property applied", os_secs(5, 20));
+    let saved = wait_for_copy(&copy, "\"value\": 2", os_secs(3, 10));
     assert!(
         saved.contains("\"muted\"") && saved.contains("\"volume\""),
         "the whole built-in set is kept"
@@ -4250,7 +4361,7 @@ fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
         return;
     }
     assert_eq!(use_theme(&mut portal, "all-controls"), UseOutcome::Applied);
-    wait_for_renderer_log(&service, "engine started", 30);
+    wait_for_renderer_log(&service, "engine started", os_secs(30, 90));
     if !renderer_logs(&service).contains("engine started engine=\"Cef") {
         skipped(test, "another engine than CEF played the wallpaper here");
         return;
@@ -4269,7 +4380,7 @@ fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
             .to_string(),
     });
     let copy = service.dir.join("Properties").join("all-controlsBase");
-    wait_for_copy(&copy, "\"value\": 7.5", 5);
+    wait_for_copy(&copy, "\"value\": 7.5", os_secs(5, 15));
 
     portal.request(&PortalRequest::DeletePropertyCopy {
         folder: "all-controls".to_owned(),
@@ -5841,6 +5952,7 @@ fn the_silent_rule_mutes_while_another_application_plays() {
 /// A Bun script that evaluates one expression in the generated page behind a developer port (CDP `Runtime.evaluate`,
 /// awaiting a promise) and prints the string the expression returns, or `null`. The test writes it into the scratch
 /// folder with the expression filled in; it is never kept in the repository.
+#[cfg(not(target_os = "macos"))]
 const PAGE_PROBE: &str = r#"const port = Number(Bun.argv[2]);
 const expression = __EXPRESSION__;
 const targets: any[] = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
@@ -5905,7 +6017,19 @@ fn loop_on_during_a_light_pause() -> String {
 }
 
 /// The value `expression` gives in the page behind the developer port `port`, parsed from the JSON text it returns;
+/// `None` when Bun cannot run or nothing answers yet. The macOS runners have no Bun: there the tests' own client of the
+/// developer port asks.
+#[cfg(target_os = "macos")]
+fn evaluate_in_page(_service: &TestService, port: u16, expression: &str) -> Option<Value> {
+    match common::macos::page_value_without_gesture(port, expression) {
+        Ok(Value::String(json)) => serde_json::from_str(&json).ok(),
+        _ => None,
+    }
+}
+
+/// The value `expression` gives in the page behind the developer port `port`, parsed from the JSON text it returns;
 /// `None` when Bun cannot run or nothing answers yet.
+#[cfg(not(target_os = "macos"))]
 fn evaluate_in_page(service: &TestService, port: u16, expression: &str) -> Option<Value> {
     let script = service.dir.join("page-probe.ts");
     let literal = serde_json::to_string(expression).expect("a string encodes");
@@ -5951,12 +6075,22 @@ fn wait_for_videos(
 /// A short clip the Chromium engines play (VP9, AV1 or H.264 in MP4 or WebM): `SUCROSE_TEST_WEB_VIDEO` when set, else
 /// `target/web-loop-video/clip.mp4` (for example
 /// `ffmpeg -f lavfi -i testsrc=size=640x360:rate=30 -t 3 -c:v libvpx-vp9 -pix_fmt yuv420p clip.mp4`). The `tone-video`
-/// fixture is an AVI, which Chromium does not play.
+/// fixture is an AVI, which Chromium does not play. On macOS it is the WebM of 3 s that CEF records for the engine tests
+/// (`webm_fixture`, its length written into it), because the official build there has no H.264.
 fn web_video_file() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("SUCROSE_TEST_WEB_VIDEO").map(PathBuf::from) {
         return Some(path).filter(|path| path.is_file());
     }
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    if cfg!(target_os = "macos") {
+        let file = root.join("../../target/macos-video/vp9.webm");
+        assert!(
+            file.is_file(),
+            "no WebM at {}: the step \"macOS engine tests (Round C)\" records it",
+            file.display()
+        );
+        return Some(file);
+    }
     let file = root
         .ancestors()
         .nth(2)?
@@ -5985,7 +6119,7 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again(
     if !service_runs(test) || !needs(test, web_engine_need(engine_name)) {
         return;
     }
-    if std::process::Command::new("bun").arg("--version").output().is_err() {
+    if !cfg!(target_os = "macos") && std::process::Command::new("bun").arg("--version").output().is_err() {
         skipped(test, "Bun is not on the PATH");
         return;
     }
@@ -6004,6 +6138,10 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again(
         }),
         "info,sucrose_engine_cef=debug,sucrose_engine_webview2=debug",
     );
+    // Under its own name on macOS: the clip there is a WebM.
+    #[cfg(target_os = "macos")]
+    common::macos::write_needle_video_theme(&service.dir.join("Library"), "web-video-loop", &video);
+    #[cfg(not(target_os = "macos"))]
     write_video_theme(&service, "web-video-loop", &video);
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
@@ -6054,7 +6192,7 @@ fn a_loop_turned_on_after_the_end_plays_the_web_video_again(
                 .zip(state["duration"].as_f64())
                 .is_some_and(|(time, duration)| time < duration - 0.1)
     };
-    match wait_for_videos(&service, &ports, 10, playing) {
+    match wait_for_videos(&service, &ports, os_secs(10, 20), playing) {
         Ok(again) => {
             for (port, state) in &again {
                 eprintln!("{test}: developer port {port}, loop on: {state}");
@@ -6488,7 +6626,7 @@ fn system_clear_library_unselects_and_leaves_what_is_not_a_theme() {
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 68 runs it"]
 fn a_clear_cache_stops_the_wallpaper_and_starts_it_again() {
     const NAME: &str = "a_clear_cache_stops_the_wallpaper_and_starts_it_again";
-    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start(NAME, &json!({ "Engine": { "Gif": "XavierLive" } }));

@@ -44,12 +44,14 @@ use common::{
     ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     log_instant, log_span,
     macos::{
-        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, STEP_MS, STEPS,
-        TOLERANCE, WRONG, WebServer, blocks_problem, connected_renderer, crashes, end_problem, evidence_dir,
-        free_developer_port, helpers_of, last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value,
-        pid_of, process_table, program_name, quadrant_blocks, run_tool, screenshot_problem, send_signal, step_seen,
-        steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webm_fixture, with_duration,
-        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, ProgramCopy, QUADRANTS, STEP_MS,
+        STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem, connected_renderer,
+        crashes, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port, helpers_of, last_run,
+        main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes, ordered, page_value,
+        pid_of, process_table, program_name, quadrant_blocks, remove_display, require_web_content, run_tool,
+        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_video, steps_webm, stop_service,
+        virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration, write_needle_gif_theme,
+        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -183,13 +185,6 @@ const BUILT_IN_GIF_VEXANA: Engine = Engine {
     ..BUILT_IN_GIF
 };
 
-/// The programs of WebKit's processes.
-const WEBKIT_PROGRAMS: [&str; 3] = [
-    "com.apple.WebKit.WebContent",
-    "com.apple.WebKit.GPU",
-    "com.apple.WebKit.Networking",
-];
-
 /// The host name the app step of rust.yml points at the runner. App Transport Security blocks http to a domain name, and
 /// from macOS 14 to an IP address too. A program without an `Info.plist`, as that of a build folder, is not under it, so
 /// `127.0.0.1` does for the other tests; a run has yet to confirm that (NSURLErrorDomain -1022 in a log would deny it).
@@ -216,9 +211,6 @@ const PAGE_LIMIT: u64 = 60;
 const PICTURE_LIMIT: u64 = 30;
 /// How long the helpers of a killed renderer may take to end.
 const HELPER_END_LIMIT: u64 = 10;
-/// How long the displays have to stay as they are to count as at rest: on a runner the main one takes another size about
-/// 3 s after a virtual one came or went.
-const DISPLAY_REST: Duration = Duration::from_secs(5);
 /// How far around a window its shadow may change the colours behind it, in points.
 const SHADOW: f64 = 80.0;
 
@@ -259,55 +251,6 @@ fn shot_folder(fallback: &Path) -> PathBuf {
     evidence_dir().unwrap_or_else(|| fallback.join("shots"))
 }
 
-/// The displays, the main one first: `screencapture -D` counts it as 1.
-fn ordered(fixture: &mut Fixture) -> Vec<FixtureDisplay> {
-    let mut displays = fixture.displays();
-    displays.sort_by_key(|display| display.bounds[0] != 0.0 || display.bounds[1] != 0.0);
-    displays
-}
-
-fn main_display(fixture: &mut Fixture) -> FixtureDisplay {
-    ordered(fixture)[0]
-}
-
-/// Waits until there are `count` displays and they are at rest.
-fn displays_rest(fixture: &mut Fixture, count: usize) -> Result<Vec<FixtureDisplay>, String> {
-    let mut last = ordered(fixture);
-    let mut since = Instant::now();
-    wait_seen("displays at rest", 30, || {
-        thread::sleep(Duration::from_millis(800));
-        let now = ordered(fixture);
-        if now != last {
-            last = now;
-            since = Instant::now();
-        }
-        if last.len() == count && since.elapsed() >= DISPLAY_REST {
-            Ok(last.clone())
-        } else {
-            Err(format!("{last:?}"))
-        }
-    })
-}
-
-/// Adds a display of 1920 x 1080 points at `scale` and waits until the displays are at rest: a renderer started before that
-/// would be given one size and moved to another. Returns the id of the new one.
-fn add_display(fixture: &mut Fixture, scale: u32) -> u32 {
-    let count = fixture.displays().len() + 1;
-    let added = fixture.add_display(1920, 1080, scale);
-    let displays = displays_rest(fixture, count).unwrap_or_else(|problem| panic!("{problem}"));
-    println!("macos engines: displays with CGDisplay{added}: {displays:?}");
-    added
-}
-
-/// Takes the added display away and waits until the displays are at rest again, so that the next test finds them so.
-fn remove_display(fixture: &mut Fixture) {
-    let count = fixture.displays().len().saturating_sub(1);
-    fixture.expect("display remove", "display removed");
-    if let Err(problem) = displays_rest(fixture, count) {
-        println!("macos engines: after the display was removed: {problem}");
-    }
-}
-
 /// Prints once how the side bundle beside the program is laid out and signed: it starts here for the first time.
 fn side_bundle_facts() {
     static ONCE: Once = Once::new();
@@ -332,65 +275,6 @@ fn bundle_facts(frameworks: &Path) {
     for code in [&framework, &helper] {
         let (signed, said) = run_tool("/usr/bin/codesign", &["-dvv", &code.to_string_lossy()]);
         println!("macos engines: codesign -dv {}: signed={signed} {said}", code.display());
-    }
-}
-
-/// The library of test code that lets libVLC draw on a hosted Mac (`xtask/data/macos-probe/RoundCSoftGl.c`): when the
-/// accelerated pixel format is refused, it asks for Apple's software renderer. Built with `clang` into a folder of this
-/// process, removed on drop, and inserted with `DYLD_INSERT_LIBRARIES` into a program the test starts itself.
-struct SoftGl {
-    folder: PathBuf,
-}
-
-impl SoftGl {
-    fn build(name: &str) -> Self {
-        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-soft-gl-{}", process::id()));
-        fs::create_dir_all(&folder).expect("the scratch folder can be created");
-        let library = Self { folder };
-        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/data/macos-probe/RoundCSoftGl.c");
-        let (built, said) = run_tool(
-            "/usr/bin/clang",
-            &[
-                "-dynamiclib",
-                "-framework",
-                "OpenGL",
-                "-o",
-                &library.path().to_string_lossy(),
-                &source.to_string_lossy(),
-            ],
-        );
-        assert!(built, "clang cannot build {}: {said}", source.display());
-        library
-    }
-
-    fn path(&self) -> PathBuf {
-        self.folder.join("soft-gl.dylib")
-    }
-
-    /// The variable that inserts the library.
-    fn variable(&self) -> (String, PathBuf) {
-        ("DYLD_INSERT_LIBRARIES".to_owned(), self.path())
-    }
-}
-
-impl Drop for SoftGl {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.folder) {
-            println!("macos engines: cannot remove {}: {error}", self.folder.display());
-        }
-    }
-}
-
-/// Which renderer drew, by the standard error in `file`: [`SoftGl`] says when it asked for the software one.
-fn drawn_by(file: &Path) -> &'static str {
-    let said = fs::read(file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
-    let said = String::from_utf8_lossy(&said);
-    let asked = said.lines().filter(|line| line.contains("soft-gl:")).count();
-    println!("macos engines: the inserted library asked for the software renderer {asked} times");
-    if asked > 0 {
-        "Apple's software renderer, asked for by the library this test inserts"
-    } else {
-        "this Mac's accelerated renderer"
     }
 }
 
@@ -892,33 +776,6 @@ fn measure(engine: &Engine, pids: &[u32]) {
         "macos engines measurement {} rss {memory:.0} MB cpu {cpu:.1} % ({} processes, mean of 30 s)",
         engine.short,
         pids.len()
-    );
-}
-
-/// The WebKit processes that run, by their process id: launchd starts them, so they are children of nobody that could be
-/// asked.
-fn webkit_processes() -> BTreeMap<u32, String> {
-    process_table()
-        .into_iter()
-        .filter_map(|(pid, _, program)| {
-            let name = program_name(&program);
-            WEBKIT_PROGRAMS.contains(&name).then(|| (pid, name.to_owned()))
-        })
-        .collect()
-}
-
-/// The WebKit processes that run now and did not in `before`: those of the renderers started since.
-fn new_webkit_processes(before: &BTreeMap<u32, String>) -> BTreeMap<u32, String> {
-    let mut now = webkit_processes();
-    now.retain(|pid, _| !before.contains_key(pid));
-    now
-}
-
-/// Requires a WebContent process among `processes`: without one, what is said about them would say nothing.
-fn require_web_content(processes: &BTreeMap<u32, String>) {
-    assert!(
-        processes.values().any(|name| name == WEBKIT_PROGRAMS[0]),
-        "no WebContent process of the renderer was found: {processes:?}"
     );
 }
 
@@ -1644,12 +1501,10 @@ fn wkwebview_plays_a_youtube_theme() {
 #[ignore = "plays a Web theme set to CEF from a copy of the program without CEF; rust.yml runs it on the macOS legs"]
 fn a_missing_cef_falls_back_to_wkwebview_for_this_run() {
     const NAME: &str = "a_missing_cef_falls_back_to_wkwebview_for_this_run";
-    let copy = ProgramCopy::new("fallback");
-    let framework = copy.frameworks().join("Chromium Embedded Framework.framework");
-    fs::rename(&framework, copy.frameworks().join("renamed.framework")).expect("the framework can be renamed");
+    let copy = ProgramCopy::without_cef("fallback");
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
-    let mut stage = Stage::launch(&copy.0.join("sucrose"), "wkwebview-fallback", &CEF, &json!({}));
+    let mut stage = Stage::launch(&copy.program(), "wkwebview-fallback", &CEF, &json!({}));
     let cef = engine_state(&stage.report, &CEF).cloned();
     println!("macos engines: {NAME}: CEF is reported {cef:?}");
     assert!(matches!(cef, Some(EngineState::Missing { .. })), "{cef:?}");
@@ -2183,43 +2038,6 @@ fn cef_asks_the_person_nothing() {
     passed(NAME);
 }
 
-/// A copy of the program folder below the test's scratch folder, removed on drop.
-struct ProgramCopy(PathBuf);
-
-impl ProgramCopy {
-    /// Copies the built program with the libmpv, CEF and libVLC folders beside it, cloning the files where the disk can.
-    fn new(name: &str) -> Self {
-        let built = Path::new(env!("CARGO_BIN_EXE_sucrose"));
-        let folder =
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("macos-engines-{name}-program-{}", process::id()));
-        fs::create_dir_all(&folder).expect("the scratch folder can be created");
-        let copy = Self(folder);
-        for name in ["sucrose", "mpv", "cef", "vlc"] {
-            let from = built.with_file_name(name);
-            let (copied, said) = run_tool("/bin/cp", &["-Rc", &from.to_string_lossy(), &copy.0.to_string_lossy()]);
-            assert!(copied, "cannot copy {}: {said}", from.display());
-        }
-        copy
-    }
-
-    /// The `Frameworks` folder of the copy's CEF bundle.
-    fn frameworks(&self) -> PathBuf {
-        self.0
-            .join("cef")
-            .join("Sucrose CEF.app")
-            .join("Contents")
-            .join("Frameworks")
-    }
-}
-
-impl Drop for ProgramCopy {
-    fn drop(&mut self) {
-        if let Err(error) = fs::remove_dir_all(&self.0) {
-            println!("macos engines: cannot remove {}: {error}", self.0.display());
-        }
-    }
-}
-
 /// With a damaged CEF in `program`'s folder: the report says it is not usable, a Web theme is refused with a reason or
 /// plays with another engine, a Video theme set to CEF plays with mpv, and the service goes on.
 fn damaged(program: &Path, name: &str, tone: &Path) {
@@ -2280,7 +2098,7 @@ fn a_damaged_cef_is_reported_and_not_a_crash() {
         )
     });
     let copy = ProgramCopy::new("damaged");
-    let program = copy.0.join("sucrose");
+    let program = copy.program();
     let frameworks = copy.frameworks();
 
     let framework = frameworks.join("Chromium Embedded Framework.framework");
@@ -2609,7 +2427,7 @@ fn a_damaged_libvlc_falls_back_and_says_why() {
     const NAME: &str = "a_damaged_libvlc_falls_back_and_says_why";
     let video = h264_tone();
     let copy = ProgramCopy::new("damaged-vlc");
-    let program = copy.0.join("sucrose");
+    let program = copy.program();
     let vlc = copy.0.join("vlc");
 
     let core = vlc.join("libvlccore.dylib");
@@ -3649,37 +3467,6 @@ fn write_steps_theme(stage: &Stage, engine: &Engine, gif_frames: u32) -> &'stati
         _ => write_video_theme(&stage.service, THEME, &steps_video()),
     }
     THEME
-}
-
-/// Waits up to `seconds` until captures of the main display have shown `count` different steps.
-fn sees_steps(display: &FixtureDisplay, count: usize, seconds: u64, path: &Path) {
-    let since = Instant::now();
-    let mut seen = Vec::new();
-    wait_until(&format!("{count} different steps"), seconds, || {
-        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
-            return Err(problem);
-        }
-        if let Some(step) = step_seen(path, display)
-            && !seen.contains(&step)
-        {
-            seen.push(step);
-        }
-        (seen.len() >= count)
-            .then_some(())
-            .ok_or_else(|| format!("steps {seen:?}"))
-    });
-    println!(
-        "macos engines: steps {seen:?} seen within {} ms",
-        since.elapsed().as_millis()
-    );
-}
-
-/// The step the main display shows now; a picture without one, black among them, fails.
-fn step_now(display: &FixtureDisplay, path: &Path, what: &str) -> usize {
-    if let Some(problem) = screenshot_problem("macos engines", 1, path) {
-        panic!("{problem}");
-    }
-    step_seen(path, display).unwrap_or_else(|| panic!("{what}: no step on the screen, see {}", path.display()))
 }
 
 /// The processes of `engine` for `renderer` as they are now, the renderer itself among them: with CEF's helpers, or with

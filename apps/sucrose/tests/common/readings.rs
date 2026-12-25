@@ -29,6 +29,14 @@ pub const STEP_MS: u32 = 1000;
 /// 51815984029) and mpv does not catch up what it loses there. The GIF and the WebM hold the steps once, 8 s.
 pub const STEPS_SECONDS: u32 = 64;
 
+/// How long `steps-once.mp4` is, in seconds: the steps once, for the test that lets a video play to its end.
+/// `stepsOnceSeconds` of `MakeVideo.swift`.
+pub const STEPS_ONCE_SECONDS: u32 = 8;
+
+/// How long `steps-long.mp4` is, in seconds: longer than a follower takes to log its second drift summary, about 62 s
+/// after its start. `stepsLongSeconds` of `MakeVideo.swift`.
+pub const STEPS_LONG_SECONDS: u32 = 96;
+
 /// How far each channel of a read colour may be from a step's. The hosted Macs show an H.264 picture made with the colour
 /// matrix of BT.709 as one of BT.601, up to 22 off for these colours, and the players round on top of that. The steps are
 /// 130 apart in a channel and 60 away from black, so 40 tells them apart.

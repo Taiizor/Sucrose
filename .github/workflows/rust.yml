@@ -827,6 +827,56 @@ jobs:
           name: macos-engines-${{ matrix.os }}
           path: target/macos-engines/
           if-no-files-found: warn
+      # The service tests of apps/sucrose that waited for Round C's engines (06-48), each by its exact name, so that a
+      # name that runs nothing shows in the count and a test that skipped itself fails the step. The three that need two
+      # displays run on the legs with the full engine set. They are in these three files and in no other. It runs after
+      # "macOS engine tests (Round C)", which leaves the WebM the CEF loop test plays, and before the app evidence is
+      # collected, which takes the logs of its scratch services.
+      - name: macOS service tests on the new engines (Round C)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 40
+        shell: bash
+        env:
+          SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
+          SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
+          SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/service-pictures
+        run: |
+          tests=(
+            # CEF
+            use_plays_a_web_theme
+            an_engine_change_restarts_the_running_wallpaper_on_the_engine_chosen
+            restart_now_restarts_only_the_affected_wallpapers
+            a_property_change_reaches_the_running_web_wallpaper
+            a_generated_page_change_applies_live_and_is_kept_in_its_cefsharp_copy
+            delete_copy_restarts_the_wallpaper_with_the_source_values
+            open_devtools_reaches_the_web_renderer
+            a_loop_turned_on_after_the_end_plays_the_web_video_again_on_cef
+            # The built-in GIF renderer
+            a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer
+            a_clear_cache_stops_the_wallpaper_and_starts_it_again
+            themes_delete_of_the_playing_theme_is_refused
+          )
+          two_displays=(
+            the_target_monitor_gets_the_use_and_remove_frees_it
+            a_display_mode_change_moves_the_wallpaper_to_the_union_and_back
+          )
+          if [ "${{ matrix.engine_tests }}" = full ]; then
+            tests+=("${two_displays[@]}")
+          fi
+          test -d target/macos-app || mkdir target/macos-app
+          log=target/macos-app/service-tests-round-c.log
+          cargo test --workspace --no-fail-fast --test portal --test themes --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee target/macos-app/service-tests-round-c.log
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "::error::macos service tests (Round C): $passed passed, not ${#tests[@]}: a name ran nothing or a test failed"
+            exit 1
+          fi
+          if grep -F ': skipped' "$log"; then
+            echo "::error::macos service tests (Round C): a test skipped itself"
+            exit 1
+          fi
+          echo "macos service tests (Round C): $passed of ${#tests[@]} passed, none skipped"
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop

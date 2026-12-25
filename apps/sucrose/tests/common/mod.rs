@@ -4,7 +4,7 @@
 //! the tray, so the service plays no wallpaper and shows no icon.
 //!
 //! The tests run on Windows and macOS ([`service_runs`]). One that needs something macOS does not have yet says so with
-//! [`needs`] and returns there, saying why.
+//! [`needs`] and returns there, saying why. An engine whose files are missing on macOS fails the test instead.
 
 // Every test file of this package includes this module and uses a part of it.
 #![allow(dead_code)]
@@ -16,7 +16,10 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -34,6 +37,7 @@ use sucrose_ipc::{
     protocol::ToService,
     service_endpoint_for,
 };
+use sucrose_platform::MonitorInfo;
 
 /// The waits, screenshots and fixture driver of the macOS tests.
 #[cfg(target_os = "macos")]
@@ -60,6 +64,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// in time").
 pub const EXIT_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 30 } else { 10 });
 
+/// A wait in seconds as it was set on a Windows machine, and the wider one of a hosted Mac: three or four cores that draw
+/// in software, several services of one test after the other, and engines that are read from disk on their first start.
+pub const fn os_secs(windows: u64, macos: u64) -> u64 {
+    if cfg!(target_os = "macos") { macos } else { windows }
+}
+
 /// How long a test waits for the next event of the service.
 pub const EVENT_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -78,19 +88,33 @@ pub fn service_runs(test: &str) -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 
-/// What a service test needs that not every OS of [`service_runs`] has yet. Windows has all of it.
+/// What the OS web view (the engine `WebViewLive`) calls itself in a renderer's log: WebView2 on Windows, WKWebView on
+/// macOS (06-CONTEXT D-21).
+pub const OS_WEB_VIEW_ENGINE: &str = if cfg!(target_os = "macos") {
+    "WebKit"
+} else {
+    "WebView2"
+};
+
+/// The line of a renderer's log that says its OS web view closed: WebView2 says so itself, a WKWebView goes with its
+/// renderer's own last line.
+pub const OS_WEB_VIEW_CLOSED: &str = if cfg!(target_os = "macos") {
+    "the renderer stopped"
+} else {
+    "webview2 closed"
+};
+
+/// What a service test needs that not every OS of [`service_runs`] has. Windows has all of it.
 #[derive(Debug, Clone, Copy)]
 pub enum Need {
     /// Something no other OS gets, with what it is.
     Windows(&'static str),
-    /// The CEF web engine.
+    /// The CEF web engine, which macOS has once `cargo xtask fetch-engines` placed it.
     Cef,
     /// The WebView2 web engine.
     WebView2,
-    /// The libVLC video engine.
+    /// The libVLC video engine, which macOS has once `cargo xtask fetch-engines` placed it (06-CONTEXT D-54).
     Vlc,
-    /// The built-in GIF renderer.
-    BuiltInGif,
     /// The audio sessions of other programs and of the wallpaper.
     AudioSessions,
     /// Process, memory, processor, graphics, network and ping readings: their performance rules and the system data.
@@ -99,42 +123,43 @@ pub enum Need {
     Libmpv,
 }
 
-/// Whether this OS has `need`. On macOS a test that cannot run yet says why, and in which planning round it will
-/// (06-CONTEXT D-38), and returns. A missing libmpv there fails the test instead, so that no video test is skipped
-/// unnoticed.
+/// Whether this OS has `need`. On macOS a test that cannot run there says why, and in which planning round it will where
+/// one brings it (06-CONTEXT D-38), and returns. An engine whose files are missing there fails the test instead, so that
+/// no engine test is skipped unnoticed.
 pub fn needs(test: &str, need: Need) -> bool {
     if !cfg!(target_os = "macos") {
         return true;
     }
+    let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+    let folder = program.parent().expect("the program is in a folder");
+    // Each engine by the loader's own search from the program's folder, which the service asks too.
+    let placed = |found: bool, name: &str, fetch: &str| {
+        assert!(
+            found,
+            "{test}: {name} is not beside the program in {}: run `{fetch}`",
+            folder.display()
+        );
+        true
+    };
     let (reason, round) = match need {
         Need::Libmpv => {
-            let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
-            let folder = program.parent().expect("the program is in a folder");
-            assert!(
-                sucrose_engine_mpv::loader::locate(folder, None).is_some(),
-                "{test}: libmpv is not beside the program in {}: run `cargo xtask fetch-engines --engine libmpv`",
-                folder.display()
-            );
-            return true;
+            let found = sucrose_engine_mpv::loader::locate(folder, None).is_some();
+            return placed(found, "libmpv", "cargo xtask fetch-engines --engine libmpv");
+        }
+        Need::Cef => {
+            let found = sucrose_engine_cef::loader::locate(folder, &sucrose_engine_cef::loader::present).is_some();
+            return placed(found, "CEF", "cargo xtask fetch-engines --engine cef");
+        }
+        Need::Vlc => {
+            let found = sucrose_engine_vlc::loader::locate(folder, None).is_some();
+            return placed(found, "libVLC", "cargo xtask fetch-engines --engine libvlc");
         }
         Need::Windows(reason) => {
             say(format_args!("{test}: skipped on macOS, Windows only: {reason}"));
             return false;
         }
-        Need::Cef => (
-            "CEF runs in macos_engines.rs; the tests of this file follow in 06-48",
-            "C",
-        ),
         Need::WebView2 => (
             "WKWebView runs in macos_engines.rs; the tests of this file follow in 06-48",
-            "C",
-        ),
-        Need::Vlc => (
-            "libVLC runs in macos_engines.rs; the tests of this file follow in 06-48",
-            "C",
-        ),
-        Need::BuiltInGif => (
-            "the built-in GIF renderer runs in macos_engines.rs; the tests of this file follow in 06-48",
             "C",
         ),
         Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
@@ -870,16 +895,31 @@ pub fn starts(log: &str) -> Vec<&str> {
     log.lines().filter(|line| line.contains("engine started")).collect()
 }
 
+/// The displays a test on macOS was told of by a service (see [`monitors`]).
+static REPORTED_MONITORS: Mutex<Option<Vec<MonitorInfo>>> = Mutex::new(None);
+
+/// The connected displays. A test on macOS that added one hands the list a service reported to [`report_monitors`]: this
+/// process runs no AppKit loop, so what it lists itself may be older than the new display.
+pub fn monitors() -> Vec<MonitorInfo> {
+    let reported = REPORTED_MONITORS.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    reported.unwrap_or_else(|| sucrose_platform::current().monitors())
+}
+
+/// Makes [`monitors`] answer `reported`, or ask the platform again for `None`.
+pub fn report_monitors(reported: Option<Vec<MonitorInfo>>) {
+    *REPORTED_MONITORS.lock().unwrap_or_else(PoisonError::into_inner) = reported;
+}
+
 /// How many renderer slots a Use starts: one per connected monitor. Never less than one.
 pub fn monitor_slots() -> usize {
-    sucrose_platform::current().monitors().len().max(1)
+    monitors().len().max(1)
 }
 
 /// Waits until the renderer of every monitor slot logged at least `count` engine starts and returns the logs by slot.
 pub fn wait_for_engine_starts_on_every_slot(service: &TestService, count: usize) -> BTreeMap<u32, String> {
     let slots = monitor_slots();
     // Wide: a hosted runner draws in software and loads an engine for the first time.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(os_secs(60, 90));
     loop {
         let by_slot = renderer_logs_by_slot(service);
         if by_slot.values().filter(|log| starts(log).len() >= count).count() >= slots {
@@ -894,6 +934,26 @@ pub fn wait_for_engine_starts_on_every_slot(service: &TestService, count: usize)
                 .collect::<Vec<_>>()
         );
         thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// What a test hands [`start_for_libvlc`]'s caller to keep while its service runs.
+#[cfg(target_os = "macos")]
+pub type LibVlcDraws = macos::SoftGl;
+/// What a test hands [`start_for_libvlc`]'s caller to keep while its service runs: nothing but on macOS.
+#[cfg(not(target_os = "macos"))]
+pub type LibVlcDraws = ();
+
+/// [`TestService::start`] for a test in which libVLC draws. A hosted Mac has no accelerated OpenGL, which libVLC asks
+/// for, so there the service and its renderers get the software renderer of the tests ([`macos::SoftGl`]).
+pub fn start_for_libvlc(name: &str, overrides: &Value) -> (LibVlcDraws, TestService) {
+    #[cfg(target_os = "macos")]
+    {
+        macos::start_with_soft_gl(name, overrides)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ((), TestService::start(name, overrides))
     }
 }
 

@@ -16,7 +16,7 @@ use std::{
 };
 
 use common::{
-    Need, PortalClient, TestService, needs, service_log, service_runs, tone_video_file, use_theme,
+    PortalClient, TestService, service_log, service_runs, tone_video_file, use_theme,
     wait_for_engine_starts_on_every_slot, wait_for_service_log, write_gif_theme,
 };
 use serde_json::json;
@@ -820,9 +820,13 @@ fn themes_delete_of_a_missing_folder_answers_missing() {
 /// A selected and running theme is never deleted (D-27): the service answers Playing from its own runtime view, queues
 /// nothing, and the folder stays. It plays a GIF on the built-in renderer from a scratch data folder.
 #[test]
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "plays on the runner's desktop; the step macOS service tests on the new engines runs it"
+)]
 fn themes_delete_of_the_playing_theme_is_refused() {
     const NAME: &str = "themes_delete_of_the_playing_theme_is_refused";
-    if !service_runs(NAME) || !needs(NAME, Need::BuiltInGif) {
+    if !service_runs(NAME) {
         return;
     }
     let service = service("themes-delete-playing");
