@@ -822,7 +822,14 @@ pub(crate) fn local_path(source: &str) -> Result<&Path, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, thread, time::Instant};
+    use std::{
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Instant,
+    };
 
     use sucrose_engine::fit::layer_rect;
 
@@ -901,24 +908,51 @@ mod tests {
 
     #[test]
     fn a_wrap_is_counted_together_with_the_clock_of_its_pass() {
+        // Whoever sees the new count reads the new position, never the end of the pass before. Many wraps, because a
+        // reader rarely comes between two changes.
+        const WRAPS: u32 = 500;
         let published = Arc::new(Published::default());
+        published.first_frame();
+        let read = Arc::new(AtomicU32::new(0));
+        let reader = {
+            let (published, read) = (Arc::clone(&published), Arc::clone(&read));
+            thread::spawn(move || {
+                let mut stale = 0;
+                for wrap in 1..=WRAPS {
+                    while published.loops() < wrap {
+                        thread::yield_now();
+                    }
+                    stale += u32::from(published.position() != Some(0.1));
+                    read.store(wrap, Ordering::SeqCst);
+                }
+                stale
+            })
+        };
+        for wrap in 1..=WRAPS {
+            published.set_clock(Some(Arc::new(At(6.0))));
+            published.wrapped(Some(Arc::new(At(0.1))));
+            while read.load(Ordering::SeqCst) < wrap {
+                thread::yield_now();
+            }
+        }
+        assert_eq!(
+            reader.join().expect("the thread ends"),
+            0,
+            "positions of the pass before"
+        );
+    }
+
+    #[test]
+    fn a_wrap_and_a_clock_that_comes_after_it_wake_the_clock_thread() {
+        let published = Published::default();
         published.first_frame();
         published.set_clock(Some(Arc::new(At(6.0))));
         assert!(published.wait(Duration::ZERO));
 
-        // Whoever wakes for the wrap reads the new count and the new position, never the end of the pass before.
-        let waiting = Arc::clone(&published);
-        let thread = thread::spawn(move || {
-            let happened = waiting.wait(Duration::from_secs(20));
-            (happened, waiting.loops(), waiting.position())
-        });
-        published.wrapped(Some(Arc::new(At(0.1))));
-        assert_eq!(thread.join().expect("the thread ends"), (true, 1, Some(0.1)));
-
-        // An item that is not ready has no clock yet; its clock wakes the thread again.
+        // An item that is not ready has no clock yet.
         published.wrapped(None);
         assert!(published.wait(Duration::ZERO));
-        assert_eq!((published.loops(), published.position()), (2, None));
+        assert_eq!((published.loops(), published.position()), (1, None));
         published.set_clock(Some(Arc::new(At(0.2))));
         assert!(published.wait(Duration::ZERO));
         assert_eq!(published.position(), Some(0.2));
