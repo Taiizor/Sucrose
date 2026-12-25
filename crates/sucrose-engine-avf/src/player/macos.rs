@@ -256,8 +256,10 @@ pub(crate) struct Player {
     seeking: Option<Sought>,
     /// Since when the item stands at its end without a word about it.
     standing: Option<Instant>,
-    /// When the last frame was left standing.
+    /// When the last frame was left standing, or shown again.
     held: Option<Instant>,
+    /// Since when the layer has had no picture where the last frame is due.
+    blank: Option<Instant>,
     /// When the file was loaded once more after a failure.
     reloaded: Option<Instant>,
     paused: bool,
@@ -331,6 +333,7 @@ impl Player {
                 seeking: None,
                 standing: None,
                 held: None,
+                blank: None,
                 reloaded: None,
                 paused: false,
                 speed: 1.0,
@@ -586,6 +589,17 @@ impl Player {
                 self.remove_items();
                 self.load();
             }
+            LoopStep::Redraw => {
+                // Counted on until the frame is there.
+                let blank = self.blank;
+                self.remove_items();
+                self.blank = blank;
+                // Nothing of the player that did not draw the frame is kept. The layer gets the new one with the frame.
+                // SAFETY: on the main thread.
+                self.queue = unsafe { AVQueuePlayer::new(self.mtm) };
+                self.apply_sound();
+                self.load();
+            }
             LoopStep::DisableLooper => {
                 // SAFETY: on the main thread. The looper lets the copy that plays go on to its end, where the queue must
                 // stop now.
@@ -616,6 +630,10 @@ impl Player {
                 // SAFETY: on the main thread.
                 unsafe { self.layer.setPlayer(Some(&self.queue)) };
                 self.apply_rate();
+                if self.playback.ended() {
+                    // Looked at for a while: the frame has to come.
+                    self.held = Some(Instant::now());
+                }
             }
             // The next look asks for it.
             LoopStep::SeekAgain => self.seeking = None,
@@ -852,6 +870,40 @@ impl Player {
                 "avfoundation first frame"
             );
         }
+        if ready {
+            self.follow_last_frame();
+        }
+    }
+
+    /// Looks whether the layer has the last frame of a file that ended, and has the file loaded again when it stays without:
+    /// on an Intel image the item of a stopped looper stood at its last frame, sought there, and the layer never became
+    /// ready for display (run 51807564604).
+    fn follow_last_frame(&mut self) {
+        if !self.playback.ended() {
+            self.blank = None;
+            return;
+        }
+        if !self.playback.last_frame_due() {
+            return;
+        }
+        // SAFETY: on the main thread.
+        if unsafe { self.layer.isReadyForDisplay() } {
+            if let Some(since) = self.blank.take() {
+                tracing::info!(
+                    after_ms = since.elapsed().as_millis() as u64,
+                    "the last frame is on the layer"
+                );
+            }
+            return;
+        }
+        let blank = self.blank.get_or_insert_with(Instant::now).elapsed();
+        if let Some(step) = self.playback.last_frame_missing(blank) {
+            tracing::warn!(
+                blank_ms = blank.as_millis() as u64,
+                "the layer has no picture of the last frame, the file is loaded again for it"
+            );
+            self.carry_out(step);
+        }
     }
 
     /// Takes what the item tells; `true` when it is ready to play.
@@ -957,6 +1009,7 @@ impl Player {
         self.seeking = None;
         self.standing = None;
         self.held = None;
+        self.blank = None;
         // Their addresses may be given to new items.
         self.ended.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.published.set_clock(None);

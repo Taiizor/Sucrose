@@ -103,6 +103,7 @@ mod macos {
         checks.run("fit", || fit_checks(&displays));
         checks.run("loop", || loop_checks(primary));
         checks.run("moved", || moved_checks(primary));
+        checks.run("missing", || missing_checks(primary));
         checks.run("pause", || pause_checks(primary));
         checks.run("file", || file_checks(primary));
         // Last: an exception AVFoundation raises for a file it cannot play would end the program here.
@@ -341,6 +342,35 @@ mod macos {
             playing.shows_picture("the last frame after a loop turned off at a wrap");
         }
         eprintln!("macos_player: moved checks passed");
+    }
+
+    /// A file that ended gets its last frame back when the layer has none: the layer's player is taken away here, and the
+    /// layer then says that it is not ready for display, as it did by itself on an Intel image (run 51807564604).
+    fn missing_checks(monitor: &MonitorInfo) {
+        let settings = PlaybackSettings {
+            looping: false,
+            ..PlaybackSettings::default()
+        };
+        let mut playing = Playing::start(monitor, "short.mp4", settings);
+        playing.wait_first_frame();
+        playing.wait_at_end("the end before the layer loses its frame");
+        let layer = playing.video_layer();
+        // SAFETY: on the main thread; a layer can be without a player.
+        unsafe { layer.setPlayer(None) };
+        playing.run_for(Duration::from_millis(100));
+        eprintln!(
+            "macos_player: the layer without its player: {}",
+            playing.held_by_the_player()
+        );
+        // SAFETY: on the main thread.
+        if unsafe { layer.isReadyForDisplay() } {
+            eprintln!("macos_player: missing checks not possible, the layer says it is ready without a player");
+            return;
+        }
+        playing.run_for(Duration::from_millis(1500));
+        playing.shows_picture("the last frame after the layer lost it");
+        playing.wait_at_end("the end after the layer lost its frame");
+        eprintln!("macos_player: missing checks passed");
     }
 
     /// Light stops and goes on from the same frame; Heavy lets the file go and keeps the position; both also before the

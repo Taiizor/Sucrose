@@ -33,6 +33,9 @@ pub const END_GRACE: Duration = Duration::from_millis(500);
 /// 51793481297).
 pub const SETTLE: Duration = Duration::from_secs(10);
 
+/// How long the layer may have no picture of the last frame of a file that ended before the file is loaded again for it.
+pub const BLANK_GRACE: Duration = Duration::from_millis(300);
+
 /// How soon after a file was loaded once more a second failure ends the tries.
 pub const RELOAD_AGAIN: Duration = Duration::from_secs(30);
 
@@ -82,6 +85,8 @@ pub enum LoopStep {
     Wrapped,
     /// Load the file again; no wrap.
     Reload,
+    /// Load the file again at its last frame in a player of its own, because the layer has no picture of that frame.
+    Redraw,
     /// The item stands where the file goes on: show it and play.
     Show,
     /// Ask for the jump to where the file goes on, also when one is under way.
@@ -144,6 +149,7 @@ enum Stage {
 /// | Released | counts at the resume | counts at the resume | nothing | nothing | nothing |
 /// | Given up | counts at the next load | counts at the next load | nothing | nothing | nothing |
 ///
+/// An ended file whose last frame is not on the layer is loaded again at that frame, once (`Redraw`).
 /// A failure after the first picture loads the file once more where it was, and a second one soon after gives up.
 /// A Heavy pause leads from every state to Released and keeps the position; the resume loads the file and seeks. A new
 /// file starts every state over, and a released one stays released. A change of Loop Mode during a pass counts from the
@@ -162,6 +168,8 @@ pub struct Playback {
     resume: Option<f64>,
     /// AVFoundation did not take the item there once already.
     refused: bool,
+    /// The file was loaded again for the last frame of this end already.
+    redrawn: bool,
 }
 
 impl Playback {
@@ -176,6 +184,7 @@ impl Playback {
             ended: false,
             resume: None,
             refused: false,
+            redrawn: false,
         }
     }
 
@@ -330,6 +339,7 @@ impl Playback {
         } else {
             self.stage = Stage::Running;
             self.ended = true;
+            self.redrawn = false;
             Some(LoopStep::Hold)
         }
     }
@@ -357,6 +367,24 @@ impl Playback {
         self.resume = Some(f64::MAX);
         self.start_loading();
         LoopStep::Reload
+    }
+
+    /// Whether the file ended and the layer should have its last frame now.
+    #[must_use]
+    pub fn last_frame_due(&self) -> bool {
+        self.ended && self.stage == Stage::Running && self.resume.is_none()
+    }
+
+    /// Takes for how long the layer has had no picture of the last frame that is due. After [`BLANK_GRACE`] the file is
+    /// loaded again at that frame, whatever the cause: the item in the queue can stand there, and be sought there, without
+    /// ever being drawn. Once for each end, so a layer that never says it has a picture does not load it over and over.
+    pub fn last_frame_missing(&mut self, blank: Duration) -> Option<LoopStep> {
+        if !self.last_frame_due() || self.redrawn || blank < BLANK_GRACE {
+            return None;
+        }
+        self.redrawn = true;
+        self.last_frame_lost();
+        Some(LoopStep::Redraw)
     }
 
     /// Takes a jump while the file is on its way to where it goes on: it goes on there instead. `None` when the jump is
@@ -472,6 +500,8 @@ impl Playback {
         self.resume = Some(position);
         self.stage = Stage::Released;
         self.looper = false;
+        // The resume loads the file, so its last frame is drawn from the beginning.
+        self.redrawn = false;
         Some(position)
     }
 
@@ -1224,6 +1254,48 @@ mod tests {
         // A file that never had a looper keeps the frame it has.
         let mut playback = ended();
         assert!(!playback.last_frame_stands() && !playback.resuming());
+    }
+
+    #[test]
+    fn a_last_frame_the_layer_does_not_have_loads_the_file_again_once_for_each_end() {
+        // The queue of a stopped looper: the item is sought to its last frame, and the layer still has nothing.
+        let mut playback = playing(true);
+        playback.set_loop(false);
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), None, "the file still plays");
+        assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
+        playback.last_frame_stands();
+        assert!(!playback.last_frame_due(), "it is on its way there");
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), None);
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert!(playback.last_frame_due());
+        assert_eq!(
+            playback.last_frame_missing(BLANK_GRACE - Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), Some(LoopStep::Redraw));
+
+        // The file is loaded without a looper, sought to its last frame and shown there; it stays ended.
+        assert!(playback.loading() && !playback.looper() && playback.ended());
+        playback.loaded();
+        assert_eq!(playback.resume_target(6.0, 0.5), Some(5.5));
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert_eq!(playback.rate(false, 1.0), 0.0);
+        assert!(playback.last_frame_due());
+        assert_eq!(playback.last_frame_missing(SETTLE), None, "once");
+
+        // The next end counts anew, and so does the resume of a Heavy pause.
+        assert_eq!(playback.set_loop(true), Some(LoopStep::Replay));
+        assert!(!playback.last_frame_due());
+        assert_eq!(playback.sought(true), Some(LoopStep::Wrapped));
+        playback.set_loop(false);
+        assert_eq!(ends(&mut playback), Some(LoopStep::Hold));
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), Some(LoopStep::Redraw));
+        playback.release(None);
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), None, "there is no item");
+        playback.resume();
+        playback.loaded();
+        assert_eq!(playback.sought(true), Some(LoopStep::Show));
+        assert_eq!(playback.last_frame_missing(BLANK_GRACE), Some(LoopStep::Redraw));
     }
 
     #[test]
