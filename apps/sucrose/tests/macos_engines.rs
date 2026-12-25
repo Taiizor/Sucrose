@@ -1178,9 +1178,12 @@ fn the_app_plays_a_web_theme_with_cef() {
 
     app.open();
     app.wait_service();
+    // The service opens the Portal a moment after it looked for the engines. Without the wait for its window this test
+    // would end none, and the Portal would then answer in its place or lie over the wallpaper.
+    app.portal_window(45);
+    app.end_portal();
     app.wait_service_log("engines detected", PAGE_LIMIT)
         .unwrap_or_else(|problem| panic!("{problem}"));
-    app.end_portal();
     let events = app.session(
         "use the needle theme",
         Some(PortalRequest::Use {
