@@ -10,7 +10,10 @@ use std::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
-use sucrose_engine_web::origin::{Reject, resolve};
+use sucrose_engine_web::{
+    origin::{Origin, Reject, WEBKIT_ORIGIN, page_url, page_url_on, resolve, url_path, url_path_on},
+    serve::{Content, plan_on},
+};
 
 /// A scratch folder under the temp folder, removed on drop.
 struct Scratch(PathBuf);
@@ -59,16 +62,9 @@ fn link_dir(link: &Path, target: &Path) -> bool {
     }
 }
 
-#[test]
-fn origin_refuses_every_traversal_vector_with_its_reason() {
-    let outer = Scratch::new("outer");
-    outer.file("secret.txt", "secret");
-    outer.file("theme/index.html", "<html>");
-    outer.file("theme/sub/page.html", "<p>");
-    let theme = outer.0.join("theme");
-    let long = format!("/{}", "a".repeat(5000));
-
-    let vectors: Vec<(&str, Reject)> = vec![
+/// Every way out of the theme folder (and every other path that serves no file) with the reason it is refused with.
+fn traversal_vectors(long: &str) -> Vec<(&str, Reject)> {
+    vec![
         ("/../x", Reject::Dots),
         ("/../secret.txt", Reject::Dots),
         ("/%2e%2e/x", Reject::Dots),
@@ -91,7 +87,7 @@ fn origin_refuses_every_traversal_vector_with_its_reason() {
         ("/a%00.html", Reject::Nul),
         ("/index.html%00.png", Reject::Nul),
         ("/%ff", Reject::BadUtf8),
-        (long.as_str(), Reject::TooLong),
+        (long, Reject::TooLong),
         ("", Reject::Empty),
         ("/", Reject::Empty),
         ("?x=1", Reject::Empty),
@@ -99,9 +95,19 @@ fn origin_refuses_every_traversal_vector_with_its_reason() {
         ("/sub/", Reject::NotAFile),
         ("/secret.txt", Reject::NotAFile),
         ("/missing.html", Reject::NotAFile),
-    ];
+    ]
+}
 
-    for (path, expected) in vectors {
+#[test]
+fn origin_refuses_every_traversal_vector_with_its_reason() {
+    let outer = Scratch::new("outer");
+    outer.file("secret.txt", "secret");
+    outer.file("theme/index.html", "<html>");
+    outer.file("theme/sub/page.html", "<p>");
+    let theme = outer.0.join("theme");
+    let long = format!("/{}", "a".repeat(5000));
+
+    for (path, expected) in traversal_vectors(&long) {
         let shown: String = path.chars().take(40).collect();
         assert_eq!(resolve(path, &[&theme]), Err(expected), "{shown}");
     }
@@ -169,4 +175,75 @@ fn origin_resolves_parallel_requests_independently() {
             });
         }
     });
+}
+
+#[test]
+fn a_webkit_address_is_only_read_by_the_webkit_origin() {
+    let webkit = "sucrose-wallpaper://sucrose.wallpaper.engine/a%20b.html";
+    let https = "https://sucrose.wallpaper.engine/a%20b.html";
+
+    assert_eq!(url_path_on(Origin::WebKit, webkit), Some("/a%20b.html"));
+    assert_eq!(url_path_on(Origin::WebKit, https), None);
+    assert_eq!(url_path_on(Origin::Https, https), Some("/a%20b.html"));
+    assert_eq!(url_path_on(Origin::Https, webkit), None);
+    // What CEF and WebView2 call reads the https address and no other.
+    assert_eq!(url_path(https), Some("/a%20b.html"));
+    assert_eq!(url_path(webkit), None);
+}
+
+#[test]
+fn a_webkit_page_address_is_escaped_like_the_https_one() {
+    let outer = Scratch::new("webkit-url");
+    let source = "pages \u{fc}/x y 100%#.html";
+    outer.file(source, "<p>");
+    let absolute = outer.0.join(source);
+
+    let https = page_url(&outer.0, &absolute.to_string_lossy());
+    let webkit = page_url_on(Origin::WebKit, &outer.0, &absolute.to_string_lossy());
+
+    assert_eq!(
+        webkit,
+        "sucrose-wallpaper://sucrose.wallpaper.engine/pages%20%C3%BC/x%20y%20100%25%23.html"
+    );
+    assert_eq!(
+        https.strip_prefix(Origin::Https.as_str()),
+        webkit.strip_prefix(WEBKIT_ORIGIN)
+    );
+    // The same resolver reads the address back.
+    let reply = plan_on(Origin::WebKit, &webkit, None, &[&outer.0]);
+    assert_eq!((reply.status, reply.mime), (200, "text/html"));
+    assert!(matches!(reply.content, Content::File { len: 3, .. }));
+    assert_eq!(page_url_on(Origin::WebKit, &outer.0, ""), WEBKIT_ORIGIN);
+}
+
+#[test]
+fn a_refused_path_is_refused_on_both_origins() {
+    let outer = Scratch::new("both");
+    outer.file("secret.txt", "secret");
+    outer.file("theme/index.html", "<html>");
+    outer.file("theme/sub/page.html", "<p>");
+    let theme = outer.0.join("theme");
+    let long = format!("/{}", "a".repeat(5000));
+
+    for origin in [Origin::Https, Origin::WebKit] {
+        let status = |url: &str| plan_on(origin, url, None, &[&theme]).status;
+        let base = origin.as_str().trim_end_matches('/');
+        for (path, _) in traversal_vectors(&long) {
+            let shown: String = path.chars().take(40).collect();
+            assert_eq!(status(&format!("{base}{path}")), 404, "{origin:?} {shown}");
+        }
+        // The control: the same origin serves a file that is in the folder.
+        assert_eq!(status(&format!("{base}/index.html")), 200, "{origin:?}");
+    }
+
+    let scheme = Origin::WebKit.scheme();
+    for url in [
+        format!("{scheme}://other.example/index.html"),
+        format!("{scheme}://sucrose.wallpaper.engine.evil.example/index.html"),
+        format!("{scheme}://sucrose.wallpaper.engine:443/index.html"),
+        format!("{scheme}://user@sucrose.wallpaper.engine/index.html"),
+        format!("{scheme}:/sucrose.wallpaper.engine/index.html"),
+    ] {
+        assert_eq!(plan_on(Origin::WebKit, &url, None, &[&theme]).status, 404, "{url}");
+    }
 }

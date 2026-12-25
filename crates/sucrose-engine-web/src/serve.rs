@@ -147,6 +147,12 @@ pub fn plan(url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
     }
 }
 
+/// [`plan`] on `origin`.
+#[must_use]
+pub fn plan_on(_origin: origin::Origin, url: &str, range: Option<&str>, roots: &[&Path]) -> Reply {
+    plan(url, range, roots)
+}
+
 /// The most bytes of one partial reply an adapter that has to hold the body in memory (WebView2) sends: 4 MiB. A
 /// browser asks for `bytes=0-` of a long video and takes a shorter 206, then asks again from where it ended, so the cap
 /// costs round trips and never correctness. CEF streams a range from the file and does not use it.

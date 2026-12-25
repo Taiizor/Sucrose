@@ -179,6 +179,19 @@ pub fn generated_url(page: GeneratedPage, theme_dir: &Path, source: &str) -> Res
     Ok(url)
 }
 
+/// [`generated_url`] on `origin`.
+///
+/// # Errors
+/// See [`generated_url`].
+pub fn generated_url_on(
+    _origin: crate::origin::Origin,
+    page: GeneratedPage,
+    theme_dir: &Path,
+    source: &str,
+) -> Result<String, PageError> {
+    generated_url(page, theme_dir, source)
+}
+
 /// Makes sure `path` holds exactly `bytes`, with `rename` as the way a finished temporary file replaces it. An identical
 /// file is not touched (`Ok(false)`). A different or missing one is written to a temporary file next to it and renamed
 /// over it (`Ok(true)`), so a reader never sees half a page. When the rename is refused (another renderer has the

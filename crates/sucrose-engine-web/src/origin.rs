@@ -23,6 +23,52 @@ pub const HOST: &str = "sucrose.wallpaper.engine";
 /// The longest URL path (bytes, before decoding) the resolver looks at; a longer one is refused.
 pub const MAX_PATH_BYTES: usize = 2048;
 
+/// The custom scheme of [`WEBKIT_ORIGIN`].
+pub const WEBKIT_SCHEME: &str = "sucrose-wallpaper";
+/// The origin of the pages in WKWebView (06-CONTEXT D-41).
+pub const WEBKIT_ORIGIN: &str = "sucrose-wallpaper://sucrose.wallpaper.engine/";
+
+/// The origin a web engine serves theme pages from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// [`ORIGIN`].
+    Https,
+    /// [`WEBKIT_ORIGIN`].
+    WebKit,
+}
+
+impl Origin {
+    /// The address of the origin.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Https => ORIGIN,
+            Self::WebKit => WEBKIT_ORIGIN,
+        }
+    }
+
+    /// The scheme of the origin.
+    #[must_use]
+    pub const fn scheme(self) -> &'static str {
+        match self {
+            Self::Https => "https",
+            Self::WebKit => WEBKIT_SCHEME,
+        }
+    }
+}
+
+/// [`url_path`] on `origin`.
+#[must_use]
+pub fn url_path_on(_origin: Origin, url: &str) -> Option<&str> {
+    url_path(url)
+}
+
+/// [`page_url`] on `origin`.
+#[must_use]
+pub fn page_url_on(_origin: Origin, theme_dir: &Path, source: &str) -> String {
+    page_url(theme_dir, source)
+}
+
 /// Why a request path was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Reject {
