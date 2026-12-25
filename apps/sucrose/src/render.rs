@@ -273,7 +273,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // YouTube) applies the volume in the page, so its sessions are only kept at full volume, and so is a WebView2 theme
     // page, which takes its level from Sucrose's page script because its sessions belong to the msedgewebview2.exe other
     // WebView2 applications share (D-045, FLAG-04-51). libVLC's and Media Foundation's
-    // volume is their session's level, so the controller carries it (below). mpv applies the volume in its
+    // volume is their session's level, so the controller carries it (below); AVFoundation's is its player's own. mpv applies the volume in its
     // own player, so its controller only keeps this process's session at full volume while it plays the sound: Windows
     // starts a session at the level it kept for the executable, which a killed web renderer can have left low. The
     // built-in GIF renderer plays no sound.
@@ -320,6 +320,12 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // stream's peak did not change (plan 04-77). The session level is what the audio probe measures, so the controller
         // carries the wallpaper volume on the sessions like libVLC's and mutes the media engine's stream, never a session
         // (D-045). The renderer starts as a follower: it plays sound once the service names it the master.
+        // macOS has no volume per process, so AVFoundation's player takes the same level as its own volume.
+        let at = if sucrose_platform::current().capabilities().audio_session_volume {
+            VolumeAt::Sessions
+        } else {
+            VolumeAt::Engine
+        };
         let controller = Arc::new(AudioController::new(
             Arc::from(sucrose_platform::current()),
             Arc::clone(&engine),
@@ -327,7 +333,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             REAPPLY,
             assignment.settings.volume,
             None,
-            VolumeAt::Sessions,
+            at,
         ));
         controller.set_follower(true);
         Some(controller)
@@ -751,6 +757,10 @@ fn start_engine(
         }
         EngineId::OsWebView => sucrose_engine_webview2::engine::start(wid, assignment, hooks()),
         EngineId::BuiltInGif => sucrose_engine_gif::engine::start(wid, assignment, hooks()),
+        // AVFoundation where this build has it; else Media Foundation, whose own answer covers a system with neither.
+        EngineId::BuiltInVideo if sucrose_engine_avf::BUILT => {
+            sucrose_engine_avf::engine::start(wid, assignment, hooks())
+        }
         EngineId::BuiltInVideo => sucrose_engine_mf::engine::start(wid, assignment),
         EngineId::AppEmbedder => app::start(wid, assignment, hooks()),
     }

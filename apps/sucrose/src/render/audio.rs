@@ -14,7 +14,8 @@
 //! A WebView2 theme page takes its level from Sucrose's page script instead ([`VolumeAt::PageScript`], FLAG-04-51): the
 //! sessions belong to the `msedgewebview2.exe` that other WebView2 applications share, so they stay at full level and a
 //! renderer killed with its service leaves no lowered level behind. A CEF theme page does the same where the OS has no
-//! volume per process (macOS). Where there is none, a controller whose page applies its level itself starts no worker.
+//! volume per process (macOS). Where there is none, a controller whose page applies its level itself starts no worker,
+//! and the built-in video player takes the level as its own volume ([`VolumeAt::Engine`]).
 
 use std::{
     sync::{
@@ -95,7 +96,8 @@ pub fn audio_state(global: u8, set: Option<SucroseLevels>, follower: bool, at: V
     } else {
         f64::from(global) / 100.0 * volume / 100.0
     };
-    let session = (!muted).then_some(level as f32);
+    // An engine that carries the level itself leaves the sessions alone.
+    let session = (!muted && at != VolumeAt::Engine).then_some(level as f32);
     AudioState { session, muted }
 }
 

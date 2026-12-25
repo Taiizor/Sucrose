@@ -1903,7 +1903,9 @@ impl Status {
     }
 
     /// The tray tooltip: the same sentence, cut to what the notification area keeps. While another engine than the
-    /// configured one plays, it says so instead (D-11); the theme title is left out, so nothing important is cut.
+    /// configured one plays because that one is not available, it says so instead (D-11); the theme title is left out, so
+    /// nothing important is cut. A file the configured engine cannot decode leaves the ordinary sentence: the engine is
+    /// there, and the Portal says why another plays.
     fn tooltip(&self) -> String {
         match self {
             Self::Starting {
@@ -1911,7 +1913,7 @@ impl Status {
             }
             | Self::Playing {
                 fallback: Some(note), ..
-            } => sucrose_platform::truncate_tooltip(&i18n::tr_with(
+            } if note.cause == FallbackCause::Unavailable => sucrose_platform::truncate_tooltip(&i18n::tr_with(
                 "Service.Tooltip.Fallback",
                 &[
                     ("playing", &engines::tray_label(note.playing)),
@@ -7522,9 +7524,22 @@ impl Fleet {
     /// Takes the placement of the settings and the jobs of the themes it names besides the selected one.
     fn configure(&mut self, placement: Placement, others: BTreeMap<String, Job>) {
         self.placement = placement;
-        for (folder, job) in others {
-            self.fallbacks.set(job.kind, job.fallback.clone());
-            self.jobs.insert(folder, job);
+        self.jobs.extend(others);
+        self.refresh_fallbacks();
+    }
+
+    /// Takes the note of every wallpaper type from the jobs as they are now: the first one any job of the type has, the
+    /// selected theme's first, and none when no job has one. Per display one monitor's file can need a stand-in while
+    /// another's of the same type does not (06-CONTEXT D-57 (2)), whichever job came last.
+    fn refresh_fallbacks(&mut self) {
+        for &kind in PLAYABLE {
+            let note = self
+                .job()
+                .into_iter()
+                .chain(self.jobs.values())
+                .filter(|job| job.kind == kind)
+                .find_map(|job| job.fallback.clone());
+            self.fallbacks.set(kind, note);
         }
     }
 
@@ -9523,8 +9538,8 @@ impl Fleet {
                 }
             }
         }
-        self.fallbacks.set(job.kind, job.fallback.clone());
         self.jobs.insert(folder, job);
+        self.refresh_fallbacks();
     }
 
     /// Applies a live setting `message` (loop, shuffle or stretch) to what plays: the job and the shared assignments, so a
@@ -9585,6 +9600,7 @@ impl Fleet {
                 .map(|entry| entry.theme.clone()),
         );
         self.jobs.retain(|folder, _| keep.contains(folder));
+        self.refresh_fallbacks();
         self.prune_time_bases();
     }
 
@@ -10222,7 +10238,14 @@ fn job_for(
         .to_owned();
     let kind = theme.info.kind;
     let configured = configured_engine(engine, kind);
-    let picked = engines::pick(engines, kind, configured, &|_| None)?;
+    // The built-in player of macOS cannot decode every video: the file's own bytes say so before it is chosen.
+    let picked = engines::pick(engines, kind, configured, &|_| {
+        engines::built_in_refusal(
+            sucrose_engine_avf::BUILT,
+            Path::new(&source),
+            sucrose_engine_avf::refusal::av1_decoder,
+        )
+    })?;
     let chosen = picked.engine;
     let properties_kind = properties::kind_for(kind, chosen, &theme.dir);
     let properties = properties_kind.and_then(|properties_kind| working_copy_path(&theme.dir, properties_kind));
@@ -10651,7 +10674,12 @@ mod tests {
             assert_eq!(fleet.fallbacks.notes(), [codec_note()]);
         }
         // The same at the start of Sucrose, where the selected theme's job comes first.
-        let mut fleet = Fleet::new(Some(webm.clone()), 100, SharedAssignments::default(), installed_engines());
+        let mut fleet = Fleet::new(
+            Some(webm.clone()),
+            100,
+            SharedAssignments::default(),
+            installed_engines(),
+        );
         fleet.configure(
             Placement {
                 selected: "webm".to_owned(),

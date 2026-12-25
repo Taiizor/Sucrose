@@ -5,6 +5,7 @@
 //! Portal asks; a fallback applies to the current run, the configured engine stays in the settings (D-11).
 
 use std::{
+    cell::RefCell,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
@@ -15,6 +16,7 @@ use sucrose_engine::{
     Availability, EngineId, Hint, Unsupported, VC_REDIST_MIN, WEBVIEW2_FLOOR, choose_engine, fallback_order,
     os_web_view_name, version_at_least, version_newer_than,
 };
+use sucrose_engine_avf::refusal::{self, Refusal};
 use sucrose_ipc::portal::{EngineReportView, EngineState, EngineStateView, FallbackView, HintView, OfferedView};
 use sucrose_platform::{Arch, Platform, VcRedist};
 
@@ -471,7 +473,11 @@ fn detect_with(
         EngineId::Cef => cef_state(exe_dir, exists, lacks_code, vc_missing.clone()),
         EngineId::OsWebView => os_web_view_state(sucrose_engine_webkit::BUILT, os_web_view_version),
         EngineId::BuiltInGif => built_in_gif_state(sucrose_engine_gif::BUILT),
-        EngineId::BuiltInVideo => built_in_video_state(sucrose_engine_mf::BUILT, None),
+        // AVFoundation is the system's, as the OS web view beside it is: it carries the version of macOS.
+        EngineId::BuiltInVideo => built_in_video_state(
+            sucrose_engine_mf::BUILT || sucrose_engine_avf::BUILT,
+            os_web_view_version.filter(|_| sucrose_engine_avf::BUILT),
+        ),
         EngineId::AppEmbedder => app_embedder_state(sucrose_platform::app::EMBED_BUILT),
     })
 }
@@ -508,11 +514,45 @@ fn built_in_gif_state(built: bool) -> Availability {
     }
 }
 
-/// The built-in video player (Media Foundation): part of the executable like the GIF renderer, so it is installed wherever it is
-/// built (Windows, D-002) and has no files and no version of its own; which codecs it plays is the Windows installation's.
+/// The built-in video player (Media Foundation on Windows, AVFoundation on macOS): part of the executable like the GIF
+/// renderer, so it is installed wherever it is built (D-002) and has no files. On macOS it is the system's and carries
+/// `system`, the version of macOS (06-CONTEXT D-20); which codecs it plays is the OS installation's.
 fn built_in_video_state(built: bool, system: Option<&str>) -> Availability {
-    let _ = system;
-    built_in_gif_state(built)
+    if built {
+        Availability::Installed {
+            version: system.map(str::to_owned),
+        }
+    } else {
+        Availability::Unsupported {
+            why: Unsupported::NotInThisBuild,
+        }
+    }
+}
+
+/// Why the built-in video player of macOS cannot play the file at `source`, one clause; `None` when only the player can
+/// tell. The answer comes from the file's bytes, never from its name, and nothing of AVFoundation is loaded for it;
+/// `av1` says whether this Mac decodes AV1 and is asked only about an AV1 file. A file that cannot be read gives
+/// `None`: the renderer reports it when it opens it. `built` is false where that player is not in the build, and then
+/// nothing is read.
+pub fn built_in_refusal(built: bool, source: &Path, av1: fn() -> bool) -> Option<String> {
+    // Only a regular file is opened: opening a named pipe would hold the service up.
+    if !built || !std::fs::metadata(source).is_ok_and(|found| found.is_file()) {
+        return None;
+    }
+    let mut file = std::fs::File::open(source).ok()?;
+    let format = match refusal::refusal(&mut file, false).ok()?? {
+        Refusal::Matroska => "WebM".to_owned(),
+        Refusal::Codec(codec) => match codec.as_str() {
+            "vp08" => "VP8".to_owned(),
+            "vp09" => "VP9".to_owned(),
+            "av01" if av1() => return None,
+            "av01" => "AV1".to_owned(),
+            _ => codec,
+        },
+    };
+    Some(format!(
+        "the file is {format} and macOS's own player does not decode it"
+    ))
 }
 
 /// CEF: built for this architecture, its files there ([`cef_files_state`]) and its prerequisite installed.
@@ -685,14 +725,30 @@ pub struct Picked {
 /// Chooses the engine that plays a wallpaper of `kind` from `report` (D-11): the configured engine when it is
 /// available, otherwise the first of the fallback order that is. With no engine available the error is the sentence
 /// the tray and the Portal show, with the hint for the configured engine when it has one.
+///
+/// `refusal` says why an engine that is here cannot decode the wallpaper's file. It is asked about the built-in video
+/// player only, only for a Video theme and only when the choice comes to that engine; a refusing engine counts as
+/// unavailable for this choice, as the configured one and as a stand-in (06-CONTEXT D-57 (2)).
 pub fn pick(
     report: &EngineReport,
     kind: WallpaperType,
     configured: EngineType,
     refusal: &dyn Fn(EngineId) -> Option<String>,
 ) -> Result<Picked, String> {
-    let _ = refusal;
-    let choice = choose_engine(kind, configured, &|engine| report.availability_for(kind, engine));
+    let refused = RefCell::new(None);
+    let choice = choose_engine(kind, configured, &|engine| {
+        let state = report.availability_for(kind, engine);
+        if engine != EngineId::BuiltInVideo || kind != WallpaperType::Video || !state.is_available() {
+            return state;
+        }
+        let Some(reason) = refusal(engine) else {
+            return state;
+        };
+        refused.replace(Some(reason));
+        Availability::Unsupported {
+            why: Unsupported::NotInThisBuild,
+        }
+    });
     let Some(engine) = choice.engine else {
         let hint = choice
             .fell_back_from
@@ -708,12 +764,20 @@ pub fn pick(
             None => NO_ENGINE.to_owned(),
         });
     };
-    let fallback = choice.fell_back_from.map(|(wanted, availability)| FallbackNote {
-        kind,
-        configured: wanted,
-        playing: engine,
-        reason: reason_text(wanted, &availability),
-        cause: FallbackCause::Unavailable,
+    let fallback = choice.fell_back_from.map(|(wanted, availability)| {
+        // The file is the reason only where the configured engine is the one that refused it.
+        let refused = refused.take().filter(|_| wanted == EngineId::BuiltInVideo);
+        let (cause, reason) = match refused {
+            Some(reason) => (FallbackCause::Codec, reason),
+            None => (FallbackCause::Unavailable, reason_text(wanted, &availability)),
+        };
+        FallbackNote {
+            kind,
+            configured: wanted,
+            playing: engine,
+            reason,
+            cause,
+        }
     });
     Ok(Picked { engine, fallback })
 }
@@ -1480,7 +1544,13 @@ mod tests {
         assert!(EngineId::AppEmbedder.supports(WallpaperType::Application));
         assert_eq!(EngineId::AppEmbedder.to_legacy(), EngineType::AuroraLive);
         if cfg!(windows) {
-            let picked = pick(&report, WallpaperType::Application, EngineType::AuroraLive, &refuses_nothing).expect("Application plays");
+            let picked = pick(
+                &report,
+                WallpaperType::Application,
+                EngineType::AuroraLive,
+                &refuses_nothing,
+            )
+            .expect("Application plays");
             assert_eq!(picked.engine, EngineId::AppEmbedder);
             assert!(picked.fallback.is_none());
         }
@@ -1743,7 +1813,7 @@ mod tests {
             (note.configured, note.cause),
             (EngineId::Mpv, FallbackCause::Unavailable)
         );
-        assert!(note.reason.contains("files of mpv are missing"), "{}", note.reason);
+        assert_eq!(note.reason, "its files are missing");
         // The file is not read for a choice that never considers the built-in player.
         let picked = pick(
             &only(&[EngineId::Mpv, EngineId::BuiltInVideo]),
@@ -1753,6 +1823,26 @@ mod tests {
         )
         .expect("an engine");
         assert_eq!(picked.engine, EngineId::Mpv);
+    }
+
+    #[test]
+    fn the_built_in_players_refusal_is_read_from_the_files_bytes() {
+        let folder = Folder::with(&["not-a-video.webm"]);
+        let file = folder.0.join("video.mp4");
+        // The header of a WebM file under another name: the name does not count.
+        let header = [0x1A, 0x45, 0xDF, 0xA3, 0x87, 0x42, 0x82, 0x84, b'w', b'e', b'b', b'm'];
+        std::fs::write(&file, header).expect("write a scratch file");
+
+        assert_eq!(built_in_refusal(true, &file, || false).as_deref(), Some(WEBM));
+        assert_eq!(built_in_refusal(false, &file, || false), None, "not in this build");
+        // What cannot be judged or read is left to the player.
+        for path in [
+            folder.0.join("not-a-video.webm"),
+            folder.0.join("missing"),
+            folder.0.clone(),
+        ] {
+            assert_eq!(built_in_refusal(true, &path, || false), None, "{}", path.display());
+        }
     }
 
     #[test]
