@@ -37,19 +37,19 @@ use std::{
     process::{self, Child, Command, Stdio},
     sync::{Once, OnceLock, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use common::{
     ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     log_instant, log_span,
     macos::{
-        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, TOLERANCE, WRONG,
-        WebServer, blocks_problem, connected_renderer, crashes, end_problem, evidence_dir, free_developer_port,
-        helpers_of, last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value, pid_of, process_table,
-        program_name, quadrant_blocks, run_tool, screenshot_problem, send_signal, stop_service, virtual_displays,
-        wait_seen, webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme,
-        write_needle_web_theme, wrong_blocks,
+        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, QUADRANTS, STEP_MS, STEPS,
+        TOLERANCE, WRONG, WebServer, blocks_problem, connected_renderer, crashes, end_problem, evidence_dir,
+        free_developer_port, helpers_of, last_run, needle_apng, needle_gif, needle_page, needle_theme, page_value,
+        pid_of, process_table, program_name, quadrant_blocks, run_tool, screenshot_problem, send_signal, step_seen,
+        stop_service, virtual_displays, wait_seen, webm_fixture, with_duration, write_needle_gif_theme,
+        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
     wait_for_engines, write_video_theme,
@@ -3353,6 +3353,313 @@ fn the_app_says_why_a_webm_plays_with_mpv() {
     app.end_portal();
     close_the_app(&mut app);
     app.passed();
+    passed(NAME);
+}
+
+/// The six engines of macOS, in the order the tests of 06-47 take them.
+const EVERY_ENGINE: [&Engine; 6] = [&MPV, &VLC, &BUILT_IN_PLAYER, &BUILT_IN_GIF, &CEF, &WEBKIT];
+
+/// The name of `engine` in the measurement lines of 06-47.
+fn measured_name(engine: &Engine) -> &'static str {
+    match engine.engine_type {
+        EngineType::NebulaLive => "avfoundation",
+        EngineType::XavierLive => "gif",
+        _ => engine.short,
+    }
+}
+
+/// How long the covering window of the cover test stays.
+const COVERED: Duration = Duration::from_secs(20);
+
+/// The length of `silent.mp4` of `MakeVideo.swift`, in seconds: the clock engines play it in the cover test.
+const SILENT_SECONDS: f64 = 6.0;
+
+/// The line of the platform that says a process holds the activity of a playing wallpaper (D-087).
+const ACTIVITY_BEGAN: &str = "the playing activity began";
+
+/// Milliseconds since the Unix epoch: the clock a page reads with `Date.now()`.
+fn unix_ms() -> u64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock after 1970");
+    u64::try_from(since.as_millis()).expect("a time that fits")
+}
+
+/// The page of the cover test: each frame fills it with the step the wall clock gives, it counts its frames and the runs
+/// of a 50 ms timer by the second, and twice a second it posts the counts of the last 90 s with the changes of
+/// `document.visibilityState`.
+fn counting_page() -> Vec<u8> {
+    let colours = STEPS
+        .map(|[red, green, blue]| format!("'rgb({red},{green},{blue})'"))
+        .join(",");
+    let script = format!(
+        "const colours=[{colours}],buckets={{}},states=[];\
+         function count(kind){{const second=Math.floor(Date.now()/1000);\
+         (buckets[second]||(buckets[second]={{f:0,t:0}}))[kind]++;}}\
+         function draw(){{count('f');\
+         document.body.style.background=colours[Math.floor(Date.now()/{STEP_MS})%8];requestAnimationFrame(draw);}}\
+         requestAnimationFrame(draw);setInterval(()=>count('t'),50);\
+         document.addEventListener('visibilitychange',()=>states.push([Date.now(),document.visibilityState]));\
+         setInterval(()=>{{const now=Math.floor(Date.now()/1000);\
+         for(const second of Object.keys(buckets)){{if(second<now-90){{delete buckets[second];}}}}\
+         fetch('/post/counts',{{method:'POST',body:JSON.stringify({{buckets,states}})}});}},500);"
+    );
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle counter</title>\
+         <style>html,body{{margin:0;width:100%;height:100%;overflow:hidden}}</style></head>\
+         <body><script>{script}</script></body></html>"
+    )
+    .into_bytes()
+}
+
+/// What the counting page posted last.
+fn counts(server: &WebServer) -> Result<Value, String> {
+    let body = server.latest_post("counts").ok_or("the page posted no counts")?;
+    serde_json::from_slice(&body).map_err(|error| format!("the counts: {error}"))
+}
+
+/// The frames (`f`) or timer runs (`t`) the page counted in the whole seconds from `from` to before `to`.
+fn counted(counts: &Value, kind: &str, from: u64, to: u64) -> u64 {
+    (from..to)
+        .filter_map(|second| counts["buckets"][second.to_string()][kind].as_u64())
+        .sum()
+}
+
+/// Requires the covering window of the fixture to be all a person sees in the middle of the main display.
+fn require_covered(path: &Path) {
+    wait_until("the covering window over the display", PICTURE_LIMIT, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, path) {
+            return Err(problem);
+        }
+        let pixels = region(path, MIDDLE)?;
+        let green = pixels
+            .iter()
+            .filter(|[red, green, blue]| *green > 180 && *red < 150 && *blue < 120)
+            .count();
+        let share = green as f64 / pixels.len().max(1) as f64;
+        (share > 0.95)
+            .then_some(())
+            .ok_or_else(|| format!("only {share:.3} of the middle is the covering window"))
+    });
+}
+
+/// Covers the main display with the fixture's window for [`COVERED`] and takes it away. Returns when it came and went,
+/// by [`unix_ms`].
+fn cover_for_a_while(fixture: &mut Fixture, path: &Path) -> (u64, u64) {
+    let started = Instant::now();
+    let came = unix_ms();
+    fixture.expect("window borderless 0", "window shown");
+    require_covered(path);
+    thread::sleep(COVERED.saturating_sub(started.elapsed()));
+    fixture.expect("window close", "window closed");
+    (came, unix_ms())
+}
+
+/// The clock readings the master published, as the time of the line and the position in seconds.
+fn clock_readings(log: &str) -> Vec<(f64, f64)> {
+    log.lines()
+        .filter(|line| line.contains("clock published"))
+        .filter_map(|line| Some((log_instant(line)?, field_number(line, "position_s")?)))
+        .collect()
+}
+
+/// How far a video of [`SILENT_SECONDS`] that loops went from the first of `readings` to the last, and how long that
+/// took by the log, both in seconds. Two readings are about a second apart, so a step back of more than half the video is
+/// its end.
+fn went_by(readings: &[(f64, f64)]) -> (f64, f64) {
+    let video: f64 = readings
+        .windows(2)
+        .map(|pair| {
+            let step = pair[1].1 - pair[0].1;
+            if step < -SILENT_SECONDS / 2.0 {
+                step + SILENT_SECONDS
+            } else {
+                step
+            }
+        })
+        .sum();
+    let (Some(first), Some(last)) = (readings.first(), readings.last()) else {
+        return (0.0, 0.0);
+    };
+    (video, log_span(first.0, last.0))
+}
+
+/// The cover test of an engine with a clock: its video goes on as the clock does while nothing of it can be seen, and
+/// shows and moves afterwards. Returns the measurement line's words.
+fn covered_video(engine: &Engine, fixture: &mut Fixture, stage: &mut Stage) -> String {
+    let name = measured_name(engine);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/macos-video/silent.mp4");
+    assert!(
+        file.is_file(),
+        "no video at {}: run the make-video step of MakeVideo.swift",
+        file.display()
+    );
+    write_video_theme(&stage.service, "needle-silent", &file);
+    stage.apply("needle-silent");
+    let renderer = stage.playing(1, engine)[0];
+    let folder = shot_folder(&stage.service.dir);
+    // The last reading before the cover is the first one counted.
+    let first = wait_until("three clock readings", PICTURE_LIMIT, || {
+        let readings = clock_readings(&stage.slot_log(renderer.slot)).len();
+        (readings >= 3)
+            .then(|| readings - 1)
+            .ok_or_else(|| stage.slot_log(renderer.slot))
+    });
+    cover_for_a_while(fixture, &folder.join(format!("{name}-covered.png")));
+    let at_uncover = clock_readings(&stage.slot_log(renderer.slot)).len();
+    let readings = wait_until("a clock reading after the uncover", PICTURE_LIMIT, || {
+        let readings = clock_readings(&stage.slot_log(renderer.slot));
+        (readings.len() > at_uncover)
+            .then(|| readings[first..=at_uncover].to_vec())
+            .ok_or_else(|| stage.slot_log(renderer.slot))
+    });
+    let (video, wall) = went_by(&readings);
+    println!(
+        "macos engines: {name}: {} clock readings over the cover, the video went {video:.2} s in {wall:.2} s{}",
+        readings.len(),
+        stage.drawn()
+    );
+    assert!(
+        (18.0..=23.0).contains(&video) && (video - wall).abs() <= 2.0,
+        "{name}: the video went {video:.2} s in {wall:.2} s: {readings:?}"
+    );
+    thread::sleep(Duration::from_secs(2));
+    sees_the_bar_move(&folder.join(format!("{name}-uncovered.png")));
+    let log = stage.slot_log(renderer.slot);
+    assert!(
+        log.contains(ACTIVITY_BEGAN),
+        "{name}: the renderer holds no activity: {log}"
+    );
+    format!("clock {video:.1} frames none timers none{}", stage.drawn())
+}
+
+/// The cover test of the built-in GIF renderer, which has no clock and no page: its steps move afterwards.
+fn covered_gif(fixture: &mut Fixture, display: &FixtureDisplay, stage: &mut Stage) -> String {
+    write_steps_gif_theme(&stage.library(), "needle-steps", 1);
+    stage.apply("needle-steps");
+    let renderer = stage.playing(1, &BUILT_IN_GIF)[0];
+    let folder = shot_folder(&stage.service.dir);
+    thread::sleep(Duration::from_secs(3));
+    cover_for_a_while(fixture, &folder.join("gif-covered.png"));
+    thread::sleep(Duration::from_secs(2));
+    let path = folder.join("gif-uncovered.png");
+    let mut seen = Vec::new();
+    wait_until("two steps after the uncover", PICTURE_LIMIT, || {
+        if let Some(problem) = screenshot_problem("macos engines", 1, &path) {
+            return Err(problem);
+        }
+        if let Some(step) = step_seen(&path, display)
+            && !seen.contains(&step)
+        {
+            seen.push(step);
+        }
+        (seen.len() >= 2).then_some(()).ok_or_else(|| format!("steps {seen:?}"))
+    });
+    let log = stage.slot_log(renderer.slot);
+    assert!(
+        log.contains(ACTIVITY_BEGAN),
+        "gif: the renderer holds no activity: {log}"
+    );
+    "clock none frames none timers none".to_owned()
+}
+
+/// The cover test of a web engine: the page draws and counts before the cover, and within 2 s after it shows the step the
+/// wall clock gives again. What it counted while covered is printed, not required: it rests or it plays on, as the
+/// engine does.
+fn covered_page(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay, stage: &mut Stage) -> String {
+    let name = measured_name(engine);
+    let server = WebServer::start();
+    server.put("/counter", "text/html", counting_page());
+    needle_theme(&stage.library(), "needle-counter", 1, &server.url("/counter"));
+    stage.apply("needle-counter");
+    let renderer = stage.playing(1, engine)[0];
+    let folder = shot_folder(&stage.service.dir);
+    thread::sleep(Duration::from_secs(3));
+    // Nothing covers it yet: a page that rested now would rest a wallpaper a person sees (06-CONTEXT D-57 (9)).
+    let second = unix_ms() / 1000;
+    let uncovered = wait_until("frames of the uncovered page", PICTURE_LIMIT, || {
+        let counts = counts(&server)?;
+        let frames = counted(&counts, "f", second, second + 3);
+        (unix_ms() / 1000 >= second + 3 && frames > 0)
+            .then_some(frames)
+            .ok_or_else(|| format!("{frames} frames; {}", stage.slot_log(renderer.slot)))
+    });
+    let (came, went) = cover_for_a_while(fixture, &folder.join(format!("{name}-covered.png")));
+    thread::sleep(Duration::from_secs(2));
+    let path = folder.join(format!("{name}-uncovered.png"));
+    // Twice, so that an old picture that stayed cannot pass by its step alone.
+    for look in 0..2 {
+        let before = unix_ms();
+        if let Some(problem) = screenshot_problem("macos engines", 1, &path) {
+            panic!("{problem}");
+        }
+        let after = unix_ms();
+        let allowed: Vec<usize> = (before / u64::from(STEP_MS) - 1..=after / u64::from(STEP_MS) + 1)
+            .map(|step| usize::try_from(step % 8).expect("a small step"))
+            .collect();
+        let seen = step_seen(&path, display);
+        assert!(
+            seen.is_some_and(|seen| allowed.contains(&seen)),
+            "{name}: look {look} {} ms after the uncover shows step {seen:?}, the clock gives {allowed:?}",
+            before.saturating_sub(went)
+        );
+        thread::sleep(Duration::from_millis(700));
+    }
+    // Frames again in the two whole seconds after the one the window went in.
+    let counts = wait_until("counts after the uncover", PICTURE_LIMIT, || {
+        let counts = counts(&server)?;
+        let back = counted(&counts, "f", went / 1000 + 1, went / 1000 + 3);
+        (unix_ms() / 1000 >= went / 1000 + 3 && back > 0)
+            .then_some(counts.clone())
+            .ok_or_else(|| format!("{back} frames in the 2 s after the uncover: {counts}"))
+    });
+    // The whole seconds well inside the cover: the window takes about a second to come.
+    let (from, to) = (came / 1000 + 3, went / 1000);
+    let frames = counted(&counts, "f", from, to);
+    let timers = counted(&counts, "t", from, to);
+    println!(
+        "macos engines: {name}: uncovered {uncovered} frames in 3 s; covered for {} whole seconds {frames} frames and \
+         {timers} runs of a 50 ms timer; visibility changes {}",
+        to.saturating_sub(from),
+        counts["states"]
+    );
+    let log = stage.slot_log(renderer.slot);
+    assert!(
+        log.contains(ACTIVITY_BEGAN),
+        "{name}: the renderer holds no activity: {log}"
+    );
+    format!("clock none frames {frames} timers {timers}")
+}
+
+/// What covering does to a wallpaper, engine by engine (D-087): no rule acts, another application's window covers the
+/// whole display for 20 s, and the wallpaper has kept its time and moves again.
+#[test]
+#[ignore = "plays a theme with each engine and covers it with a window; rust.yml runs it on the macOS legs"]
+fn a_covered_wallpaper_keeps_its_time_and_comes_back() {
+    const NAME: &str = "a_covered_wallpaper_keeps_its_time_and_comes_back";
+    // CEF is one of the engines.
+    earlier_questions();
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    for engine in EVERY_ENGINE {
+        let name = measured_name(engine);
+        let mut stage = Stage::start(&format!("{name}-covered"), engine, &json!({}));
+        require_ready(NAME, &stage, engine);
+        let words = if engine.page {
+            covered_page(engine, &mut fixture, &display, &mut stage)
+        } else if engine.engine_type == EngineType::XavierLive {
+            covered_gif(&mut fixture, &display, &mut stage)
+        } else {
+            covered_video(engine, &mut fixture, &mut stage)
+        };
+        let service = service_log(&stage.service);
+        assert!(
+            service.contains(ACTIVITY_BEGAN),
+            "{name}: the service holds no activity: {service}"
+        );
+        println!("macos engines measurement covered {name} {words}");
+        stage.stop();
+    }
     passed(NAME);
 }
 

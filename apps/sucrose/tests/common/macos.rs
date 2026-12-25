@@ -1054,6 +1054,76 @@ pub fn wrong_blocks(
     Ok(wrong)
 }
 
+/// The eight colours of the step videos and pictures of the pause and sync tests (06-47), each shown for [`STEP_MS`], so
+/// that a loop lasts 4 s: the corners of the cube from 60 to 190, which no conversion of a video moves near another one
+/// or near black. `MakeVideo.swift` writes them in this order.
+pub const STEPS: [[u8; 3]; 8] = [
+    [60, 60, 60],
+    [190, 60, 60],
+    [60, 190, 60],
+    [60, 60, 190],
+    [190, 190, 60],
+    [190, 60, 190],
+    [60, 190, 190],
+    [190, 190, 190],
+];
+
+/// How long each step shows, in ms.
+pub const STEP_MS: u32 = 500;
+
+/// The step the capture `picture` of `display` shows, as its index in [`STEPS`], `None` when no one step fills it: five
+/// points clear of the menu bar and the Dock, each within [`TOLERANCE`] of the same colour. Prints what it read.
+pub fn step_seen(picture: &Path, display: &FixtureDisplay) -> Option<usize> {
+    const POINTS: [(f64, f64); 5] = [(0.25, 0.3), (0.75, 0.3), (0.5, 0.5), (0.25, 0.7), (0.75, 0.7)];
+    let shot = match image::open(in_srgb(picture)) {
+        Ok(shot) => shot.to_rgb8(),
+        Err(error) => {
+            println!(
+                "macos engines: the picture of CGDisplay{} cannot be read: {error}",
+                display.id
+            );
+            return None;
+        }
+    };
+    let (width, height) = shot.dimensions();
+    let at = |fraction: f64, size: u32| (fraction * f64::from(size)) as u32;
+    let found: Vec<[u8; 3]> = POINTS
+        .iter()
+        .filter_map(|&(x, y)| shot.get_pixel_checked(at(x, width), at(y, height)).map(|pixel| pixel.0))
+        .collect();
+    let step = STEPS.iter().position(|step| {
+        found.len() == POINTS.len()
+            && found
+                .iter()
+                .all(|got| got.iter().zip(step).all(|(got, want)| got.abs_diff(*want) <= TOLERANCE))
+    });
+    println!("macos engines: CGDisplay{} shows step {step:?}: {found:?}", display.id);
+    step
+}
+
+/// A Gif theme of the [`STEPS`], each shown as `frames` equal frames. More frames give the renderer more work without
+/// changing what a person sees.
+pub fn write_steps_gif_theme(library: &Path, name: &str, frames: u32) {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).expect("a repeating GIF");
+        let delay = image::Delay::from_numer_denom_ms(STEP_MS, frames);
+        for [red, green, blue] in STEPS {
+            let picture =
+                image::RgbaImage::from_pixel(NEEDLE_WIDTH, NEEDLE_HEIGHT, image::Rgba([red, green, blue, 255]));
+            for _ in 0..frames {
+                encoder
+                    .encode_frame(image::Frame::from_parts(picture.clone(), 0, 0, delay))
+                    .expect("a GIF frame");
+            }
+        }
+    }
+    let folder = needle_theme(library, name, 0, "steps.gif");
+    write_file(&folder.join("steps.gif"), &bytes);
+}
+
 /// Writes `SucroseInfo.json` of a theme into `<library>/<name>`, made if needed, and returns the folder.
 pub fn needle_theme(library: &Path, name: &str, kind: u8, source: &str) -> PathBuf {
     let folder = library.join(name);
@@ -1302,6 +1372,16 @@ impl WebServer {
         let mut site = self.site.lock().unwrap_or_else(PoisonError::into_inner);
         site.files
             .insert(path.to_owned(), (content_type.to_owned(), Arc::new(bytes)));
+    }
+
+    /// The body of the last post to `/post/<name>`, or `None` while there is none.
+    pub fn latest_post(&self, name: &str) -> Option<Vec<u8>> {
+        let site = self.site.lock().unwrap_or_else(PoisonError::into_inner);
+        let wanted = format!("/post/{name}");
+        site.posts.iter().rev().find_map(|(target, body)| {
+            let path = target.split_once('?').map_or(target.as_str(), |(path, _)| path);
+            (path == wanted).then(|| body.clone())
+        })
     }
 
     /// The query and the body of the first post to `/post/<name>`, or `None` while there is none.

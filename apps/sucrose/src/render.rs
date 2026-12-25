@@ -122,6 +122,74 @@ fn sucrose_start_levels(copy: Option<&str>) -> SucroseLevels {
 const CLOCK_PERIOD: Duration = Duration::from_secs(1);
 const CLOCK_POLL: Duration = Duration::from_millis(100);
 
+/// What happens to the wallpaper of a renderer, as far as its motion goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    /// Its first frame is shown.
+    Shown,
+    /// It was paused, at either level.
+    Paused,
+    Resumed,
+    /// The renderer is ending.
+    Ended,
+}
+
+/// Whether the wallpaper of a renderer moves (D-087): from its first frame to its end, except while it is paused.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moving {
+    shown: bool,
+    paused: bool,
+    ended: bool,
+}
+
+impl Moving {
+    fn note(&mut self, motion: Motion) {
+        match motion {
+            Motion::Shown => self.shown = true,
+            Motion::Paused => self.paused = true,
+            Motion::Resumed => self.paused = false,
+            Motion::Ended => self.ended = true,
+        }
+    }
+
+    fn moves(self) -> bool {
+        self.shown && !self.paused && !self.ended
+    }
+}
+
+/// Tells the OS while the wallpaper moves, so that it does not slow this process down meanwhile
+/// ([`Platform::set_playing_activity`]).
+struct PlayingActivity {
+    moving: Mutex<Moving>,
+    hold: Box<dyn Fn(bool) + Send + Sync>,
+}
+
+impl PlayingActivity {
+    fn new(hold: impl Fn(bool) + Send + Sync + 'static) -> Self {
+        Self {
+            moving: Mutex::default(),
+            hold: Box::new(hold),
+        }
+    }
+
+    /// Takes `motion` in and tells the OS whether the wallpaper moves now.
+    fn note(&self, motion: Motion) {
+        let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+        moving.note(motion);
+        // Told under the lock, so that two threads cannot tell it out of order; the platform does nothing when nothing
+        // changes.
+        (self.hold)(moving.moves());
+    }
+}
+
+impl std::fmt::Debug for PlayingActivity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlayingActivity")
+            .field("moving", &self.moving)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What the threads of a renderer share about its part in the master/follower scheme (D-02).
 #[derive(Debug)]
 struct SyncState {
@@ -141,6 +209,8 @@ struct SyncState {
     start_failed: AtomicBool,
     /// What a Heavy pause shares between the IPC thread and the surface thread (D-044).
     heavy: Arc<Heavy>,
+    /// The activity held while the wallpaper moves (D-087).
+    activity: Arc<PlayingActivity>,
 }
 
 /// The newest rectangle the service asked for, with the picture the surface shows a part of when there is one
@@ -225,17 +295,22 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let proxy = event_loop.proxy();
     // What a Heavy pause shares between the IPC thread and this one (D-044).
     let heavy = Arc::new(Heavy::default());
+    // macOS is asked not to slow this process down while its wallpaper moves (D-087).
+    let platform = sucrose_platform::current();
+    let activity = Arc::new(PlayingActivity::new(move |on| platform.set_playing_activity(on)));
     // An engine without a clock (a page) reports its own first frame, from the thread that owns the surface, through
     // its own handle on the connection.
     let playing_writer = connection.try_clone().ok().map(|writer| Arc::new(Mutex::new(writer)));
     let on_playing: Arc<dyn Fn() + Send + Sync> = {
         let writer = playing_writer.clone();
         let heavy = Arc::clone(&heavy);
+        let activity = Arc::clone(&activity);
         let proxy = proxy.clone();
         Arc::new(move || {
             if let Some(writer) = &writer {
                 tell_playing(&mut writer.lock().unwrap_or_else(PoisonError::into_inner));
             }
+            activity.note(Motion::Shown);
             heavy.first_frame_shown(&proxy);
         })
     };
@@ -379,6 +454,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         reloaded: AtomicBool::new(false),
         start_failed: AtomicBool::new(false),
         heavy: Arc::clone(&heavy),
+        activity: Arc::clone(&activity),
     });
     // The clock thread tells the service the wallpaper plays once the first frame is shown, and publishes the master's
     // clock. It is started before the connection moves into the reader thread, and joined before the engine is
@@ -420,6 +496,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     if has_clock && clock_thread.is_none() {
         // Nobody else will announce it: without a clock thread the wallpaper is reported as playing right away.
         tell_playing(&mut connection);
+        activity.note(Motion::Shown);
         heavy.first_frame_shown(&proxy);
     }
     // The reader thread only waits for the end of the session; the loop below must stay on this thread because the
@@ -578,6 +655,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         | LoopEvent::Power(_)
         | LoopEvent::EndSession => Flow::Continue,
     });
+    // Nothing moves from here on; the process's end would end the activity too.
+    activity.note(Motion::Ended);
     let surface_lost = surface.destroyed_externally();
     // Read before the engine is dropped: why a running engine can no longer show its wallpaper, when it knows.
     let runtime_failure = engine.runtime_failure();
@@ -929,6 +1008,8 @@ fn wait_for_close(
             // A Heavy pause is two steps: the Light pause now, the held picture and the engine's release after it (D-044).
             Ok(ToRenderer::Pause(paused)) => match sync.heavy.set_paused(engine, paused, pause_level, proxy) {
                 Ok(()) => {
+                    sync.activity
+                        .note(if paused { Motion::Paused } else { Motion::Resumed });
                     tracing::info!(paused, level = ?pause_level, "pause changed");
                     // A program cannot be paused from outside (PLAY-05): its controller silences its sessions instead.
                     if let Some(audio) = audio {
@@ -1408,6 +1489,7 @@ fn publish_clock(
         }
         if !announced {
             tell_playing(&mut connection);
+            sync.activity.note(Motion::Shown);
             heavy.first_frame_shown(proxy);
             announced = true;
         }
@@ -1425,6 +1507,8 @@ fn publish_clock(
             tracing::warn!(%error, "cannot publish the clock, the service is gone");
             return;
         }
+        // About one line a second on the master: where its video is, for a run that is read later.
+        tracing::debug!(position_s = tick.position_s, paused = tick.paused, "clock published");
         sent_once = true;
         last = Instant::now();
     }
@@ -1456,6 +1540,36 @@ mod tests {
         assert_eq!(volume_at(EngineId::Cef, false, true), VolumeAt::Sessions);
         assert_eq!(volume_at(EngineId::OsWebView, true, true), VolumeAt::GeneratedPage);
         assert_eq!(volume_at(EngineId::Cef, true, true), VolumeAt::GeneratedPage);
+    }
+
+    #[test]
+    fn the_activity_is_held_only_while_a_wallpaper_moves() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&told);
+        let activity = PlayingActivity::new(move |on| seen.lock().expect("the recording lock").push(on));
+        let after = |motion: Motion| {
+            activity.note(motion);
+            told.lock().expect("the recording lock").last().copied()
+        };
+
+        // A rule that holds before the first frame: nothing moves when the frame comes, until the resume.
+        assert_eq!(after(Motion::Paused), Some(false));
+        assert_eq!(after(Motion::Shown), Some(false), "a paused wallpaper");
+        assert_eq!(after(Motion::Resumed), Some(true));
+        assert_eq!(after(Motion::Paused), Some(false));
+        // A second pause and a second first frame (a new source) change nothing while the pause holds.
+        assert_eq!(after(Motion::Paused), Some(false));
+        assert_eq!(after(Motion::Shown), Some(false));
+        assert_eq!(after(Motion::Resumed), Some(true));
+        assert_eq!(after(Motion::Ended), Some(false));
+        assert_eq!(after(Motion::Resumed), Some(false), "an ended renderer");
+
+        // Without a pause the first frame is all it takes, and a resume before it takes nothing.
+        let mut moving = Moving::default();
+        moving.note(Motion::Resumed);
+        assert!(!moving.moves(), "no frame yet");
+        moving.note(Motion::Shown);
+        assert!(moving.moves());
     }
 
     #[test]

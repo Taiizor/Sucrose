@@ -1,9 +1,10 @@
 //! macOS implementation: the event loop and its application object, the session, power and screen saver signals, the identity of the user, the
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
-//! Awake, the GPUs, the language, addresses, known folders, device name and clock (shell.rs), the save panel, the
-//! thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon and start at login; the rest is
-//! still unsupported.rs.
+//! Awake, the activity of a playing wallpaper, the GPUs, the language, addresses, known folders, device name and clock
+//! (shell.rs), the save panel, the thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon
+//! and start at login; the rest is still unsupported.rs.
 
+mod activity;
 mod application;
 mod awake;
 mod desktop_icons;
@@ -44,6 +45,7 @@ pub(crate) use crate::unsupported::{
     receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, userinit_value,
     windows_ubr,
 };
+pub use activity::playing_activity;
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
@@ -146,6 +148,10 @@ impl Platform for Current {
 
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
         awake::set_thread_awake(on)
+    }
+
+    fn set_playing_activity(&self, on: bool) {
+        activity::set_playing_activity(on);
     }
 
     fn desktop_icons_visible(&self) -> Option<bool> {

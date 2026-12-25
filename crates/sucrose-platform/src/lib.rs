@@ -85,7 +85,7 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 /// the desktop surface and what the read of the window in front sees.
 #[cfg(target_os = "macos")]
 pub mod macos {
-    pub use crate::imp::{WindowEntry, foreground_description, surface_level, window_server_windows};
+    pub use crate::imp::{WindowEntry, foreground_description, playing_activity, surface_level, window_server_windows};
 }
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
 pub use sucrose_core::settings::GpuPreference;
@@ -1227,6 +1227,14 @@ pub trait Platform: Send + Sync {
     fn set_thread_awake(&self, on: bool) -> Result<(), PlatformError> {
         let _ = on;
         Err(PlatformError::Unsupported("keeping the system awake"))
+    }
+
+    /// Says that a wallpaper of this process moves (`true`) or that none does any more (`false`). On macOS the process
+    /// then holds one `NSProcessInfo` activity, which asks macOS not to slow it down (App Nap) and leaves idle sleep
+    /// allowed: it never keeps the system or the display awake, only [`Platform::set_thread_awake`] does that. A call
+    /// with the value in force changes nothing. Does nothing on the other systems (D-087).
+    fn set_playing_activity(&self, on: bool) {
+        let _ = on;
     }
 
     /// The execution state the whole system holds now (the `ES_*` bits that every program's request adds up to), or `None`

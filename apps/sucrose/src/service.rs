@@ -5706,6 +5706,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
         // first frame, an exit and a rule all reach the one place that holds or releases the request.
         refresh_keep_awake(&mut keep_awake, &host, platform.as_ref(), &fleet, quitting);
+        // The master clock of each theme goes through this process, so while a wallpaper plays macOS is asked not to slow
+        // it down (D-087). Nothing happens when nothing changed, and on the other systems.
+        platform.set_playing_activity(!quitting && fleet.awake_inputs().0 > 0);
         // Cycling follows Active and the interval after every event: the module and its timer exist only while it is on.
         {
             let cycle = &host.settings().cycling;

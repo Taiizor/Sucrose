@@ -64,7 +64,7 @@ mod macos {
         DesktopSurface, EventLoop, Flow, ForegroundWindow, LoopEnd, LoopEvent, LoopSignals, MonitorInfo,
         PlacementVerdict, PlatformError, PowerEvent, RectPx, SessionEvent, SessionSnapshot, Tray, TrayAction,
         TrayEntry, TrayImages,
-        macos::{WindowEntry, foreground_description, surface_level, window_server_windows},
+        macos::{WindowEntry, foreground_description, playing_activity, surface_level, window_server_windows},
         pick_save_path,
     };
 
@@ -130,6 +130,7 @@ mod macos {
         display_checks();
         held_frame_checks();
         foreground_checks();
+        activity_checks();
         tray_checks();
         // Last: it makes this process the active application.
         save_panel_checks();
@@ -1198,6 +1199,73 @@ mod macos {
         });
         assert_eq!(fixture.send("quit"), "quitting");
         eprintln!("macos_main_thread: foreground checks passed");
+    }
+
+    /// The activity of a playing wallpaper (D-087): held, held twice is one, ended. Then the gaps of a 50 ms timer of this
+    /// process, which has a desktop window: uncovered, covered by another application's window, and covered with the
+    /// activity held. The gaps are printed and not compared with each other: on the hosted images of 06-31 the activity
+    /// did not shorten them.
+    fn activity_checks() {
+        const PHASE: Duration = Duration::from_secs(8);
+        let platform = sucrose_platform::current();
+        assert_eq!(playing_activity(), None);
+        platform.set_playing_activity(true);
+        let first = playing_activity().expect("an activity is held");
+        platform.set_playing_activity(true);
+        assert_eq!(playing_activity(), Some(first), "held twice is one");
+        platform.set_playing_activity(false);
+        assert_eq!(playing_activity(), None);
+        platform.set_playing_activity(false);
+        assert_eq!(playing_activity(), None, "ended twice");
+
+        let monitors = platform.monitors();
+        let primary = monitors.first().expect("the OS reports a monitor").rect;
+        let surface = DesktopSurface::attach(primary).unwrap_or_else(|error| panic!("cannot attach: {error}"));
+        let uncovered = timer_gaps(PHASE);
+        let mut fixture = Fixture::start();
+        show_window(&mut fixture, "window borderless 0");
+        // macOS takes some seconds before it slows a covered process.
+        run_loop_for(Duration::from_secs(5));
+        let covered = timer_gaps(PHASE);
+        platform.set_playing_activity(true);
+        assert_eq!(playing_activity(), Some(first + 1), "a new activity");
+        run_loop_for(Duration::from_secs(2));
+        let held = timer_gaps(PHASE);
+        platform.set_playing_activity(false);
+        assert_eq!(fixture.send("window close"), "window closed");
+        assert_eq!(fixture.send("quit"), "quitting");
+        drop(surface);
+        eprintln!(
+            "macos_main_thread: activity, a 50 ms timer (wakes a second, longest gap ms): uncovered {:.1} {}, covered \
+             without the activity {:.1} {}, covered with it {:.1} {}",
+            uncovered.0, uncovered.1, covered.0, covered.1, held.0, held.1
+        );
+        assert!(uncovered.0 >= 10.0, "the timer of an uncovered process: {uncovered:?}");
+        // It goes on, whatever macOS does to its cadence.
+        assert!(
+            held.0 >= 4.0,
+            "the timer of a covered process with the activity: {held:?}"
+        );
+        eprintln!("macos_main_thread: activity checks passed");
+    }
+
+    /// A thread that sleeps 50 ms over and over for `time`, as the clock threads of the service and of a renderer wait,
+    /// while this thread runs the loop: how often it woke in a second, and the longest time between two wakes in ms.
+    fn timer_gaps(time: Duration) -> (f64, u128) {
+        let sleeper = thread::spawn(move || {
+            let started = Instant::now();
+            let (mut last, mut woke, mut longest) = (started, 0_u32, Duration::ZERO);
+            while started.elapsed() < time {
+                thread::sleep(Duration::from_millis(50));
+                let now = Instant::now();
+                longest = longest.max(now - last);
+                last = now;
+                woke += 1;
+            }
+            (f64::from(woke) / started.elapsed().as_secs_f64(), longest.as_millis())
+        });
+        run_loop_for(time);
+        sleeper.join().expect("the timer thread")
     }
 
     /// Has the fixture show a window and returns its pid.
