@@ -19,6 +19,7 @@ pub use sucrose_engine_web::keys::{KeyAction, key_action};
 use sucrose_engine_web::{
     args::{SucroseInputs, Switch},
     js::PageCall,
+    pages,
     profile::ProfileLease,
 };
 
@@ -149,8 +150,8 @@ pub struct CefStart {
     pub allow_invalid_certificates: bool,
     /// The user's Chromium switches (D-17); Sucrose's own are computed from [`CefStart::sucrose`] and merged in.
     pub arguments: Vec<Switch>,
-    /// What Sucrose's own switches are computed from: hardware acceleration, the debugging port of this renderer and the
-    /// Windows build.
+    /// What Sucrose's own switches are computed from: hardware acceleration, the debugging port of this renderer, the
+    /// Windows build and whether this is macOS.
     pub sucrose: SucroseInputs,
     /// Whether developer mode is on (D-13): the context menu has Inspect, and F12 and Ctrl+Shift+I open DevTools. Off,
     /// the menu is empty and the DevTools shortcuts are swallowed. DevTools never open by themselves.
@@ -160,6 +161,11 @@ pub struct CefStart {
     /// A script that runs in every new document before the page's own scripts: the time base shim of a Web or Url page
     /// that is part of a theme group (D-04). `None` for a single wallpaper and for a generated page.
     pub document_start_script: Option<String>,
+    /// The level (0..=100) the page applies to its own sound, on a system that has no volume per process: the page volume
+    /// script (D-045) then runs at the start of every document, again with the newest level when a page has loaded, and at
+    /// each [`CefHost::set_page_volume`]. `None` leaves the sound to the audio sessions (Windows), and for a generated
+    /// page, which applies the volume itself.
+    pub page_volume: Option<u8>,
 }
 
 impl std::fmt::Debug for CefStart {
@@ -200,6 +206,17 @@ pub const THROTTLE_RATE: i32 = 20;
 /// after the show), which the second the renderer keeps the held frame at least covers.
 pub const TWO_FRAMES: &str =
     "new Promise(function(done){requestAnimationFrame(function(){requestAnimationFrame(function(){done(0);});});})";
+
+/// The script every new document runs before the page's own scripts: the page volume script at `page_volume`, when the
+/// page applies the volume itself, then the time base shim, when there is one. `None` when there is neither.
+#[must_use]
+pub fn document_script(page_volume: Option<u8>, time_base: Option<&str>) -> Option<String> {
+    match (page_volume.map(pages::page_volume_shim), time_base) {
+        (Some(volume), Some(time_base)) => Some(format!("{volume}\n;{time_base}")),
+        (Some(volume), None) => Some(volume),
+        (None, time_base) => time_base.map(str::to_owned),
+    }
+}
 
 /// The size of the browser window for a surface rectangle (left, top, right, bottom): at least 1x1.
 #[must_use]
@@ -463,15 +480,16 @@ mod imp {
 
     use cef::{args::Args, *};
     use sucrose_engine_web::{
-        args::{Switch, plan_cef_command_line},
+        args::{Switch, is_feature_list, join_feature_lists, plan_cef_command_line},
+        pages,
         youtube::{https_host, referer_for},
     };
 
     use super::{
         CONTEXT_TIMEOUT, CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH,
         INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, PumpGuard, Repainted,
-        THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step, do_close_answer, key_action, set_focus_answer,
-        settings_values, utf8, wait_until, window,
+        THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step, do_close_answer, document_script, key_action,
+        set_focus_answer, settings_values, utf8, wait_until, window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -493,6 +511,8 @@ mod imp {
         skip_blank: AtomicBool,
         /// The shim to run when the page has loaded, set only when DevTools did not take it at document start.
         late_script: Mutex<Option<String>>,
+        /// The newest level of a page that applies the volume itself ([`CefStart::page_volume`]).
+        page_volume: Mutex<Option<u8>>,
     }
 
     wrap_browser_process_handler! {
@@ -545,6 +565,17 @@ mod imp {
                     let name = CefString::from(switch.name.as_str());
                     match &switch.value {
                         Some(value) => {
+                            // A feature list replaces the one already on the line. On macOS Sucrose's own holds what
+                            // keeps CEF off the local network, so what is there already stays in it.
+                            let value = if cfg!(target_os = "macos")
+                                && is_feature_list(&switch.name)
+                                && command_line.has_switch(Some(&name)) == 1
+                            {
+                                let have = CefString::from(&command_line.switch_value(Some(&name))).to_string();
+                                join_feature_lists(&have, value)
+                            } else {
+                                value.clone()
+                            };
                             command_line.append_switch_with_value(Some(&name), Some(&CefString::from(value.as_str())));
                         }
                         None => command_line.append_switch(Some(&name)),
@@ -613,11 +644,20 @@ mod imp {
                     return;
                 }
                 tracing::info!(url = ?url, status = http_status_code, "page loaded");
-                // The fallback of a time base shim DevTools did not take at document start: it runs now, late.
+                // The fallback of a script DevTools did not take at document start: it runs now, late.
                 let late = self.shared.late_script.lock().unwrap_or_else(PoisonError::into_inner).take();
                 if let Some(script) = late {
                     frame.execute_java_script(
                         Some(&CefString::from(script.as_str())),
+                        Some(&CefString::from("sucrose://page-call")),
+                        0,
+                    );
+                }
+                // A page that applies the volume itself started at the level of the registration: it gets the newest one.
+                let level = *self.shared.page_volume.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(level) = level {
+                    frame.execute_java_script(
+                        Some(&CefString::from(pages::page_volume_script(level).as_str())),
                         Some(&CefString::from("sucrose://page-call")),
                         0,
                     );
@@ -913,6 +953,36 @@ mod imp {
         }
     }
 
+    wrap_permission_handler! {
+        struct PagePermissions;
+
+        impl PermissionHandler {
+            // On macOS no page gets the microphone, the camera or the picture or sound of the screen (06-CONTEXT D-57
+            // (1)): macOS would ask for them in Sucrose's name, or end the process for a missing usage text. Windows keeps
+            // CEF's default, which with the Alloy style refuses; the legacy switches that grant without asking never reach
+            // this handler. Permission prompts keep CEF's default on both, which refuses them without any UI.
+            fn on_request_media_access_permission(
+                &self,
+                _browser: Option<&mut Browser>,
+                _frame: Option<&mut Frame>,
+                _requesting_origin: Option<&CefString>,
+                requested_permissions: u32,
+                callback: Option<&mut MediaAccessCallback>,
+            ) -> ::std::os::raw::c_int {
+                if !cfg!(target_os = "macos") {
+                    return 0;
+                }
+                let Some(callback) = callback else { return 0 };
+                callback.cancel();
+                tracing::info!(
+                    requested = requested_permissions,
+                    "a page asked for the microphone, the camera or the screen, which is refused"
+                );
+                1
+            }
+        }
+    }
+
     wrap_client! {
         struct HostClient {
             life_span: LifeSpanHandler,
@@ -951,6 +1021,11 @@ mod imp {
 
             fn request_handler(&self) -> Option<RequestHandler> {
                 Some(self.requests.clone())
+            }
+
+            // The handler keeps nothing, so one is made when CEF asks for it.
+            fn permission_handler(&self) -> Option<PermissionHandler> {
+                Some(PagePermissions::new())
             }
         }
     }
@@ -1012,6 +1087,7 @@ mod imp {
                 page_calls: Arc::clone(&start.page_calls),
                 skip_blank: AtomicBool::new(false),
                 late_script: Mutex::new(None),
+                page_volume: Mutex::new(start.page_volume),
             });
             // The persistent profile (primary monitor) or an ephemeral one (D-33); both paths name the same folder, so
             // CEF's process singleton lock and the profile never meet another running instance's.
@@ -1123,14 +1199,12 @@ mod imp {
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
             );
-            // A time base shim must be in place before the page's own scripts run: the browser is made on about:blank, the
-            // script is registered with DevTools, and then the page is loaded.
-            let first = if start.document_start_script.is_some() {
-                BLANK_PAGE
-            } else {
-                url
-            };
-            if start.document_start_script.is_some() {
+            // A script that runs at document start (the page volume, the time base) must be in place before the page's own
+            // scripts run: the browser is made on about:blank, the script is registered with DevTools, and then the page is
+            // loaded.
+            let script = document_script(start.page_volume, start.document_start_script.as_deref());
+            let first = if script.is_some() { BLANK_PAGE } else { url };
+            if script.is_some() {
                 shared.skip_blank.store(true, Ordering::SeqCst);
             }
             let browser = browser_host_create_browser_sync(
@@ -1145,13 +1219,20 @@ mod imp {
                 cef::shutdown();
                 return Err(CefError::CreateBrowser);
             };
-            if let Some(script) = &start.document_start_script {
-                if register_document_script(&browser, script) {
-                    tracing::info!("time base script registered at document start");
+            if let Some(script) = script {
+                // What the log calls it: the time base alone, as before, or the page volume with whatever follows it.
+                let name = if start.page_volume.is_some() {
+                    "page volume"
                 } else {
-                    // Best effort: the shim runs when the page has loaded instead, which offsets the clocks from then on.
-                    tracing::warn!("DevTools did not take the time base script; it runs after the page loaded instead");
-                    *shared.late_script.lock().unwrap_or_else(PoisonError::into_inner) = Some(script.clone());
+                    "time base"
+                };
+                if register_document_script(&browser, &script) {
+                    tracing::info!("{name} script registered at document start");
+                } else {
+                    // Best effort: the script runs when the page has loaded instead, which offsets the clocks, or
+                    // turns the sound down, from then on.
+                    tracing::warn!("DevTools did not take the {name} script; it runs after the page loaded instead");
+                    *shared.late_script.lock().unwrap_or_else(PoisonError::into_inner) = Some(script);
                 }
                 if let Some(frame) = browser.main_frame() {
                     frame.load_url(Some(&CefString::from(url)));
@@ -1215,6 +1296,21 @@ mod imp {
             if let Some(host) = self.browser.host() {
                 host.set_audio_muted(i32::from(muted));
             }
+        }
+
+        /// Sets the level (0..=100) of a page that applies the volume itself ([`CefStart::page_volume`]) and passes it to
+        /// the page at once; a page that loads later starts from it. `false`, and nothing happens, for a browser that does
+        /// not apply the volume in the page.
+        pub fn set_page_volume(&self, level: u8) -> bool {
+            {
+                let mut held = self.shared.page_volume.lock().unwrap_or_else(PoisonError::into_inner);
+                if held.is_none() {
+                    return false;
+                }
+                *held = Some(level);
+            }
+            self.execute_script(&pages::page_volume_script(level));
+            true
         }
 
         /// Runs a script in the main frame, as the page calls do (the in-page pause). The page gets no host object and no
@@ -1401,6 +1497,7 @@ mod imp {
                 page_calls: Arc::new(|_, _| Vec::new()),
                 skip_blank: AtomicBool::new(false),
                 late_script: Mutex::new(None),
+                page_volume: Mutex::new(None),
             })
         }
 
@@ -1478,6 +1575,10 @@ mod imp {
         }
 
         /// Does nothing.
+        pub fn set_page_volume(&self, _level: u8) -> bool {
+            false
+        }
+
         pub fn execute_script(&self, _script: &str) {}
 
         /// Does nothing: there is no browser to freeze.
@@ -1765,5 +1866,18 @@ mod tests {
         ));
         assert_eq!(steps.get(), 3);
         assert!(!wait_until(|| false, || {}, Duration::from_millis(5)));
+    }
+
+    #[test]
+    fn the_document_script_is_the_page_volume_then_the_time_base() {
+        assert_eq!(document_script(None, None), None);
+        assert_eq!(document_script(None, Some("base();")), Some("base();".to_owned()));
+        assert_eq!(document_script(Some(30), None), Some(pages::page_volume_shim(30)));
+        let both = document_script(Some(30), Some("base();")).expect("a script");
+        assert!(both.starts_with(&pages::page_volume_shim(30)), "the volume first");
+        assert!(
+            both.ends_with("\n;base();"),
+            "then the time base, as a statement of its own"
+        );
     }
 }

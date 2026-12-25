@@ -220,6 +220,13 @@ fn debugging_port(developer_port: u16, slot: u8) -> Option<u16> {
     }
 }
 
+/// The level a theme's own page (Web or Url) applies to its sound itself, for [`CefStart::page_volume`]: the one it
+/// starts with where the system has no volume per process (`sessions_carry_it` false, macOS). `None` where the audio
+/// sessions carry the level, and for a generated page, which applies the volume itself (D-045).
+fn page_volume(sessions_carry_it: bool, generated: bool, level: u8) -> Option<u8> {
+    (!sessions_carry_it && !generated).then_some(level.min(100))
+}
+
 /// Starts CEF on the calling thread, which must be the one that owns the surface `wid` and runs its message loop,
 /// showing the page of the assignment. Returns the thread-safe handle and the pump the loop drives.
 pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<Started, EngineError> {
@@ -302,6 +309,11 @@ pub fn start(wid: u64, assignment: &Assignment, hooks: SurfaceHooks) -> Result<S
         developer_mode: web.developer_mode,
         user_agent: web.user_agent.clone(),
         document_start_script: page::document_start_script(page_kind, assignment.time_base),
+        page_volume: page_volume(
+            sucrose_platform::current().capabilities().audio_session_volume,
+            generated.is_some(),
+            assignment.settings.volume,
+        ),
     };
     // The page comes from the virtual origin (D-14): the theme folder first, then the generated content. A Gif, Video
     // or YouTube theme plays through a generated page that is written into the content folder.
@@ -546,9 +558,10 @@ impl CefPump {
     /// Applies what the IPC threads queued. A pause or resume runs inside the page (PLAY-05, D-22); Heavy then hides the
     /// browser window and freezes the page lifecycle once the surface holds the picture (D-044), and no process is
     /// suspended and no debugger attached. While the page is paused no data or compatible call and no volume call reaches
-    /// it; the newest values go out on the resume. The volume, loop, shuffle and stretch values were kept by the handle and
-    /// the pages get them with the compatible calls. A changed loop or shuffle value runs those calls again at once
-    /// (PLAY-01), the same push a data snapshot triggers.
+    /// it; the newest values go out on the resume. Only the level of a page that applies the volume itself (no volume per
+    /// process, [`CefStart::page_volume`]) is passed on at once, paused or not. The volume, loop, shuffle and stretch
+    /// values were kept by the handle and the pages get them with the compatible calls. A changed loop or shuffle value
+    /// runs those calls again at once (PLAY-01), the same push a data snapshot triggers.
     fn drain(&mut self) {
         // Several data markers in one wake run once: the state holds the newest snapshot of each group.
         let mut data_pushed = false;
@@ -627,8 +640,13 @@ impl CefPump {
                 // `VolumeLevel` follows the volume the user hears (PLAY-02).
                 Command::Volume(_) | Command::Audio(_) => {
                     if page::volume_reruns_compatible(self.generated) {
-                        if matches!(command, Command::Volume(_)) {
+                        if let Command::Volume(level) = command {
                             data_pushed = true;
+                            // Where the page applies the volume itself (no volume per process) it gets the level at
+                            // once, whatever the pause.
+                            if self.host.set_page_volume(level) {
+                                tracing::info!(level, "page volume applied");
+                            }
                         }
                     } else if self.pause.volume_now() {
                         self.run(&page::volume_call(&self.state.page));
@@ -1007,6 +1025,19 @@ mod tests {
         assert_eq!(wakes.load(Ordering::SeqCst), 1);
         assert!(!engine.state.page.audio());
         assert_eq!(page::volume_call(&engine.state.page).script, "SucroseVolume(0);");
+    }
+
+    #[test]
+    fn a_theme_page_applies_the_volume_itself_only_where_the_sessions_cannot_carry_it() {
+        assert_eq!(page_volume(false, false, 40), Some(40));
+        assert_eq!(page_volume(false, false, 250), Some(100));
+        assert_eq!(
+            page_volume(false, true, 40),
+            None,
+            "a generated page has its own function"
+        );
+        assert_eq!(page_volume(true, false, 40), None, "Windows leaves it to the sessions");
+        assert_eq!(page_volume(true, true, 40), None);
     }
 
     #[test]

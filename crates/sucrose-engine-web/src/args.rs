@@ -3,8 +3,9 @@
 //!
 //! The legacy app stores the CefSharp switches as a dictionary (`Engine.CefArguments`) and the WebView2 switches as a
 //! list of `--name=value` strings (`Engine.WebArguments`). Both convert to one ordered list of [`Switch`] values here.
-//! Sucrose's own switches (hardware acceleration, the debugging origin rule, SmartScreen off on WebView2 unless the user turns it on)
-//! are **computed** from the settings every time and merged in; they are never written into the user's lists, so the
+//! Sucrose's own switches (hardware acceleration, the debugging origin rule, SmartScreen off on WebView2 unless the user turns it on,
+//! and on macOS the mock keychain and what keeps CEF off the local network) are **computed** from the settings and the
+//! system every time and merged in; they are never written into the user's lists, so the
 //! user's text stays what the user typed.
 //! No OS code and no CEF types: it builds and tests on every OS.
 
@@ -34,6 +35,26 @@ const FEATURE_LIST_SWITCHES: [&str; 2] = ["enable-features", "disable-features"]
 /// flight keeps the browser process about 6 s before it exits and lets go of the folder (debug session
 /// webview2-browser-exit-slow); every check also sends the wallpaper's address to Microsoft. CEF has no SmartScreen.
 pub const WEBVIEW2_SMARTSCREEN_FEATURE: &str = "msSmartScreenProtection";
+
+/// The switch that makes Chromium encrypt what it keeps (cookies above all) with a key of its own that is the same for
+/// everyone, instead of a key in the macOS keychain. Without it macOS asks for the keychain in the name of an app without
+/// an Apple signature (06-CONTEXT D-55). Sucrose sets it for CEF on macOS and no user switch removes or changes it.
+pub const MOCK_KEYCHAIN_SWITCH: &str = "use-mock-keychain";
+
+/// The features CEF runs without on macOS, so that macOS does not ask whether Sucrose may find devices on the local
+/// network: Cast discovery, and Chromium's own DNS client, which sends to the system's DNS server itself.
+const MACOS_DISABLED_FEATURES: &str = "MediaRouter,AsyncDns";
+
+/// The user switches CEF does not get on macOS: `disable-gpu-compositing`, because Chromium on macOS shows its frames
+/// through the GPU process (06-CONTEXT D-20), and the legacy switches that grant a page the camera, the microphone or the
+/// screen without a question, which macOS would ask for in Sucrose's name or end the process over (06-CONTEXT D-57 (1)).
+const MACOS_DROPPED_SWITCHES: &[&str] = &[
+    "disable-gpu-compositing",
+    "enable-media-stream",
+    "use-fake-ui-for-media-stream",
+    "enable-usermedia-screen-capture",
+    "enable-usermedia-screen-capturing",
+];
 
 /// The legacy default switches in the legacy order, from `SE/Manage/Internal.cs`: a value of `1` is a switch that
 /// stands alone in the WebView2 list. `off-screen-rendering-enabled` exists only in the CefSharp dictionary.
@@ -295,7 +316,9 @@ pub fn legacy_defaults_web() -> Vec<String> {
 ///   DevTools feature switch, while CEF takes the port from its settings;
 /// - WebView2 gets `disable-features` with [`WEBVIEW2_SMARTSCREEN_FEATURE`] (SmartScreen off, the default of D-041) unless
 ///   `webview_smartscreen` is true; merged into the user's `disable-features` list, and a user list that names the
-///   feature keeps it.
+///   feature keeps it;
+/// - CEF on macOS gets [`MOCK_KEYCHAIN_SWITCH`] and `disable-features` with what searches the local network, merged
+///   into the user's list in the same way.
 #[must_use]
 pub fn sucrose_switches(inputs: &SucroseInputs) -> Vec<Switch> {
     let mut switches = Vec::new();
@@ -328,6 +351,10 @@ pub fn sucrose_switches(inputs: &SucroseInputs) -> Vec<Switch> {
     }
     if inputs.engine == WebEngine::WebView2 && !inputs.webview_smartscreen {
         switches.push(Switch::with_value("disable-features", WEBVIEW2_SMARTSCREEN_FEATURE));
+    }
+    if inputs.mac && cef {
+        switches.push(Switch::flag(MOCK_KEYCHAIN_SWITCH));
+        switches.push(Switch::with_value("disable-features", MACOS_DISABLED_FEATURES));
     }
     switches
 }
@@ -365,6 +392,20 @@ fn merge_feature_list(target: &mut Switch, incoming: &Switch) {
         }
     }
     target.value = (!items.is_empty()).then(|| items.join(","));
+}
+
+/// Whether `name` is a switch whose value is a comma separated feature list (`enable-features`, `disable-features`).
+#[must_use]
+pub fn is_feature_list(name: &str) -> bool {
+    FEATURE_LIST_SWITCHES.contains(&name)
+}
+
+/// Two comma separated feature lists as one, in order, without blanks and without repeats.
+#[must_use]
+pub fn join_feature_lists(have: &str, more: &str) -> String {
+    let mut joined = Switch::with_value("", have);
+    merge_feature_list(&mut joined, &Switch::with_value("", more));
+    joined.value.unwrap_or_default()
 }
 
 /// Pushes `switch` onto `out`; a feature list switch is merged into the one already there instead of repeated.
@@ -424,24 +465,45 @@ pub fn merge(user: &[Switch], sucrose: &[Switch]) -> Vec<Switch> {
     merged
 }
 
-/// The user's switches that Sucrose removes for the engine and Windows build: the legacy CefSharp host drops
-/// `disable-gpu-compositing` from Windows 11 24H2 (build [`GERMANIUM_BUILD`]) on.
+/// The user's switches that Sucrose removes for the engine and the system: for CEF on Windows the legacy CefSharp host
+/// drops `disable-gpu-compositing` from Windows 11 24H2 (build [`GERMANIUM_BUILD`]) on; on macOS it is dropped whatever the
+/// build, together with the switches that grant the camera, the microphone or the screen.
 #[must_use]
 pub fn dropped_user_switches(inputs: &SucroseInputs) -> &'static [&'static str] {
-    if inputs.engine == WebEngine::Cef && inputs.windows_build >= GERMANIUM_BUILD {
+    if inputs.engine != WebEngine::Cef {
+        &[]
+    } else if inputs.mac {
+        MACOS_DROPPED_SWITCHES
+    } else if inputs.windows_build >= GERMANIUM_BUILD {
         &["disable-gpu-compositing"]
     } else {
         &[]
     }
 }
 
-/// The effective switches for an engine: the user's, minus the ones Sucrose drops, merged with Sucrose's own.
+/// A switch name without leading dashes and without an `=value`, in lower case: every way to write one switch.
+fn bare_name(name: &str) -> String {
+    let name = name.trim_start_matches('-');
+    name.split('=').next().unwrap_or(name).to_ascii_lowercase()
+}
+
+/// The effective switches for an engine: the user's, minus the ones Sucrose drops, merged with Sucrose's own. For CEF on
+/// macOS a dropped switch and [`MOCK_KEYCHAIN_SWITCH`] are left out however the user wrote them (another case, leading
+/// dashes, an `=value`).
 #[must_use]
 pub fn effective_switches(user: &[Switch], inputs: &SucroseInputs) -> Vec<Switch> {
     let dropped = dropped_user_switches(inputs);
+    let mac = inputs.mac && inputs.engine == WebEngine::Cef;
     let kept: Vec<Switch> = user
         .iter()
-        .filter(|switch| !dropped.contains(&switch.name.as_str()))
+        .filter(|switch| {
+            if mac {
+                let name = bare_name(&switch.name);
+                name != MOCK_KEYCHAIN_SWITCH && !dropped.contains(&name.as_str())
+            } else {
+                !dropped.contains(&switch.name.as_str())
+            }
+        })
         .cloned()
         .collect();
     merge(&kept, &sucrose_switches(inputs))
