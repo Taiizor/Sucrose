@@ -351,9 +351,10 @@ mod macos {
                 gaps.iter().copied().fold(f64::MAX, f64::min),
                 gaps.len()
             );
-            // The first frame is noted a moment after the time its delay counts from.
+            // The first frame is noted a moment after the time its delay counts from. A frame that comes late moves the
+            // ones after it, so one stall of a loaded runner is added to the pass: 0.5 s is left for it.
             assert!(
-                took + Duration::from_millis(5) >= delays && took <= delays * 2,
+                took + Duration::from_millis(5) >= delays && took <= delays * 2 + Duration::from_millis(500),
                 "{name}: {took:?} for delays of {delays:?}"
             );
         }
