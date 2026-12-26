@@ -583,7 +583,8 @@ let ownVolume = "/Volumes/SucroseProbe"
 
 func checkStorage(_ report: Report) {
     let expected = getfsstat(nil, 0, MNT_NOWAIT)
-    var entries = [statfs](repeating: statfs(), count: max(Int(expected), 0) + 8)
+    // Not [statfs](...): there the name is the function's and not the structure's.
+    var entries: [statfs] = Array(repeating: statfs(), count: max(Int(expected), 0) + 8)
     let got = entries.withUnsafeMutableBufferPointer { buffer in
         getfsstat(buffer.baseAddress, Int32(buffer.count * MemoryLayout<statfs>.stride), MNT_NOWAIT)
     }
