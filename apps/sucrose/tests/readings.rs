@@ -318,10 +318,30 @@ fn a_slow_picture_may_show_fewer_steps_but_no_frozen_display() {
             .contains("shows only the steps")
     );
     assert!(
-        sync_problem(&[[1, 3]; 10], true)
+        sync_problem(&[[1, 4]; 10], true)
+            .expect("three steps")
+            .contains("more than two steps apart")
+    );
+    assert!(
+        sync_problem(&[[1, 3]; 10], false)
             .expect("two steps")
             .contains("more than one step apart")
     );
+    // What mpv's software pictures showed on macos-latest in run 51901469026, with a mean drift of 3.4 frames.
+    let far_behind = [
+        [6, 5],
+        [7, 7],
+        [0, 2],
+        [3, 3],
+        [3, 5],
+        [7, 6],
+        [0, 0],
+        [3, 3],
+        [5, 5],
+        [6, 7],
+    ];
+    assert_eq!(sync_problem(&far_behind, true), None);
+    assert!(sync_problem(&far_behind, false).is_some());
 }
 
 #[test]

@@ -30,6 +30,8 @@ pub const HOLD_TIMER: u32 = 100;
 pub const RELEASE_TIMER: u32 = 101;
 /// How long the surface waits after the Light step before it captures the picture.
 const HOLD_DELAY_MS: u32 = 300;
+/// How often macOS looks at the surface's picture before a Heavy pause gives up on a black one, [`HOLD_DELAY_MS`] apart.
+const HOLD_LOOKS: u32 = 3;
 /// How long the held frame stays at least after a resume: an engine without a clock has restored its own picture by then.
 const RELEASE_DELAY_MS: u32 = 1000;
 /// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether the engine shows its own picture.
@@ -126,6 +128,8 @@ enum Phase {
 pub struct Step {
     phase: Phase,
     epoch: u64,
+    /// How often the capture of this pause was black.
+    black_looks: u32,
     /// When the latest resume of a held frame came in.
     resumed: Instant,
 }
@@ -135,6 +139,7 @@ impl Default for Step {
         Self {
             phase: Phase::Idle,
             epoch: 0,
+            black_looks: 0,
             resumed: Instant::now(),
         }
     }
@@ -157,6 +162,7 @@ impl Step {
                 Phase::Idle | Phase::WaitingFrame | Phase::Armed => {
                     timers.kill(HOLD_TIMER);
                     self.epoch = epoch;
+                    self.black_looks = 0;
                     self.phase = Phase::WaitingFrame;
                 }
             },
@@ -194,11 +200,11 @@ impl Step {
                 if self.phase != Phase::Armed {
                     return true;
                 }
-                let fraction = match surface.hold_frame() {
-                    Ok(fraction) => fraction,
+                let (fraction, captured) = match surface.hold_frame() {
+                    Ok(fraction) => (fraction, true),
                     Err(error) => {
                         tracing::warn!(%error, "the picture of the desktop surface cannot be captured");
-                        0.0
+                        (0.0, false)
                     }
                 };
                 if surface.holds_frame() {
@@ -215,6 +221,14 @@ impl Step {
                         }
                     }
                     release_engine(heavy, engine, self.epoch, Some(fraction));
+                } else if captured && looks_again(cfg!(target_os = "macos"), self.black_looks) {
+                    self.black_looks += 1;
+                    tracing::info!(
+                        engine = engine.name(),
+                        frame = fraction,
+                        "the captured picture is black, looking again"
+                    );
+                    timers.set(HOLD_TIMER, HOLD_DELAY_MS);
                 } else {
                     // The accepted reduction of D-22 for this wallpaper: the engine keeps its picture at Light.
                     tracing::info!(
@@ -256,6 +270,13 @@ impl Step {
             _ => false,
         }
     }
+}
+
+/// Whether a black capture is tried again after `black_looks` earlier ones. On macOS the window server once handed out an
+/// empty picture of a window that showed one (the built-in player on macos-26-intel, run 51901469026; no other run of the
+/// round did). A wallpaper that really is black gives up a little later. Windows keeps its single look.
+fn looks_again(macos: bool, black_looks: u32) -> bool {
+    macos && black_looks + 1 < HOLD_LOOKS
 }
 
 /// What a check after a resume does with the held frame.
@@ -502,6 +523,14 @@ mod tests {
                 Release::Wait
             );
         }
+    }
+
+    #[test]
+    fn a_black_capture_is_tried_again_on_macos_only_and_not_for_ever() {
+        let looks = |macos: bool| 1 + (0..).take_while(|black| looks_again(macos, *black)).count();
+
+        assert_eq!(looks(true), HOLD_LOOKS as usize);
+        assert_eq!(looks(false), 1, "the single look of Windows and Linux");
     }
 
     #[test]

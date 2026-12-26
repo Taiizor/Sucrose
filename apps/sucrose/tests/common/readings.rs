@@ -137,20 +137,20 @@ pub fn same_steps(samples: &[[usize; 2]]) -> usize {
 /// `slow_picture`: an engine that draws in software, as mpv and libVLC do on the hosted Macs. Its clock keeps the time, but
 /// each display draws its own late picture: a step of 1 s took libVLC up to 4 s on two displays (run 51847276534), and mpv
 /// showed the same step in 3 of 10 looks with its clocks 67 ms apart (run 51864882066). How often the pictures are equal
-/// then measures the drawing, so it is not asked; that they are never more than one step apart and that both move on is.
+/// then measures the drawing, so it is not asked; that they are never more than two steps apart and that both move on is
+/// (mpv once showed steps two apart with a mean drift of 3.4 frames, run 51901469026).
 /// The caller judges the clocks themselves ([`clocks_in_step`]).
 pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String> {
     let count = STEPS.len();
-    let (least_same, least_steps) = if slow_picture {
-        (0, 2)
+    let (least_same, least_steps, apart) = if slow_picture {
+        (0, 2, 2)
     } else {
-        (samples.len().div_ceil(2), 3)
+        (samples.len().div_ceil(2), 3, 1)
     };
-    if let Some(sample) = samples
-        .iter()
-        .position(|[one, other]| !matches!((one + count - other) % count, 0 | 1) && (other + count - one) % count != 1)
-    {
-        return Some(format!("sample {sample} is more than one step apart: {samples:?}"));
+    let far = |[one, other]: &[usize; 2]| ((one + count - other) % count).min((other + count - one) % count) > apart;
+    if let Some(sample) = samples.iter().position(far) {
+        let limit = if apart == 1 { "one step" } else { "two steps" };
+        return Some(format!("sample {sample} is more than {limit} apart: {samples:?}"));
     }
     let same = same_steps(samples);
     if same < least_same {
