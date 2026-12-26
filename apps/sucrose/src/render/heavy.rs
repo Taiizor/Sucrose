@@ -1,11 +1,12 @@
 //! The two-step Heavy pause (D-044): the engine pauses like Light first, the desktop surface then holds a copy of the
 //! picture, and only then does the engine let go of its resources (mpv its decoder and video output, the built-in GIF
 //! renderer its decoder thread). When no picture can be captured the engine stays at Light, so the desktop never turns
-//! black. After a resume the held frame stays until the engine shows its own picture again: at least a second, and for
-//! an engine with a clock (mpv, which loads the file again) until its first frame after the resume. An engine that shows
-//! its window again before it has painted into it (CEF) gets the held frame above its windows from the hold on, and
-//! after the second the frame waits until the engine says it produces frames again. On macOS the held frame is above what
-//! any engine draws, in the surface's own window. The wait has a limit ([`release_limit`]).
+//! black. On macOS the capture waits until mpv has drawn the first frame of its file ([`waits_for_drawing`]). After a
+//! resume the held frame stays until the engine shows its own picture again: at least a second, and for an engine with a
+//! clock (mpv, which loads the file again) until its first frame after the resume. An engine that shows its window again
+//! before it has painted into it (CEF) gets the held frame above its windows from the hold on, and after the second the
+//! frame waits until the engine says it produces frames again. On macOS the held frame is above what any engine draws, in
+//! the surface's own window. The wait has a limit ([`release_limit`]).
 //!
 //! Two threads take part. The IPC reader carries out the service's pause commands through [`Heavy::set_paused`]; the
 //! thread that owns the surface (the only one that may capture it) runs [`Step`] from its message loop and arms its
@@ -32,6 +33,8 @@ pub const RELEASE_TIMER: u32 = 101;
 const HOLD_DELAY_MS: u32 = 300;
 /// How often macOS looks at the surface's picture before a Heavy pause gives up on a black one, [`HOLD_DELAY_MS`] apart.
 const HOLD_LOOKS: u32 = 3;
+/// How long a Heavy pause on macOS waits at most for an engine to draw; then it looks at what the surface shows.
+const DRAW_LIMIT: Duration = Duration::from_secs(30);
 /// How long the held frame stays at least after a resume: an engine without a clock has restored its own picture by then.
 const RELEASE_DELAY_MS: u32 = 1000;
 /// How often the surface looks again, after [`RELEASE_DELAY_MS`], whether the engine shows its own picture.
@@ -128,6 +131,8 @@ enum Phase {
 pub struct Step {
     phase: Phase,
     epoch: u64,
+    /// When the capture timer was first set for this pause.
+    armed: Instant,
     /// How often the capture of this pause was black.
     black_looks: u32,
     /// When the latest resume of a held frame came in.
@@ -139,6 +144,7 @@ impl Default for Step {
         Self {
             phase: Phase::Idle,
             epoch: 0,
+            armed: Instant::now(),
             black_looks: 0,
             resumed: Instant::now(),
         }
@@ -181,6 +187,7 @@ impl Step {
         }
         if self.phase == Phase::WaitingFrame && heavy.first_frame.load(Ordering::SeqCst) {
             self.phase = Phase::Armed;
+            self.armed = Instant::now();
             timers.set(HOLD_TIMER, HOLD_DELAY_MS);
         }
     }
@@ -198,6 +205,11 @@ impl Step {
             HOLD_TIMER => {
                 timers.kill(HOLD_TIMER);
                 if self.phase != Phase::Armed {
+                    return true;
+                }
+                if waits_for_drawing(cfg!(target_os = "macos"), engine.as_ref(), self.armed.elapsed()) {
+                    tracing::debug!(engine = engine.name(), "nothing drawn yet, the capture waits");
+                    timers.set(HOLD_TIMER, HOLD_DELAY_MS);
                     return true;
                 }
                 let (fraction, captured) = match surface.hold_frame() {
@@ -270,6 +282,14 @@ impl Step {
             _ => false,
         }
     }
+}
+
+/// Whether the capture of a Heavy pause waits, `waited` after its timer was first set, because `engine` has drawn nothing of
+/// its file yet. mpv on macOS says that playback started before its render thread has drawn, on a hosted Mac more than a
+/// second before; the three looks of [`looks_again`] were over by then, and the engine kept its decoder for the whole pause.
+/// Only an engine with a clock is asked: a page answers no there for as long as it is covered. Windows never waits.
+fn waits_for_drawing(macos: bool, engine: &dyn Engine, waited: Duration) -> bool {
+    macos && engine.clock().is_some() && !engine.shows_resumed_picture() && waited < DRAW_LIMIT
 }
 
 /// Whether a black capture is tried again after `black_looks` earlier ones. On macOS the window server once handed out an
@@ -523,6 +543,23 @@ mod tests {
                 Release::Wait
             );
         }
+    }
+
+    #[test]
+    fn the_capture_waits_on_macos_until_an_engine_with_a_clock_has_drawn() {
+        let engine = Fake::with_clock(true);
+        engine.drawn.store(false, Ordering::SeqCst);
+        assert!(waits_for_drawing(true, &engine, Duration::ZERO));
+        assert!(waits_for_drawing(true, &engine, Duration::from_secs(8)));
+        assert!(!waits_for_drawing(true, &engine, DRAW_LIMIT), "not for ever");
+        assert!(!waits_for_drawing(false, &engine, Duration::ZERO), "Windows and Linux");
+        engine.drawn.store(true, Ordering::SeqCst);
+        assert!(!waits_for_drawing(true, &engine, Duration::ZERO));
+
+        // A page that is covered has not drawn again since its last resume, and may not for as long as it is covered.
+        let page = Fake::without_clock();
+        page.drawn.store(false, Ordering::SeqCst);
+        assert!(!waits_for_drawing(true, &page, Duration::ZERO));
     }
 
     #[test]
