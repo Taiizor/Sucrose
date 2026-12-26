@@ -132,13 +132,15 @@ pub fn same_steps(samples: &[[usize; 2]]) -> usize {
 /// step apart, the same in at least half of the samples, and both move on. A follower up to half a second behind is not
 /// moved (D-043), and with the time between the two pictures it shows another step in up to half of the samples.
 ///
-/// `slow_picture`: libVLC under the software renderer of the hosted Macs. Its clock keeps the time, but its picture took up
-/// to 4 s for a step of 1 s on two displays (run 51847276534), so ten looks see fewer steps and each display draws its own
-/// late picture. Three equal samples and two steps are asked of it; the rule of one step apart stays.
+/// `slow_picture`: an engine that draws in software, as mpv and libVLC do on the hosted Macs. Its clock keeps the time, but
+/// each display draws its own late picture: a step of 1 s took libVLC up to 4 s on two displays (run 51847276534), and mpv
+/// showed the same step in 3 of 10 looks with its clocks 67 ms apart (run 51864882066). How often the pictures are equal
+/// then measures the drawing, so it is not asked; that they are never more than one step apart and that both move on is.
+/// The caller judges the clocks themselves ([`clocks_in_step`]).
 pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String> {
     let count = STEPS.len();
     let (least_same, least_steps) = if slow_picture {
-        (3, 2)
+        (0, 2)
     } else {
         (samples.len().div_ceil(2), 3)
     };
@@ -162,6 +164,12 @@ pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String
         }
     }
     None
+}
+
+/// Whether a follower that was `mean_drift_frames` frames of 1/30 s from its master on average shared its clock: it is
+/// moved once it is more than half a second off (D-043).
+pub fn clocks_in_step(mean_drift_frames: f64) -> bool {
+    mean_drift_frames.abs() <= 15.0
 }
 
 /// Runs `one` for each of `items`, also after one that panicked, and hands `failed` the item with the first line of what

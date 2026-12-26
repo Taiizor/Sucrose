@@ -56,8 +56,8 @@ use common::{
     },
     process_alive,
     readings::{
-        LOOKS_APART, clock_steps, kept_its_time, names_a_portal_that_left, next_look, run_each, same_steps,
-        says_pause_changed, sync_problem, went_by,
+        LOOKS_APART, clock_steps, clocks_in_step, kept_its_time, names_a_portal_that_left, next_look, run_each,
+        same_steps, says_pause_changed, sync_problem, went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
@@ -3892,6 +3892,10 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         // In frames of 1/30 s for mpv too: `frame_period` takes 3 frames a second for a bad reading.
         let frames =
             field_number(&summary, "mean_drift_frames").unwrap_or_else(|| panic!("{name}: no mean drift in {summary}"));
+        assert!(
+            clocks_in_step(frames),
+            "{name}: the follower was {frames:.2} frames from its master on average: {summary}"
+        );
         format!("{frames:.2}")
     } else {
         "none".to_owned()
@@ -3900,7 +3904,12 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         "macos engines measurement sync {name} same {same}/10 drift {drift}{}",
         stage.drawn()
     );
-    if let Some(problem) = sync_problem(&samples, engine.soft_gl) {
+    // On a Mac with a GPU neither is true, and the pictures are judged in full.
+    let slow_picture = engine.soft_gl
+        || shown
+            .iter()
+            .any(|(_, _, renderer)| stage.slot_log(renderer.slot).contains("renderer=\"software\""));
+    if let Some(problem) = sync_problem(&samples, slow_picture) {
         panic!("{name}: {problem}");
     }
 

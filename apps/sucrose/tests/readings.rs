@@ -7,8 +7,8 @@ use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    kept_its_time, launch_services_entries, names_a_portal_that_left, next_look, no_portal_is_connected,
-    nothing_started, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    clocks_in_step, kept_its_time, launch_services_entries, names_a_portal_that_left, next_look,
+    no_portal_is_connected, nothing_started, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -293,6 +293,23 @@ fn a_slow_picture_may_show_fewer_steps_but_no_frozen_display() {
         .collect();
     assert_eq!(sync_problem(&slow, true), None, "{slow:?}");
     assert!(sync_problem(&slow, false).is_some(), "{slow:?}");
+    // What mpv's software pictures showed on macos-15-intel in run 51864882066, with a mean drift of 2 frames.
+    let drawn_late = [
+        [6, 6],
+        [0, 0],
+        [1, 2],
+        [2, 3],
+        [4, 4],
+        [6, 7],
+        [7, 0],
+        [1, 2],
+        [3, 4],
+        [6, 5],
+    ];
+    assert_eq!(sync_problem(&drawn_late, true), None);
+    assert!(sync_problem(&drawn_late, false).is_some());
+    assert!(clocks_in_step(2.01) && clocks_in_step(6.86));
+    assert!(!clocks_in_step(15.5) && !clocks_in_step(-20.0) && !clocks_in_step(f64::NAN));
     // Frozen or two steps apart stays wrong, however slow the picture is.
     assert!(
         sync_problem(&[[3, 3]; 10], true)
