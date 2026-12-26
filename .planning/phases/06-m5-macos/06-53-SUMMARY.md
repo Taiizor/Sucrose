@@ -168,6 +168,7 @@ Ten findings, all applied, one of them differently. The programs were type-check
 - `96b1ea13`: WebKit names a missing device OverconstrainedError. `f4065e17`: the keys start when the tap exists and with the Finder in front.
 - `236c472f`: up to 8 s more for a pane, also for one that first shows Privacy & Security.
 - `f6b66811`: 60 s instead of 40, because `grant` now waits for tccd (06-52). `7f987f26`: a step no longer ends red when there is no question to end.
+- Third look (`c02a92f8`, runs at push 2): `focus` now also reads the main window, the front flag, the desktop, the focus of the whole system and the Finder's notifications, and its last process goes through two more states (a second click on the desktop, a rubber band); `here` takes +n or -n. Type-checked and run on Linux against stand-ins only.
 
 ## Next: what is not proven yet, and what will prove it
 
