@@ -37,8 +37,8 @@ key-files:
 
 key-decisions:
   - "Round D verdict (run 51989344290): no stop M, S or T is met"
-,
-,
+  - "Second run 51997365085: a desktop click beside an open Finder window reads like the window, so the precise way of D-13 is not shown to work; maintainer before 06-68"
+  - "d_focus_live=yes rests on the posted com.apple.accessibility.api; with the row alone it was no"
   - "d_tap_device is unknown on the arm64 images: SwitchAudioSource is not on the hosted images"
 
 requirements-completed: []
@@ -74,7 +74,7 @@ status: complete
 
 **The four hosted Macs answered the Round D probe in one run: the tap, the mouse, the keys, the web views, CEF and every system data source work there, no stop is met, and the desktop side of desktop focus stayed unanswered.**
 
-,
+**Addendum below.** A second probe run changed some values; the verdict block quoted here is the updated one. See "Addendum: second probe run".
 
 ## Performance
 
@@ -94,7 +94,7 @@ After the verdict: `607c0cb8d` (fix(06-53), the second look). Between the tasks 
 ## The runs
 
 - "macOS probe" **51989344290**, push 1, success, commit 274ed77cb905714a8a27f8e4cf0d88cbc1638faa. round D (macos-latest) 19.7 m, (macos-15) 18.0 m, (macos-15-intel) 22.9 m, (macos-26-intel) 24.1 m. No failing step. This is the run of the verdict.
-,
+- "Rust" **51989343274** of the same commit: cancelled at 19:48Z by a later push of develop-rust (03cc75804, by the maintainer). Until then Windows, Linux and macos-26-intel were green; on macos-latest `every_engine_shares_one_time_base_over_two_displays` failed (libVLC sample 9 `[6, 3]`, a Round C test, recorded for push 2). It changes no verdict line.
 
 ## The verdict
 
@@ -108,7 +108,7 @@ d_tap_quiet: macos-latest=runs macos-15=runs macos-15-intel=runs macos-26-intel=
 d_tap_denied: macos-latest=zeros macos-15=zeros macos-15-intel=zeros macos-26-intel=zeros
 d_tap_writeback: macos-latest=same macos-15=same macos-15-intel=same macos-26-intel=same
 d_tap_unasked: macos-latest=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-15=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-15-intel=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-26-intel=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck
-,
+d_tap_slowest: macos-latest=117 macos-15=65 macos-15-intel=259 macos-26-intel=308
 d_tap_rates: macos-latest=tap:48000+device:48000 macos-15=tap:48000+device:48000 macos-15-intel=tap:44100+device:44100 macos-26-intel=tap:48000+device:48000
 d_tap_kill: macos-latest=hears macos-15=hears macos-15-intel=hears macos-26-intel=hears
 d_tap_device: macos-latest=unknown macos-15=unknown macos-15-intel=single macos-26-intel=single
@@ -117,17 +117,17 @@ d_sound_list: macos-latest=free macos-15=free macos-15-intel=free macos-26-intel
 d_sound_own: macos-latest=webkit:responsible+av:own macos-15=webkit:responsible+av:own macos-15-intel=webkit:responsible+av:own macos-26-intel=webkit:responsible+av:own
 d_sound_beep: macos-latest=systemsoundserverd macos-15=systemsoundserverd macos-15-intel=systemsoundserverd macos-26-intel=systemsoundserverd
 d_sound_paused: macos-latest=7 macos-15=7 macos-15-intel=7 macos-26-intel=7
-,
+d_media_test: macos-latest=0+0.8s macos-15=0+0.7s macos-15-intel=0+0.7s macos-26-intel=0+0.9s(run-1:4+2.0s)
 d_media_stream: macos-latest=tool:Probe+app:Probe macos-15=tool:Probe+app:Probe macos-15-intel=tool:Probe+app:Probe macos-26-intel=tool:Probe+app:Probe
-,
+d_media_own: macos-latest=com.apple.WebKit.GPU(1of2) macos-15=com.apple.WebKit.GPU(2of2) macos-15-intel=com.apple.WebKit.GPU(1of2) macos-26-intel=com.apple.WebKit.GPU(1of2)
 d_media_orphan: macos-latest=stays macos-15=stays macos-15-intel=stays macos-26-intel=stays
 d_mouse_free: macos-latest=moved:11+down:3+wheel:2 macos-15=moved:11+down:3+wheel:2 macos-15-intel=moved:11+down:3+wheel:2 macos-26-intel=moved:10+down:3+wheel:2
 d_mouse_where: macos-latest=desktop+window+dock+menubar+outside macos-15=desktop+window+dock+menubar+outside macos-15-intel=desktop+window+dock+menubar+outside macos-26-intel=desktop+dock+menubar+outside
 d_keys_live: macos-latest=stale macos-15=stale macos-15-intel=stale macos-26-intel=stale
 d_keys_newproc: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
-,
+d_focus_desktop: macos-latest=AXWindow/AXStandardWindow macos-15=AXWindow/AXStandardWindow macos-15-intel=AXWindow/AXStandardWindow macos-26-intel=AXWindow/AXStandardWindow
 d_focus_window: macos-latest=AXWindow/AXStandardWindow macos-15=AXWindow/AXStandardWindow macos-15-intel=AXWindow/AXStandardWindow macos-26-intel=AXWindow/AXStandardWindow
-,
+d_focus_live: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
 d_wk_input: macos-latest=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-15=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-15-intel=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-26-intel=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel
 d_wk_screen: macos-latest=gone macos-15=gone macos-15-intel=gone macos-26-intel=gone
 d_wk_media: macos-latest=audio:track+video:no-device/audio:refused+video:no-device macos-15=audio:track+video:no-device/audio:refused+video:no-device macos-15-intel=audio:track+video:no-device/audio:refused+video:no-device macos-26-intel=audio:track+video:no-device/audio:refused+video:no-device
@@ -154,13 +154,13 @@ Evidence and what each answer changes: 06-PROBE.md, "Round D verdict (plan 06-54
 
 ## Answers the later plans should not miss
 
-,
-,
+- `d_focus_live=yes` only with `com.apple.accessibility.api` posted (row alone: no): 06-69 Task 1 starts; a real Mac shows that the switch brings the notification.
+- `d_focus_desktop`: a click on the desktop beside an open Finder window reads like the window. 06-68's precise way and its app test cannot work as planned; this contradicts D-13, for the maintainer before 06-68.
 - `d_preflight_live=stale`, `d_tap_writeback=same`: 06-62 adds the Reopen sentence, 06-61 takes no second look. Not foreseen: a tap made after the grant in the same process heard the sound while preflight still said refused.
 - `d_keys_live=stale`: 06-68 and 06-69 keep "after Sucrose is opened again".
 - `d_tap_unasked`: with the question standing, Core Audio calls wait 30 s and fail (`MACH_RCV_TIMED_OUT`), teardown included; `others:stuck`. 06-60 keeps 70 s; 06-59 reads on a thread nothing waits for.
-,
-,
+- `d_media_test` on macos-26-intel answered 4 in the first run and 0 in the second: 06-63 must try again before it calls the way closed.
+- `d_media_own`: the app's own page is reported in some runs only (`com.apple.WebKit.GPU`, parent the app): 06-63 and 06-64 tell it by the parent and expect neither its report nor its absence.
 - `d_media_orphan=stays`: 06-63 ends the reader itself (planned).
 - `d_gpu=none` on all four: 06-56 sets `gpu_load: none` on every leg; the GPU load is proven on a real Mac only.
 - `d_panes`: the Local Network address opens Privacy & Security only; macos-26-intel showed no System Settings window at all (unknown). Read by 06-71.
