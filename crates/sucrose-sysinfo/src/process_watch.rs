@@ -552,7 +552,12 @@ mod macos_tests {
     #[test]
     fn a_program_of_another_user_is_found_by_its_path() {
         // launchd is root's: the paths of other users' programs are readable, which the Screen Sharing daemon needs.
-        assert!(mac::runs("/sbin/launchd").expect("the processes are listed"));
-        assert!(!mac::runs("/sbin/no-such-program").expect("the processes are listed"));
+        let launchd = mac::runs("/sbin/launchd").expect("the processes are listed");
+        let missing = mac::runs("/sbin/no-such-program").expect("the processes are listed");
+        crate::report(format_args!(
+            "macos system: processes of another user launchd_found={launchd} missing_found={missing}"
+        ));
+        assert!(launchd, "launchd is not among the processes by its path");
+        assert!(!missing);
     }
 }
