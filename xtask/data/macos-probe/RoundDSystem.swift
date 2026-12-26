@@ -535,14 +535,18 @@ func checkPing(_ report: Report, address: String) {
 
     let start = DispatchTime.now().uptimeNanoseconds
     let sent = send(socketDescriptor, request, request.count, 0)
-    report.set("sent", sent == request.count ? "yes" : "errno \(errno)")
+    let sentText = sent == request.count ? "yes" : "errno \(errno)"
+    // Written last: every fact is written to a file, and that would count as time of the reply.
+    defer { report.set("sent", sentText) }
     var others = 0
     while DispatchTime.now().uptimeNanoseconds - start < 1_000_000_000 {
         var reply = [UInt8](repeating: 0, count: 1500)
         let room = reply.count
         let length = recv(socketDescriptor, &reply, room, 0)
+        let receiveError = errno
+        let arrived = milliseconds(since: start)
         if length < 8 {
-            report.set("receive_errno", Int(errno))
+            report.set("receive_errno", Int(receiveError))
             break
         }
         // A reply arrives with its IPv4 header in front of the ICMP message.
@@ -555,12 +559,13 @@ func checkPing(_ report: Report, address: String) {
             continue
         }
         report.set("reply", true)
-        report.set("milliseconds", milliseconds(since: start))
+        report.set("milliseconds", arrived)
         report.set("length", length)
         report.set("ip_header", hasHeader)
         if hasHeader {
             report.set("ttl", Int(reply[8]))
-            report.set("dont_fragment", reply[6] & 0x40 != 0)
+            // XNU hands over ip_len and ip_off in the byte order of the machine: the flags are in the second byte.
+            report.set("dont_fragment", reply[7] & 0x40 != 0)
         }
         report.set("other_messages", others)
         return
