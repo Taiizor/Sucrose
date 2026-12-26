@@ -1638,7 +1638,7 @@ jobs:
               clients+=("$client")
             done < "$list"
           done
-          if [ "$${#clients[@]}" -eq 0 ]; then
+          if [ "${#clients[@]}" -eq 0 ]; then
             fact "no trial heard anything: every client is allowed for the follow-ups"
             clients=(dev.sucrose.ProbeD "$RUNNER_TEMP/ProbeD.app/Contents/MacOS/ProbeD" "$RUNNER_TEMP/round-d-audio" /bin/bash)
             agent=$(ps -axo comm= | grep 'hosted-compute-agent$' | head -n 1)
