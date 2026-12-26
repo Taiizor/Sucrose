@@ -1619,6 +1619,7 @@ jobs:
             grant kTCCServiceAudioCapture 2 "$2"
             rows
           }
+          # Every tap here gives up after 30 s and not after its usual 45, so that five that hang still fit into the step.
           # tried app|shell <words> <client>
           tried() {
             if heard; then
@@ -1631,23 +1632,23 @@ jobs:
           }
           play "$RUNNER_TEMP/tone.wav"
           if alone "the bundle id of ProbeD" dev.sucrose.ProbeD; then
-            check_app ProbeD tap 60 6
+            check_app ProbeD tap 45 6 --watch 30
             tried app "the bundle id of ProbeD" dev.sucrose.ProbeD
           fi
           if alone "the path of the program inside ProbeD" "$inside"; then
-            check_app ProbeD tap 60 6
+            check_app ProbeD tap 45 6 --watch 30
             tried app "the path of the program inside ProbeD" "$inside"
           fi
           if alone "the path of the program run from the shell" "$RUNNER_TEMP/round-d-audio"; then
-            check round-d-audio tap 60 6
+            check round-d-audio tap 45 6 --watch 30
             tried shell "the path of the program run from the shell" "$RUNNER_TEMP/round-d-audio"
           fi
           if alone "the runner agent" "$agent"; then
-            check round-d-audio tap 60 6
+            check round-d-audio tap 45 6 --watch 30
             tried shell "the runner agent" "$agent"
           fi
           if alone "/bin/bash" /bin/bash; then
-            check round-d-audio tap 60 6
+            check round-d-audio tap 45 6 --watch 30
             tried shell "/bin/bash" /bin/bash
           fi
           hush
@@ -1684,9 +1685,9 @@ jobs:
           # tap_follow <seconds of listening> [pid ...]
           tap_follow() {
             if [ "$way" = app ]; then
-              check_app ProbeD tap 60 "$@"
+              check_app ProbeD tap 45 "$@" --watch 30
             else
-              check round-d-audio tap 60 "$@"
+              check round-d-audio tap 45 "$@" --watch 30
             fi
             after_tap
           }
@@ -1752,7 +1753,7 @@ jobs:
           rows
           mark "refused: preflight and tap of ProbeD"
           check_app ProbeD preflight 15 1
-          check_app ProbeD tap 60 6
+          check_app ProbeD tap 45 6 --watch 30
           after_tap
           rows
           hush
