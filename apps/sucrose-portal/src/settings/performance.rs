@@ -150,9 +150,18 @@ pub fn rule_keys(condition: RuleCondition) -> (&'static str, &'static str) {
 
 /// The key of the muted line under the row of `condition` on the OS `os` (the value of `std::env::consts::OS`), where
 /// the OS names what the rule follows in words of its own: macOS calls the Battery Saver rule's mode Low Power Mode
-/// (D-19).
+/// (D-19), and its Remote Desktop and Virtualization rules follow programs and a Screen Sharing that Windows does not
+/// have (D-14).
 pub fn rule_hint_key(condition: RuleCondition, os: &str) -> Option<&'static str> {
-    (os == "macos" && condition == RuleCondition::BatterySaver).then_some("Portal.PerformanceSettingPage.LowPowerHint")
+    if os != "macos" {
+        return None;
+    }
+    match condition {
+        RuleCondition::BatterySaver => Some("Portal.PerformanceSettingPage.LowPowerHint"),
+        RuleCondition::Remote => Some("Portal.PerformanceSettingPage.RemoteHint"),
+        RuleCondition::Virtual => Some("Portal.PerformanceSettingPage.VirtualHint"),
+        _ => None,
+    }
 }
 
 /// The title key of every row of the page, in the order the rows are drawn: the counters, the pause rule, then the rules

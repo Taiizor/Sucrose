@@ -164,6 +164,8 @@
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "Close all Sucrose applications when the menu bar icon is closed"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden": "Open Sucrose from Applications or Launchpad to bring this window back."
 "Portal.PerformanceSettingPage.LowPowerHint": "On macOS this follows Low Power Mode."
+"Portal.PerformanceSettingPage.RemoteHint": "On macOS this also covers remote tools such as AnyDesk, TeamViewer, RustDesk and VNC viewers, and macOS Screen Sharing."
+"Portal.PerformanceSettingPage.VirtualHint": "On macOS this also covers virtual machine apps such as Parallels, VMware Fusion, UTM and VirtualBox."
 "Portal.GeneralSettingPage.ApplicationStartup.NoEntry": "Sucrose isn't set to start at sign-in yet. Choose Normal to turn it on."
 "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled": "The Sucrose startup task is turned off, so Sucrose won't start at sign-in. Choose Scheduler again to turn it on."
 "Portal.GeneralSettingPage.ApplicationStartup.NoTask": "The Sucrose startup task is missing, so Sucrose won't start at sign-in. Choose Scheduler again to create it."

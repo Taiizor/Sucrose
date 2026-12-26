@@ -1684,6 +1684,36 @@ mod tests {
         }
     }
 
+    /// The Portal keys of Round D of phase 6 that have their English text only so far: the last translation plan of the
+    /// round translates them and removes this filter again. Until then a Rust-only language file of the Portal or of the
+    /// setup that lacks one of these keys is expected (the app shows the English text), and `--check` still reports it.
+    const AWAITING_TRANSLATION: &[&str] = &[
+        // 06-58: what the Remote Desktop and Virtualization rules cover on macOS.
+        "Portal.PerformanceSettingPage.RemoteHint",
+        "Portal.PerformanceSettingPage.VirtualHint",
+    ];
+
+    /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.
+    fn is_awaiting_translation(problem: &str, awaited: &[&str]) -> bool {
+        let Some((file, rest)) = problem.split_once(": ") else {
+            return false;
+        };
+        // Only the report of a missing key; any other message about the key (a placeholder, the English text) still fails.
+        let Some(key) = rest.strip_suffix(" is missing (a Rust-only language file has every key of the English file)")
+        else {
+            return false;
+        };
+        let Some(code) = ["sucrose.", "setup."]
+            .iter()
+            .find_map(|stem| file.strip_prefix(stem))
+            .and_then(|rest| rest.strip_suffix(".yml"))
+        else {
+            return false;
+        };
+        let two_letters = code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_lowercase());
+        two_letters && code != "en" && awaited.iter().any(|prefix| key.starts_with(prefix))
+    }
+
     #[test]
     fn an_awaited_translation_is_told_from_any_other_problem() {
         let awaited = ["Portal.Example.New", "Setup.Example."];
@@ -1721,7 +1751,11 @@ mod tests {
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
-            let found = problems(&root, target).unwrap();
+            let found: Vec<String> = problems(&root, target)
+                .unwrap()
+                .into_iter()
+                .filter(|problem| !is_awaiting_translation(problem, AWAITING_TRANSLATION))
+                .collect();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
     }

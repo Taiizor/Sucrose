@@ -522,6 +522,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Hidden",
     "Portal.PerformanceSettingPage.LowPowerHint",
+    "Portal.PerformanceSettingPage.RemoteHint",
+    "Portal.PerformanceSettingPage.VirtualHint",
     "Portal.GeneralSettingPage.ApplicationStartup.NoEntry",
     "Portal.GeneralSettingPage.ApplicationStartup.TaskDisabled",
     "Portal.GeneralSettingPage.ApplicationStartup.NoTask",
