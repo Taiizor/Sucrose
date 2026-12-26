@@ -2234,22 +2234,23 @@ jobs:
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-d.sh"
-          # netstat -ib without its address column, which holds the hardware address of an interface: the bytes in and out
+          # netstat -ibn without its address column, which holds the hardware address of an interface: the bytes in and out
           # of each link row, counted from the end of the line.
           links() {
-            netstat -ib | awk '$3 ~ /^<Link#/ { print $1, "in", $(NF - 4), "out", $(NF - 1) }' | tr '\n' ';'
+            netstat -ibn | awk '$3 ~ /^<Link#/ { print $1, "in", $(NF - 4), "out", $(NF - 1) }' | tr '\n' ';'
           }
           mark "network: before the transfers"
           check round-d-system network 30
           fact "netstat before: $(links)"
           dd if=/dev/zero of="$RUNNER_TEMP/twenty" bs=1048576 count=20
-          limited 40 nc -l 127.0.0.1 5901 > /dev/null &
+          # -d: its input is /dev/null here, whose end would close the connection before the file is through.
+          limited 40 nc -d -l 127.0.0.1 5901 > /dev/null &
           background=$!
           sleep 1
           limited 30 bash -c 'nc -w 2 127.0.0.1 5901 < "$1"' _ "$RUNNER_TEMP/twenty"
           wait "$background"
           # The archive of the now playing adapter once more, only to move bytes: it is not opened.
-          limited 90 curl --proto '=https' --tlsv1.2 -sSfL --retry 2 -A probe -o "$RUNNER_TEMP/again.tar.gz" \
+          limited 45 curl --proto '=https' --tlsv1.2 -sSfL --retry 2 -A probe -o "$RUNNER_TEMP/again.tar.gz" \
             https://codeload.github.com/ungive/mediaremote-adapter/tar.gz/ca788dc4375c50433e64c7891a8002eda2018a3d
           fact "network: fetched once more, in bytes: $(wc -c < "$RUNNER_TEMP/again.tar.gz")"
           mark "network: after 20 MB over loopback and the download"
