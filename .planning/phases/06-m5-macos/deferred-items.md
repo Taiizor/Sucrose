@@ -164,7 +164,8 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 
 - Two ignored tests of `portal.rs` expect the fallback of an engine that a full Windows development build has
   status: open
-  **What:** read from the code for plan 06-48, not run. `a_snoozed_fallback_is_not_announced_again` configures WebView2 and expects CEF to play instead, and the last step of `a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer` chooses libVLC and expects the built-in renderer with a fallback. Both engines are in a full development build since Phase 4 (WebView2 is built, libVLC is placed by `fetch-engines`), so both tests would fail there. 06-48 left their Windows expectations as they were; on macOS each has its own (CEF missing from a copy of the program folder; libVLC plays the GIF).
+  **What:** read from the code for plan 06-48; then measured: the 22 tests of the Round C service step ran once on Windows at `c4aa73f4` (15 passed, 3 skipped for want of a second monitor, 1 is not ignored on Windows and ran in the full suite, 2 failed). The two are `a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer`, whose last step still expects "libVLC, which this build lacks", and `a_snoozed_fallback_is_not_announced_again`, which still expects "WebView2 plays with CEF": the expectations are of the days of plans 04-36 and 04-15. Both engines are in a full development build now, so no fallback comes. Not caused by Round C.
+  **What they should expect:** a fallback only from a program folder without that engine, as `ProgramCopy` gives the macOS arms of the two tests; else the engine chosen plays and the setting stays. They run in no CI step on Windows.
 
 - mpv does not always end its file within the second a close waits on macOS
   status: open
@@ -173,3 +174,23 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - CEF may shut down while a window that a page opened itself is still open
   status: open
   **What:** read from the code for plan 06-48, not seen. `CefHost::close` (`crates/sucrose-engine-cef/src/browser.rs`) closes the DevTools windows and the wallpaper browser and waits for them; it neither closes nor waits for a popup the page opened with `window.open`. A DevTools window that was still open at `CefShutdown` crashed the renderer there (fixed in `cd219aab` and `a74731e6`), so a popup may do the same.
+
+- A CEF renderer with DevTools open crashed inside `CefShutdown` on macOS, and the fix has not run on a Mac
+  status: open (push 6 of Round C shows it)
+  **What:** one crash report on each macOS leg of run 51877372415 (06-48), with every test green. `cd219aab` and `a74731e6` close DevTools before the browser; `3277ec70` fails a macOS leg on any crash report of Sucrose.
+
+- `macos-26-intel` showed a black screen in two runs of Round C
+  status: open (the cause is likely, not proven)
+  **What:** runs 51847276534 and 51877372415 (first attempt). The image never finishes entering a native full screen and seems to keep an empty black Space; since `5ccd8037` the tests show no full-screen window there, and a test looks for the desktop before it starts (`c9636794`, `c9d8d27c`).
+
+- macOS makes no preview for a Video theme created in the Portal
+  status: open (no round is named for it)
+  **What:** read from the code for plan 06-51. `apps/sucrose/src/theme_preview.rs` takes its frames from `sucrose_engine_mf::frames`, which answers Unsupported outside Windows; the theme is created with `Default.jpg` and no generated preview. Round C brought the AVFoundation player and no frame reader.
+
+- The codec note says VP9 "may not work on every Mac", and Sucrose never gives a VP9 file to the built-in player
+  status: open (the maintainer's words, 06-CONTEXT D-59; for the end-of-round question of 06-51)
+  **What:** `crates/sucrose-engine-avf/src/refusal.rs` refuses `vp08` and `vp09` on every Mac, and `av01` only without a hardware decoder. A change is one key in 25 languages.
+
+- Edge cases of Round C that no test covers on macOS
+  status: open
+  **What:** listed under the proof table of 06-VALIDATION.md as "flagged: not covered": a wrongly named file for mpv, libVLC, CEF and WKWebView; a renderer killed while it writes its web store; no internet and its return; a pause before the first frame for mpv, libVLC and CEF.

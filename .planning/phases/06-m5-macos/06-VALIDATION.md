@@ -231,6 +231,101 @@ Left to later rounds (the approved deferral of D-38, not gaps of this table):
 
 ---
 
+## Round C: requirement part × proof
+
+Written by 06-51 from the records of the round: CI run 51877372415 (commit ff8ab337, workflow "Rust", all ten jobs green), whose lines are in the job logs of its three macOS legs; on macos-26-intel they are those of the second attempt of the run. A name in backticks is a test that exists, or a line a crate's test program prints. The images are the hosted macOS ones (debug builds, software OpenGL, one display at 1x unless a test adds a virtual one). "real Mac only" names the rows of 06-REAL-MAC.md that hold what no runner can show of that part.
+
+| Requirement | Engine | Part | Proof (test) | CI run and images | Real Mac |
+|-------------|--------|------|--------------|-------------------|----------|
+| MAC-02 | libmpv | detected (ready, missing, damaged, without code for this Mac) | `mpv_plays_gif_and_video` (ready); `a_missing_mpv_library_is_reported_with_the_repair_hint` (missing); `load_reports_a_file_that_is_not_a_library` (damaged: the loader only, not through the service); `a_library_without_code_for_this_processor_has_no_build_for_it` (without code, a synthetic header) | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-99 |
+| MAC-02 | libmpv | plays: Video and Gif | `a_video_theme_plays_on_the_macos_desktop`, `mpv_plays_gif_and_video` (libmpv draws with Apple's software renderer on these images) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-01, RM-02, RM-07, RM-08, RM-97 |
+| MAC-02 | libmpv | pauses | `every_engine_rests_and_resumes_in_both_pauses`, `macos_render: render checks passed` (the second is the render path and tries no pause) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96 |
+| MAC-02 | libmpv | sharp and Span | `a_retina_display_gets_a_surface_at_its_backing_scale`, `span_shows_one_picture_over_two_displays` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-05, RM-27, RM-28 |
+| MAC-02 | libmpv | two displays | `every_engine_shares_one_time_base_over_two_displays` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-94 |
+| MAC-02 | libmpv | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` (a 3 frames a second file) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-91, RM-97 |
+| MAC-02 | libmpv | sound | `an_engine_that_carries_its_volume_is_told_what_the_person_hears`, `runtime_properties_carry_volume_and_looping_of_the_settings`, `the_effective_level_is_the_wallpaper_volume_times_the_sets_volume_and_mute_mutes` | 51877372415: unit tests, every macOS leg | real Mac only: RM-03, RM-84, RM-85 |
+| MAC-02 | libmpv | Portal | `the_app_shows_the_engines_of_this_mac`, `the_app_says_why_a_webm_plays_with_mpv`, `wallpaper_an_engine_without_a_build_for_this_mac_offers_the_release_page` | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-103 |
+| MAC-02 | libmpv | in Sucrose.app | `the_app_says_why_a_webm_plays_with_mpv` (the WebM plays with mpv out of the bundle) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | CEF | detected (ready, missing, damaged, without code for this Mac) | `cef_is_reported_ready_and_plays_a_web_theme` (ready); `a_damaged_cef_is_reported_and_not_a_crash`, `a_missing_cef_falls_back_to_wkwebview_for_this_run` (framework gone, helper not executable); `cef_on_macos_needs_its_framework_its_data_and_its_helper_and_code_for_this_mac`, `a_library_without_code_for_this_processor_has_no_build_for_it` (without code, synthetic answers) | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-99 |
+| MAC-02 | CEF | plays: Web | `cef_is_reported_ready_and_plays_a_web_theme` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-64, RM-71 |
+| MAC-02 | CEF | plays: Gif | `cef_plays_every_type_it_supports` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | CEF | plays: Video | `cef_plays_every_type_it_supports` (a VP9 WebM: the official CEF has no H.264) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-100 |
+| MAC-02 | CEF | plays: Url | `cef_plays_every_type_it_supports` (a page the test serves on 127.0.0.1) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | CEF | plays: YouTube | `cef_plays_a_youtube_theme` (the page and its player loaded; every leg says real Mac only: youtube error 150, the bot check) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-66 |
+| MAC-02 | CEF | pauses | `every_engine_rests_and_resumes_in_both_pauses` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96 |
+| MAC-02 | CEF | sharp and Span | `cef_draws_sharp_on_a_2x_display_and_its_part_of_a_span` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-05, RM-27 |
+| MAC-02 | CEF | two displays | `every_engine_shares_one_time_base_over_two_displays`, `cef_runs_on_two_displays_with_one_persistent_profile` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-94 |
+| MAC-02 | CEF | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` (the page rests almost completely and comes back) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-65, RM-91, RM-93 |
+| MAC-02 | CEF | sound | `without_session_volumes_a_page_that_applies_its_level_starts_no_worker`, `a_web_page_takes_its_level_in_the_page_where_sessions_have_none` | 51877372415: unit tests, every macOS leg | real Mac only: RM-72, RM-85 |
+| MAC-02 | CEF | Portal | `the_app_shows_the_engines_of_this_mac`, `wallpaper_an_engine_without_a_build_for_this_mac_offers_the_release_page` | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-103 |
+| MAC-02 | CEF | ends without leftovers | `a_killed_cef_renderer_leaves_no_helper` (a killed renderer); `open_devtools_reaches_the_web_renderer` (in this run a renderer closed with DevTools open crashed inside CEF while the test passed; fixed after it, not run yet) | 51877372415: macos-latest, macos-15-intel, macos-26-intel; the fix waits for push 6 | not needed |
+| MAC-02 | CEF | asks nothing | `cef_asks_the_person_nothing` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-67, RM-69 |
+| MAC-02 | CEF | in Sucrose.app | `the_app_plays_a_web_theme_with_cef` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | WKWebView | detected (ready, missing, damaged, without code for this Mac) | `wkwebview_is_reported_ready_and_plays_a_web_theme`, `the_os_web_view_of_macos_is_ready_with_the_system_version` (part of macOS: nothing to miss, damage or lack) | 51877372415: the three macOS legs, unit tests among them | not needed |
+| MAC-02 | WKWebView | plays: Web | `wkwebview_plays_every_type_it_supports`, `wkwebview_is_reported_ready_and_plays_a_web_theme` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-63, RM-74 |
+| MAC-02 | WKWebView | plays: Gif | `wkwebview_plays_every_type_it_supports` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | WKWebView | plays: Video | `wkwebview_plays_every_type_it_supports` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-100 |
+| MAC-02 | WKWebView | plays: Url | `wkwebview_plays_every_type_it_supports`, `the_app_opens_an_http_address_in_wkwebview` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-76 |
+| MAC-02 | WKWebView | plays: YouTube | `wkwebview_plays_a_youtube_theme` (the page loaded under its https address; every leg says real Mac only: youtube error 0, a picture that stayed black, so which refusal it was cannot be told; the probe of 06-31, c_webkit_youtube, read 153 from the scheme and 150 from the https address) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-66, RM-77 |
+| MAC-02 | WKWebView | pauses | `every_engine_rests_and_resumes_in_both_pauses`, `macos_page: pause checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96 |
+| MAC-02 | WKWebView | sharp and Span | `wkwebview_draws_sharp_on_a_2x_display_and_its_part_of_a_span` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-05, RM-27 |
+| MAC-02 | WKWebView | two displays | `every_engine_shares_one_time_base_over_two_displays`, `wkwebview_runs_on_two_displays_with_one_persistent_profile` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-94 |
+| MAC-02 | WKWebView | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` (the page rests almost completely and comes back) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-65, RM-91, RM-93 |
+| MAC-02 | WKWebView | sound | `macos_page: volume checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-78, RM-81, RM-85 |
+| MAC-02 | WKWebView | Portal | `the_app_shows_the_engines_of_this_mac`, `wallpaper_the_os_web_view_is_named_by_its_os`, `wallpaper_the_wkwebview_row_explains_that_it_has_no_switches`, `other_open_devtools_is_disabled_for_wkwebview_alone_on_macos` | 51877372415: the three macOS legs, unit tests among them; portal-wallpaper-2.png of the three app artifacts | real Mac only: RM-75, RM-103 |
+| MAC-02 | WKWebView | ends without leftovers | `a_killed_wkwebview_renderer_leaves_no_process`, `macos_page: teardown checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | WKWebView | refusals of a page | `macos_page: refusal checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | WKWebView | user agent and Safari's inspector | `macos_page: settings checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-75 |
+| MAC-02 | WKWebView | in Sucrose.app | `the_app_opens_an_http_address_in_wkwebview` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | libVLC | detected (ready, missing, damaged, without code for this Mac) | `libvlc_is_reported_ready_and_plays_gif_and_video` (ready); `libvlc_is_offered_for_gif_and_video_installed_or_missing` (missing); `a_damaged_libvlc_falls_back_and_says_why` (core gone, plugins gone, unreadable); `a_library_without_code_for_this_processor_has_no_build_for_it` (without code, a synthetic header) | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-99 |
+| MAC-02 | libVLC | plays: Video and Gif | `libvlc_is_reported_ready_and_plays_gif_and_video`, `vlc_player: play checks passed` (only with Apple's software renderer that test code inserts: these images have no accelerated OpenGL) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-68, RM-82 |
+| MAC-02 | libVLC | pauses | `every_engine_rests_and_resumes_in_both_pauses`, `vlc_player: control checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96, RM-98 |
+| MAC-02 | libVLC | sharp and Span | `the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-05, RM-27 |
+| MAC-02 | libVLC | two displays | `every_engine_shares_one_time_base_over_two_displays` (software drawing: judged by the clocks, a late seek is printed) | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-95 |
+| MAC-02 | libVLC | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-68, RM-91 |
+| MAC-02 | libVLC | sound | `a_volume_reaches_the_player_where_no_session_carries_it`, `vlc_player: control checks passed` | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-84, RM-85 |
+| MAC-02 | libVLC | Portal | `the_app_shows_the_engines_of_this_mac`, `the_app_plays_with_libvlc_and_the_built_in_player`, `wallpaper_an_engine_without_a_build_for_this_mac_offers_the_release_page` | 51877372415: the three macOS legs, unit tests among them | real Mac only: RM-103 |
+| MAC-02 | libVLC | ends without leftovers | `vlc_player: end checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | libVLC | in Sucrose.app | `the_app_plays_with_libvlc_and_the_built_in_player` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-68 |
+| MAC-02 | AVFoundation | detected (ready, missing, damaged, without code for this Mac) | `the_built_in_video_player_is_installed_where_it_is_built` (part of macOS: nothing to miss, damage or lack) | 51877372415: unit tests, every macOS leg | not needed |
+| MAC-02 | AVFoundation | plays: Video | `the_built_in_player_plays_a_video_and_hands_a_webm_to_mpv`, `macos_player: play checks passed` (a file it cannot read goes to mpv) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-83, RM-87, RM-89 |
+| MAC-02 | AVFoundation | pauses | `every_engine_rests_and_resumes_in_both_pauses`, `macos_player: pause checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96 |
+| MAC-02 | AVFoundation | sharp and Span | `the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-05, RM-27 |
+| MAC-02 | AVFoundation | two displays | `every_engine_shares_one_time_base_over_two_displays` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-94 |
+| MAC-02 | AVFoundation | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-91, RM-92 |
+| MAC-02 | AVFoundation | sound | `an_engine_that_carries_its_volume_is_told_what_the_person_hears` | 51877372415: unit tests, every macOS leg | real Mac only: RM-84, RM-85 |
+| MAC-02 | AVFoundation | Portal | `the_app_shows_the_engines_of_this_mac`, `the_app_says_why_a_webm_plays_with_mpv`, `the_app_plays_with_libvlc_and_the_built_in_player` | 51877372415: macos-latest, macos-15-intel, macos-26-intel; portal-codec-toast.png of the three app artifacts | not needed |
+| MAC-02 | AVFoundation | in Sucrose.app | `the_app_plays_with_libvlc_and_the_built_in_player` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+| MAC-02 | built-in GIF | detected (ready, missing, damaged, without code for this Mac) | `the_built_in_gif_renderer_is_ready_with_the_system_version_on_macos` (part of Sucrose: nothing to miss, damage or lack) | 51877372415: unit tests, every macOS leg | not needed |
+| MAC-02 | built-in GIF | plays: Gif | `the_built_in_gif_renderer_plays_under_both_legacy_names`, `macos_present: layer checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-88 |
+| MAC-02 | built-in GIF | pauses | `every_engine_rests_and_resumes_in_both_pauses`, `macos_present: pause checks passed` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-92, RM-96 |
+| MAC-02 | built-in GIF | sharp and Span | `the_video_engines_draw_sharp_on_a_2x_display_and_their_part_of_a_span`, `macos_present: fit checks passed` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-05, RM-27 |
+| MAC-02 | built-in GIF | two displays | `every_engine_shares_one_time_base_over_two_displays` | 51877372415: macos-latest, macos-15-intel (not on macos-26-intel, short set) | real Mac only: RM-06, RM-94 |
+| MAC-02 | built-in GIF | covered | `a_covered_wallpaper_keeps_its_time_and_comes_back` (no clock: it shows that the steps move again) | 51877372415: macos-latest, macos-15-intel, macos-26-intel | real Mac only: RM-91, RM-92 |
+| MAC-02 | built-in GIF | Portal | `the_app_shows_the_engines_of_this_mac` | 51877372415: macos-latest, macos-15-intel, macos-26-intel | not needed |
+
+**MAC-02: not marked.** 50 of the 66 rows say "real Mac only", so by the Complete rule and the addition of 06-51 it is left out of `requirements-completed` and stays Pending until the one real-Mac session after Round F (06-CONTEXT D-01, D-38). That is the expected result of the round. MAC-01 and MAC-04 wait for the same session. macOS 14.2, the supported minimum, is proven by no runner for any row (RM-07).
+
+The proofs of macos-26-intel come from the second attempt of run 51877372415 on the same commit (its first attempt showed a black screen); they count like those of a first attempt. The commits made after ff8ab337 have not run on a Mac: push 6 of 06-51 runs them.
+
+Left to later rounds, the approved deferral of 06-CONTEXT D-38 and not gaps of this table. Round D: input forwarding to web pages, audio data, system data, the media session, the microphone and camera question, and the permission notes. Round E: the three packages, the universal CEF merge, real signing, updates, the uninstall action and the libVLC plugin cache (D-05 is partial until then). Round F: the Application cards, window blur, the Portal's Dock behaviour and the remaining permission notes, then the real-Mac session.
+
+The edge cases of the round, each with the test or the real-Mac row that covers it:
+
+- a file with a wrong extension: `the_bytes_decide_the_format_not_the_extension` (built-in GIF renderer). The built-in video player also judges the bytes and not the name (`a_vp9_track_in_an_mp4_is_refused`). For mpv, libVLC, CEF and WKWebView flagged: not covered, no test gives one of them a wrongly named file on a Mac.
+- a damaged, foreign or unreadable engine file: `a_damaged_cef_is_reported_and_not_a_crash`, `a_damaged_libvlc_falls_back_and_says_why` (unreadable among its forms), `load_reports_a_file_that_is_not_a_library` (libmpv, the loader only) and, for a foreign one, `a_library_without_code_for_this_processor_has_no_build_for_it` (a synthetic header). A damaged libmpv through the service and a real package of the other kind: RM-99.
+- a renderer killed while it writes its web store: flagged: not covered. `macos_page: teardown checks passed` and `a_killed_wkwebview_renderer_leaves_no_process` kill a renderer, not in the middle of a write; no test kills a CEF renderer during one.
+- two renderers on one profile: `cef_runs_on_two_displays_with_one_persistent_profile`, `wkwebview_runs_on_two_displays_with_one_persistent_profile` (not on macos-26-intel).
+- no internet and its return: flagged: not covered. No test takes the network away on a Mac, so what a Url or YouTube wallpaper shows without it, and whether it comes back by itself, is not known.
+- a pause before the first frame or twice: `macos_page: pause checks passed`, `macos_player: pause checks passed` and `macos_present: pause checks passed` pause before the first frame; `every_engine_rests_and_resumes_in_both_pauses` posts a second lock notification to each of the six engines. For mpv, libVLC and CEF a pause before the first frame is flagged: not covered on a Mac.
+- a display that goes or changes its scale: `every_engine_shares_one_time_base_over_two_displays` (a display goes under a playing theme) and `a_new_scale_reopens_the_decoder_at_the_frame_on_screen` (built-in GIF renderer, unit test). A scale that changes under a playing wallpaper on a Mac: RM-102.
+- sleep and wake: `sleep_and_wake_map_to_the_power_events` (the mapping, a unit test). A playing wallpaper across a real sleep: RM-21, RM-86.
+- an unplugged audio device: RM-85.
+- a settings file from Windows: `a_windows_settings_file_keeps_its_engine_names_and_plays_on_a_mac_or_is_refused`.
+- Rosetta: RM-90.
+
+---
+
 ## Wave 0 Requirements
 
 - [ ] .github/workflows/macos-probe.yml and xtask/data/macos-probe/DesktopLevel.swift (D-01).
