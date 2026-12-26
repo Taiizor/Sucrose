@@ -4,14 +4,14 @@ current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
 stopped_at: Completed 06-51-PLAN.md
-last_updated: "2026-12-26T08:48:33.129Z"
+last_updated: "2026-12-26T16:30:57.973Z"
 last_activity: 2026-12-26
 last_activity_desc: Executed Phase 6 Round C (06-30..06-51)
-state_head: a794997d473d549a0ec7705aafd268d4c92d0d1d
+state_head: c8db664d818e556183d865e53be4aa75333f5ba6
 progress:
   total_phases: 8
   completed_phases: 5
-  total_plans: 343
+  total_plans: 367
   completed_plans: 343
   percent: 63
 ---
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 06 (M5 — macOS) — Rounds A to C executed; Rounds D–F not planned yet
-Plan: 51 of 51 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Rounds D–F are planned one at a time (06-CONTEXT D-38)
-Status: Round C executed; ready to plan Round D (the phase is not complete)
-Last activity: 2026-12-26 - Executed Phase 6 Round C (06-30..06-51): CEF, WKWebView, libVLC, the built-in AVFoundation player and the built-in GIF renderer on macOS; closed on CI run 51911142716 (push 6, commit 0591b7ca), all ten jobs green; MAC-02 stays Pending
-Next step: ask the maintainer the end-of-round questions of Round C (the pictures and the sixteen Turkish texts under "For the maintainer" in 06-51-SUMMARY.md; the answer goes into that file), then `/gsd-plan-phase 6` → "Add more plans" for Round D (06-CONTEXT D-38). Pushes of Round D need a new permission: D-53 covered Round C only. MAC-02 stays Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F (the proof table is in 06-VALIDATION.md). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
+Plan: 51 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Status: Ready to execute Round D
+Last activity: 2026-12-26 - Planned Phase 6 Round D (06-52..06-75): system data, system audio, media session, input forwarding, desktop focus, Remote and Virtual rules, microphone and camera, permission notes; the end-of-round questions of Round C are answered (06-CONTEXT D-63, 06-51-SUMMARY.md)
+Next step: `/gsd-execute-phase 6` for Round D, starting with the probe 06-52 to 06-54 (push 1). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. 06-54 stops for the maintainer when the probe meets one of its stops (M, S, T). MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. `check api-coverage.verify-pre` fails on two rows of COVERAGE.md until 06-63 shortens them. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 

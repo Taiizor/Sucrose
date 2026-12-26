@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 51/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
+**Plans**: 51/75 plans executed (06-CONTEXT D-38: Rounds A 06-01..06-08, B 06-09..06-29 and C 06-30..06-51 executed; Round D = system data, audio, media session, input, focus, capture devices and permission notes, 06-52..06-75, planned 2026-12-26; Rounds E and F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1069,6 +1069,78 @@ Plans:
 **Wave 48** *(blocked on Wave 47 completion)*
 - [x] 06-51-PLAN.md — the proof table for MAC-02 per engine, the last run (push 6), the docs pass, the material for the maintainer
 
+**Wave 49** *(blocked on Wave 48 completion)*
+- [ ] 06-52-PLAN.md — the Round D probe, part 1: permission rows on the hosted Macs, the audio tap, other programs' sound, now playing
+
+**Wave 50** *(blocked on Wave 49 completion)*
+- [ ] 06-53-PLAN.md — the Round D probe, part 2: mouse, keys, desktop focus, capture in WKWebView and CEF, the settings panes
+
+**Wave 51** *(blocked on Wave 50 completion)*
+- [ ] 06-54-PLAN.md — the Round D probe, part 3: system data; the run on the four images and its verdict (push 1)
+
+**Wave 52** *(blocked on Wave 51 completion)*
+- [ ] 06-55-PLAN.md — memory, date and processor on macOS; the tests that waited for them, Heavy pause included
+
+**Wave 53** *(blocked on Wave 52 completion)*
+- [ ] 06-56-PLAN.md — graphics load, storage, battery, firmware and board on macOS
+
+**Wave 54** *(blocked on Wave 53 completion)*
+- [ ] 06-57-PLAN.md — network, ping and device lists on macOS; every data group in a page of both web engines
+
+**Wave 55** *(blocked on Wave 54 completion)*
+- [ ] 06-58-PLAN.md — the Remote and Virtual rules on macOS with the corrected lists and an incoming Screen Sharing session (push 2)
+
+**Wave 56** *(blocked on Wave 55 completion)*
+- [ ] 06-59-PLAN.md — "Sound only when other apps are silent" on macOS, Sucrose's own sound never counted
+
+**Wave 57** *(blocked on Wave 56 completion)*
+- [ ] 06-60-PLAN.md — the system audio tap behind AudioCapture and the instrument the audio tests measure with
+
+**Wave 58** *(blocked on Wave 57 completion)*
+- [ ] 06-61-PLAN.md — the permission route: macOS asks once, silent data after a refusal, the message to the Portal, the usage texts
+
+**Wave 59** *(blocked on Wave 58 completion)*
+- [ ] 06-62-PLAN.md — the permission note and banner in the Portal; the app refused and allowed (push 3)
+
+**Wave 60** *(blocked on Wave 59 completion)*
+- [ ] 06-63-PLAN.md — mediaremote-adapter pinned, built, bundled and licensed
+
+**Wave 61** *(blocked on Wave 60 completion)*
+- [ ] 06-64-PLAN.md — the media session on macOS through that reader
+
+**Wave 62** *(blocked on Wave 61 completion)*
+- [ ] 06-65-PLAN.md — the mouse reaches a CEF page behind the desktop
+
+**Wave 63** *(blocked on Wave 62 completion)*
+- [ ] 06-66-PLAN.md — the mouse reaches a WKWebView page; Mouse Only as the default of a new macOS installation (push 4)
+
+**Wave 64** *(blocked on Wave 63 completion)*
+- [ ] 06-67-PLAN.md — keys reach a page on both engines where macOS allows it
+
+**Wave 65** *(blocked on Wave 64 completion)*
+- [ ] 06-68-PLAN.md — the service asks for Input Monitoring and Accessibility; precise desktop focus
+
+**Wave 66** *(blocked on Wave 65 completion)*
+- [ ] 06-69-PLAN.md — the notes of input and focus on three Portal pages (push 5)
+
+**Wave 67** *(blocked on Wave 66 completion)*
+- [ ] 06-70-PLAN.md — microphone and camera for every page of the web engines, the screen refused in both
+
+**Wave 68** *(blocked on Wave 67 completion)*
+- [ ] 06-71-PLAN.md — a blocked local network and a protected folder are told
+
+**Wave 69** *(blocked on Wave 68 completion)*
+- [ ] 06-72-PLAN.md — the ten texts of macOS's questions in 25 languages, the corrected VP9 note (push 6)
+
+**Wave 70** *(blocked on Wave 69 completion)*
+- [ ] 06-73-PLAN.md — the Portal texts of the round in ar, he, cs, da, de, el, es, fr, hi, id, it, ja
+
+**Wave 71** *(blocked on Wave 70 completion)*
+- [ ] 06-74-PLAN.md — the Portal texts of the round in ko, ms, nb, nl, pl, pt, ro, ru, sv, tr, uk, zh; the awaited-translation filter removed
+
+**Wave 72** *(blocked on Wave 71 completion)*
+- [ ] 06-75-PLAN.md — the proof table for MAC-03, the docs pass, the last run (push 7), the material for the maintainer
+
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-02 stay out of requirements-completed in Round A whatever the result
 - Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-04 stay out of requirements-completed in this plan: only 06-29 decides them, from its table
@@ -1080,6 +1152,10 @@ Plans:
 - The player test puts windows on the desktop, so it does nothing on a Mac without `--ignored`, and it ends itself after 300 s; the CI step that runs it is 06-46's
 - Pushes follow D-53
 - The names of Safari's and macOS's own menus are the ones Apple's guide of that language uses, read from Apple's pages and named in the SUMMARY; WKWebView, CEF, mpv and Intel stay names
+- Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-03 stays out of requirements-completed in this plan: only the round's last plan decides it, from its table
+- The Windows readers are unchanged and no expectation of a Windows test changes
+- The names of macOS's own switches are the ones Apple's guide of that language uses, read from Apple's pages and named in the SUMMARY
+- The wording is a machine translation that a speaker has not read; the review list says so for every key, and the maintainer reads the Turkish texts at the end of the round
 
 **UI hint**: yes
 **Notes**: No Apple Developer ID exists yet, so packages stay unsigned until one does (D-025). macOS builds run in CI; manual checks need a real Mac.
@@ -1123,7 +1199,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 51/51 | In Progress | - |
+| 6. M5 — macOS | 51/75 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
