@@ -187,11 +187,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **Not seen in push 6:** neither run (51901469026, 51911142716) has a `macOS desktop` warning on any leg, and macos-26-intel ran 104 minutes in the second with its pictures. Two runs do not prove the cause; the item stays open.
 
 - macOS makes no preview for a Video theme created in the Portal
-  status: open (no round is named for it)
+  status: open (Round F, 06-CONTEXT D-63)
   **What:** read from the code for plan 06-51. `apps/sucrose/src/theme_preview.rs` takes its frames from `sucrose_engine_mf::frames`, which answers Unsupported outside Windows; the theme is created with `Default.jpg` and no generated preview. Round C brought the AVFoundation player and no frame reader.
 
 - The codec note says VP9 "may not work on every Mac", and Sucrose never gives a VP9 file to the built-in player
-  status: open (the maintainer's words, 06-CONTEXT D-59; for the end-of-round question of 06-51)
+  status: open (the maintainer chose the corrected text on 2026-12-26, 06-CONTEXT D-63; Round D's translation plans change it)
   **What:** `crates/sucrose-engine-avf/src/refusal.rs` refuses `vp08` and `vp09` on every Mac, and `av01` only without a hardware decoder. A change is one key in 25 languages.
 
 - Edge cases of Round C that no test covers on macOS

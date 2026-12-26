@@ -207,6 +207,14 @@ The first run of push 6 was red in one test on macos-latest and one on macos-26-
 
 ## For the maintainer
 
+### The maintainer's answers (2026-12-26)
+
+- Pictures: approved.
+- The sixteen texts: fifteen approved; the note about the built-in player is corrected (VP9 is never given to it), in 25 languages, by Round D's translation plans (06-CONTEXT D-63).
+- The choices made during the round without asking: all stay.
+- The preview of a Video theme created in the Portal on macOS: Round F (06-CONTEXT D-63).
+- Round D: pushes of `develop-rust` allowed (D-60), microphone and camera in both web engines (D-61), permissions granted by a CI step on the hosted Macs (D-62).
+
 All paths are from the repository root. The engine pictures are of macos-latest (macOS 26, Apple Silicon, one 1024x768 display unless a test adds one); the two Intel images have the same names, without the two-display pictures on macos-26-intel (short set).
 
 ### Pictures
