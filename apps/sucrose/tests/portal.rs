@@ -4954,10 +4954,16 @@ impl Traffic {
         }
         if download {
             let stop = std::sync::Arc::clone(&stop);
+            // The curl each OS ships with, and the device that takes what nobody reads.
+            let (curl, sink) = if cfg!(target_os = "macos") {
+                ("/usr/bin/curl", "/dev/null")
+            } else {
+                ("curl.exe", "NUL")
+            };
             threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = std::process::Command::new("curl.exe")
-                        .args(["-s", "-o", "NUL", "--max-time", "5", "https://www.bing.com"])
+                    let _ = std::process::Command::new(curl)
+                        .args(["-s", "-o", sink, "--max-time", "5", "https://www.bing.com"])
                         .status();
                 }
             }));
@@ -5015,7 +5021,7 @@ fn a_network_threshold_pauses(
     thresholds: &[(&str, serde_json::Value)],
     traffic: (bool, bool),
 ) {
-    if !service_runs(name) || !needs(name, Need::Network) {
+    if !service_runs(name) {
         return;
     }
     let mut rules: Vec<(&str, serde_json::Value)> = vec![
@@ -5074,6 +5080,9 @@ fn a_network_threshold_pauses(
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop and uses the network; plan 63 runs it"]
 fn a_ping_threshold_pauses_the_wallpaper() {
+    if !needs("a_ping_threshold_pauses_the_wallpaper", Need::Network) {
+        return;
+    }
     a_network_threshold_pauses(
         "a_ping_threshold_pauses_the_wallpaper",
         "ping-rule",

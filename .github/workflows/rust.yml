@@ -985,6 +985,9 @@ jobs:
             a_heavy_pause_keeps_the_picture_and_releases_mpv
             a_heavy_pause_suspends_a_web_theme_on_cef
             a_heavy_pause_keeps_the_picture_and_releases_libvlc
+            # The network rule on the upload and download of this Mac's interface
+            an_upload_threshold_pauses_the_wallpaper
+            a_download_threshold_pauses_the_wallpaper
           )
           full_only=(
             a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame

@@ -33,6 +33,8 @@ pub use date::date_snapshot;
 pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_adapter, vendor_name};
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
+#[cfg(target_os = "macos")]
+pub use network::adapter_counters;
 pub use network::{
     HOSTS, NetworkReading, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger, ThroughputSampler,
     adapters, fallback, host_address, network_snapshot, network_unavailable, resolve_network_adapter, split_multi_sz,

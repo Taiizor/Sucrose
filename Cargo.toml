@@ -103,6 +103,9 @@ objc2-metal = { version = "0.3.2", default-features = false }
 objc2-security = { version = "0.3.2", default-features = false }
 # D-011: the layer that shows the held picture of a Heavy pause on macOS; already in Cargo.lock through gpui-pre-macos, so no new package.
 objc2-quartz-core = { version = "0.3.2", default-features = false }
+# D-011: SCNetworkInterface and SCDynamicStore, the names of a Mac's network interfaces and the one that carries the
+# default route (sucrose-sysinfo, D-039, 06-CONTEXT D-64 (1)): the one new package of 06-57, of the objc2 family in use.
+objc2-system-configuration = { version = "0.3.2", default-features = false }
 # macOS start at login (06-23, D-07, D-50): SMAppService, the login item inside Sucrose.app. The one new package of the
 # Phase 6 Round B (06-CONTEXT D-52 item 7), audited in 06-RESEARCH.
 objc2-service-management = { version = "0.3.2", default-features = false }

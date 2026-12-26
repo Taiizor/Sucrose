@@ -12,6 +12,9 @@ use serde_json::{Value, json};
 
 use crate::{SysInfoError, float, storage_units};
 
+#[cfg(any(target_os = "macos", test))]
+mod mac;
+
 /// The hosts the ping can go to, as the legacy `PingType` key and the address (Sucrose.Shared.Space Helper/Network.cs
 /// `GetHost`). The settings validation (04-58) accepts only these keys.
 pub const HOSTS: [(&str, &str); 8] = [
@@ -34,11 +37,16 @@ pub fn host_address(key: &str) -> Option<&'static str> {
 
 /// The adapter that is measured: the stored one when the machine lists it, else the first listed one (the legacy
 /// auto-fill). The flag is true when the stored name was empty or unknown, so the choice has to be saved. `None` when the machine
-/// lists no adapter.
+/// lists no adapter. On macOS a stored name is also found by its BSD name under the label of today (macOS translates the
+/// rest of a label), and that label is saved.
 #[must_use]
 pub fn resolve_network_adapter(stored: &str, adapters: &[String]) -> Option<(String, bool)> {
     if adapters.iter().any(|adapter| adapter == stored) {
         return Some((stored.to_owned(), false));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(label) = mac::by_bsd(stored, adapters) {
+        return Some((label, true));
     }
     adapters.first().map(|first| (first.clone(), true))
 }
@@ -473,7 +481,8 @@ mod system {
 }
 
 /// The names of the network interfaces the OS has counters for (the legacy `PerformanceCounterCategory("Network
-/// Interface").GetInstanceNames()`).
+/// Interface").GetInstanceNames()`). On macOS the interfaces it has a configuration for, each as macOS words it with its
+/// BSD name (`Wi-Fi (en0)`), the one of the default route first.
 ///
 /// # Errors
 /// [`SysInfoError::Os`] when PDH refuses; [`SysInfoError::Unsupported`] on an OS without the counters.
@@ -570,14 +579,27 @@ pub fn adapters() -> Result<Vec<String>, SysInfoError> {
             message: "the instance list kept growing".to_owned(),
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(mac::labels(mac::interfaces()))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         Err(SysInfoError::Unsupported("the network interface counters"))
     }
 }
 
+/// The bytes the interface of the adapter `adapter` (a name from [`adapters`]) has sent and received, as macOS counts
+/// them; `None` when there is no such interface.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn adapter_counters(adapter: &str) -> Option<(u64, u64)> {
+    mac::counters_of(adapter)
+}
+
 /// Whether `name` can stand in the instance part of a counter path: an enumerated instance never holds a path
 /// separator, a parenthesis, a wildcard or a control character, so anything else was not enumerated.
+#[cfg(not(target_os = "macos"))]
 fn instance_is_plain(name: &str) -> bool {
     !name.is_empty()
         && !name
@@ -627,11 +649,36 @@ impl ThroughputSampler {
     }
 }
 
+/// Reads the bytes per second one network interface sends and receives, from the 64-bit counters of macOS. It exists only
+/// while a rule or a page needs it.
+#[cfg(target_os = "macos")]
+pub struct ThroughputSampler(mac::Sampler);
+
+#[cfg(target_os = "macos")]
+impl ThroughputSampler {
+    /// Finds the interface of `adapter` (a name from [`adapters`]) by its BSD name and takes the first reading.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when there is no interface of that name.
+    pub fn new(adapter: &str) -> Result<Self, SysInfoError> {
+        mac::Sampler::open(adapter).map(Self)
+    }
+
+    /// The bytes per second sent and received since the reading before; 0 for an interface that is gone and for a counter
+    /// that started again.
+    ///
+    /// # Errors
+    /// None on macOS: a counter that cannot be read is an interface that is gone.
+    pub fn read(&mut self) -> Result<(f32, f32), SysInfoError> {
+        Ok(self.0.read())
+    }
+}
+
 /// Reads the throughput of one network interface (not available on this OS).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct ThroughputSampler;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl ThroughputSampler {
     /// Opens the counters.
     ///

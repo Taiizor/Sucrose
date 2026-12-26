@@ -31,6 +31,7 @@ objc2-foundation = { workspace = true, features = [
 ] }
 # `libc` is for the registry calls of IOKit, `ps` for the power sources.
 objc2-io-kit = { workspace = true, features = ["libc", "ps"] }
+objc2-system-configuration = { workspace = true, features = ["SCDynamicStore", "SCNetworkConfiguration"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

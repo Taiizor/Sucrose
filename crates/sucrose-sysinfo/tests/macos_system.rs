@@ -1,5 +1,6 @@
-//! The readers of system data that go through IOKit and the volume list, on a real Mac or a hosted runner: what each one
-//! reads beside what Apple's own tools say. The pure parts are tested inside the crate on every OS.
+//! The readers of system data that go through IOKit, the volume list and the network interfaces, on a real Mac or a
+//! hosted runner: what each one reads beside what Apple's own tools say. The pure parts are tested inside the crate on
+//! every OS.
 
 #![cfg(target_os = "macos")]
 
@@ -14,7 +15,8 @@ use std::{
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, GraphicTarget, StorageSampler, bios_snapshot, motherboard_snapshot, resolve_adapter,
+    GraphicSampler, GraphicTarget, StorageSampler, adapter_counters, adapters, bios_snapshot, motherboard_snapshot,
+    resolve_adapter,
 };
 
 /// One line of a macOS test in the log of CI, straight to the handle of stderr with nothing before the text: the step
@@ -222,4 +224,86 @@ fn the_firmware_and_board_of_this_mac_are_read() {
         board["Product"].as_str() == Some(model.as_str()),
         "Product is not what sysctl hw.model gives"
     );
+}
+
+/// The BSD name of the interface that carries the default route, as `route` says it.
+fn default_route_interface() -> String {
+    let output = Command::new("/sbin/route")
+        .args(["-n", "get", "default"])
+        .output()
+        .expect("route runs");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("interface:")
+                .map(|name| name.trim().to_owned())
+        })
+        .expect("there is a default route")
+}
+
+/// The bytes the interface `bsd` has sent and received, as `netstat -ibn` says them. Its rows also hold addresses of the
+/// interface, so no row is ever written; the counters are taken from the end of the row of the link, whose address column
+/// is empty for some interfaces.
+fn netstat_counters(bsd: &str) -> (u64, u64) {
+    let output = Command::new("/usr/sbin/netstat")
+        .args(["-ibn", "-I", bsd])
+        .output()
+        .expect("netstat runs");
+    let text = String::from_utf8_lossy(&output.stdout);
+    let fields: Vec<&str> = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|fields| fields.get(2).is_some_and(|network| network.starts_with("<Link#")))
+        .expect("netstat has a row for the link of the interface");
+    // ... Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll
+    let from_end = |back: usize| {
+        fields
+            .len()
+            .checked_sub(back)
+            .and_then(|at| fields[at].parse::<u64>().ok())
+            .expect("a byte count")
+    };
+    (from_end(2), from_end(5))
+}
+
+/// The interface of the default route is listed first under its BSD name, and the 64-bit counters read for it are those
+/// `netstat -ibn` shows, within 5 %. Only BSD names and byte counts are written.
+#[test]
+fn the_interfaces_of_this_mac_are_listed_and_counted() {
+    let listed = adapters().expect("the interfaces are listed");
+    let names: Vec<&str> = listed
+        .iter()
+        .map(|label| {
+            label
+                .rsplit_once('(')
+                .map_or(label.as_str(), |(_, name)| name.trim_end_matches(')'))
+        })
+        .collect();
+    report(format_args!("macos system: network interfaces={}", names.join(",")));
+
+    let primary = default_route_interface();
+    let first = listed.first().expect("the Mac has a configured interface");
+    assert_eq!(
+        names.first().copied(),
+        Some(primary.as_str()),
+        "the default route's interface is not first"
+    );
+
+    let before = adapter_counters(first).expect("the counters of the first interface read");
+    let netstat = netstat_counters(&primary);
+    let after = adapter_counters(first).expect("the counters read again");
+    report(format_args!(
+        "macos system: network counters sent={} received={} netstat sent={} received={}",
+        after.0, after.1, netstat.0, netstat.1
+    ));
+    for (what, before, netstat, after) in [
+        ("sent", before.0, netstat.0, after.0),
+        ("received", before.1, netstat.1, after.1),
+    ] {
+        assert!(
+            netstat >= before - before / 20 && netstat <= after + after / 20,
+            "{what}: netstat says {netstat}, the counters {before} before and {after} after"
+        );
+    }
 }
