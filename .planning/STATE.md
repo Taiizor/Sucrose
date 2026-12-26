@@ -944,8 +944,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-52: the round_d step limits add up to 44 of the job's 60 minutes, so 06-53 and 06-54 keep theirs within about 15
 - [Phase 06]: [06-53]: Round D input probe is one program bundled as ProbeI.app and ProbeE.app, so their permission rows never reach ProbeD.app
 - [Phase 06]: [06-53]: The step limits of round_d (89 min) exceed its job limit of 60; the limits only bound a hung step, the real time is expected far under 60
-- [Phase 06]: [06-54]: Round D probe verdict (run 51989344290): no stop M, S or T; d_focus_desktop and the three *_live keys are looked at again in a second run (607c0cb8d) and may change in the addendum
-- [Phase 06]: [06-54]: d_focus_live=no holds back 06-69 Task 1 until the maintainer gives the words for Portal.Permission.Accessibility.Info, unless the second run changes it
+,
+,
 - [Phase 06]: 06-55: on macOS MemoryUsed is internal minus purgeable plus wired plus compressed pages; the virtual figures add the swap file that exists now (D-64 (9))
 - [Phase 06]: 06-55: the macOS memory, date and processor readers and the eight freed service tests run first at push 2 (06-58); MAC-03 stays open until 06-75
 - [Phase 06]: 06-56: the GPU load on macOS is the whole device's utilization a driver reports; without one of the three key names there is no load, never a 0

@@ -280,7 +280,7 @@ Further facts for these plans:
 
 ## Round D verdict (plan 06-54)
 
-Date: 2026-12-26. "macOS probe" run 51989344290 of commit 274ed77cb905714a8a27f8e4cf0d88cbc1638faa on develop-rust (push 1 of Round D, not repeated; all four `round D` jobs success in 18.0 to 24.1 minutes, no failed step). The images: macos-latest is macOS 26.7.3 arm64, macos-15 is 15.8.3 arm64, macos-15-intel is 15.8.3 x86_64, macos-26-intel is 26.7.3 x86_64, all with System Integrity Protection disabled. A verdict here is a statement about these virtual machines on that day. Every permission in it was given or refused by writing a row into the permission database and restarting `tccd`, never in System Settings, so what a running process noticed (d_preflight_live, d_keys_live, d_focus_live) may differ for a person who flips the switch. Artifacts: `round-d-<os>` of the run.
+,
 
 ```
 d_run_probe: 51989344290
@@ -292,7 +292,7 @@ d_tap_quiet: macos-latest=runs macos-15=runs macos-15-intel=runs macos-26-intel=
 d_tap_denied: macos-latest=zeros macos-15=zeros macos-15-intel=zeros macos-26-intel=zeros
 d_tap_writeback: macos-latest=same macos-15=same macos-15-intel=same macos-26-intel=same
 d_tap_unasked: macos-latest=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-15=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-15-intel=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck macos-26-intel=kAudioTapPropertyDescription-set:30.0+question:yes+others:stuck
-d_tap_slowest: macos-latest=79 macos-15=35 macos-15-intel=161 macos-26-intel=123
+,
 d_tap_rates: macos-latest=tap:48000+device:48000 macos-15=tap:48000+device:48000 macos-15-intel=tap:44100+device:44100 macos-26-intel=tap:48000+device:48000
 d_tap_kill: macos-latest=hears macos-15=hears macos-15-intel=hears macos-26-intel=hears
 d_tap_device: macos-latest=unknown macos-15=unknown macos-15-intel=single macos-26-intel=single
@@ -301,17 +301,17 @@ d_sound_list: macos-latest=free macos-15=free macos-15-intel=free macos-26-intel
 d_sound_own: macos-latest=webkit:responsible+av:own macos-15=webkit:responsible+av:own macos-15-intel=webkit:responsible+av:own macos-26-intel=webkit:responsible+av:own
 d_sound_beep: macos-latest=systemsoundserverd macos-15=systemsoundserverd macos-15-intel=systemsoundserverd macos-26-intel=systemsoundserverd
 d_sound_paused: macos-latest=7 macos-15=7 macos-15-intel=7 macos-26-intel=7
-d_media_test: macos-latest=0+0.8s macos-15=0+0.7s macos-15-intel=0+0.7s macos-26-intel=4+2.0s
+,
 d_media_stream: macos-latest=tool:Probe+app:Probe macos-15=tool:Probe+app:Probe macos-15-intel=tool:Probe+app:Probe macos-26-intel=tool:Probe+app:Probe
-d_media_own: macos-latest=none macos-15=com.apple.WebKit.GPU macos-15-intel=com.apple.WebKit.GPU macos-26-intel=com.apple.WebKit.GPU
+,
 d_media_orphan: macos-latest=stays macos-15=stays macos-15-intel=stays macos-26-intel=stays
 d_mouse_free: macos-latest=moved:11+down:3+wheel:2 macos-15=moved:11+down:3+wheel:2 macos-15-intel=moved:11+down:3+wheel:2 macos-26-intel=moved:10+down:3+wheel:2
 d_mouse_where: macos-latest=desktop+window+dock+menubar+outside macos-15=desktop+window+dock+menubar+outside macos-15-intel=desktop+window+dock+menubar+outside macos-26-intel=desktop+dock+menubar+outside
 d_keys_live: macos-latest=stale macos-15=stale macos-15-intel=stale macos-26-intel=stale
 d_keys_newproc: macos-latest=yes macos-15=yes macos-15-intel=yes macos-26-intel=yes
-d_focus_desktop: macos-latest=unknown macos-15=unknown macos-15-intel=unknown macos-26-intel=unknown
+,
 d_focus_window: macos-latest=AXWindow/AXStandardWindow macos-15=AXWindow/AXStandardWindow macos-15-intel=AXWindow/AXStandardWindow macos-26-intel=AXWindow/AXStandardWindow
-d_focus_live: macos-latest=no macos-15=no macos-15-intel=no macos-26-intel=no
+,
 d_wk_input: macos-latest=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-15=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-15-intel=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel macos-26-intel=click+contextmenu+drag+dragmove+hover+keydown+keyup+mousedown+mousemove+mouseover+mouseup+wheel/click+contextmenu+drag+dragmove+keydown+keyup+mousedown+mouseover+mouseup+wheel
 d_wk_screen: macos-latest=gone macos-15=gone macos-15-intel=gone macos-26-intel=gone
 d_wk_media: macos-latest=audio:track+video:no-device/audio:refused+video:no-device macos-15=audio:track+video:no-device/audio:refused+video:no-device macos-15-intel=audio:track+video:no-device/audio:refused+video:no-device macos-26-intel=audio:track+video:no-device/audio:refused+video:no-device
@@ -338,37 +338,37 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 
 - **d_tcc_client:** `facts.log` of the four: "heard with only the bundle id of ProbeD: yes" and "heard with only the runner agent: yes"; the path of the program inside ProbeD, the path of the program run from the shell and `/bin/bash`: "no", each of those three taps still waiting at `kAudioTapPropertyDescription set` after 30 s (`round-d.jsonl`, check `tap`, `preflight_before` 2).
 - **d_responsible:** `round-d.jsonl`, check `responsible`: the app and its child name the app; the shell's program, its parent and its child name `/opt/hca/hosted-compute-agent`.
-- **d_preflight_live:** `round-d.jsonl`: in one running ProbeD the answer stayed 2 for 20 s after the allowing row (first change failed), and stayed 1 after the row went from refused to allowed, 20 looks in check `look` (second change failed); the tap made afterwards in that process heard the tone (`peak_thousandths` 200 or 201), so that part passed. The rows were written into the database by the step, not switched in System Settings.
-- **d_tap_hears:** `round-d.jsonl`, the highest `peak_thousandths` of the taps with a row (the tone is 200).
+,
+,
 - **d_tap_quiet:** `round-d.jsonl`, "tap on a silent Mac": 543 to 631 callbacks in about 7 s on the four (about 93 a second on the 48 kHz images, 86 at 44.1 kHz), peak 0.
 - **d_tap_denied:** `round-d.jsonl`, "refused: preflight and tap of ProbeD": preflight 1, every call but the write returned 0, callbacks ran (524 to 569), peak 0.
 - **d_tap_writeback:** `round-d.jsonl`, check `look`: writing the description back returned 560492391 (`!hog`) while refused and still did after the row allowed it, also for the tap made then, which heard the tone. In a new process with the permission the write returned 0.
 - **d_tap_unasked:** `round-d.jsonl`, the tap of ProbeN: `kAudioTapPropertyDescription set` came back after 30.0 s with 268451843 (`MACH_RCV_TIMED_OUT`), then `AudioHardwareCreateAggregateDevice` and `AudioHardwareDestroyProcessTap` waited 30 s each and failed, then "name of the default output" still waited after 19.9 s; `question` true on the four, `unasked.png` (macos-latest) shows macOS's question for system audio; check `devices` of another process stuck at `kAudioHardwarePropertyDevices` for 15 s. The first call that waited is the one named (interpreted: the write is the probe's own step, the aggregate device call after it waited the same way).
-- **d_tap_slowest:** `round-d.jsonl`, the slowest call of the taps with `preflight_before` 0, rounded to milliseconds: on each image "name of the default output".
+,
 - **d_tap_rates:** `round-d.jsonl`, `tap_rate` and `device_rate` of the taps that ran. On the Intel images the only output is "Null Audio Device", listed at 44100 before anything played; on macos-26-intel it ran at 48000 during the taps.
 - **d_tap_kill:** `round-d.jsonl`, "tap started again after the kill": peak 200 to 215 after `kill -9` (`facts.log`: "the tapping process was killed with -9").
 - **d_tap_device:** `facts.log`: "outputs SwitchAudioSource lists:" is empty and "no second output: the default output was not changed" on the four, so the change was never made. Intel: `round-d.jsonl` check `devices` lists one device, hence `single`. arm64: it lists three devices and the helper named none, so the check gave nothing (interpreted).
 - **d_tap_pids:** `round-d.jsonl`: the tap of the `afplay` with the silent file stayed at 0 while another played the tone; the tap of the one with the tone had 200 to 219.
 - **d_sound_list:** `round-d.jsonl`, check `processes` with preflight 2 and no row: status 0, 12 or 13 entries, on the four.
 - **d_sound_own:** `round-d.jsonl`, check `player`: a page of ProbeD.app sounded through `com.apple.WebKit.GPU` with parent 1 and the app's pid as responsible pid (the entry's own pid is another); the built-in player of ProbeD.app sounded as ProbeD itself (pid = own pid, parent 1, responsible = itself, bundle `dev.sucrose.ProbeD`). From the shell the same, with the runner agent as responsible program.
-- **d_sound_beep:** `round-d.jsonl`, "while the alert sound plays": the one entry with output was `systemsoundserverd` (bundle id the same, parent 1, no responsible pid).
+,
 - **d_sound_paused:** `round-d.jsonl`, player `paused`: `flag_gone_after_pause_s` 7 on the four.
-- **d_media_test:** `media-test.log` and `facts.log`: exit 0 on three images; macos-26-intel exit 4 after 2.0 s, with no other output.
+,
 - **d_media_stream:** `facts.log`, "media stream-tool" and "media stream-app": `title=Probe` on the four, also on macos-26-intel.
-- **d_media_own:** `media-get-page.log` and `media-stream-page.log`: macos-latest an empty title and no bundle id while the page's sound ran (check `player`); the others `title=Probe page`, bundle `com.apple.WebKit.GPU`, parent `dev.sucrose.ProbeD`.
+,
 - **d_media_orphan:** `facts.log`: "media orphan: stays" on the four.
 - **d_mouse_free:** `round-d.jsonl`, check `mouse` of ProbeI with `accessibility_trusted` false and `listen_preflight` false; `down` counts left and right presses.
 - **d_mouse_where:** `round-d.jsonl`, `where` of the same check. macos-26-intel had no TextEdit window (the post says "no window"), so nothing could be seen on one (interpreted as not measured there, not as refused).
-- **d_keys_live:** `round-d.jsonl`, first check `keys`: 35 seconds, the row written during them (`facts.log`), keys posted after it; neither the tap made at the start nor the one made anew each second heard anything, and its preflight stayed false. The row was written into the database, not switched in System Settings.
+,
 - **d_keys_newproc:** `round-d.jsonl`, second check `keys`: preflight true, 8 events heard by each tap.
-- **d_focus_desktop:** No value: the desktop was clicked (with and without a Finder window) only while the process started before the row was measuring, and it was refused (AXError -25211) the whole time; the new process started after the clicks, with the Finder window in front. A gap of the probe's step, not an answer of macOS.
-- **d_focus_window:** `round-d.jsonl`, the new process after the row: the Finder's `AXFocusedWindow` is `AXWindow/AXStandardWindow` (its focused element `AXList/AXCollectionList`), error 0.
-- **d_focus_live:** `round-d.jsonl`, first check `focus`: `trusted` false and AXError -25211 in all 60 rows (one row of macos-26-intel says -25204 for the window), although the row was written after 10 s (`facts.log`). The row was written into the database, not switched in System Settings.
+,
+,
+,
 - **d_wk_input:** `round-d.jsonl`, check `page`, `trusted` of the key form and of the plain form; identical on the four. The window itself was not the key window in either (`window_is_the_key_window` false).
 - **d_wk_screen:** `round-d.jsonl`, check `capture off`: `page_types.getDisplayMedia` and `.frameGetDisplayMedia` "undefined", with the rows allowed and refused; with the switch left on both were "function".
 - **d_wk_media:** `round-d.jsonl`, check `capture`: audio "track live" then `NotAllowedError`; video `OverconstrainedError` both times (no camera). With the rows refused WebKit did not call the delegate (`media_delegate_calls` empty).
 - **d_cef_media:** `round-d.jsonl`, check `media`: audio continued, track live; video `NotFoundError` without a call of the handler; desktop and display cancelled, `NotAllowedError`. Made-up devices: video bits 2, track live. With the rows at 0 (round-c-cef, bash, the runner agent; the image's own rows for other programs stayed) audio was still a live track.
-- **d_panes:** `round-d.jsonl`, check `pane`: titles Accessibility, Microphone, Camera, "Screen & System Audio Recording", "Input Monitoring", "Files & Folders", "Login Items & Extensions", "Desktop & Dock"; the Local Network address gave only "Privacy & Security" (`privacy_page_only`, `pane-Privacy_LocalNetwork.png`), so it is not counted. macos-26-intel: titles "not readable" and `pane-*.png` shows no window at all, the start page included.
+,
 - **d_reveal:** `facts.log`: `EnableStandardClickToShowDesktop` "does not exist" on the four (absent). `round-d.jsonl`: the Finder window's bounds were the same before and after the click beside it, and `desktop-after-click.png` shows it in place, inactive. On macos-26-intel a tip "Click Wallpaper to Show Desktop Items" stood on the screen.
 - **d_lproj:** `round-d.jsonl`, check `languages`: `(de)`, `(zh-Hans-CN)` and `(nb-NO)` picked `de`, `zh-Hans`, `nb`; `(ca)` picked `en`.
 - **d_zone:** `round-d.jsonl`, check `zone`: one process read UTC (offset 0) and, after the change, JST (32400).
@@ -389,13 +389,13 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 
 - **d_tcc_client:** 06-60, 06-62, 06-67, 06-69 and 06-70 write rows for the bundle id (opened app) and for `/opt/hca/hosted-compute-agent` (tests started from a shell). `app` is named, so the app tests stay on every image; a row by path reaches no opened app and `/bin/bash` counts for nothing.
 - **d_responsible:** 06-59 counts an opened app's children as its own by the responsible pid; 06-61 names no other program.
-- **d_preflight_live:** 06-62 adds `Portal.Permission.Reopen` and its sentence (D-64 (11)) on every image. 06-61 takes no second look, see d_tap_writeback.
+,
 - **d_tap_hears:** 06-60: `audio_tap` is on for the three legs; stop T is not met. 06-62 builds its tests on the tap.
 - **d_tap_quiet:** 06-60 tells silence by the zeros; nothing changes.
 - **d_tap_denied:** 06-61: a refused tap is silent and raises nothing; no tap captures while refused, and the refused app tests stay.
 - **d_tap_writeback:** 06-61: no second look is written (`stale` never stands with `tells`), Cargo.toml of sucrose-platform stays. Not foreseen: a tap made after the grant in the same process heard the tone while preflight and the write still said refused; only the samples told.
 - **d_tap_unasked:** 06-60: the waiting call is not one of its two, so the long limit of 70 s covers it too (30 s is under 60, the number stays); every Core Audio call of that process waited about 30 s, so its Core Audio thread must be the only one that waits. 06-61: `question:yes`, so without the request function macOS still asks by itself. 06-59: `others:stuck`, it reads its list on a thread nothing waits for.
-- **d_tap_slowest:** 06-60: ten times the value is under 5 s on every image, so the limit is 5 s.
+,
 - **d_tap_rates:** 06-60 takes the device's rate; it equals the tap's everywhere, 44100 on macos-15-intel.
 - **d_tap_kill:** 06-60: nothing changes, no 2 s wait for the first rebuild.
 - **d_tap_device:** 06-60 rebuilds on a change in either case; no image proved it (`single` or `unknown`), so it is left to the real Mac.
@@ -404,17 +404,17 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 - **d_sound_own:** 06-59: its rules hold as written (`responsible` and `own`); no bundle id list is needed for Sucrose's own pages or player.
 - **d_sound_beep:** 06-59 treats `systemsoundserverd` as the alert sound's program.
 - **d_sound_paused:** 06-59: the flag goes about 7 s after a pause; no sentence for `stays`, though the rule is late by that much.
-- **d_media_test:** 06-64: `media_session` is true on the macos-latest and macos-15-intel legs and false on the macos-26-intel leg, whose test expects the way closed. 06-63 decides by the same command, so Sucrose would call the session unsupported there although the stream read the player's title on that image: worth a second run before 06-63 is built on it.
+,
 - **d_media_stream:** 06-64: a plain program is read as the player, so the fixture of its Task 2 can stay a plain program; 06-63 needs no app bundle.
-- **d_media_own:** 06-63 and 06-64: the app's own page is reported as `com.apple.WebKit.GPU` with the app as parent, so "own wallpaper" (D-64 (8)) is told by the parent or the responsible process, not by the bundle id; on macos-latest the page was not reported at all, so no test may expect it there.
+,
 - **d_media_orphan:** 06-63 ends the reader itself, as planned.
 - **d_mouse_free:** 06-65: the mouse is read without a permission; stop M is not met.
 - **d_mouse_where:** 06-65: events arrive over the desktop, other windows, the Dock, the menu bar and beyond the display; nothing changes.
-- **d_keys_live:** 06-67, 06-68 and 06-69: a running process does not hear after the grant, neither through its tap nor through a new one, so the restart of the renderers comes only with the next start of Sucrose and the refusal's text of 06-69 keeps its last sentence.
+,
 - **d_keys_newproc:** 06-67 to 06-69: a process started after the grant hears, so the tests that need the permission start a new one.
-- **d_focus_desktop:** 06-68 does without it: it cannot write the desktop row of `finder_focus` and no leg can set `focus_exact`, so the precise way is not offered unless a later run measures the desktop (one trusted process reading while the desktop is clicked); 06-69 then says the guess is all there is.
-- **d_focus_window:** 06-68 and 06-69: a focused Finder window reads as `AXWindow/AXStandardWindow`.
-- **d_focus_live:** 06-69 Task 1 has this key as its precondition: with `no` it does not start before the orchestrator brings the maintainer's words for the end of `Portal.Permission.Accessibility.Info`. 06-68 changes nothing.
+,
+,
+,
 - **d_wk_input:** 06-66: every kind of input reaches WKWebView when the window answers isKeyWindow (a move and hover need that answer); a right click opens WebKit's menu unless the view empties it, which 06-66 plans.
 - **d_wk_screen:** 06-70: the switch removes `getDisplayMedia` from the page and new frames; stop S is not met.
 - **d_wk_media:** 06-70: the tests can prove the microphone on every image and no camera; a refusal is answered by macOS before the delegate is asked.
