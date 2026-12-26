@@ -260,6 +260,12 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
 /// pixels above 0.01) and libVLC stops its player; `PerformanceAction` Memory Resume plays on from the saved position
 /// (within 0.3 s); a second pause after the resume captures a picture again. It plays the `tone-video` fixture on the
 /// desktop from a scratch data folder, so it runs on purpose.
+///
+/// On macOS it plays the 64 s step video, and the rule starts at Resume and is turned to Pause once libVLC has shown a
+/// picture. libVLC reports no time while it is paused or fills its buffers, so an input that is paused before its first
+/// picture never reports one, and a hosted Mac took up to 9 s to it, longer than the 5 polls of a rule armed from the start.
+/// A pause 5 polls after the first picture would meet the end of the 5 s fixture, where libVLC can stand for up to 3 s (run
+/// 51815984029).
 #[test]
 #[ignore = "plays a video on the desktop from a scratch data folder; plan 74 runs it"]
 #[allow(clippy::print_stderr)]
@@ -268,13 +274,10 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
     if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
+    #[cfg(target_os = "macos")]
+    let video = common::macos::steps_video();
+    #[cfg(not(target_os = "macos"))]
     let Some(video) = tone_video_or_skip(NAME) else {
-        // CI writes the video before the tests, so on macOS a missing one is a fault and not a reason to skip.
-        if cfg!(target_os = "macos") {
-            panic!(
-                "{NAME}: no tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force"
-            );
-        }
         return;
     };
     // On macOS libVLC draws with the tests' software renderer, because a hosted Mac has no accelerated OpenGL.
@@ -283,7 +286,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
             "Backgroundog": rules_resume_except(&[
-                ("MemoryPerformance", json!("Pause")),
+                ("MemoryPerformance", json!(if cfg!(target_os = "macos") { "Resume" } else { "Pause" })),
                 ("MemoryUsage", json!(1)),
                 ("PausePerformanceType", json!("Heavy")),
             ]),
@@ -303,6 +306,13 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         let line = starts(log)[0];
         eprintln!("{NAME}: slot {slot}: {line}");
         assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+    if cfg!(target_os = "macos") {
+        wait_for_renderer_log(&service, "vlc first frame", 60);
+        portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+            condition: RuleCondition::Memory,
+            action: FullScreenAction::Pause,
+        }));
     }
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
