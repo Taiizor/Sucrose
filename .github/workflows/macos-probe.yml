@@ -1551,9 +1551,13 @@ jobs:
           check round-d-audio processes 30
           hush
           sleep 3
-          mark "right after the alert sound"
-          osascript -e beep
+          # The alert sound is short and the program needs a moment to start, so the list is read while beeps go on.
+          mark "while the alert sound plays"
+          osascript -e beep -e 'repeat 7 times' -e 'delay 0.5' -e beep -e 'end repeat' &
+          beeps=$!
+          sleep 1
           check round-d-audio processes 30
+          wait "$beeps"
           mark "players: each sounding process beside the player and its responsible program"
           check round-d-audio player 40 avplayer "$RUNNER_TEMP/tone.wav" 8
           check round-d-audio player 50 paused "$RUNNER_TEMP/tone.wav" 20
