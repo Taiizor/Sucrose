@@ -1899,6 +1899,111 @@ jobs:
           else
             fact "media orphan: ends"
           fi
+      # Plan 06-53: input, desktop focus, what a page can capture, the panes and the languages. The events these steps post go
+      # to this throwaway machine only. ProbeI.app and ProbeE.app hold their own program, so ProbeD.app gets none of their rows.
+      - name: Compile the input program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundDInput.swift -o "$RUNNER_TEMP/round-d-input" \
+            2>&1 | tee "$OUT/compile-round-d-input.log"
+      - name: Make ProbeI.app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          bundle ProbeI round-d-input
+      - name: "Check: the mouse without a permission"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          rows
+          printf 'Probe\n' > "$RUNNER_TEMP/probe.txt"
+          limited 20 open -a TextEdit "$RUNNER_TEMP/probe.txt"
+          sleep 4
+          mark "mouse: a monitor in ProbeI, which has no permission row, while bash posts"
+          check_app ProbeI mouse 40 20 &
+          background=$!
+          sleep 5
+          # The desktop, the TextEdit window (with its menu closed again), the Dock, the menu bar, a desktop click, a drag that
+          # ends outside the first display and both wheels.
+          check round-d-input post 30 move 60 mid wait 300 move 90 mid wait 300 \
+            window TextEdit wait 300 rightclick here wait 500 key 53 wait 500 \
+            move mid end-20 wait 500 move mid 5 wait 300 move 40 5 wait 500 \
+            move 60 mid wait 300 click 60 mid wait 800 drag 60 mid end+300 mid wait 800 \
+            move 60 mid wait 300 wheel lines -3 wait 300 wheel pixels -40 wait 500
+          wait "$background"
+          killall TextEdit
+      - name: "Check: the keys around a grant"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          keys=()
+          for cycle in 1 2 3 4 5 6 7; do
+            # A letter, an arrow, shift with a digit and a dead key (option e on the U.S. layout).
+            keys+=(key 0 wait 700 key 123 wait 700 key 18 shift wait 700 key 14 option wait 700)
+          done
+          mark "keys: taps in ProbeI before and after the Input Monitoring row"
+          check_app ProbeI keys 50 30 &
+          background=$!
+          sleep 3
+          check round-d-input post 40 "${keys[@]}" &
+          poster=$!
+          sleep 7
+          grant kTCCServiceListenEvent 2 dev.sucrose.ProbeI
+          fact "keys: the Input Monitoring row was written at $(date +%s)"
+          wait "$poster"
+          wait "$background"
+          killall UserNotificationCenter universalAccessAuthWarn
+          mark "keys: a new process of ProbeI, after the row"
+          check_app ProbeI keys 25 5 &
+          background=$!
+          sleep 2
+          check round-d-input post 15 key 0 wait 500 key 123 wait 500 key 18 shift wait 500 key 14 option wait 500
+          wait "$background"
+          killall UserNotificationCenter universalAccessAuthWarn
+          rows
+      - name: "Check: desktop focus around a grant"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          mkdir -p "$RUNNER_TEMP/finder-probe"
+          fact "reveal desktop: $(defaults read com.apple.WindowManager EnableStandardClickToShowDesktop 2>&1)"
+          mark "focus: ProbeI, started before the Accessibility row"
+          check_app ProbeI focus 60 40 &
+          background=$!
+          sleep 10
+          grant kTCCServiceAccessibility 2 dev.sucrose.ProbeI
+          fact "focus: the Accessibility row was written at $(date +%s)"
+          sleep 1
+          fact "focus: the desktop clicked with no Finder window at $(date +%s)"
+          check round-d-input post 15 list Finder beside Finder
+          sleep 3
+          fact "focus: a Finder window opened at $(date +%s)"
+          limited 10 open "$RUNNER_TEMP/finder-probe"
+          sleep 5
+          limited 20 screencapture -x "$OUT/desktop-before-click.png"
+          fact "focus: the desktop clicked beside the Finder window at $(date +%s)"
+          # The window list before and after the click says whether the windows moved aside.
+          check round-d-input post 15 list Finder beside Finder wait 1500 list Finder
+          limited 20 screencapture -x "$OUT/desktop-after-click.png"
+          sleep 2
+          fact "focus: the Finder window in front again at $(date +%s)"
+          limited 10 open "$RUNNER_TEMP/finder-probe"
+          wait "$background"
+          mark "focus: a new process of ProbeI, after the row"
+          check_app ProbeI focus 25 5
+          # Command W closes the Finder window.
+          check round-d-input post 15 key 13 command wait 500 key 13 command
+          rows
       # The steps of plans 06-53 and 06-54 go here, before the last check: a question that nobody answers can stay on
       # the screen and hold up Core Audio for as long as it stands.
       - name: "Check: the tap before anybody was asked"
