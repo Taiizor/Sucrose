@@ -171,3 +171,52 @@ The renderer's limit of 8 s counts the time an input plays without a video outpu
 | macos-26-intel (short set) | 54.7 | 5.1 / 5.8 / 5.8 |
 
 No Intel leg went above 90 minutes, so no leg changes its engine set. Nothing was tuned.
+
+**macOS engines: pauses, two displays and covered (06-48).** CI runner, debug build, run 51877372415 (commit ff8ab337), one run per leg, of the tests `every_engine_rests_and_resumes_in_both_pauses`, `every_engine_shares_one_time_base_over_two_displays` and `a_covered_wallpaper_keeps_its_time_and_comes_back`. None of this is a release measurement; that one is a row of 06-REAL-MAC.md (RM-96). Memory is the resident memory and CPU the processor time, in percent of one core, of the renderer and, for CEF and WKWebView, its helper or WebKit processes, over 5 s in each state; what macOS's own processes do for a video is not counted. mpv and libVLC draw with Apple's software renderer on these images (no accelerated OpenGL), libVLC only through a library of test code; mpv plays a 3 fps file in these three tests (a silent 30 fps file runs at about a seventh of its speed there). Heavy is read while the surface holds the picture. The second display is a virtual one; macos-26-intel runs the short set, without two displays.
+
+**macos-latest (arm64)**
+
+| Engine | Playing (MB, CPU %) | Light | Heavy | Resumed | Two displays: same step in 10 looks, mean drift (frames) | Covered for about 20 s |
+|---|---|---|---|---|---|---|
+| mpv (3 fps file for the pause, cover and two-display tests) | 176, 102.1 | 176, 0.2 | 168, 0.2 | 179, 98.3 | 10/10, 1.37 | video 21.67 s in 21.55 s |
+| libVLC | 155, 106.8 | 155, 106.7 | 133, 0.0 | 157, 106.4 | 9/10, 4.76 | video 21.20 s in 21.35 s |
+| Built-in player (AVFoundation) | 52, 4.6 | 51, 0.0 | 52, 0.0 | 53, 4.3 | 10/10, 0.08 | video 21.74 s in 21.74 s |
+| Built-in GIF renderer | 53, 25.1 | 53, 0.0 | 54, 0.0 | 54, 29.7 | 9/10, no clock | its picture moves again |
+| CEF | 538, 13.3 | 538, 0.8 | 542, 1.2 | 550, 15.3 | 10/10, no clock | 35 frames and 34 timer runs in 18 s (143 frames in 3 s uncovered) |
+| WKWebView | 190, 14.1 | 190, 0.0 | 190, 0.2 | 190, 16.4 | 10/10, no clock | 48 frames and 32 timer runs in 18 s (160 frames in 3 s uncovered) |
+
+**macos-15-intel**
+
+| Engine | Playing (MB, CPU %) | Light | Heavy | Resumed | Two displays: same step in 10 looks, mean drift (frames) | Covered for about 20 s |
+|---|---|---|---|---|---|---|
+| mpv (3 fps file for the pause, cover and two-display tests) | 198, 95.7 | 198, 0.0 | 187, 0.0 | 190, 98.5 | 5/10, 2.37 | video 21.67 s in 21.45 s |
+| libVLC | 166, 103.2 | 166, 103.0 | 93, 0.2 | 169, 100.8 | 9/10, 5.75 | video 21.49 s in 21.34 s |
+| Built-in player (AVFoundation) | 26, 3.7 | 26, 0.4 | 26, 0.0 | 27, 6.7 | 10/10, 0.19 | video 21.47 s in 21.47 s |
+| Built-in GIF renderer | 29, 69.1 | 29, 0.0 | 31, 0.0 | 31, 64.9 | 9/10, no clock | its picture moves again |
+| CEF | 361, 107.9 | 359, 1.1 | 322, 1.0 | 370, 107.5 | 9/10, no clock | 18 frames and 15 timer runs in 18 s (68 frames in 3 s uncovered) |
+| WKWebView | 119, 37.3 | 119, 0.2 | 116, 0.0 | 147, 27.4 | 10/10, no clock | 20 frames and 31 timer runs in 18 s (87 frames in 3 s uncovered) |
+
+**macos-26-intel (short set)**
+
+| Engine | Playing (MB, CPU %) | Light | Heavy | Resumed | Two displays: same step in 10 looks, mean drift (frames) | Covered for about 20 s |
+|---|---|---|---|---|---|---|
+| mpv (3 fps file for the pause, cover and two-display tests) | 177, 97.4 | 177, 0.0 | 174, 0.0 | 178, 99.3 | not tested (short set) | video 21.67 s in 22.03 s |
+| libVLC | 170, 103.9 | 170, 99.7 | 96, 0.0 | 174, 101.6 | not tested (short set) | video 21.31 s in 21.28 s |
+| Built-in player (AVFoundation) | 29, 3.6 | 29, 0.0 | 29, 0.0 | 30, 5.6 | not tested (short set) | video 21.47 s in 21.47 s |
+| Built-in GIF renderer | 32, 77.4 | 32, 0.0 | 32, 0.0 | 33, 34.4 | not tested (short set) | its picture moves again |
+| CEF | 374, 105.9 | 369, 1.2 | 324, 1.4 | 385, 104.4 | not tested (short set) | 26 frames and 20 timer runs in 18 s (73 frames in 3 s uncovered) |
+| WKWebView | 114, 25.2 | 114, 0.0 | 109, 0.0 | 142, 23.9 | not tested (short set) | 21 frames and 32 timer runs in 18 s (91 frames in 3 s uncovered) |
+
+What Heavy of WKWebView gives back: at most 5 MB below Light (0, 3 and 5 MB on the three images), because WebKit has no public suspend of a page; its CPU is already at rest under Light. libVLC's Light pause costs about one core there, because it draws the held picture again every 80 ms (RM-98). CEF and WKWebView pages drew one to three frames a second while covered and the video engines went on at the clock's pace.
+
+Two libVLC players through the service (`a_video_on_libvlc_plays_in_step_on_two_monitors`, printed, not judged; RM-95): the follower's drift summaries of 30 s were a mean of 6.8 and 5.5 frames (largest 36.1 and 13.6; 2 seeks) on macos-latest and 7.7 and 4.1 frames (largest 16.7 and 14.7; 4 seeks) on macos-15-intel.
+
+**The 50 ms timer and macOS's activity (D-087), same run.** `macos_main_thread`, a process with a desktop window:
+
+| Leg | 50 ms timer, wakes a second and longest gap (ms): uncovered | covered without the activity | covered with it | a plain 50 ms sleep at the start of the process |
+|---|---|---|---|---|
+| macos-latest | 7.1, 272 | 8.1, 197 | 7.9, 195 | 8.6, 200 |
+| macos-15-intel | 8.8, 196 | 9.6, 196 | 9.6, 197 | 8.9, 189 |
+| macos-26-intel | 10.1, 193 | 10.1, 197 | 10.3, 198 | 9.9, 186 |
+
+The timers of these images are as late uncovered as covered, with and without the activity, so these numbers say nothing about App Nap; RM-91 asks a real Mac.

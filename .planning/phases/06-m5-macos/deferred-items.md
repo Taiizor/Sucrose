@@ -28,11 +28,12 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **Push 5:** run 51606664000 was green on i686 with the wider waits. One run; not proven gone.
 
 - A macOS renderer that closes logs a playback error from mpv
-  status: open
+  status: resolved (2026-12-26, plan 06-48); run 51877372415: the error line is in no job log and no artifact log of the three macOS legs
   **What:** seen in the desktop logs of CI run 51236971579 (06-13): 15 times `playback ended with an error error=video output initialization failed`, each just before `the renderer stopped` (after the service asked it to close or closed the connection). The renderers ended as expected; the cause was not investigated.
   **Again (06-29):** still in the job logs of CI run 51462151886.
   **Again (push 5):** still in the job logs of CI run 51606664000.
   **Fixed in code (06-48, `f40731b9`):** the error came with the close. The render context was freed with a file open; a closing player now stops the file first, and an end that comes after the close began is no error. That error text is no longer logged for a closing player, so its absence proves nothing: a file that did not end within the second the close waits is logged as `mpv did not end the file before the close`. Resolved once the renderer logs of push 5 of Round C show neither line.
+  **Resolved:** run 51877372415 (06-48, push 5) logged the error on none of the three macOS legs, and the 91 ends after a close began that the renderer logs hold are all a stop, none an error. The second line did appear, twice on macos-latest, so the condition above was met for the error only; the wait that runs out is an entry of its own at the end of this file.
 
 - The macOS fullscreen rule can see a system window above the ordinary level as a fullscreen application
   status: open
@@ -164,3 +165,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - Two ignored tests of `portal.rs` expect the fallback of an engine that a full Windows development build has
   status: open
   **What:** read from the code for plan 06-48, not run. `a_snoozed_fallback_is_not_announced_again` configures WebView2 and expects CEF to play instead, and the last step of `a_gif_engine_change_moves_the_running_gif_to_the_built_in_renderer` chooses libVLC and expects the built-in renderer with a fallback. Both engines are in a full development build since Phase 4 (WebView2 is built, libVLC is placed by `fetch-engines`), so both tests would fail there. 06-48 left their Windows expectations as they were; on macOS each has its own (CEF missing from a copy of the program folder; libVLC plays the GIF).
+
+- mpv does not always end its file within the second a close waits on macOS
+  status: open
+  **What:** run 51877372415 (06-48), macos-latest (debug build, software renderer): `mpv did not end the file before the close waited_ms=1000` twice, in the renderer log of the app test `the_app_says_why_a_webm_plays_with_mpv` and of the engine test of the built-in player's WebM, which plays with mpv. In the second the end came as a stop a second later; the first logs no end at its log level. No error line followed and the renderers ended as usual. Not seen on macos-15-intel or macos-26-intel. Whether it happens with a GPU is not known.
+
+- CEF may shut down while a window that a page opened itself is still open
+  status: open
+  **What:** read from the code for plan 06-48, not seen. `CefHost::close` (`crates/sucrose-engine-cef/src/browser.rs`) closes the DevTools windows and the wallpaper browser and waits for them; it neither closes nor waits for a popup the page opened with `window.open`. A DevTools window that was still open at `CefShutdown` crashed the renderer there (fixed in `cd219aab` and `a74731e6`), so a popup may do the same.
