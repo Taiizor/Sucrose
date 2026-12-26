@@ -18,6 +18,10 @@ name: macOS probe
 # microphone, camera and screen, where the addresses of System Settings lead and which language a bundle is shown in.
 # Its events are posted and its windows moved on the runner only, its pages are its own files, it downloads CEF as
 # round_c did, and its permission rows stay until the runner is thrown away.
+# Its part of 06-54 reads the sources of the system data (memory, time zone, processor, graphics, network, ping, volumes,
+# power, firmware, processes, the TCP table) beside Apple's own tools. It changes the runner's time zone and switches its
+# Screen Sharing on, and puts both back, attaches a disk image, sends one echo to 1.1.1.1 and fetches the adapter's archive
+# once more without opening it. It prints no serial number, UUID or hardware address.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json, round-c.jsonl and
 # round-d.jsonl.
 # `probe`, `round_b` and `round_c` no longer run: their verdicts are written down in 06-PROBE.md.
@@ -2095,6 +2099,224 @@ jobs:
           check_app ProbeE languages 30 -AppleLanguages "(zh-Hans-CN)"
           check_app ProbeE languages 30 -AppleLanguages "(nb-NO)"
           check_app ProbeE languages 30 -AppleLanguages "(ca)"
+      # Plan 06-54: the sources of the system data (06-CONTEXT D-10, D-14, D-17 and D-46), each beside Apple's own tool. They
+      # stand before the CEF steps, so that the job's limit would cut the long CEF build and not them. They write no
+      # permission row. The time zone is changed and Screen Sharing is switched on for this throwaway runner only, and both
+      # are put back. No serial number, UUID or hardware address is printed: the lines of Apple's tools are filtered too.
+      - name: Compile the system program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundDSystem.swift -o "$RUNNER_TEMP/round-d-system" \
+            2>&1 | tee "$OUT/compile-round-d-system.log"
+          # The same program as x86_64, on the arm64 images where Rosetta is there.
+          if [ "$(uname -m)" = arm64 ] && arch -x86_64 true 2> /dev/null; then
+            swiftc -swift-version 5 -O -target x86_64-apple-macos14.2 xtask/data/macos-probe/RoundDSystem.swift \
+              -o "$RUNNER_TEMP/round-d-system-x64" 2>&1 | tee "$OUT/compile-round-d-system-x64.log"
+          fi
+      - name: "Check: memory, the time zone, the processor and the graphics"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          mark "memory: the counters beside vm_stat and sysctl"
+          check round-d-system memory 30
+          vm_stat > "$OUT/vm_stat.log"
+          cat "$OUT/vm_stat.log"
+          # The used figure of the program, made again from the lines of vm_stat.
+          fact "memory: used by the figures of vm_stat, in bytes: $(awk '
+            /page size of/ { for (i = 1; i <= NF; i++) if ($i == "of") page = $(i + 1) }
+            /^Anonymous pages/ { anonymous = $NF + 0 }
+            /^Pages purgeable/ { purgeable = $NF + 0 }
+            /^Pages wired down/ { wired = $NF + 0 }
+            /^Pages occupied by compressor/ { compressor = $NF + 0 }
+            END { printf "%.0f", (anonymous - purgeable + wired + compressor) * page }' "$OUT/vm_stat.log")"
+          fact "memory: $(sysctl vm.swapusage)"
+          if [ -x "$RUNNER_TEMP/round-d-system-x64" ]; then
+            mark "memory: the same program as x86_64 under Rosetta"
+            unset ROUND_D_PARTIAL
+            limited 30 "$RUNNER_TEMP/round-d-system-x64" memory | tee -a "$OUT/round-d.jsonl"
+          else
+            fact "memory: no x86_64 run under Rosetta on this image ($(uname -m))"
+          fi
+
+          old=$(sudo systemsetup -gettimezone | sed -n 's/^Time Zone: //p')
+          fact "zone: the image's zone is ${old:-not said}, /etc/localtime is $(readlink /etc/localtime)"
+          mark "zone: one process reads the local time while the zone changes to Asia/Tokyo"
+          check round-d-system zone 50 20 &
+          background=$!
+          # The change comes only when the process has read the old zone at least once.
+          ticks=0
+          while ! grep -q '"rows"' "$OUT/check-round-d-system-zone.partial" 2> /dev/null && [ "$ticks" -lt 100 ]; do
+            sleep 0.1
+            ticks=$((ticks + 1))
+          done
+          sleep 2
+          sudo systemsetup -settimezone Asia/Tokyo
+          fact "zone: Asia/Tokyo set at $(date +%s), /etc/localtime is $(readlink /etc/localtime)"
+          wait "$background"
+          sudo systemsetup -settimezone "${old:-GMT}"
+          fact "zone: put back, /etc/localtime is $(readlink /etc/localtime)"
+
+          mark "processor: name, counts and two samples of every core"
+          check round-d-system processor 30
+          fact "processor: $(sysctl -n machdep.cpu.brand_string), physical $(sysctl -n hw.physicalcpu), logical $(sysctl -n hw.logicalcpu)"
+          mark "gpu: the Metal devices and the IOAccelerator services"
+          check round-d-system gpu 30
+          ioreg -r -c IOAccelerator -l | grep -E '^[ |]*\+-o |"PerformanceStatistics"' > "$OUT/ioreg-gpu.log"
+          cat "$OUT/ioreg-gpu.log"
+      - name: "Check: the interface counters and the ping"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          # netstat -ib without its address column, which holds the hardware address of an interface: the bytes in and out
+          # of each link row, counted from the end of the line.
+          links() {
+            netstat -ib | awk '$3 ~ /^<Link#/ { print $1, "in", $(NF - 4), "out", $(NF - 1) }' | tr '\n' ';'
+          }
+          mark "network: before the transfers"
+          check round-d-system network 30
+          fact "netstat before: $(links)"
+          dd if=/dev/zero of="$RUNNER_TEMP/twenty" bs=1048576 count=20
+          limited 40 nc -l 127.0.0.1 5901 > /dev/null &
+          background=$!
+          sleep 1
+          limited 30 bash -c 'nc -w 2 127.0.0.1 5901 < "$1"' _ "$RUNNER_TEMP/twenty"
+          wait "$background"
+          # The archive of the now playing adapter once more, only to move bytes: it is not opened.
+          limited 90 curl --proto '=https' --tlsv1.2 -sSfL --retry 2 -A probe -o "$RUNNER_TEMP/again.tar.gz" \
+            https://codeload.github.com/ungive/mediaremote-adapter/tar.gz/ca788dc4375c50433e64c7891a8002eda2018a3d
+          fact "network: fetched once more, in bytes: $(wc -c < "$RUNNER_TEMP/again.tar.gz")"
+          mark "network: after 20 MB over loopback and the download"
+          check round-d-system network 30
+          fact "netstat after: $(links)"
+          for target in 127.0.0.1 1.1.1.1; do
+            mark "ping: $target"
+            check round-d-system ping 30 "$target"
+            limited 10 ping -c 1 -t 2 "$target" 2>&1 | tee -a "$OUT/ping.log"
+          done
+      - name: "Check: the volumes and the disk counters"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          # mount, with the name of every volume under /Volumes but the job's own image replaced.
+          mounts() {
+            mount | sed -E '/ on \/Volumes\/SucroseProbe \(/!s# on /Volumes/.* \(# on /Volumes/(other) (#' \
+              | tee -a "$OUT/mount.log"
+          }
+          mark "storage: the volumes as they are"
+          check round-d-system storage 30
+          mounts
+          fact "storage: df of the root in KiB: $(df -k / | tail -1)"
+          iostat -Id 2>&1 | tee "$OUT/iostat.log"
+          limited 60 hdiutil create -size 16m -fs HFS+ -volname SucroseProbe -ov "$RUNNER_TEMP/probe.dmg"
+          limited 60 hdiutil attach "$RUNNER_TEMP/probe.dmg"
+          mark "storage: with the attached disk image"
+          check round-d-system storage 30
+          # --info, because tccd writes its request lines at that level.
+          limited 60 log show --last 1m --info --style compact --predicate 'subsystem == "com.apple.TCC"' \
+            > "$RUNNER_TEMP/tcc-log.txt" 2>&1
+          grep -F round-d-system "$RUNNER_TEMP/tcc-log.txt" > "$OUT/tcc-storage.log"
+          fact "storage: lines of the permission log: $(grep -c . "$RUNNER_TEMP/tcc-log.txt")," \
+            "naming round-d-system: $(grep -c . "$OUT/tcc-storage.log")"
+          mounts
+          limited 60 hdiutil detach /Volumes/SucroseProbe
+      - name: "Check: power, firmware and the process list"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          mark "power: the power source dictionaries"
+          check round-d-system power 30
+          fact "power: $(pmset -g batt | tr '\n' ' ')"
+          mark "firmware: the model and firmware values of the registry"
+          check round-d-system firmware 30
+          # Only the lines that name a model or a version: the whole listing holds the serial number and the UUID.
+          hardware='^ *(Model Name|Model Identifier|Chip|Processor Name|System Firmware Version|OS Loader Version|Boot ROM Version):'
+          fact "firmware: $(limited 60 system_profiler SPHardwareDataType | grep -E "$hardware" | tr -s ' ' | tr '\n' ';')"
+          mark "processes: the list as counts and Apple's own names"
+          check round-d-system processes 30
+          fact "processes: ps lists $(ps -A -o pid= | grep -c .) in all, $(ps -U "$(id -u)" -o pid= | grep -c .) of this user"
+          for folder in "/System/Applications/Utilities/Screen Sharing.app/Contents/MacOS" \
+            "/System/Library/CoreServices/Applications/Screen Sharing.app/Contents/MacOS" \
+            /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/MacOS \
+            /System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS \
+            /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/*/Contents/MacOS; do
+            if [ -d "$folder" ]; then
+              fact "executables in $folder: $(ls "$folder" | tr '\n' ' ')"
+            else
+              fact "no folder $folder"
+            fi
+          done
+      - name: "Check: the TCP table and Screen Sharing"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          # netstat's lines for port 5900, with every address that is not loopback or a wildcard replaced, and the number of
+          # the lines for all other ports.
+          screen_lines() {
+            netstat -anv -p tcp | awk '
+              function safe(address,    parts, last, host) {
+                last = split(address, parts, ".")
+                host = substr(address, 1, length(address) - length(parts[last]) - 1)
+                if (host != "127.0.0.1" && host != "::1" && host != "*") host = "other"
+                return host "." parts[last]
+              }
+              $1 ~ /^tcp/ {
+                if ($4 ~ /\.5900$/ || $5 ~ /\.5900$/) print "netstat:", $1, safe($4), safe($5), $6
+                else rest++
+              }
+              END { print "netstat: lines for other ports:", rest + 0 }' | tee -a "$OUT/facts.log"
+          }
+          screen_processes() {
+            fact "screen sharing processes (pid user program):" \
+              "$(ps -axo pid=,user=,comm= | grep -E -i 'screensharing|ARDAgent' | grep -v grep | tr -s ' ' | tr '\n' ';')"
+          }
+          loaded=no
+          if launchctl print system/com.apple.screensharing > /dev/null 2>&1; then
+            loaded=yes
+          fi
+          fact "screen sharing: loaded before this step: $loaded"
+          mark "tcp: nc on port 5900 with a client, before this step touches Screen Sharing"
+          # Both ends keep their input open, so that neither side closes its half of the connection.
+          limited 40 bash -c 'sleep 20 | nc -l 127.0.0.1 5900 > /dev/null' &
+          listener=$!
+          sleep 1
+          limited 40 bash -c 'sleep 18 | nc 127.0.0.1 5900 > /dev/null' &
+          client=$!
+          sleep 3
+          screen_processes
+          check round-d-system tcp 30 5900
+          screen_lines
+          wait "$client" "$listener"
+          mark "tcp: Screen Sharing switched on, one connection to its port"
+          sudo launchctl enable system/com.apple.screensharing
+          sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.screensharing.plist
+          sleep 3
+          limited 60 bash -c 'sleep 40 | nc 127.0.0.1 5900 > "$1"' _ "$RUNNER_TEMP/rfb.txt" &
+          client=$!
+          sleep 8
+          # The first line of the protocol, which names its version only.
+          fact "screen sharing: port 5900 answers with: $(head -c 11 "$RUNNER_TEMP/rfb.txt")"
+          screen_processes
+          check round-d-system tcp 30 5900
+          screen_lines
+          check round-d-system processes 30
+          wait "$client"
+          if [ "$loaded" = no ]; then
+            sudo launchctl bootout system /System/Library/LaunchDaemons/com.apple.screensharing.plist
+            sudo launchctl disable system/com.apple.screensharing
+            fact "screen sharing: switched off again"
+          fi
       # Plan 06-53, the CEF half of D-61: the archive, the wrapper and the program as round_c makes them, only as far as
       # the check "media" needs them.
       - name: Download CEF and build its wrapper
@@ -2248,8 +2470,8 @@ jobs:
           check round-c-cef media 130 "$SIDE" "$RUNNER_TEMP/cef-page.html" made-up
           end_helpers
           killall UserNotificationCenter
-      # The steps of plans 06-53 and 06-54 go here, before the last check: a question that nobody answers can stay on
-      # the screen and hold up Core Audio for as long as it stands.
+      # Every other check stands before this one: a question that nobody answers can stay on the screen and hold up Core
+      # Audio for as long as it stands.
       - name: "Check: the tap before anybody was asked"
         if: ${{ !cancelled() }}
         timeout-minutes: 5
