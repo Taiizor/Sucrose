@@ -4659,7 +4659,7 @@ fn delete_copy_restarts_the_wallpaper_with_the_source_values() {
 #[allow(clippy::print_stderr)]
 fn a_memory_rule_pauses_the_wallpaper() {
     const NAME: &str = "a_memory_rule_pauses_the_wallpaper";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start(
@@ -4717,7 +4717,7 @@ fn a_memory_rule_pauses_the_wallpaper() {
             .any(|line| line.contains("tray shows the rule") && line.contains("Paused: Memory Usage")),
         "the tray shows the rule: {log}"
     );
-    wait_for_renderer_log(&service, "pause changed", 20);
+    wait_for_renderer_log(&service, "pause changed", os_secs(20, 30));
     let logs = renderer_logs(&service);
     assert!(
         logs.lines()
@@ -4771,7 +4771,7 @@ fn rules_resume_except(except: &[(&str, serde_json::Value)]) -> serde_json::Valu
 #[allow(clippy::print_stderr)]
 fn a_processor_rule_pauses_the_wallpaper() {
     const NAME: &str = "a_processor_rule_pauses_the_wallpaper";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start(
@@ -4825,7 +4825,7 @@ fn a_processor_rule_pauses_the_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn a_graphics_rule_samples_the_selected_adapter() {
     const NAME: &str = "a_graphics_rule_samples_the_selected_adapter";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) || !needs(NAME, Need::Graphic) {
         return;
     }
     let service = TestService::start_logging(
@@ -4968,7 +4968,7 @@ fn a_network_threshold_pauses(
     thresholds: &[(&str, serde_json::Value)],
     traffic: (bool, bool),
 ) {
-    if !service_runs(name) || !needs(name, Need::SystemData) {
+    if !service_runs(name) || !needs(name, Need::Network) {
         return;
     }
     let mut rules: Vec<(&str, serde_json::Value)> = vec![
@@ -5074,7 +5074,7 @@ fn a_download_threshold_pauses_the_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn a_rule_change_from_the_portal_takes_effect_at_once() {
     const NAME: &str = "a_rule_change_from_the_portal_takes_effect_at_once";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) {
         return;
     }
     let service = TestService::start(
@@ -5119,20 +5119,20 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
         log.lines()
             .any(|line| line.contains("rule active") && line.contains("Memory") && line.contains("Pause"))
     });
-    wait_for_renderer_log(&service, "paused=true", 20);
+    wait_for_renderer_log(&service, "paused=true", os_secs(20, 30));
 
     // The Pause Rule reaches the running renderer without a restart and applies from its next pause.
     portal.request(&PortalRequest::Change(SettingChange::PausePerformanceType(
         PauseKind::Heavy,
     )));
-    wait_for_renderer_log(&service, "pause level changed", 10);
+    wait_for_renderer_log(&service, "pause level changed", os_secs(10, 30));
 
     // Resume releases the wallpaper after the recovery debounce.
     portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
         condition: RuleCondition::Memory,
         action: FullScreenAction::Resume,
     }));
-    wait_for_renderer_log(&service, "paused=false", 10);
+    wait_for_renderer_log(&service, "paused=false", os_secs(10, 30));
     let log = wait_for_service_log(&service, "the memory rule recovering", |log| {
         log.contains("rule recovered")
     });
@@ -5151,14 +5151,15 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
         log.lines()
             .any(|line| line.contains("rule active") && line.contains("Memory") && line.contains("Close"))
     });
-    wait_for_renderer_log(&service, "the service asked this renderer to close", 15);
+    wait_for_renderer_log(&service, "the service asked this renderer to close", os_secs(15, 30));
     let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Closed);
     assert_eq!(runtime.rule_condition, Some(RuleCondition::Memory));
     let before = total_engine_starts(&service);
 
     // The counter switch off releases everything the rules did.
     portal.request(&PortalRequest::Change(SettingChange::PerformanceCounter(false)));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    // A hosted Mac starts a renderer process and AppKit in it far slower than a Windows machine.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(15, 60));
     while total_engine_starts(&service) <= before {
         assert!(
             std::time::Instant::now() < deadline,
@@ -5181,6 +5182,10 @@ fn a_rule_change_from_the_portal_takes_effect_at_once() {
     assert_eq!(settings["Backgroundog"]["PerformanceCounter"], false);
     assert_eq!(settings["Backgroundog"]["MemoryPerformance"], "Close");
 }
+
+/// What writes the video of [`tone_video_file`].
+const TONE_VIDEO_COMMAND: &str =
+    "cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force";
 
 /// The AVI of the `tone-video` fixture (a counter and a quiet 440 Hz tone, 5 s): `SUCROSE_TEST_TONE_VIDEO` when set, else the
 /// one `cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force` wrote.
@@ -5231,10 +5236,14 @@ fn a_field_number_is_read_from_a_log_line() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
     const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_mpv";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let Some(video) = tone_video_file() else {
+        // CI writes the video before the tests, so on macOS a missing one is a fault and not a reason to skip.
+        if cfg!(target_os = "macos") {
+            panic!("{NAME}: no tone video: run {TONE_VIDEO_COMMAND}");
+        }
         skipped(
             NAME,
             "no tone video: run cargo xtask synth-library --out target/tone-video --media-fixtures first",
@@ -5271,7 +5280,8 @@ fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
     }
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
-    wait_for_renderer_log(&service, "heavy pause engine=\"Mpv\" frame=", 40);
+    // A hosted Mac draws mpv in software, a frame in about 230 ms.
+    wait_for_renderer_log(&service, "heavy pause engine=\"Mpv\" frame=", os_secs(40, 60));
     let logs = renderer_logs(&service);
     let held = logs
         .lines()
@@ -5297,8 +5307,8 @@ fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
         condition: RuleCondition::Memory,
         action: FullScreenAction::Resume,
     }));
-    wait_for_renderer_log(&service, "heavy resume", 20);
-    wait_for_renderer_log(&service, "playback started on the new source", 20);
+    wait_for_renderer_log(&service, "heavy resume", os_secs(20, 30));
+    wait_for_renderer_log(&service, "playback started on the new source", os_secs(20, 60));
     let logs = renderer_logs(&service);
     let resume = logs
         .lines()
@@ -5362,13 +5372,16 @@ fn a_log_instant_is_read_from_a_line_and_a_span_crosses_midnight() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
     const NAME: &str = "a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) || !needs(NAME, Need::Libmpv) {
         return;
     }
     let Some(video) = std::env::var_os("SUCROSE_TEST_VIDEO")
         .map(PathBuf::from)
         .filter(|path| path.is_file())
     else {
+        if cfg!(target_os = "macos") {
+            panic!("{NAME}: SUCROSE_TEST_VIDEO names no video: run {TONE_VIDEO_COMMAND}");
+        }
         skipped(NAME, "SUCROSE_TEST_VIDEO names no video");
         return;
     };
@@ -5403,7 +5416,8 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
             "mpv plays on slot {slot}: {log}"
         );
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    // The waits are wider on a hosted Mac, where mpv draws in software, a frame in about 230 ms.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 90));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| log.contains("playback started"))
@@ -5422,7 +5436,7 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
     }));
 
     // The rule acts after 5 polls; every slot holds its picture and releases mpv.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(40, 60));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| log.contains("heavy pause engine=\"Mpv\" frame="))
@@ -5449,7 +5463,7 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
         "playback started on the new source",
         "held frame released",
     ];
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 60));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| needles.iter().all(|needle| log.contains(needle)))
@@ -5531,7 +5545,7 @@ fn read_system_data(service: &TestService, port: u16) -> Option<Value> {
 /// the PATH, so it runs on purpose and skips where the engine or Bun is missing.
 #[allow(clippy::print_stderr)]
 fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
-    if !service_runs(test) || !needs(test, Need::SystemData) {
+    if !service_runs(test) || !needs(test, Need::Network) {
         return;
     }
     if std::process::Command::new("bun").arg("--version").output().is_err() {
@@ -5669,12 +5683,13 @@ fn system_data_reaches_a_web_theme_on_webview2() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_suspends_a_web_theme(
     test: &str,
+    need: Need,
     scratch: &str,
     engine_setting: &str,
     engine_name: &str,
     held_by: &str,
 ) {
-    if !service_runs(test) || !needs(test, Need::SystemData) {
+    if !service_runs(test) || !needs(test, need) {
         return;
     }
     let service = TestService::start_logging(
@@ -5691,7 +5706,9 @@ fn a_heavy_pause_suspends_a_web_theme(
     copy_web_fixture(&service, "tone");
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
-    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+    if !report.playable.contains(&WallpaperType::Web)
+        || (engine_setting == "WebViewLive" && !webview2_is_ready(&report))
+    {
         skipped(test, "the engine is not installed here");
         return;
     }
@@ -5710,7 +5727,8 @@ fn a_heavy_pause_suspends_a_web_theme(
     }
     // The Memory rule is turned to Pause once every page has loaded and painted: a pause that lands before the first
     // paint captures nothing and keeps the engine at Light (a CEF start on a new scratch profile took 6 s once).
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    // A hosted Mac reads an engine from disk at its first start: a page there has a minute, as in macos_engines.rs.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(40, 60));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| log.contains("page loaded"))
@@ -5730,9 +5748,25 @@ fn a_heavy_pause_suspends_a_web_theme(
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the engine's release after it.
     let frame_marker = format!("heavy pause engine=\"{engine_name}\" frame=");
-    let release_marker = format!("heavy pause engine=\"{engine_name}\" {held_by}=");
-    wait_for_renderer_log(&service, &frame_marker, 40);
-    wait_for_renderer_log(&service, &release_marker, 20);
+    // The engine's own line says what it let go of in a field. WKWebView has none to name (it hides its view and
+    // suspends its media), so its line is the one of the two without the frame.
+    let names_what = engine_name != "WebKit";
+    let release_marker = if names_what {
+        format!("heavy pause engine=\"{engine_name}\" {held_by}=")
+    } else {
+        format!("heavy pause engine=\"{engine_name}\"")
+    };
+    let releases = |line: &str| line.contains(&release_marker) && !line.contains("frame=");
+    wait_for_renderer_log(&service, &frame_marker, os_secs(40, 60));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(20, 60));
+    while !renderer_logs(&service).lines().any(releases) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the renderer logs never held {release_marker}: {}",
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let logs = renderer_logs(&service);
     let held = logs
         .lines()
@@ -5747,15 +5781,14 @@ fn a_heavy_pause_suspends_a_web_theme(
         !logs.contains("no frame captured"),
         "{engine_name} must keep a held frame, not stay at Light: {logs}"
     );
-    let released = logs
-        .lines()
-        .find(|line| line.contains(&release_marker))
-        .expect("the engine's own line");
+    let released = logs.lines().find(|line| releases(line)).expect("the engine's own line");
     eprintln!("{test}: {released}");
-    assert!(
-        released.contains(&format!("{held_by}=true")),
-        "the engine let go of the page: {released}"
-    );
+    if names_what {
+        assert!(
+            released.contains(&format!("{held_by}=true")),
+            "the engine let go of the page: {released}"
+        );
+    }
     if engine_name == "WebView2" {
         wait_for_renderer_log(&service, "webview suspended ok=", 20);
         let suspended = renderer_logs(&service)
@@ -5775,7 +5808,7 @@ fn a_heavy_pause_suspends_a_web_theme(
         action: FullScreenAction::Resume,
     }));
     let resume_marker = format!("heavy resume engine=\"{engine_name}\"");
-    wait_for_renderer_log(&service, &resume_marker, 20);
+    wait_for_renderer_log(&service, &resume_marker, os_secs(20, 30));
     let logs = renderer_logs(&service);
     eprintln!(
         "{test}: {}",
@@ -5786,7 +5819,7 @@ fn a_heavy_pause_suspends_a_web_theme(
 
     // The page shows its own picture again once the held frame is gone (04-71 H3: on CEF it stayed hidden and black), so
     // the next Heavy pause captures a picture on every slot instead of keeping the engine at Light.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(20, 60));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| log.contains("held frame released"))
@@ -5801,6 +5834,7 @@ fn a_heavy_pause_suspends_a_web_theme(
     // CEF shows its window on the resume before Chromium has painted into it, so the held frame stays above that window
     // from the hold on, and goes no earlier than a second after the resume and once the page produces frames again (the
     // short black at the resume, debug session cef-heavy-resume-stays-black); WebView2 keeps the frame below its view.
+    // On macOS the held frame is above what every engine draws, WKWebView's view included (apps/sucrose/src/render/heavy.rs).
     for (slot, log) in &renderer_logs_by_slot(&service) {
         let instant = |needle: &str| log.lines().find(|line| line.contains(needle)).and_then(log_instant);
         let above = instant("held frame above the engine");
@@ -5824,6 +5858,26 @@ fn a_heavy_pause_suspends_a_web_theme(
                 log_span(resumed, released) >= 0.9 && log_span(frames, released) >= 0.0,
                 "slot {slot}: the held frame stays a second after the resume and until the page produces frames: {log}"
             );
+        } else if engine_name == "WebKit" {
+            let hidden = log
+                .lines()
+                .find(|line| releases(line))
+                .and_then(log_instant)
+                .unwrap_or_else(|| panic!("slot {slot}: the line of the hidden view: {log}"));
+            assert!(
+                above.is_some_and(|above| log_span(above, hidden) >= 0.0),
+                "slot {slot}: the held frame is above WKWebView's view before the view is hidden: {log}"
+            );
+            let resumed = instant(&resume_marker).expect("the resume line");
+            let released = instant("held frame released").expect("the release line");
+            eprintln!(
+                "{test}: slot {slot}: held frame released at {:.3} s after the resume",
+                log_span(resumed, released)
+            );
+            assert!(
+                log_span(resumed, released) >= 0.9,
+                "slot {slot}: the held frame stays a second after the resume: {log}"
+            );
         } else {
             assert!(
                 above.is_none(),
@@ -5842,7 +5896,7 @@ fn a_heavy_pause_suspends_a_web_theme(
             .map(str::to_owned)
             .collect()
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(40, 60));
     while !renderer_logs_by_slot(&service)
         .values()
         .all(|log| captures(log).len() >= 2)
@@ -5872,6 +5926,7 @@ fn a_heavy_pause_suspends_a_web_theme(
 fn a_heavy_pause_suspends_a_web_theme_on_cef() {
     a_heavy_pause_suspends_a_web_theme(
         "a_heavy_pause_suspends_a_web_theme_on_cef",
+        Need::Cef,
         "heavy-pause-cef",
         "CefSharpLive",
         "Cef",
@@ -5879,15 +5934,17 @@ fn a_heavy_pause_suspends_a_web_theme_on_cef() {
     );
 }
 
-/// A Heavy pause suspends a Web theme on WebView2 and keeps its picture (PERF-01, PLAY-05).
+/// A Heavy pause suspends a Web theme on the OS web view, WebView2 on Windows and WKWebView on macOS, and keeps its
+/// picture (PERF-01, PLAY-05).
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 66 runs it"]
 fn a_heavy_pause_suspends_a_web_theme_on_webview2() {
     a_heavy_pause_suspends_a_web_theme(
         "a_heavy_pause_suspends_a_web_theme_on_webview2",
+        Need::OsWebView,
         "heavy-pause-webview2",
         "WebViewLive",
-        "WebView2",
+        OS_WEB_VIEW_ENGINE,
         "suspended",
     );
 }

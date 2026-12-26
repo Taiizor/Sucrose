@@ -15,10 +15,22 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+mach2 = { workspace = true }
 objc2 = { workspace = true }
-objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
-objc2-foundation = { workspace = true, features = ["std", "NSProcessInfo"] }
-objc2-io-kit = { workspace = true, features = ["ps"] }
+objc2-core-foundation = { workspace = true, features = ["std", "CFArray", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSProcessInfo",
+    "NSString",
+    "NSURL",
+    "NSValue",
+] }
+# `libc` is for the registry calls of IOKit, `ps` for the power sources.
+objc2-io-kit = { workspace = true, features = ["libc", "ps"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -44,7 +56,7 @@ windows = { workspace = true, features = [
 ] }
 wmi = { workspace = true }
 
-[target.'cfg(windows)'.dev-dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
 # The graphics tests ask the platform for the adapters, as the service does, to know whether the GPU counters must open.
 sucrose-platform = { workspace = true }
 

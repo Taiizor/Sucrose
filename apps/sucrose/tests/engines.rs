@@ -265,13 +265,20 @@ fn a_video_on_libvlc_plays_in_step_on_two_monitors() {
 #[allow(clippy::print_stderr)]
 fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
     const NAME: &str = "a_heavy_pause_keeps_the_picture_and_releases_libvlc";
-    if !service_runs(NAME) || !needs(NAME, Need::SystemData) {
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
         return;
     }
     let Some(video) = tone_video_or_skip(NAME) else {
+        // CI writes the video before the tests, so on macOS a missing one is a fault and not a reason to skip.
+        if cfg!(target_os = "macos") {
+            panic!(
+                "{NAME}: no tone video: run cargo xtask synth-library --out target/tone-video --count 2 --media-fixtures --select tone-video --force"
+            );
+        }
         return;
     };
-    let service = TestService::start(
+    // On macOS libVLC draws with the tests' software renderer, because a hosted Mac has no accelerated OpenGL.
+    let (_draws, service) = start_for_libvlc(
         "heavy-pause-vlc",
         &json!({
             "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
@@ -299,7 +306,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
     }
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
-    wait_for_renderer_log(&service, "heavy pause engine=\"Vlc\" frame=", 40);
+    wait_for_renderer_log(&service, "heavy pause engine=\"Vlc\" frame=", os_secs(40, 60));
     let logs = renderer_logs(&service);
     let held = logs
         .lines()
@@ -314,7 +321,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         !logs.contains("no frame captured"),
         "libVLC must keep a held frame, not stay at Light: {logs}"
     );
-    wait_for_renderer_log(&service, "heavy pause position=", 10);
+    wait_for_renderer_log(&service, "heavy pause position=", os_secs(10, 30));
     let logs = renderer_logs(&service);
     let paused_line = logs
         .lines()
@@ -327,9 +334,9 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         condition: RuleCondition::Memory,
         action: FullScreenAction::Resume,
     }));
-    wait_for_renderer_log(&service, "heavy resume position=", 20);
-    wait_for_renderer_log(&service, "vlc plays past the held position", 20);
-    wait_for_renderer_log(&service, "held frame released", 20);
+    wait_for_renderer_log(&service, "heavy resume position=", os_secs(20, 30));
+    wait_for_renderer_log(&service, "vlc plays past the held position", os_secs(20, 60));
+    wait_for_renderer_log(&service, "held frame released", os_secs(20, 60));
     let logs = renderer_logs(&service);
     for line in logs.lines().filter(|line| {
         line.contains("held frame above")
@@ -360,8 +367,12 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         "the held frame goes after libVLC plays at the position: {logs}"
     );
     let at = field_number(lines[plays], "at").expect("the time libVLC reported");
+    // libVLC reports its time in steps of a quarter of a second or more. A hosted Intel Mac, which draws in software, was
+    // up to 0.61 s past the held position at its first report (run 51877372415), so macOS has a second.
+    let furthest = if cfg!(target_os = "macos") { 1.0 } else { 0.6 };
+    eprintln!("{NAME}: held at {paused}, first reported past it at {at}");
     assert!(
-        (-0.05..=0.6).contains(&(at - paused)),
+        (-0.05..=furthest).contains(&(at - paused)),
         "playback goes on from {paused}: the first time libVLC reported after the resume was {at}"
     );
 
@@ -370,7 +381,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_libvlc() {
         condition: RuleCondition::Memory,
         action: FullScreenAction::Pause,
     }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(40, 60));
     let second = loop {
         let logs = renderer_logs(&service);
         let frames: Vec<&str> = logs

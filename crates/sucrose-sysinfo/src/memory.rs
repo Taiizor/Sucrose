@@ -1,6 +1,10 @@
 //! The Memory group: the physical memory and the page file as the legacy `GetMemoryInfo` writes them, from
-//! `GlobalMemoryStatusEx`. The figures are single-precision numbers like the C# `float` ones, memory in GiB and the
-//! loads in percent.
+//! `GlobalMemoryStatusEx` on Windows and from the kernel's counters on macOS. The figures are single-precision numbers
+//! like the C# `float` ones, memory in GiB and the loads in percent.
+//!
+//! On macOS the memory in use is what apps hold (internal pages minus purgeable ones), what is wired and what the
+//! compressor occupies. macOS has no commit limit like Windows, so the virtual figures are the installed memory plus the
+//! swap file that exists at the moment of the reading (06-CONTEXT D-64 (9)).
 
 use serde_json::{Value, json};
 
@@ -8,9 +12,9 @@ use crate::{SysInfoError, float};
 
 const GIB: f32 = (1024u32 * 1024 * 1024) as f32;
 
-/// What `GlobalMemoryStatusEx` reports, in bytes.
+/// The physical and the virtual memory in bytes, as `GlobalMemoryStatusEx` reports them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct MemoryStatus {
     pub total_physical: u64,
     pub available_physical: u64,
@@ -35,12 +39,20 @@ pub(crate) struct MacMemory {
 
 #[cfg(any(target_os = "macos", test))]
 impl MacMemory {
+    /// The status as the Windows reader gives it. Counts that do not fit each other (more purgeable than internal pages,
+    /// more pages than memory) give 0, never a negative figure.
     pub(crate) fn status(&self) -> MemoryStatus {
+        let pages = self
+            .internal
+            .saturating_sub(self.purgeable)
+            .saturating_add(self.wired)
+            .saturating_add(self.compressed);
+        let available = self.memsize.saturating_sub(pages.saturating_mul(self.page_size));
         MemoryStatus {
-            total_physical: 0,
-            available_physical: 0,
-            total_page_file: 0,
-            available_page_file: 0,
+            total_physical: self.memsize,
+            available_physical: available,
+            total_page_file: self.memsize.saturating_add(self.swap_total),
+            available_page_file: available.saturating_add(self.swap_free),
         }
     }
 }
@@ -112,7 +124,69 @@ fn read() -> Result<MemoryStatus, SysInfoError> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read() -> Result<MemoryStatus, SysInfoError> {
+    use std::{
+        mem::{MaybeUninit, offset_of},
+        sync::LazyLock,
+    };
+
+    use mach2::{kern_return::KERN_SUCCESS, mach_init::mach_host_self, vm_page_size::vm_kernel_page_size};
+
+    use crate::mac_sysctl;
+
+    /// The port of this Mac, asked for once: every call of `mach_host_self` adds a reference to it.
+    static HOST: LazyLock<libc::host_t> = LazyLock::new(|| {
+        // SAFETY: no preconditions; it gives this task a send right to its host.
+        unsafe { mach_host_self() }
+    });
+
+    let failed = |call, message: String| SysInfoError::Os { call, message };
+    let memsize = mac_sysctl::number(c"hw.memsize")
+        .ok_or_else(|| failed("sysctlbyname", "hw.memsize gives no number".to_owned()))?;
+    // The counts are in the kernel's pages. Under Rosetta the pages of the process are four times smaller.
+    // SAFETY: a variable of the system library that is set before the program runs and never written again.
+    let page_size = unsafe { vm_kernel_page_size } as u64;
+
+    let mut statistics = MaybeUninit::<libc::vm_statistics64>::zeroed();
+    let mut count = libc::HOST_VM_INFO64_COUNT;
+    // SAFETY: HOST is this task's host port, `statistics` has room for the `count` integers the call is told of, and both
+    // out pointers are valid.
+    let status =
+        unsafe { libc::host_statistics64(*HOST, libc::HOST_VM_INFO64, statistics.as_mut_ptr().cast(), &mut count) };
+    if status != KERN_SUCCESS {
+        return Err(failed("host_statistics64", format!("kernel status {status}")));
+    }
+    // The kernel writes the fields of the revision it knows and says how many integers that were. The last one read
+    // here, `internal_page_count`, ends where `total_uncompressed_pages_in_compressor` begins.
+    let needed =
+        offset_of!(libc::vm_statistics64, total_uncompressed_pages_in_compressor) / size_of::<libc::integer_t>();
+    if (count as usize) < needed {
+        return Err(failed(
+            "host_statistics64",
+            format!("only {count} of {needed} integers"),
+        ));
+    }
+    // SAFETY: the structure holds integers only, so the zeroed memory the kernel wrote into is a value of it.
+    let statistics = unsafe { statistics.assume_init() };
+    // SAFETY: `xsw_usage` holds integers only.
+    let swap: libc::xsw_usage = unsafe { mac_sysctl::value(&[libc::CTL_VM, libc::VM_SWAPUSAGE]) }
+        .ok_or_else(|| failed("sysctl", "vm.swapusage gives no reading".to_owned()))?;
+
+    Ok(MacMemory {
+        memsize,
+        page_size,
+        internal: u64::from(statistics.internal_page_count),
+        purgeable: u64::from(statistics.purgeable_count),
+        wired: u64::from(statistics.wire_count),
+        compressed: u64::from(statistics.compressor_page_count),
+        swap_total: swap.xsu_total,
+        swap_free: swap.xsu_avail,
+    }
+    .status())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read() -> Result<MemoryStatus, SysInfoError> {
     Err(SysInfoError::Unsupported("the memory status"))
 }

@@ -11,6 +11,8 @@
 mod audio;
 mod date;
 mod graphic;
+#[cfg(target_os = "macos")]
+mod mac_sysctl;
 mod media;
 mod memory;
 mod network;
@@ -51,6 +53,15 @@ pub use wmi_info::{
 pub(crate) fn float(value: f32) -> Value {
     let shortest: f64 = value.to_string().parse().unwrap_or(0.0);
     Value::from(if shortest.is_finite() { shortest } else { 0.0 })
+}
+
+/// One line of a passing macOS test in the log of CI: straight to the handle of stderr, because the harness keeps what a
+/// passing test prints and the step "Test" runs without `--nocapture`.
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn report(line: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+
+    writeln!(std::io::stderr(), "{line}").expect("stderr is writable");
 }
 
 /// Why a group of system data could not be read.

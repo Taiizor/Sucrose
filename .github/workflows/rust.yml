@@ -955,6 +955,64 @@ jobs:
             exit 1
           fi
           echo "macos service tests (Round C): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
+      # The service tests of apps/sucrose that waited for the system data of macOS (Round D), each by its exact name, with
+      # the checks of the step above. They need no grant of a permission. Two play on the legs with the full engine set only:
+      # the Heavy resume on mpv and the Heavy pause on the OS web view. They are in these two files and in no other.
+      - name: macOS service tests on system data (Round D)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 30
+        shell: bash
+        env:
+          SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
+          SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
+          SUCROSE_DESKTOP_CHECK: "1"
+        run: |
+          caffeinate -u -t 2 || true
+          tests=(
+            # The performance rules on the memory and the processor, with the built-in GIF renderer
+            a_memory_rule_pauses_the_wallpaper
+            a_rule_change_from_the_portal_takes_effect_at_once
+            # The Heavy pause, which the Memory rule starts
+            a_heavy_pause_keeps_the_picture_and_releases_mpv
+            a_heavy_pause_suspends_a_web_theme_on_cef
+            a_heavy_pause_keeps_the_picture_and_releases_libvlc
+          )
+          full_only=(
+            a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame
+            a_heavy_pause_suspends_a_web_theme_on_webview2
+          )
+          if [ "${{ matrix.engine_tests }}" = full ]; then
+            tests+=("${full_only[@]}")
+          fi
+          test -d target/macos-app || mkdir target/macos-app
+          log=target/macos-app/service-tests-system-data.log
+          # What the service logs of this step are newer than: the steps before have left logs of their own.
+          begun=target/macos-app/system-data.start
+          touch "$begun"
+          cargo test --workspace --no-fail-fast --test portal --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee "$log"
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "::error::macos service tests (Round D, system data): $passed passed, not ${#tests[@]}: a name ran nothing or a test failed"
+            exit 1
+          fi
+          if grep -F ': skipped' "$log"; then
+            echo "::error::macos service tests (Round D, system data): a test skipped itself"
+            exit 1
+          fi
+          # As in the step above: a renderer that crashed and was started again shows in the service's log only.
+          logs=$(find target/tmp/portal -name 'Service.*' -newer "$begun" || true)
+          if [ -z "$logs" ]; then
+            echo "::error::macos service tests (Round D, system data): no service log to look for a crashed renderer in"
+            exit 1
+          fi
+          crashed=$(find target/tmp/portal -name 'Service.*' -newer "$begun" \
+            -exec grep -HF -e 'class=Crashed(' -e 'status=signal: ' {} + || true)
+          if [ -n "$crashed" ]; then
+            printf '%s\n' "$crashed"
+            echo "::error::macos service tests (Round D, system data): a renderer crashed"
+            exit 1
+          fi
+          echo "macos service tests (Round D, system data): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop

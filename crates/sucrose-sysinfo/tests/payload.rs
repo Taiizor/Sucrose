@@ -111,7 +111,7 @@ fn measures_an_adapter() -> bool {
     resolve_adapter("", &adapters).is_some()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn load(value: &Value, key: &str) -> f64 {
     let number = value[key]
         .as_f64()
@@ -269,7 +269,7 @@ fn the_motherboard_group_has_the_legacy_keys_and_the_joined_name() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_memory_group_has_the_legacy_keys_and_gib_values() {
     let value = memory_snapshot().expect("the memory status reads");
@@ -445,13 +445,18 @@ fn other_systems_report_the_graphic_counters_as_unsupported() {
     ));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
-fn other_systems_report_memory_and_processor_as_unsupported() {
+fn other_systems_report_the_memory_as_unsupported() {
     assert!(matches!(
         memory_snapshot(),
         Err(sucrose_sysinfo::SysInfoError::Unsupported(_))
     ));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn other_systems_report_the_processor_as_unsupported() {
     assert!(matches!(
         ProcessorSampler::new(),
         Err(sucrose_sysinfo::SysInfoError::Unsupported(_))

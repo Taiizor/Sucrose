@@ -67,9 +67,13 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 interprocess = "2.4.9"
 # JPEG decoding with DCT scaling (a thumbnail never exists at full size); default features off drops rayon.
 jpeg-decoder = { version = "0.3.2", default-features = false }
-# D-011: getuid and confstr on macOS and Linux (sucrose-platform); already in Cargo.lock, so no new package.
+# D-011: getuid and confstr on macOS and Linux (sucrose-platform) and the macOS system data readers (sucrose-sysinfo,
+# 06-CONTEXT D-64 (1)); already in Cargo.lock, so no new package.
 libc = "0.2.191"
 libloading = "0.9.1"
+# D-011: the Mach ports and the kernel's page size for the macOS system data readers (sucrose-sysinfo, D-039, 06-CONTEXT
+# D-64 (1); libc deprecates its own Mach names in favour of this crate); already in Cargo.lock, so no new package.
+mach2 = "0.6.0"
 # Test only: the legacy MD5-GUID of a text, which proves the crash-report AppIds (05-59); D-43 removed the MD5 identity. Pure Rust and already in Cargo.lock (RustCrypto, through oo7), approved in 05-CONTEXT D-01 "Planner confirmations" item 3.
 md-5 = "0.10.6"
 # D-011: the Objective-C runtime and Apple's framework bindings for the macOS platform layer, each with only the features its calls need; all already in Cargo.lock through tray-icon and gpui-pre-macos, so no new package.
