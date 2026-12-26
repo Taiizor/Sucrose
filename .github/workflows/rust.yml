@@ -974,6 +974,7 @@ jobs:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
           SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
           SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/service-pictures
           SUCROSE_TEST_GPU_LOAD: ${{ matrix.gpu_load }}
         run: |
           caffeinate -u -t 2 || true

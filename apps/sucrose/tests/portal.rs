@@ -5202,6 +5202,26 @@ fn a_network_threshold_pauses(
     assert_eq!(runtime.rule_condition, Some(RuleCondition::Network));
 }
 
+/// The host of the list that takes the longest to answer from here. A round trip is whole milliseconds and the rule acts
+/// from 1 ms on, while a hosted Mac can sit within 1 ms of a large host.
+#[cfg(target_os = "macos")]
+#[allow(clippy::print_stderr)]
+fn farthest_host(name: &str) -> &'static str {
+    use sucrose_sysinfo::{HOSTS, IcmpBackend, PING_TIMEOUT_MS, PingBackend as _};
+    let (key, round_trip) = HOSTS
+        .iter()
+        .filter_map(|(key, host)| {
+            let address = IcmpBackend.resolve(host).into_iter().next()?;
+            let echo = IcmpBackend.send(&address, PING_TIMEOUT_MS);
+            eprintln!("{name}: {key} status={} round_trip={}", echo.status, echo.round_trip);
+            echo.answered().then_some((*key, echo.round_trip))
+        })
+        .max_by_key(|(_, round_trip)| *round_trip)
+        .expect("a host of the list answers");
+    eprintln!("{name}: ping host={key} round_trip={round_trip}");
+    key
+}
+
 /// The ping threshold alone pauses the wallpaper (PERF-07): PingValue 1 with the upload and download thresholds at 0,
 /// which the legacy order would have shadowed the other way round. It plays a real GIF wallpaper on the desktop from a
 /// scratch data folder and pings a public host, so it runs on purpose.
@@ -5212,7 +5232,14 @@ fn a_ping_threshold_pauses_the_wallpaper() {
         "a_ping_threshold_pauses_the_wallpaper",
         "ping-rule",
         "Ping",
-        &[("PingValue", json!(1))],
+        &[
+            ("PingValue", json!(1)),
+            #[cfg(target_os = "macos")]
+            (
+                "PingType",
+                json!(farthest_host("a_ping_threshold_pauses_the_wallpaper")),
+            ),
+        ],
         (false, false),
     );
 }
@@ -5876,14 +5903,15 @@ const DATA_GROUPS: [(&str, &[&str]); 9] = [
 ];
 
 /// What the page of the data groups theme hands out through the developer port: per group the list of its keys and its
-/// State, and beside them four facts that are nobody's. No other value leaves the page, so no message and no line of a
+/// State, and beside them five facts that are nobody's. No other value leaves the page, so no message and no line of a
 /// test can hold what a group says about the computer.
 const DATA_GROUPS_PROBE: &str = r#"JSON.stringify({
   groups: Object.fromEntries(Object.entries(window.__data || {}).map(([name, group]) => [name, { keys: Object.keys(group || {}), State: (group || {}).State }])),
   ProcessorCount: window.__data?.SystemProcessor?.ProcessorCount ?? 0,
   MemoryUsed: window.__data?.SystemMemory?.MemoryUsed ?? 0,
   ProductLength: String(window.__data?.SystemMotherboard?.Product ?? "").length,
-  Volumes: window.__data?.SystemStorage?.Drivers?.length ?? 0
+  Volumes: window.__data?.SystemStorage?.Drivers?.length ?? 0,
+  Online: window.__data?.SystemNetwork?.Online === true
 })"#;
 
 /// What is wrong with the `group` the page handed out as `read` (its `keys` and its `State`), against the legacy `keys`;
@@ -5917,6 +5945,7 @@ fn data_group_problems(read: &Value, battery: &Value) -> Vec<String> {
         ("SystemMemory", json!(true)),
         ("SystemProcessor", json!(true)),
         ("SystemGraphic", json!(!gpu_load_is_excused())),
+        ("SystemNetwork", json!(true)),
         ("SystemStorage", json!(true)),
         ("SystemBattery", battery.clone()),
         ("SystemBios", json!(true)),
@@ -5931,6 +5960,10 @@ fn data_group_problems(read: &Value, battery: &Value) -> Vec<String> {
         if read[fact].as_f64().is_none_or(|value| value <= 0.0) {
             problems.push(format!("{fact} is {}", read[fact]));
         }
+    }
+    // The hosted Macs have a network, so there the hub's own pinger is proven too; another computer can be offline.
+    if cfg!(target_os = "macos") && read["Online"] != json!(true) {
+        problems.push(format!("SystemNetwork: Online is {}", read["Online"]));
     }
     problems
 }
@@ -6045,7 +6078,7 @@ fn turns_green_on_every_display(test: &str, service: &TestService) {
 
 /// The nine system groups of a page on `engine_name` (WAPI-03): the theme asks for all of them and each arrives with the
 /// legacy keys in the legacy order. Through the developer port of every renderer (`port` plus its slot) the test reads the
-/// keys, the States and four harmless facts; WKWebView, which has no such port, shows its answer as a colour. It plays a
+/// keys, the States and five harmless facts; WKWebView, which has no such port, shows its answer as a colour. It plays a
 /// real wallpaper on the desktop, so it runs on purpose and skips where the engine, or Bun on Windows, is missing.
 #[allow(clippy::print_stderr)]
 fn every_data_group_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
