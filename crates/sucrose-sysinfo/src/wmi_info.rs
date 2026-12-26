@@ -1,6 +1,7 @@
 //! The groups the legacy app reads once through WMI: Bios (`Win32_BIOS`), Motherboard (`Win32_BaseBoard`) and the static
 //! fields of the Processor group (`Win32_Processor`). Each query asks for the first instance only, as the legacy
 //! `foreach … break` does, and a property WMI does not give is an empty text or a zero (`SSSHM.Check` with a default).
+//! On macOS Bios and Motherboard come from the IOKit registry (`mac_registry::firmware`), with the same keys.
 
 use serde_json::{Value, json};
 
@@ -63,14 +64,51 @@ pub(crate) struct MacFirmware {
 
 #[cfg(any(target_os = "macos", test))]
 impl MacFirmware {
-    /// The fields of the Bios group.
+    /// The fields of the Bios group. The firmware's version stands in the four texts Windows fills with it. An Intel Mac
+    /// names the vendor of its firmware and a date; on Apple silicon the maker of the Mac is the vendor and there is no
+    /// date. The serial number goes to a page that asks for this group, as on Windows (06-CONTEXT D-17), and nowhere
+    /// else.
     fn bios(&self) -> BiosInfo {
-        BiosInfo::default()
+        let or = |intel: &str, other: &str| if intel.is_empty() { other } else { intel }.to_owned();
+        let version = or(&self.rom_version, &self.system_firmware_version);
+        BiosInfo {
+            name: version.clone(),
+            caption: version.clone(),
+            version: version.clone(),
+            description: version,
+            release_date: cim_date(&self.rom_release_date),
+            manufacturer: or(&self.rom_vendor, &self.manufacturer),
+            serial_number: self.serial_number.clone(),
+            current_language: String::new(),
+        }
     }
 
-    /// The fields of the Motherboard group.
+    /// The fields of the Motherboard group: the model identifier is the product.
     fn board(&self) -> MotherboardInfo {
-        MotherboardInfo::default()
+        MotherboardInfo {
+            product: self.model.clone(),
+            version: self.board_version.clone(),
+            manufacturer: self.manufacturer.clone(),
+        }
+    }
+}
+
+/// `date` in the form WMI gives a BIOS release date, `yyyymmdd000000.000000+000`, from `mm/dd/yyyy` (the SMBIOS form
+/// an Intel Mac has) or `yyyymmdd`; empty for any other text.
+#[cfg(any(target_os = "macos", test))]
+fn cim_date(date: &str) -> String {
+    let digits = |text: &str, length: usize| text.len() == length && text.bytes().all(|byte| byte.is_ascii_digit());
+    let parts: Vec<&str> = date.split('/').collect();
+    let (year, month, day) = match parts[..] {
+        [month, day, year] if digits(month, 2) && digits(day, 2) && digits(year, 4) => (year, month, day),
+        [all] if digits(all, 8) => (&all[..4], &all[4..6], &all[6..]),
+        _ => return String::new(),
+    };
+    let within = |text: &str, last: u8| text.parse::<u8>().is_ok_and(|number| (1..=last).contains(&number));
+    if within(month, 12) && within(day, 31) {
+        format!("{year}{month}{day}000000.000000+000")
+    } else {
+        String::new()
     }
 }
 
@@ -329,7 +367,17 @@ fn read_bios() -> Result<BiosInfo, SysInfoError> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_bios() -> Result<BiosInfo, SysInfoError> {
+    Ok(crate::mac_registry::firmware()?.bios())
+}
+
+#[cfg(target_os = "macos")]
+fn read_motherboard() -> Result<MotherboardInfo, SysInfoError> {
+    Ok(crate::mac_registry::firmware()?.board())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_bios() -> Result<BiosInfo, SysInfoError> {
     Err(SysInfoError::Unsupported("the BIOS data"))
 }
@@ -344,25 +392,26 @@ fn read_motherboard() -> Result<MotherboardInfo, SysInfoError> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_motherboard() -> Result<MotherboardInfo, SysInfoError> {
     Err(SysInfoError::Unsupported("the motherboard data"))
 }
 
-/// The Bios group, read from WMI now. The caller keeps the result: the data does not change while the service runs.
+/// The Bios group, read from WMI or the IOKit registry now. The caller keeps the result: the data does not change while
+/// the service runs.
 ///
 /// # Errors
-/// [`SysInfoError::Os`] when WMI is unavailable or has no BIOS instance, [`SysInfoError::Unsupported`] on an OS
-/// without a provider.
+/// [`SysInfoError::Os`] when WMI is unavailable or has no BIOS instance, or the Mac lists no platform expert device,
+/// [`SysInfoError::Unsupported`] on an OS without a provider.
 pub fn bios_snapshot() -> Result<Value, SysInfoError> {
     Ok(bios_payload(&read_bios()?, true))
 }
 
-/// The Motherboard group, read from WMI now. The caller keeps the result.
+/// The Motherboard group, read from WMI or the IOKit registry now. The caller keeps the result.
 ///
 /// # Errors
-/// [`SysInfoError::Os`] when WMI is unavailable or has no base board instance, [`SysInfoError::Unsupported`] on an OS
-/// without a provider.
+/// [`SysInfoError::Os`] when WMI is unavailable or has no base board instance, or the Mac lists no platform expert
+/// device, [`SysInfoError::Unsupported`] on an OS without a provider.
 pub fn motherboard_snapshot() -> Result<Value, SysInfoError> {
     Ok(motherboard_payload(&read_motherboard()?, true))
 }

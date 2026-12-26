@@ -2,7 +2,7 @@
 //! the `EnergySaverState` registry value, which follows the Windows 11 Energy Saver; on macOS from IOKit's power sources,
 //! with Low Power Mode as the battery saver (D-19). The performance rules (PERF-08) read them through [`power_status`]
 //! and [`energy_saver_state`] while a battery rule is armed, and the Battery group of the web data API (WAPI-03) is built
-//! from them (Windows only so far).
+//! from them: on Windows with `Win32_Battery` and the active power plan, on macOS from the power sources.
 
 use serde_json::{Value, json};
 
@@ -308,11 +308,13 @@ pub fn battery_snapshot(sources: &PowerSources) -> Value {
     })
 }
 
-/// Reads the sources of the Battery group now: `Win32_Battery` through WMI, `GetSystemPowerStatus`, the active power
-/// scheme and the `EnergySaverState` registry value. A source that cannot be read stays at its legacy default.
+/// Reads the sources of the Battery group now. On Windows: `Win32_Battery` through WMI, `GetSystemPowerStatus`, the
+/// active power scheme and the `EnergySaverState` registry value; a source that cannot be read stays at its legacy
+/// default. On macOS: the internal battery of IOKit's power sources and Low Power Mode.
 ///
 /// # Errors
-/// [`SysInfoError::Unsupported`] on an OS without a provider.
+/// [`SysInfoError::Os`] when macOS gives no power source information, [`SysInfoError::Unsupported`] on an OS without a
+/// provider.
 pub fn read_power_sources() -> Result<PowerSources, SysInfoError> {
     read_sources()
 }
@@ -343,7 +345,12 @@ fn read_sources() -> Result<PowerSources, SysInfoError> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_sources() -> Result<PowerSources, SysInfoError> {
+    mac::read_sources()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_sources() -> Result<PowerSources, SysInfoError> {
     Err(SysInfoError::Unsupported("the battery data"))
 }

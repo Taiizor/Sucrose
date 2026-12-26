@@ -5,7 +5,7 @@
 use super::{AC_ONLINE, BatteryRow, NO_SYSTEM_BATTERY, PowerStatus, UNKNOWN};
 
 #[cfg(target_os = "macos")]
-pub(super) use reader::read_status;
+pub(super) use reader::{read_sources, read_status};
 
 /// The battery flag bits of the charge classes, as Windows numbers them.
 const HIGH: u8 = 1;
@@ -45,24 +45,59 @@ fn percent_of(current: Option<i64>, max: Option<i64>) -> u8 {
 
 /// The `Win32_Battery` row of an internal battery.
 pub(super) fn row_of(source: &BatterySource) -> BatteryRow {
-    let _ = source;
-    BatteryRow::default()
+    let minutes = source.minutes_left.filter(|minutes| !source.on_ac && *minutes >= 0);
+    let status = match source.health_good {
+        Some(true) => "OK",
+        Some(false) => "Degraded",
+        None => "",
+    };
+    BatteryRow {
+        name: source.name.clone(),
+        status: status.to_owned(),
+        // Windows' code for a chemistry that is not known: macOS names none.
+        chemistry: 2,
+        // macOS gives the present voltage only, and Windows asks for 0 where the design voltage is not supported.
+        design_voltage: 0,
+        estimated_run_time: minutes.unwrap_or(0),
+        description: "Internal Battery".to_owned(),
+        estimated_charge_remaining: if source.percent <= 100 {
+            i64::from(source.percent)
+        } else {
+            0
+        },
+    }
 }
 
 /// The status of the internal battery `source` (`None` on a Mac without one) with Low Power Mode on or off.
-/// `low_power` goes in as the raw battery saver flag, which by itself makes [`PowerStatus::saver_on`] true. IOKit gives
-/// no times the Windows fields mean, so both stay unknown.
+/// `low_power` goes in as the raw battery saver flag, which by itself makes [`PowerStatus::saver_on`] true. The charge
+/// class is the one Windows sets (High above 66 %, Low below 33 %, Critical below 5 %). The time left is IOKit's while
+/// the Mac runs on its battery; the life at full charge it does not tell.
 pub(super) fn status_of(source: Option<&BatterySource>, low_power: bool) -> PowerStatus {
     let saver = u8::from(low_power);
     match source.filter(|source| source.present) {
-        Some(battery) => PowerStatus::from_raw(
-            u8::from(battery.on_ac),
-            if battery.charging { CHARGING } else { 0 },
-            battery.percent,
-            saver,
-            u32::MAX,
-            u32::MAX,
-        ),
+        Some(battery) => {
+            let class = match battery.percent {
+                0..=4 => CRITICAL,
+                5..=32 => LOW,
+                67..=100 => HIGH,
+                _ => 0,
+            };
+            let charging = if battery.charging { CHARGING } else { 0 };
+            let seconds = battery
+                .minutes_left
+                .filter(|_| !battery.on_ac)
+                .and_then(|minutes| u32::try_from(minutes).ok()?.checked_mul(60))
+                // The Windows field is read as a signed number.
+                .filter(|seconds| i32::try_from(*seconds).is_ok());
+            PowerStatus::from_raw(
+                u8::from(battery.on_ac),
+                class | charging,
+                battery.percent,
+                saver,
+                seconds.unwrap_or(u32::MAX),
+                u32::MAX,
+            )
+        }
         None => PowerStatus::from_raw(AC_ONLINE, NO_SYSTEM_BATTERY, UNKNOWN, saver, u32::MAX, u32::MAX),
     }
 }
@@ -76,12 +111,13 @@ mod reader {
     use objc2_foundation::NSProcessInfo;
     use objc2_io_kit::{
         IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription, kIOPSACPowerValue,
-        kIOPSCurrentCapacityKey, kIOPSInternalBatteryType, kIOPSIsChargingKey, kIOPSIsPresentKey, kIOPSMaxCapacityKey,
-        kIOPSPowerSourceStateKey, kIOPSTypeKey,
+        kIOPSBatteryHealthKey, kIOPSCurrentCapacityKey, kIOPSGoodValue, kIOPSInternalBatteryType, kIOPSIsChargingKey,
+        kIOPSIsPresentKey, kIOPSMaxCapacityKey, kIOPSNameKey, kIOPSPowerSourceStateKey, kIOPSTimeToEmptyKey,
+        kIOPSTypeKey,
     };
 
-    use super::{BatterySource, PowerStatus, percent_of, status_of};
-    use crate::SysInfoError;
+    use super::{BatterySource, PowerStatus, percent_of, row_of, status_of};
+    use crate::{PowerPlan, PowerSources, SysInfoError};
 
     /// Reads the internal battery and Low Power Mode now.
     pub(in super::super) fn read_status() -> Result<PowerStatus, SysInfoError> {
@@ -90,6 +126,23 @@ mod reader {
             let battery = internal_battery()?;
             let low_power = NSProcessInfo::processInfo().isLowPowerModeEnabled();
             Ok(status_of(battery.as_ref(), low_power))
+        })
+    }
+
+    /// The sources of the Battery group now. A Mac without a battery has no row, as a PC without one.
+    pub(in super::super) fn read_sources() -> Result<PowerSources, SysInfoError> {
+        // The data hub calls this from a thread of its own, which has no autorelease pool.
+        autoreleasepool(|_| {
+            let battery = internal_battery()?.filter(|battery| battery.present);
+            let low_power = NSProcessInfo::processInfo().isLowPowerModeEnabled();
+            Ok(PowerSources {
+                row: battery.as_ref().map(row_of),
+                status: Some(status_of(battery.as_ref(), low_power)),
+                // macOS has none of Windows' power plans.
+                plan: PowerPlan::Custom,
+                // The values Windows' Energy Saver has: 1 on, 2 off.
+                energy_saver: Some(if low_power { 1 } else { 2 }),
+            })
         })
     }
 
@@ -120,9 +173,10 @@ mod reader {
                 continue;
             }
             return Ok(Some(BatterySource {
-                name: String::new(),
-                minutes_left: None,
-                health_good: None,
+                name: text(description, kIOPSNameKey).unwrap_or_default(),
+                minutes_left: number(description, kIOPSTimeToEmptyKey),
+                health_good: text(description, kIOPSBatteryHealthKey)
+                    .map(|health| kIOPSGoodValue.to_str().is_ok_and(|good| health == good)),
                 present: flag(description, kIOPSIsPresentKey),
                 on_ac: is_text(description, kIOPSPowerSourceStateKey, kIOPSACPowerValue),
                 percent: percent_of(
@@ -139,12 +193,14 @@ mod reader {
         description.get(&CFString::from_str(key.to_str().ok()?))
     }
 
+    fn text(description: &CFDictionary<CFString, CFType>, key: &CStr) -> Option<String> {
+        entry(description, key)?
+            .downcast_ref::<CFString>()
+            .map(ToString::to_string)
+    }
+
     fn is_text(description: &CFDictionary<CFString, CFType>, key: &CStr, wanted: &CStr) -> bool {
-        entry(description, key).is_some_and(|value| {
-            value
-                .downcast_ref::<CFString>()
-                .is_some_and(|text| wanted.to_str().is_ok_and(|wanted| text.to_string() == wanted))
-        })
+        text(description, key).is_some_and(|text| wanted.to_str().is_ok_and(|wanted| text == wanted))
     }
 
     fn flag(description: &CFDictionary<CFString, CFType>, key: &CStr) -> bool {

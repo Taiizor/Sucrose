@@ -6,12 +6,14 @@
 use std::ffi::{CStr, c_char};
 
 use mach2::kern_return::KERN_SUCCESS;
-use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
+use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_io_kit::{
-    IO_OBJECT_NULL, IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCreateCFProperty,
-    IORegistryEntryGetChildIterator, IORegistryEntryGetRegistryEntryID, IOServiceGetMatchingServices,
-    IOServiceMatching, io_object_t, kIOServicePlane,
+    IO_OBJECT_NULL, IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCopyFromPath,
+    IORegistryEntryCreateCFProperty, IORegistryEntryGetChildIterator, IORegistryEntryGetRegistryEntryID,
+    IOServiceGetMatchingServices, IOServiceMatching, io_object_t, kIOServicePlane,
 };
+
+use crate::{SysInfoError, wmi_info::MacFirmware};
 
 /// IOKit's default main port (`kIOMainPortDefault`), which the calls take as 0.
 const DEFAULT_PORT: libc::mach_port_t = 0;
@@ -46,9 +48,16 @@ impl Entry {
         self.property(key)?.downcast::<CFDictionary>().ok().map(Dictionary)
     }
 
-    /// The property named `key` when it is a text.
+    /// The property named `key` as a text: a string, or the bytes of a data value up to their first NUL, which is how
+    /// the device tree holds its texts.
     pub(crate) fn text(&self, key: &str) -> Option<String> {
-        self.property(key)?.downcast_ref::<CFString>().map(ToString::to_string)
+        let value = self.property(key)?;
+        if let Some(text) = value.downcast_ref::<CFString>() {
+            return Some(text.to_string());
+        }
+        let bytes = value.downcast_ref::<CFData>()?.to_vec();
+        let text = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
+        Some(String::from_utf8_lossy(text).into_owned())
     }
 
     /// The text `key` of the first child of this entry, in the service plane, that is of the class `class`.
@@ -68,6 +77,38 @@ impl Entry {
             .filter(|child| unsafe { IOObjectConformsTo(child.0, &mut class) })
             .find_map(|child| child.text(key))
     }
+}
+
+/// The registry entry at `path`, such as `IODeviceTree:/chosen`.
+pub(crate) fn at_path(path: &str) -> Option<Entry> {
+    let path = CFString::from_str(path);
+    // SAFETY: `path` is a CFString that lives through the call, and the entry it returns is the caller's to release.
+    Entry::owned(unsafe { IORegistryEntryCopyFromPath(DEFAULT_PORT, Some(&path)) })
+}
+
+/// The firmware and board entries of this Mac: the platform expert device, the model identifier, and the device tree's
+/// `chosen` (Apple silicon) and `rom` (Intel) nodes. An entry that is not there stays an empty text.
+pub(crate) fn firmware() -> Result<MacFirmware, SysInfoError> {
+    let platform = services(c"IOPlatformExpertDevice")
+        .into_iter()
+        .next()
+        .ok_or_else(|| SysInfoError::Os {
+            call: "IOServiceGetMatchingServices",
+            message: "no platform expert device".to_owned(),
+        })?;
+    let chosen = at_path("IODeviceTree:/chosen");
+    let rom = at_path("IODeviceTree:/rom");
+    let text = |entry: Option<&Entry>, key: &str| entry.and_then(|entry| entry.text(key)).unwrap_or_default();
+    Ok(MacFirmware {
+        manufacturer: text(Some(&platform), "manufacturer"),
+        board_version: text(Some(&platform), "version"),
+        serial_number: text(Some(&platform), "IOPlatformSerialNumber"),
+        model: crate::mac_sysctl::text(c"hw.model").unwrap_or_default(),
+        system_firmware_version: text(chosen.as_ref(), "system-firmware-version"),
+        rom_vendor: text(rom.as_ref(), "vendor"),
+        rom_version: text(rom.as_ref(), "version"),
+        rom_release_date: text(rom.as_ref(), "release-date"),
+    })
 }
 
 /// `text` in the fixed buffer IOKit takes a plane's or a class's name in (`io_name_t`), cut to leave a NUL at its end.
