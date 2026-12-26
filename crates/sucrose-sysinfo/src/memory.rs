@@ -18,6 +18,33 @@ pub(crate) struct MemoryStatus {
     pub available_page_file: u64,
 }
 
+/// What a Mac's kernel reports: the installed memory and the swap file in bytes, and the page counts of
+/// `host_statistics64`.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MacMemory {
+    pub memsize: u64,
+    pub page_size: u64,
+    pub internal: u64,
+    pub purgeable: u64,
+    pub wired: u64,
+    pub compressed: u64,
+    pub swap_total: u64,
+    pub swap_free: u64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacMemory {
+    pub(crate) fn status(&self) -> MemoryStatus {
+        MemoryStatus {
+            total_physical: 0,
+            available_physical: 0,
+            total_page_file: 0,
+            available_page_file: 0,
+        }
+    }
+}
+
 /// The percentage of `total` in use, as the legacy `100.0f - (100.0f * available / total)`; 0 when the OS reports no total
 /// (the C# formula gives NaN there, which is not a JSON number).
 fn load(total: u64, available: u64) -> f32 {
@@ -120,6 +147,121 @@ mod tests {
         assert_eq!(value["VirtualMemoryUsed"].as_f64(), Some(5.0));
         assert_eq!(value["VirtualMemoryAvailable"].as_f64(), Some(15.0));
         assert_eq!(value["State"], true);
+    }
+
+    const GIB_BYTES: u64 = 1024 * 1024 * 1024;
+    const PAGE: u64 = 16 * 1024;
+
+    /// A Mac with 16 GiB, pages of 16 KiB and no swap file.
+    const MAC: MacMemory = MacMemory {
+        memsize: 16 * GIB_BYTES,
+        page_size: PAGE,
+        internal: 400_000,
+        purgeable: 10_000,
+        wired: 100_000,
+        compressed: 50_000,
+        swap_total: 0,
+        swap_free: 0,
+    };
+
+    #[test]
+    fn the_used_memory_of_a_mac_is_app_wired_and_compressed() {
+        let status = MAC.status();
+
+        assert_eq!(status.total_physical, 16 * GIB_BYTES);
+        assert_eq!(
+            status.available_physical,
+            16 * GIB_BYTES - (400_000 - 10_000 + 100_000 + 50_000) * PAGE
+        );
+
+        // More purgeable than internal pages leaves no app memory, never a negative amount of it.
+        let purged = MacMemory {
+            internal: 1_000,
+            purgeable: 4_000,
+            ..MAC
+        };
+        assert_eq!(
+            purged.status().available_physical,
+            16 * GIB_BYTES - (100_000 + 50_000) * PAGE
+        );
+
+        // Counts beyond the installed memory leave nothing available.
+        let full = MacMemory {
+            wired: u64::from(u32::MAX),
+            ..MAC
+        };
+        assert_eq!(full.status().available_physical, 0);
+    }
+
+    #[test]
+    fn a_mac_without_swap_reports_its_memory_as_virtual() {
+        let none = MAC.status();
+
+        assert_eq!(none.total_page_file, 16 * GIB_BYTES);
+        assert_eq!(none.available_page_file, none.available_physical);
+        assert_eq!(
+            snapshot(&none)["VirtualMemoryLoad"],
+            snapshot(&none)["MemoryLoad"],
+            "nothing is divided by the missing swap file"
+        );
+
+        let swapping = MacMemory {
+            swap_total: 2 * GIB_BYTES,
+            swap_free: GIB_BYTES,
+            ..MAC
+        }
+        .status();
+        assert_eq!(swapping.total_page_file, none.total_page_file + 2 * GIB_BYTES);
+        assert_eq!(swapping.available_page_file, none.available_page_file + GIB_BYTES);
+    }
+
+    /// The same formula over what Apple's own tool prints right after the reading.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_memory_agrees_with_vm_stat() {
+        let status = read().expect("the memory of this Mac reads");
+        let output = std::process::Command::new("/usr/bin/vm_stat")
+            .output()
+            .expect("vm_stat runs");
+        let text = String::from_utf8(output.stdout).expect("vm_stat prints text");
+        // `Pages wired down:   63647.` under a header that names the page size.
+        let count = |label: &str| -> u64 {
+            text.lines()
+                .find_map(|line| line.strip_prefix(label)?.strip_prefix(':'))
+                .and_then(|rest| rest.trim().trim_end_matches('.').parse().ok())
+                .unwrap_or_else(|| panic!("vm_stat prints {label}: {text}"))
+        };
+        let page_size = text
+            .split_once("page size of ")
+            .and_then(|(_, rest)| rest.split_once(' '))
+            .and_then(|(bytes, _)| bytes.parse().ok())
+            .unwrap_or_else(|| panic!("vm_stat names its page size: {text}"));
+        let tool = MacMemory {
+            memsize: status.total_physical,
+            page_size,
+            internal: count("Anonymous pages"),
+            purgeable: count("Pages purgeable"),
+            wired: count("Pages wired down"),
+            compressed: count("Pages occupied by compressor"),
+            swap_total: 0,
+            swap_free: 0,
+        }
+        .status();
+
+        let used = status.total_physical - status.available_physical;
+        let expected = tool.total_physical - tool.available_physical;
+        let in_gib = |bytes: u64| bytes as f32 / GIB;
+        crate::report(format_args!(
+            "macos system: memory used={:.2} load={:.1} vm_stat={:.2}",
+            in_gib(used),
+            load(status.total_physical, status.available_physical),
+            in_gib(expected),
+        ));
+        assert!(expected > 0, "vm_stat counts used pages: {text}");
+        assert!(
+            used.abs_diff(expected) <= expected / 10,
+            "the used bytes {used} are within 10 % of {expected}, what vm_stat's counts give"
+        );
     }
 
     #[test]
