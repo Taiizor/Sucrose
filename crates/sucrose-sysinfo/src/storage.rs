@@ -170,7 +170,8 @@ fn rate(value: f64) -> f32 {
 /// reads them is built on every OS for its tests, where libc is no dependency.
 #[cfg(any(target_os = "macos", test))]
 const MNT_LOCAL: u32 = 0x0000_1000;
-/// The volume is on a medium that can be taken out; libc has no constant for it.
+/// The volume is on an external device or on a virtual one (`vfs_init_io_attributes` in XNU's vfs_subr.c), a disk that cannot
+/// be taken out of its drive included; libc has no constant for it.
 #[cfg(any(target_os = "macos", test))]
 const MNT_REMOVABLE: u32 = 0x0000_0200;
 /// The volume is not shown to a person.
@@ -196,6 +197,8 @@ struct MacVolume {
     block_size: u64,
     /// The free bytes.
     available: u64,
+    /// Whether its medium can be taken out of the drive; `None` when Foundation did not say.
+    removable: Option<bool>,
     /// The volume's name.
     name: String,
     /// The volume's UUID.
@@ -211,10 +214,11 @@ impl MacVolume {
         if self.flags & MNT_DONTBROWSE != 0 {
             return None;
         }
-        // The descriptions are the ones Windows words for these drive types.
+        // As on Windows an external disk with a fixed medium is a local fixed disk: what counts is the medium, not where the
+        // disk is. The descriptions are the ones Windows words for these drive types.
         let (drive_type, media_type, description) = if self.flags & MNT_LOCAL == 0 {
             (4, 12, "Network Connection")
-        } else if self.flags & MNT_REMOVABLE != 0 {
+        } else if self.removable.unwrap_or(self.flags & MNT_REMOVABLE != 0) {
             (2, 11, "Removable Disk")
         } else {
             (3, 12, "Local Fixed Disk")
@@ -242,12 +246,15 @@ impl MacVolume {
 }
 
 /// The free bytes of a volume of a Mac: the capacity Foundation gives for important usage, which counts what macOS can
-/// purge, as the Finder does; without one, or where it is 0, what `statfs` calls free for this user.
+/// purge, as the Finder does. macOS answers 0 to that on a file system without purgeable space, such as exFAT: then the
+/// plain capacity (`plain`). Without either, what the kernel last knew to be free for this user, which can be as old as the
+/// mount: `MNT_NOWAIT` asks no file system.
 #[cfg(any(target_os = "macos", test))]
-fn free_bytes(important: Option<i64>, blocks_available: u64, block_size: u64) -> u64 {
-    important
-        .and_then(|bytes| u64::try_from(bytes).ok())
+fn free_bytes(important: Option<i64>, plain: Option<i64>, blocks_available: u64, block_size: u64) -> u64 {
+    let bytes = |capacity: Option<i64>| capacity.and_then(|bytes| u64::try_from(bytes).ok());
+    bytes(important)
         .filter(|bytes| *bytes > 0)
+        .or_else(|| bytes(plain))
         .unwrap_or_else(|| blocks_available.saturating_mul(block_size))
 }
 
@@ -447,8 +454,8 @@ mod volumes {
 
     use objc2::rc::autoreleasepool;
     use objc2_foundation::{
-        NSArray, NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeNameKey,
-        NSURLVolumeUUIDStringKey,
+        NSArray, NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey,
+        NSURLVolumeAvailableCapacityKey, NSURLVolumeIsRemovableKey, NSURLVolumeNameKey, NSURLVolumeUUIDStringKey,
     };
 
     use super::{DriveRow, MNT_DONTBROWSE, MNT_LOCAL, MacVolume, free_bytes};
@@ -490,16 +497,17 @@ mod volumes {
         let mount = text(&statistics.f_mntonname);
         let flags = statistics.f_flags;
         let asked = flags & MNT_LOCAL != 0 && flags & MNT_DONTBROWSE == 0;
-        let (name, uuid, important) = if asked { resources(&mount) } else { Default::default() };
+        let told = if asked { resources(&mount) } else { Resources::default() };
         let block_size = u64::from(statistics.f_bsize);
         MacVolume {
             file_system: text(&statistics.f_fstypename),
             flags,
             blocks: statistics.f_blocks,
             block_size,
-            available: free_bytes(important, statistics.f_bavail, block_size),
-            name,
-            uuid,
+            available: free_bytes(told.important, told.plain, statistics.f_bavail, block_size),
+            removable: told.removable,
+            name: told.name,
+            uuid: told.uuid,
             name_max: if asked { name_max(&mount) } else { 0 },
             mount,
         }
@@ -515,20 +523,35 @@ mod volumes {
         String::from_utf8_lossy(&bytes).into_owned()
     }
 
-    /// The name, the UUID and the capacity for important usage of the volume at `mount`; empty and `None` for what
-    /// Foundation does not give.
-    fn resources(mount: &str) -> (String, String, Option<i64>) {
+    /// What Foundation tells of a volume; empty and `None` for what it does not give.
+    #[derive(Default)]
+    struct Resources {
+        name: String,
+        uuid: String,
+        /// The capacity for important usage.
+        important: Option<i64>,
+        /// The capacity without what macOS could purge.
+        plain: Option<i64>,
+        /// Whether the medium can be taken out of the drive.
+        removable: Option<bool>,
+    }
+
+    /// What Foundation tells of the volume at `mount`.
+    fn resources(mount: &str) -> Resources {
         let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(mount), true);
-        // SAFETY: the three keys are constants of Foundation, there on every macOS Sucrose runs on.
-        let (name, uuid, capacity) = unsafe {
+        // SAFETY: the five keys are constants of Foundation, there on every macOS Sucrose runs on.
+        let (name, uuid, important, plain, removable) = unsafe {
             (
                 NSURLVolumeNameKey,
                 NSURLVolumeUUIDStringKey,
                 NSURLVolumeAvailableCapacityForImportantUsageKey,
+                NSURLVolumeAvailableCapacityKey,
+                NSURLVolumeIsRemovableKey,
             )
         };
-        let Ok(values) = url.resourceValuesForKeys_error(&NSArray::from_slice(&[name, uuid, capacity])) else {
-            return Default::default();
+        let keys = NSArray::from_slice(&[name, uuid, important, plain, removable]);
+        let Ok(values) = url.resourceValuesForKeys_error(&keys) else {
+            return Resources::default();
         };
         let text = |key| {
             values
@@ -537,11 +560,18 @@ mod volumes {
                 .map(|value| value.to_string())
                 .unwrap_or_default()
         };
-        let important = values
-            .objectForKey(capacity)
-            .and_then(|value| value.downcast::<NSNumber>().ok())
-            .map(|value| value.longLongValue());
-        (text(name), text(uuid), important)
+        let number = |key| {
+            values
+                .objectForKey(key)
+                .and_then(|value| value.downcast::<NSNumber>().ok())
+        };
+        Resources {
+            name: text(name),
+            uuid: text(uuid),
+            important: number(important).map(|bytes| bytes.longLongValue()),
+            plain: number(plain).map(|bytes| bytes.longLongValue()),
+            removable: number(removable).map(|answer| answer.boolValue()),
+        }
     }
 
     /// The longest file name the volume at `mount` allows, 0 when it says none.
@@ -696,6 +726,7 @@ mod tests {
             blocks: 1000,
             block_size: 4096,
             available: 1_638_400,
+            removable: Some(false),
             name: "Disk".to_owned(),
             uuid: "00000000-0000-0000-0000-000000000000".to_owned(),
             name_max: 255,
@@ -719,26 +750,33 @@ mod tests {
                 supports_file_based_compression: false,
             })
         );
-        let drive = |flags: u32| {
+        let drive = |flags: u32, removable: Option<bool>| {
             MacVolume {
                 mount: "/Volumes/Other".to_owned(),
                 flags,
+                removable,
                 ..local.clone()
             }
             .row()
             .map(|row| (row.drive_type, row.media_type, row.description, row.name, row.caption))
         };
         let other = || "/Volumes/Other".to_owned();
+        let removable = Some((2, 11, "Removable Disk".to_owned(), other(), other()));
+        let fixed = Some((3, 12, "Local Fixed Disk".to_owned(), other(), other()));
+        // macOS sets the flag for every external disk. A USB hard disk is a fixed one, as Windows lists it.
+        let external = MNT_LOCAL | MNT_REMOVABLE;
+        assert_eq!(drive(external, Some(false)), fixed);
+        assert_eq!(drive(external, Some(true)), removable);
+        assert_eq!(drive(MNT_LOCAL, Some(true)), removable);
+        // The flag is all there is when Foundation does not answer.
+        assert_eq!(drive(external, None), removable);
+        assert_eq!(drive(MNT_LOCAL, None), fixed);
         assert_eq!(
-            drive(MNT_LOCAL | MNT_REMOVABLE),
-            Some((2, 11, "Removable Disk".to_owned(), other(), other()))
-        );
-        assert_eq!(
-            drive(0),
+            drive(0, None),
             Some((4, 12, "Network Connection".to_owned(), other(), other()))
         );
-        assert_eq!(drive(MNT_LOCAL | MNT_DONTBROWSE), None);
-        assert_eq!(drive(MNT_DONTBROWSE), None);
+        assert_eq!(drive(MNT_LOCAL | MNT_DONTBROWSE, Some(false)), None);
+        assert_eq!(drive(MNT_DONTBROWSE, None), None);
 
         // More free than the size (purgeable space counted twice) never makes the used space negative.
         let full = MacVolume {
@@ -747,10 +785,17 @@ mod tests {
         };
         assert_eq!(full.row().map(|row| row.free_space), Some(4_096_000));
 
-        // The capacity for important usage is what the Finder shows; without one, what statfs calls free.
-        assert_eq!(free_bytes(Some(9000), 2, 4096), 9000);
+        // The capacity for important usage is what the Finder shows. macOS gives 0 for it on exFAT, where the plain capacity
+        // is right; what the kernel last knew comes last, because it can be as old as the mount.
+        assert_eq!(free_bytes(Some(9000), Some(5000), 2, 4096), 9000);
         for important in [None, Some(0), Some(-1)] {
-            assert_eq!(free_bytes(important, 2, 4096), 8192, "{important:?}");
+            assert_eq!(free_bytes(important, Some(5000), 2, 4096), 5000, "{important:?}");
+            assert_eq!(
+                free_bytes(important, Some(0), 2, 4096),
+                0,
+                "{important:?}: a full volume"
+            );
+            assert_eq!(free_bytes(important, None, 2, 4096), 8192, "{important:?}");
         }
     }
 
