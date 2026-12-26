@@ -1252,12 +1252,27 @@ func checkLanguages(_ report: Report) {
 
 func checkPane(_ report: Report, pane: String) {
     report.set("pane", pane)
-    let windows = onScreenWindows().filter { $0.owner == "System Settings" && $0.layer == 0 }
+    // The titles of a System Settings that opened no pane of the address; "pane start" shows the one of this image.
+    let startTitles = ["", "System Settings", "General", "Appearance"]
+    // An address of this pane whose list was not found stays on the page above the lists.
+    let above = "Privacy & Security"
+    var windows: [SeenWindow] = []
+    // The window is there before its pane, and that page may come before the list: up to 8 s more for the last title.
+    for _ in 0..<16 {
+        windows = onScreenWindows().filter { $0.owner == "System Settings" && $0.layer == 0 }
+        if let name = windows.first?.name {
+            let settled = pane == "start" ? !name.isEmpty : !startTitles.contains(name) && name != above
+            if settled {
+                break
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+    }
     report.set("windows", windows.count)
     let title = windows.first?.name
     report.set("title", title ?? "not readable")
-    // The titles of a System Settings that opened no pane of the address; "pane start" shows the one of this image.
-    report.set("start_page", title.map { ["", "System Settings", "General", "Appearance"].contains($0) } ?? false)
+    report.set("start_page", title.map { startTitles.contains($0) } ?? false)
+    report.set("privacy_page_only", title == above)
 }
 
 // MARK: - Main
