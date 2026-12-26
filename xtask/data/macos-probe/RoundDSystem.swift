@@ -461,6 +461,8 @@ func checkNetwork(_ report: Report) {
         if let list = listed[index] {
             row["list_in"] = list.0
             row["list_out"] = list.1
+            // The kernel rounds this route down to 1024 where it also cuts it to 32 bits.
+            row["list_rounded"] = list.0 % 1024 == 0 && list.1 % 1024 == 0
         }
         interfaces.append(row)
     }
