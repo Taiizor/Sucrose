@@ -7067,8 +7067,10 @@ fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
             std::thread::sleep(Duration::from_millis(100));
         }
 
+        // No performance rule acts: a pause on a loaded image would end the wallpaper's sound.
         let settings = json!({
-            "Engine": { kind: setting, "WallpaperLoop": true, "VolumeSilent": true, "VolumeSilentSensitivity": 1 }
+            "Engine": { kind: setting, "WallpaperLoop": true, "VolumeSilent": true, "VolumeSilentSensitivity": 1 },
+            "Backgroundog": common::rules_resume_except(&[]),
         });
         let scratch = format!("own-sound-{engine}");
         let (_draws, service) = if engine == "libvlc" {
