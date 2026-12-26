@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 53/75 plans executed (06-CONTEXT D-38: Rounds A 06-01..06-08, B 06-09..06-29 and C 06-30..06-51 executed; Round D = system data, audio, media session, input, focus, capture devices and permission notes, 06-52..06-75, planned 2026-12-26; Rounds E and F are planned one at a time)
+**Plans**: 54/75 plans executed (06-CONTEXT D-38: Rounds A 06-01..06-08, B 06-09..06-29 and C 06-30..06-51 executed; Round D = system data, audio, media session, input, focus, capture devices and permission notes, 06-52..06-75, planned 2026-12-26; Rounds E and F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1076,7 +1076,7 @@ Plans:
 - [x] 06-53-PLAN.md — the Round D probe, part 2: mouse, keys, desktop focus, capture in WKWebView and CEF, the settings panes
 
 **Wave 51** *(blocked on Wave 50 completion)*
-- [ ] 06-54-PLAN.md — the Round D probe, part 3: system data; the run on the four images and its verdict (push 1)
+- [x] 06-54-PLAN.md — the Round D probe, part 3: system data; the run on the four images and its verdict (push 1)
 
 **Wave 52** *(blocked on Wave 51 completion)*
 - [ ] 06-55-PLAN.md — memory, date and processor on macOS; the tests that waited for them, Heavy pause included
@@ -1199,7 +1199,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 53/75 | In Progress | - |
+| 6. M5 — macOS | 54/75 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
