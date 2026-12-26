@@ -107,10 +107,10 @@ pub const VIRTUAL_APPS: &[&str] = &[
 
 /// The remote-control programs of macOS (06-CONTEXT D-64 (3)). The names are those of the executables. The programs in
 /// [`ALWAYS_RUNNING_MACOS`] are not here: a session into this Mac through one of them does not make the Remote rule true,
-/// one through macOS Screen Sharing does. Four names of this list also belong to a program that runs all the time as the
+/// one through macOS Screen Sharing does. Three names of this list also belong to a program that runs all the time as the
 /// signed-in user, and the Remote rule then holds all the time: RustDesk with its service installed (`RustDesk --server`,
-/// its LaunchAgent), probably AnyDesk and TeamViewer (each installs a LaunchAgent; not checked on a Mac), and `parsecd`,
-/// which is Parsec's program and also a part of macOS (`CoreParsec.framework/parsecd`, Siri Suggestions).
+/// its LaunchAgent), and probably AnyDesk and TeamViewer (each installs a LaunchAgent; not checked on a Mac). Parsec stands with the end of
+/// its path, because a part of macOS has its name (`CoreParsec.framework/parsecd`, Siri Suggestions).
 pub const REMOTE_TOOLS_MACOS: &[&str] = &[
     "AnyDesk",
     "TeamViewer",
@@ -125,7 +125,7 @@ pub const REMOTE_TOOLS_MACOS: &[&str] = &[
     "Jump Desktop",
     "LogMeIn Client",
     "nxplayer",
-    "parsecd",
+    "Parsec.app/Contents/MacOS/parsecd",
     "remote_assistance_host",
     "Screen Sharing",
     "Remote Desktop", // not checked on a Mac
@@ -285,6 +285,17 @@ mod tests {
         assert_eq!(
             matched(["/Applications/myplayer.app/Contents/MacOS/player"], &[entry]),
             None
+        );
+    }
+
+    #[test]
+    fn the_part_of_macos_named_as_parsec_is_no_remote_tool() {
+        let apple = "/System/Library/PrivateFrameworks/CoreParsec.framework/parsecd";
+        assert_eq!(matched([apple], REMOTE_TOOLS_MACOS), None);
+        let parsec = "/Applications/Parsec.app/Contents/MacOS/parsecd";
+        assert_eq!(
+            matched([apple, parsec], REMOTE_TOOLS_MACOS),
+            Some("Parsec.app/Contents/MacOS/parsecd")
         );
     }
 
