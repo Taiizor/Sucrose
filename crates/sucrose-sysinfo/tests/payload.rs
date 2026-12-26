@@ -788,7 +788,7 @@ fn the_storage_group_of_this_machine_has_the_legacy_keys_and_value_types() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn other_systems_report_the_disk_counters_as_unsupported() {
     assert!(matches!(

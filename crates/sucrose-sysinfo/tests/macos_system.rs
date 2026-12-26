@@ -111,8 +111,13 @@ fn the_volumes_of_this_mac_are_listed_without_opening_one() {
     );
 
     assert!(disks > 0, "the Mac has a disk with counters");
-    let names = |list: &[sucrose_sysinfo::DiskThroughput]| list.iter().map(|disk| disk.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&readings.logical), ["_Total"], "macOS counts per disk, not per volume");
+    let names =
+        |list: &[sucrose_sysinfo::DiskThroughput]| list.iter().map(|disk| disk.name.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&readings.logical),
+        ["_Total"],
+        "macOS counts per disk, not per volume"
+    );
     assert_eq!(names(&readings.physical).last().map(String::as_str), Some("_Total"));
     for disk in readings.physical.iter().chain(&readings.logical) {
         assert!(

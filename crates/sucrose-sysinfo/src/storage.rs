@@ -1,6 +1,9 @@
-//! The Storage group (WAPI-03): the logical drives from `Win32_LogicalDisk` and the disk throughput from the PDH
-//! `LogicalDisk` and `PhysicalDisk` counters, in the legacy payload shape (`GetStorageInfo`). The sampler is made by the
-//! caller when a page wants the group and closes its counters when dropped (D-24).
+//! The Storage group (WAPI-03): the logical drives and the disk throughput in the legacy payload shape
+//! (`GetStorageInfo`). On Windows they come from `Win32_LogicalDisk` and the PDH `LogicalDisk` and `PhysicalDisk`
+//! counters. On macOS the drives are the volumes a person sees in the Finder, listed by `getfsstat` without opening one,
+//! and the throughput is what the `IOBlockStorageDriver` of each disk counted; macOS counts per disk and not per volume,
+//! so its logical list holds the total alone. The sampler is made by the caller when a page wants the group and lets go
+//! of what it holds when dropped (D-24).
 
 use serde_json::{Value, json};
 
@@ -11,7 +14,7 @@ use crate::{SysInfoError, float, storage_units};
 pub struct DriveRow {
     /// The size in bytes.
     pub size: i64,
-    /// The drive letter with its colon.
+    /// The drive letter with its colon; on macOS where the volume is mounted.
     pub name: String,
     /// The caption.
     pub caption: String,
@@ -31,7 +34,7 @@ pub struct DriveRow {
     pub description: String,
     /// The volume supports disk quotas.
     pub supports_disk_quotas: bool,
-    /// The volume serial number.
+    /// The volume serial number; on macOS the volume's UUID.
     pub volume_serial_number: String,
     /// The longest file name component the file system allows.
     pub maximum_component_length: i64,
@@ -42,7 +45,7 @@ pub struct DriveRow {
 /// The read and write rate of one disk instance, in bytes per second.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct DiskThroughput {
-    /// The PDH instance name.
+    /// The PDH instance name; on macOS the BSD name of the disk.
     pub name: String,
     /// The bytes read per second.
     pub read: f32,
@@ -157,7 +160,7 @@ fn pair(reads: Vec<(String, f64)>, writes: &[(String, f64)]) -> Vec<DiskThroughp
 }
 
 /// A rate as a single-precision figure; a counter that went below zero reads 0.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[allow(clippy::cast_possible_truncation)]
 fn rate(value: f64) -> f32 {
     value.max(0.0) as f32
@@ -205,26 +208,87 @@ struct MacVolume {
 impl MacVolume {
     /// The drive row of the volume; `None` for one macOS does not show.
     fn row(&self) -> Option<DriveRow> {
-        None
+        if self.flags & MNT_DONTBROWSE != 0 {
+            return None;
+        }
+        // The descriptions are the ones Windows words for these drive types.
+        let (drive_type, media_type, description) = if self.flags & MNT_LOCAL == 0 {
+            (4, 12, "Network Connection")
+        } else if self.flags & MNT_REMOVABLE != 0 {
+            (2, 11, "Removable Disk")
+        } else {
+            (3, 12, "Local Fixed Disk")
+        };
+        let bytes = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
+        let size = bytes(self.blocks.saturating_mul(self.block_size));
+        Some(DriveRow {
+            size,
+            name: self.mount.clone(),
+            caption: self.mount.clone(),
+            drive_type,
+            media_type,
+            // macOS tells none of the three per volume: they stay at the legacy value for not known.
+            compressed: false,
+            free_space: bytes(self.available).min(size),
+            file_system: self.file_system.clone(),
+            volume_name: self.name.clone(),
+            description: description.to_owned(),
+            supports_disk_quotas: false,
+            volume_serial_number: self.uuid.clone(),
+            maximum_component_length: self.name_max,
+            supports_file_based_compression: false,
+        })
     }
 }
 
-/// The free bytes of a volume of a Mac.
+/// The free bytes of a volume of a Mac: the capacity Foundation gives for important usage, which counts what macOS can
+/// purge, as the Finder does; without one, or where it is 0, what `statfs` calls free for this user.
 #[cfg(any(target_os = "macos", test))]
 fn free_bytes(important: Option<i64>, blocks_available: u64, block_size: u64) -> u64 {
-    let _ = (important, blocks_available, block_size);
-    0
+    important
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or_else(|| blocks_available.saturating_mul(block_size))
 }
 
 /// The read and write rates of a Mac's disks between two readings of their counters.
 #[cfg(any(target_os = "macos", test))]
 fn rates(before: &[(String, u64, u64)], after: &[(String, u64, u64)], seconds: f64) -> Vec<DiskThroughput> {
-    let _ = (before, after, seconds);
-    Vec::new()
+    let per_second = |now: u64, then: u64| {
+        if seconds > 0.0 {
+            rate(now.saturating_sub(then) as f64 / seconds)
+        } else {
+            0.0
+        }
+    };
+    let mut disks: Vec<DiskThroughput> = after
+        .iter()
+        .filter_map(|(name, read, written)| {
+            let (_, read_before, written_before) = before.iter().find(|(other, ..)| other == name)?;
+            Some(DiskThroughput {
+                name: name.clone(),
+                read: per_second(*read, *read_before),
+                write: per_second(*written, *written_before),
+            })
+        })
+        .collect();
+    if !disks.is_empty() {
+        let total = DiskThroughput {
+            name: TOTAL.to_owned(),
+            read: disks.iter().map(|disk| disk.read).sum(),
+            write: disks.iter().map(|disk| disk.write).sum(),
+        };
+        disks.push(total);
+    }
+    disks
 }
 
-/// How long the drive list of `Win32_LogicalDisk` is kept before WMI is asked again (the legacy peak time, 10 s).
-#[cfg(windows)]
+/// The name PDH gives the sum of its instances, which the Mac's lists use too.
+#[cfg(any(target_os = "macos", test))]
+const TOTAL: &str = "_Total";
+
+/// How long the drive list is kept before the OS is asked again (the legacy peak time, 10 s).
+#[cfg(any(windows, target_os = "macos"))]
 const DRIVES_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The WMI read of the logical drives.
@@ -376,11 +440,212 @@ impl StorageSampler {
     }
 }
 
+/// The mounted volumes of a Mac.
+#[cfg(target_os = "macos")]
+mod volumes {
+    use std::ffi::{CString, c_char, c_int};
+
+    use objc2::rc::autoreleasepool;
+    use objc2_foundation::{
+        NSArray, NSNumber, NSString, NSURL, NSURLVolumeAvailableCapacityForImportantUsageKey, NSURLVolumeNameKey,
+        NSURLVolumeUUIDStringKey,
+    };
+
+    use super::{DriveRow, MNT_DONTBROWSE, MNT_LOCAL, MacVolume, free_bytes};
+    use crate::SysInfoError;
+
+    /// Every volume the Finder shows.
+    pub(super) fn read() -> Result<Vec<DriveRow>, SysInfoError> {
+        // The data hub calls this from a thread of its own, which has no autorelease pool.
+        autoreleasepool(|_| Ok(mounted()?.iter().filter_map(|volume| of(volume).row()).collect()))
+    }
+
+    /// Every mounted volume with what the kernel last knew of it (`MNT_NOWAIT`): no file system is asked, so a share that
+    /// no longer answers cannot hold the call.
+    fn mounted() -> Result<Vec<libc::statfs>, SysInfoError> {
+        let failed = || SysInfoError::Os {
+            call: "getfsstat",
+            message: std::io::Error::last_os_error().to_string(),
+        };
+        // SAFETY: a null buffer of no bytes asks for the number of mounted volumes only.
+        let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
+        // Room for two volumes that are mounted between the two calls.
+        let room = usize::try_from(count).map_err(|_| failed())? + 2;
+        let mut volumes = Vec::<libc::statfs>::with_capacity(room);
+        let bytes = c_int::try_from(room * size_of::<libc::statfs>()).map_err(|_| SysInfoError::Os {
+            call: "getfsstat",
+            message: format!("{room} volumes are too many"),
+        })?;
+        // SAFETY: `volumes` has room for `room` entries, which are the `bytes` bytes the call is told of.
+        let filled = unsafe { libc::getfsstat(volumes.as_mut_ptr(), bytes, libc::MNT_NOWAIT) };
+        let filled = usize::try_from(filled).map_err(|_| failed())?;
+        // SAFETY: the call wrote `filled` entries from the start of the buffer, which fit the room it was told of.
+        unsafe { volumes.set_len(filled.min(room)) };
+        Ok(volumes)
+    }
+
+    /// The volume `statistics` describes. Only a local one that is shown is asked for more: each of those questions can
+    /// wait for a share that no longer answers.
+    fn of(statistics: &libc::statfs) -> MacVolume {
+        let mount = text(&statistics.f_mntonname);
+        let flags = statistics.f_flags;
+        let asked = flags & MNT_LOCAL != 0 && flags & MNT_DONTBROWSE == 0;
+        let (name, uuid, important) = if asked { resources(&mount) } else { Default::default() };
+        let block_size = u64::from(statistics.f_bsize);
+        MacVolume {
+            file_system: text(&statistics.f_fstypename),
+            flags,
+            blocks: statistics.f_blocks,
+            block_size,
+            available: free_bytes(important, statistics.f_bavail, block_size),
+            name,
+            uuid,
+            name_max: if asked { name_max(&mount) } else { 0 },
+            mount,
+        }
+    }
+
+    /// The text of a fixed field, up to its first NUL.
+    fn text(field: &[c_char]) -> String {
+        let bytes: Vec<u8> = field
+            .iter()
+            .take_while(|byte| **byte != 0)
+            .flat_map(|byte| byte.to_ne_bytes())
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// The name, the UUID and the capacity for important usage of the volume at `mount`; empty and `None` for what
+    /// Foundation does not give.
+    fn resources(mount: &str) -> (String, String, Option<i64>) {
+        let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(mount), true);
+        // SAFETY: the three keys are constants of Foundation, there on every macOS Sucrose runs on.
+        let (name, uuid, capacity) = unsafe {
+            (
+                NSURLVolumeNameKey,
+                NSURLVolumeUUIDStringKey,
+                NSURLVolumeAvailableCapacityForImportantUsageKey,
+            )
+        };
+        let Ok(values) = url.resourceValuesForKeys_error(&NSArray::from_slice(&[name, uuid, capacity])) else {
+            return Default::default();
+        };
+        let text = |key| {
+            values
+                .objectForKey(key)
+                .and_then(|value| value.downcast::<NSString>().ok())
+                .map(|value| value.to_string())
+                .unwrap_or_default()
+        };
+        let important = values
+            .objectForKey(capacity)
+            .and_then(|value| value.downcast::<NSNumber>().ok())
+            .map(|value| value.longLongValue());
+        (text(name), text(uuid), important)
+    }
+
+    /// The longest file name the volume at `mount` allows, 0 when it says none.
+    fn name_max(mount: &str) -> i64 {
+        let Ok(path) = CString::new(mount) else {
+            return 0;
+        };
+        // SAFETY: `path` is NUL-terminated and only read.
+        let longest = unsafe { libc::pathconf(path.as_ptr(), libc::_PC_NAME_MAX) };
+        longest.max(0)
+    }
+}
+
+/// What each disk of a Mac has read and written since it started, under its BSD name, sorted by it.
+#[cfg(target_os = "macos")]
+fn disk_counters() -> Vec<(String, u64, u64)> {
+    objc2::rc::autoreleasepool(|_| {
+        let mut disks: Vec<_> = crate::mac_registry::services(c"IOBlockStorageDriver")
+            .iter()
+            .filter_map(|driver| {
+                let statistics = driver.dictionary("Statistics")?;
+                let count = |name| u64::try_from(statistics.number(name)?).ok();
+                Some((
+                    driver.child_text(c"IOMedia", "BSD Name")?,
+                    count("Bytes (Read)")?,
+                    count("Bytes (Write)")?,
+                ))
+            })
+            .collect();
+        disks.sort();
+        disks
+    })
+}
+
+/// Reads the Storage group of a Mac: the counters of its disks, read once a second by the caller, and the list of its
+/// volumes, asked at most every 10 s. It exists only while a page needs the group (D-24).
+#[cfg(target_os = "macos")]
+pub struct StorageSampler {
+    /// The disk counters of the last reading and when it was made.
+    counters: Vec<(String, u64, u64)>,
+    counted: std::time::Instant,
+    /// The drives of the last good reading and when it was made.
+    drives: Vec<DriveRow>,
+    drives_at: Option<std::time::Instant>,
+    /// The failure of the last reading of the volumes, kept until [`StorageSampler::take_drives_error`] hands it over.
+    drives_error: Option<SysInfoError>,
+}
+
+#[cfg(target_os = "macos")]
+impl StorageSampler {
+    /// Takes the first reading of the disk counters, which the first rates are measured from.
+    ///
+    /// # Errors
+    /// None on macOS: a Mac without a counted disk has no rates, and the volumes are listed all the same.
+    pub fn new() -> Result<Self, SysInfoError> {
+        Ok(Self {
+            counters: disk_counters(),
+            counted: std::time::Instant::now(),
+            drives: Vec::new(),
+            drives_at: None,
+            drives_error: None,
+        })
+    }
+
+    /// The reading now: the disk rates since the last one and the volume list (read again when it is older than 10 s; a
+    /// failed read keeps the last good list).
+    ///
+    /// # Errors
+    /// None on macOS.
+    pub fn read(&mut self) -> Result<StorageReadings, SysInfoError> {
+        let counters = disk_counters();
+        let now = std::time::Instant::now();
+        let physical = rates(
+            &self.counters,
+            &counters,
+            now.duration_since(self.counted).as_secs_f64(),
+        );
+        self.counters = counters;
+        self.counted = now;
+        if self.drives_at.is_none_or(|at| at.elapsed() >= DRIVES_EVERY) {
+            self.drives_at = Some(now);
+            match volumes::read() {
+                Ok(rows) => self.drives = rows,
+                Err(error) => self.drives_error = Some(error),
+            }
+        }
+        Ok(StorageReadings {
+            drives: self.drives.clone(),
+            logical: physical.iter().filter(|disk| disk.name == TOTAL).cloned().collect(),
+            physical,
+        })
+    }
+
+    /// The failure of the last reading of the volumes, once; the group keeps the drives it had.
+    pub fn take_drives_error(&mut self) -> Option<SysInfoError> {
+        self.drives_error.take()
+    }
+}
+
 /// Reads the Storage group (not available on this OS).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct StorageSampler;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl StorageSampler {
     /// Opens the counters.
     ///
@@ -468,7 +733,10 @@ mod tests {
             drive(MNT_LOCAL | MNT_REMOVABLE),
             Some((2, 11, "Removable Disk".to_owned(), other(), other()))
         );
-        assert_eq!(drive(0), Some((4, 12, "Network Connection".to_owned(), other(), other())));
+        assert_eq!(
+            drive(0),
+            Some((4, 12, "Network Connection".to_owned(), other(), other()))
+        );
         assert_eq!(drive(MNT_LOCAL | MNT_DONTBROWSE), None);
         assert_eq!(drive(MNT_DONTBROWSE), None);
 

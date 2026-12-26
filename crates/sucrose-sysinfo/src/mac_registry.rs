@@ -3,13 +3,14 @@
 //! rule), released when dropped, and its type is checked before it is used: the names and values of the properties are
 //! what the drivers publish, and Apple documents few of them.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
 
 use mach2::kern_return::KERN_SUCCESS;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_io_kit::{
-    IO_OBJECT_NULL, IOIteratorNext, IOObjectRelease, IORegistryEntryCreateCFProperty,
-    IORegistryEntryGetRegistryEntryID, IOServiceGetMatchingServices, IOServiceMatching, io_object_t,
+    IO_OBJECT_NULL, IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCreateCFProperty,
+    IORegistryEntryGetChildIterator, IORegistryEntryGetRegistryEntryID, IOServiceGetMatchingServices,
+    IOServiceMatching, io_object_t, kIOServicePlane,
 };
 
 /// IOKit's default main port (`kIOMainPortDefault`), which the calls take as 0.
@@ -44,6 +45,38 @@ impl Entry {
     pub(crate) fn dictionary(&self, key: &str) -> Option<Dictionary> {
         self.property(key)?.downcast::<CFDictionary>().ok().map(Dictionary)
     }
+
+    /// The property named `key` when it is a text.
+    pub(crate) fn text(&self, key: &str) -> Option<String> {
+        self.property(key)?.downcast_ref::<CFString>().map(ToString::to_string)
+    }
+
+    /// The text `key` of the first child of this entry, in the service plane, that is of the class `class`.
+    pub(crate) fn child_text(&self, class: &CStr, key: &str) -> Option<String> {
+        let mut plane = name(kIOServicePlane);
+        let mut iterator = IO_OBJECT_NULL;
+        // SAFETY: `self.0` is an object this value holds, `plane` is the buffer of a plane's name, NUL-terminated, and
+        // `iterator` is a valid out pointer.
+        let status = unsafe { IORegistryEntryGetChildIterator(self.0, &mut plane, &mut iterator) };
+        if status != KERN_SUCCESS {
+            return None;
+        }
+        let children = Entry::owned(iterator)?;
+        let mut class = name(class);
+        std::iter::from_fn(|| Entry::owned(IOIteratorNext(children.0)))
+            // SAFETY: `child.0` is an object the entry holds, and `class` is the buffer of a class's name, NUL-terminated.
+            .filter(|child| unsafe { IOObjectConformsTo(child.0, &mut class) })
+            .find_map(|child| child.text(key))
+    }
+}
+
+/// `text` in the fixed buffer IOKit takes a plane's or a class's name in (`io_name_t`), cut to leave a NUL at its end.
+fn name(text: &CStr) -> [c_char; 128] {
+    let mut buffer = [0; 128];
+    for (slot, byte) in buffer.iter_mut().take(127).zip(text.to_bytes()) {
+        *slot = c_char::from_ne_bytes([*byte]);
+    }
+    buffer
 }
 
 impl Drop for Entry {
