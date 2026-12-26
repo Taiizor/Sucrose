@@ -1737,12 +1737,15 @@ jobs:
           grant kTCCServiceAudioCapture 0 dev.sucrose.ProbeD
           rows
           mark "refused at first and allowed after 8 s, in one running ProbeD"
-          check_app ProbeD look 60 20 &
+          # after_tap belongs to the same background shell: the label of the check is known only there.
+          {
+            check_app ProbeD look 60 20
+            after_tap
+          } &
           background=$!
           sleep 8
           grant kTCCServiceAudioCapture 2 dev.sucrose.ProbeD
           wait "$background"
-          after_tap
           rows
           hush
           forget kTCCServiceAudioCapture
