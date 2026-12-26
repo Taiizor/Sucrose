@@ -8,8 +8,8 @@ use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
     clocks_in_step, kept_its_time, launch_services_entries, may_be_ended_for_the_desktop, names_a_portal_that_left,
-    next_look, no_portal_is_connected, nothing_started, programs_of_the_space_shown, run_each, same_steps,
-    says_pause_changed, step_of, sync_problem, went_by,
+    native_fullscreen_sticks, next_look, no_portal_is_connected, nothing_started, programs_of_the_space_shown,
+    run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -506,6 +506,21 @@ fn a_full_screen_space_names_its_programs_and_a_desktop_names_none() {
     assert_eq!(named(12), [], "a Space that is in no list has no process to name");
     for unreadable in ["", "Could not extract value", "[]", "{\"Management Data\":{}}"] {
         assert_eq!(programs_of_the_space_shown(unreadable), [], "{unreadable}");
+    }
+}
+
+#[test]
+fn native_fullscreen_is_left_out_on_one_image_only() {
+    assert!(native_fullscreen_sticks("x86_64", "26.7.3"));
+    assert!(native_fullscreen_sticks("x86_64", "26.0\n"));
+    for (arch, version) in [
+        ("aarch64", "26.7.3"),
+        ("x86_64", "15.8.3"),
+        ("x86_64", "27.0"),
+        // What cannot be read leaves the check on.
+        ("x86_64", ""),
+    ] {
+        assert!(!native_fullscreen_sticks(arch, version), "{arch} {version}");
     }
 }
 

@@ -339,9 +339,10 @@ const DESKTOP_BACK_LIMIT: Duration = Duration::from_secs(20);
 /// Looks whether the screen shows the desktop before the test `before` plays on it, and brings the desktop back where it
 /// does not. macos-26-intel went black 81 to 85 minutes after its login in run 51847276534 and 62 to 64 minutes after it
 /// in run 51877372415: the display was on and the session not locked, no window that came later was on screen, and the
-/// only one above the wallpaper was the Dock's, as on a full-screen Space without a window. What brings that Space up is
-/// not known, so every time is a warning of the job with what the Dock and the window server say about it. The test goes
-/// on either way.
+/// only one above the wallpaper was the Dock's, as on a full-screen Space without a window. The fixture's own window, which
+/// that image left halfway into full screen, is the likely source and no longer shown there
+/// ([`native_fullscreen_sticks`](super::readings::native_fullscreen_sticks)), but that is not proven: every time is a
+/// warning of the job with what the Dock and the window server say about it. The test goes on either way.
 pub fn desktop_in_front(before: &str) {
     let set = |name: &str, value: &str| env::var(name).is_ok_and(|read| read == value);
     if !set(DESKTOP_CHECK, "1") || !set("CI", "true") {

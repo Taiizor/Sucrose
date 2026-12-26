@@ -1287,17 +1287,16 @@ mod macos {
             window.is_some_and(|window| window.process_id == pid && window.visible && !window.rect.covers(&primary))
         });
 
-        assert_eq!(show_window(&mut fixture, "window native"), pid);
-        let native =
-            |window: Option<&ForegroundWindow>| window.is_some_and(|window| window.process_id == pid && covers(window));
-        // The one image where AppKit never said the window entered fullscreen (06-PROBE.md, `b_fullscreen_native`).
-        if not_reached_on_this_image() && wait_for_front(Duration::from_secs(20), native).is_err() {
+        if not_reached_on_this_image() {
             eprintln!(
-                "macos_main_thread: native fullscreen not reached on this image: {}",
-                foreground_description()
+                "macos_main_thread: native fullscreen not reached on this image: the window would stay halfway, so none \
+                 is shown and the check is left out"
             );
         } else {
-            expect_front("native", pid, Duration::from_secs(20), native);
+            assert_eq!(show_window(&mut fixture, "window native"), pid);
+            expect_front("native", pid, Duration::from_secs(20), |window| {
+                window.is_some_and(|window| window.process_id == pid && covers(window))
+            });
             eprintln!(
                 "macos_main_thread: with the native fullscreen window: {}",
                 foreground_description()
@@ -1598,7 +1597,9 @@ mod macos {
         }
     }
 
-    /// Whether this is the macOS 26 Intel image, where native fullscreen was not reached (run 51208480858).
+    /// Whether this is the macOS 26 Intel image, where AppKit never said that a window entered native fullscreen or left it
+    /// (06-PROBE.md, `b_fullscreen_native`, and every run since). The window stays halfway, as large as the display but below
+    /// the menu bar, and is then closed with its fullscreen style on, which can leave an empty black Space behind.
     fn not_reached_on_this_image() -> bool {
         let version = Command::new("sw_vers")
             .arg("-productVersion")

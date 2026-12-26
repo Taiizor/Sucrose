@@ -277,6 +277,15 @@ pub fn programs_of_the_space_shown(spaces: &str) -> Vec<(String, u32)> {
     programs
 }
 
+/// Whether the image never brings a window into native full screen, by its processor `arch` and the macOS `version` that
+/// `sw_vers` prints: macOS 26 on Intel. In all ten runs whose logs were read (the last is 51877372415) AppKit said
+/// there neither that the fixture's window entered nor that it left, and both on the other images each time. The window
+/// stays halfway, as large as the display but below the menu bar, and closes with its full-screen style on, which can leave
+/// an empty black Space behind.
+pub fn native_fullscreen_sticks(arch: &str, version: &str) -> bool {
+    arch == "x86_64" && version.trim().split('.').next() == Some("26")
+}
+
 /// Whether the program at `path` may be ended to leave its full-screen Space: not one that macOS itself needs to show the
 /// desktop. The Dock is restarted on its own.
 pub fn may_be_ended_for_the_desktop(path: &str) -> bool {

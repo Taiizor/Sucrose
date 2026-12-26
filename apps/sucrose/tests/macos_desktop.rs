@@ -31,11 +31,13 @@ use std::{
 use common::{
     PortalClient, TestService, field_number, kill_process,
     macos::{
-        Fixture, FixtureDisplay, LogsOnFailure, WAIT_SECONDS, evidence_dir, pid_of, screenshot_problem,
+        Fixture, FixtureDisplay, LogsOnFailure, WAIT_SECONDS, evidence_dir, pid_of, run_tool, screenshot_problem,
         virtual_displays,
     },
-    process_alive, renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme,
-    wait_until_gone, write_video_theme,
+    process_alive,
+    readings::native_fullscreen_sticks,
+    renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_until_gone,
+    write_video_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::settings::{FullScreenAction, RuleCondition};
@@ -646,21 +648,25 @@ fn a_fullscreen_app_pauses_the_wallpaper_and_its_end_resumes_it() {
         "a borderless fullscreen window",
     );
 
-    let noted = fixture.notes().len();
-    let before = Before::read(&desktop, renderer);
-    fixture.expect("window native", "window shown");
-    // Its note is written before the answer, but it comes through another pipe.
-    let entered = wait_until("the fixture's note about native fullscreen", 5, || {
-        fixture.notes()[noted..]
-            .iter()
-            .find_map(|note| note.split("entered fullscreen: ").nth(1).map(str::to_owned))
-            .ok_or_else(|| format!("{:?}", fixture.notes()))
-    });
-    if entered == "true" {
-        covered_and_uncovered(&desktop, &mut fixture, renderer, &before, "a native fullscreen window");
-    } else {
+    let (_, version) = run_tool("/usr/bin/sw_vers", &["-productVersion"]);
+    if native_fullscreen_sticks(env::consts::ARCH, &version) {
         println!("macos desktop: native fullscreen not reached on this image, its rule is not tested");
-        fixture.expect("window close", "window closed");
+    } else {
+        let noted = fixture.notes().len();
+        let before = Before::read(&desktop, renderer);
+        fixture.expect("window native", "window shown");
+        // Its note is written before the answer, but it comes through another pipe.
+        let entered = wait_until("the fixture's note about native fullscreen", 5, || {
+            fixture.notes()[noted..]
+                .iter()
+                .find_map(|note| note.split("entered fullscreen: ").nth(1).map(str::to_owned))
+                .ok_or_else(|| format!("{:?}", fixture.notes()))
+        });
+        assert_eq!(
+            entered, "true",
+            "macOS {version} did not take the window into native fullscreen"
+        );
+        covered_and_uncovered(&desktop, &mut fixture, renderer, &before, "a native fullscreen window");
     }
     desktop.no_renderer_ended();
     desktop.stop();
