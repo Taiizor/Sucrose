@@ -1457,25 +1457,39 @@ jobs:
           play() {
             ( while :; do afplay "$1" || sleep 1; done ) > /dev/null 2>&1 &
             PLAYER=$!
+            echo "$PLAYER" > "$RUNNER_TEMP/player"
           }
           hush() {
             kill -STOP "$PLAYER" 2>/dev/null
             kill_tree "$PLAYER"
             wait "$PLAYER" 2>/dev/null
+            PLAYER=
+            rm -f "$RUNNER_TEMP/player"
           }
+          # A step that was ended at its limit never came to hush: its player ends here, at the start of the next step.
+          if [ -s "$RUNNER_TEMP/player" ]; then
+            kill_tree "$(cat "$RUNNER_TEMP/player")"
+            rm -f "$RUNNER_TEMP/player"
+          fi
+          PLAYER=
 
           # heard: whether the last check heard something above silence.
           heard() {
             python3 -I "$RUNNER_TEMP/round-d.py" heard "$OUT/check-$LABEL"
           }
           # after_tap: a tap that met a question or hung ends that window and Core Audio starts again, so that the
-          # next one starts clean.
+          # next one starts clean. The afplay of play would keep its connection to the ended coreaudiod: the loop starts
+          # a new one.
           after_tap() {
             if python3 -I "$RUNNER_TEMP/round-d.py" stuck "$OUT/check-$LABEL"; then
               fact "a question or a hang in check-$LABEL: UserNotificationCenter and coreaudiod are ended"
               killall UserNotificationCenter
               sudo killall coreaudiod
               sleep 3
+              if [ -n "$PLAYER" ]; then
+                pkill -9 -P "$PLAYER" afplay
+                sleep 2
+              fi
             fi
           }
           HELPERS
