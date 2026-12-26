@@ -28,8 +28,9 @@ fn df_kib(path: &str) -> i64 {
 }
 
 /// The load of the adapter the Graphic rule would choose is read, or the line says `load=none`. Only a runner whose
-/// drivers report no utilization (`SUCROSE_TEST_GPU_LOAD=none`, from the probe's `d_gpu`) may pass without a load. A
-/// sample without a load leaves `State` false: no 0 is made up.
+/// drivers report no utilization (`SUCROSE_TEST_GPU_LOAD=none`, from the probe's `d_gpu`) may pass without a load, and only
+/// with that answer: the statistics are there and hold no load. A sample without a load leaves `State` false: no 0 is made
+/// up.
 #[test]
 fn the_graphics_load_of_this_mac_is_read_or_said_to_be_missing() {
     let excused = std::env::var("SUCROSE_TEST_GPU_LOAD").is_ok_and(|value| value == "none");
@@ -60,7 +61,13 @@ fn the_graphics_load_of_this_mac_is_read_or_said_to_be_missing() {
     let text = load.map_or_else(|| "none".to_owned(), |load| load.to_string());
     report(format_args!("macos system: graphics name={} load={text}", target.name));
 
-    assert!(load.is_some() || excused, "no load of the graphics adapter: {read:?}");
+    let no_utilization = read
+        .as_ref()
+        .is_err_and(|error| error.to_string().contains("the driver reports no utilization"));
+    assert!(
+        load.is_some() || excused && no_utilization,
+        "no load of the graphics adapter: {read:?}"
+    );
     if let Some(load) = load {
         assert!((0.0..=100.0).contains(&load), "{load}");
     }

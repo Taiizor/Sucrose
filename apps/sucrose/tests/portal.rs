@@ -4867,8 +4867,8 @@ fn a_graphics_rule_samples_the_selected_adapter() {
         return;
     }
     // Where the GPU's driver reports no utilization (the hosted Macs: `SUCROSE_TEST_GPU_LOAD=none`, rust.yml from the
-    // probe's d_gpu) there is no load to sample, and the warning that says so stands for the sample. Elsewhere only a
-    // sample passes.
+    // probe's d_gpu) there is no load to sample, and the warning that says exactly this stands for the sample: its reader found
+    // the GPU's statistics. Elsewhere only a sample passes.
     let excused = std::env::var("SUCROSE_TEST_GPU_LOAD").is_ok_and(|value| value == "none");
     let service = TestService::start_logging(
         "graphics-rule",
@@ -4894,7 +4894,10 @@ fn a_graphics_rule_samples_the_selected_adapter() {
         );
     }
 
-    let sample = |line: &str| line.contains("graphics load sampled") || excused && line.contains(NO_LOAD);
+    let sample = |line: &str| {
+        line.contains("graphics load sampled")
+            || excused && line.contains(NO_LOAD) && line.contains("the driver reports no utilization")
+    };
     let log = wait_for_service_log(&service, "a graphics load sample", |log| {
         log.lines().any(sample) || excused && log.contains(NO_ADAPTER)
     });

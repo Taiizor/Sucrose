@@ -147,6 +147,22 @@ impl Tracker {
         self.min = self.now.min(self.min).clamp(0.0, 100.0);
     }
 
+    /// Takes a reading that may have failed: without a load the figures go back to the initial ones and `State` to false,
+    /// so that a page is not shown the last load of a GPU that is gone.
+    #[cfg(any(target_os = "macos", test))]
+    fn record_or_reset(&mut self, load: Option<f32>) {
+        match load {
+            Some(load) => self.record(load),
+            None => {
+                *self = Self {
+                    name: std::mem::take(&mut self.name),
+                    manufacturer: self.manufacturer,
+                    ..Self::new(None)
+                }
+            }
+        }
+    }
+
     /// The legacy object: the keys in the order of `Data.cs`.
     pub(crate) fn payload(&self) -> Value {
         json!({
@@ -316,23 +332,30 @@ impl GraphicSampler {
     /// The load of the adapter in percent, 0..=100, as its driver reports it now. The first reading is a load already.
     ///
     /// # Errors
-    /// [`SysInfoError::Os`] when the driver publishes no statistics or none of the names a load has.
+    /// [`SysInfoError::Os`] when the GPU is gone, and when its driver publishes no statistics or none of the names a load
+    /// has.
     pub fn load(&mut self) -> Result<f32, SysInfoError> {
-        self.accelerator
+        let failed = |message: &str| SysInfoError::Os {
+            call: "IORegistryEntryCreateCFProperty",
+            message: message.to_owned(),
+        };
+        // An external GPU that was unplugged: its entry would still answer with the last statistics it had.
+        if !self.accelerator.is_attached() {
+            return Err(failed("the graphics adapter is gone"));
+        }
+        // Apart from a driver without a load, so that a test can tell the entry of a GPU from another one.
+        let statistics = self
+            .accelerator
             .dictionary("PerformanceStatistics")
-            .and_then(|statistics| utilization(&|key| statistics.number(key)))
-            .ok_or_else(|| SysInfoError::Os {
-                call: "IORegistryEntryCreateCFProperty",
-                message: "the driver reports no utilization".to_owned(),
-            })
+            .ok_or_else(|| failed("the driver publishes no statistics"))?;
+        utilization(&|key| statistics.number(key)).ok_or_else(|| failed("the driver reports no utilization"))
     }
 
-    /// Takes a reading and returns the group. A reading that fails keeps the figures it has, so a driver without a
-    /// load leaves `State` false.
+    /// Takes a reading and returns the group. A reading that fails, as after an external GPU was unplugged, leaves `State`
+    /// false and the figures at their start.
     pub fn sample(&mut self) -> Value {
-        if let Ok(load) = self.load() {
-            self.tracker.record(load);
-        }
+        let load = self.load().ok();
+        self.tracker.record_or_reset(load);
         self.tracker.payload()
     }
 }
@@ -499,6 +522,54 @@ mod tests {
         assert_eq!(value["Max"].as_f64(), Some(40.0));
         assert_eq!(value["Min"].as_f64(), Some(10.0));
         assert_eq!(value["Manufacturer"], "NVIDIA");
+    }
+
+    #[test]
+    fn a_gpu_that_is_gone_leaves_no_load_behind() {
+        let target = target("Real GPU", VENDOR_AMD);
+        let mut tracker = Tracker::new(Some(&target));
+        let initial = tracker.payload();
+
+        tracker.record_or_reset(Some(40.0));
+        assert_eq!(tracker.payload()["Now"].as_f64(), Some(40.0));
+        assert_eq!(tracker.payload()["State"], true);
+
+        tracker.record_or_reset(None);
+        assert_eq!(
+            tracker.payload(),
+            initial,
+            "State false, and still the name and the maker"
+        );
+
+        tracker.record_or_reset(Some(10.0));
+        assert_eq!(tracker.payload()["Max"].as_f64(), Some(10.0));
+        assert_eq!(tracker.payload()["State"], true);
+    }
+
+    /// The adapter the platform lists and the accelerator the load is read from are the same device: with one GPU in a Mac
+    /// the sampler would find it without the id too, and a wrong id would show on a Mac with two.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_registry_id_of_every_adapter_is_that_of_an_accelerator() {
+        let accelerators: Vec<Option<u64>> = crate::mac_registry::services(c"IOAccelerator")
+            .iter()
+            .map(crate::mac_registry::Entry::id)
+            .collect();
+        let adapters = sucrose_platform::current().gpu_adapters();
+        crate::report(format_args!(
+            "macos system: graphics adapters={} accelerators={}",
+            adapters.len(),
+            accelerators.len()
+        ));
+        for adapter in adapters {
+            let id = registry_id(&adapter.luid);
+            assert!(id.is_some(), "{}: no registry id in {:?}", adapter.name, adapter.luid);
+            assert!(
+                accelerators.contains(&id),
+                "{}: {id:?} is none of {accelerators:?}",
+                adapter.name
+            );
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString
 use objc2_io_kit::{
     IO_OBJECT_NULL, IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCopyFromPath,
     IORegistryEntryCreateCFProperty, IORegistryEntryGetChildIterator, IORegistryEntryGetRegistryEntryID,
-    IOServiceGetMatchingServices, IOServiceMatching, io_object_t, kIOServicePlane,
+    IORegistryEntryInPlane, IOServiceGetMatchingServices, IOServiceMatching, io_object_t, kIOServicePlane,
 };
 
 use crate::{SysInfoError, wmi_info::MacFirmware};
@@ -33,6 +33,14 @@ impl Entry {
         // SAFETY: `self.0` is an object this value holds, and `id` is a valid out pointer.
         let status = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
         (status == KERN_SUCCESS).then_some(id)
+    }
+
+    /// Whether the device of the entry is still there. IOKit takes an entry out of the service plane when its device goes, but
+    /// an entry that is held keeps the last properties it had (`IOService::detach` in XNU's IOService.cpp).
+    pub(crate) fn is_attached(&self) -> bool {
+        let mut plane = name(kIOServicePlane);
+        // SAFETY: `self.0` is an object this value holds, and `plane` is the buffer of a plane's name, NUL-terminated.
+        unsafe { IORegistryEntryInPlane(self.0, &mut plane) }
     }
 
     /// A copy of the property named `key`.
