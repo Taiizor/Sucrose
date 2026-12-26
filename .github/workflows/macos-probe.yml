@@ -2042,11 +2042,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/finder-probe"
           fact "reveal desktop: $(defaults read com.apple.WindowManager EnableStandardClickToShowDesktop 2>&1)"
           mark "focus: ProbeI, started before the Accessibility row"
-          check_app ProbeI focus 60 40 &
+          # Sixty seconds: grant waits until tccd answers again, and what follows it takes about thirty.
+          check_app ProbeI focus 80 60 &
           background=$!
           sleep 10
+          fact "focus: the Accessibility row is written from $(date +%s) on"
           grant kTCCServiceAccessibility 2 dev.sucrose.ProbeI
-          fact "focus: the Accessibility row was written at $(date +%s)"
+          fact "focus: tccd answers again, with the row, at $(date +%s)"
           sleep 1
           fact "focus: the desktop clicked with no Finder window at $(date +%s)"
           check round-d-input post 15 list Finder beside Finder
