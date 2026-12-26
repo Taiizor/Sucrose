@@ -105,6 +105,7 @@ New:
 - The place for the steps of 06-53 and 06-54 is the comment before the step "Check: the tap before anybody was asked".
 - **06-53:** `check` exports `ROUND_D_PARTIAL` only; add `ROUND_C_PARTIAL` for `round-c-cef`. `check_app` needs the program to accept `--out <stem>` and to write `<stem>.pid`, `.partial`, `.json` and `.log`, as RoundDAudio.swift does.
 - **06-64:** the player to copy is `checkNowPlaying` with `answerCommands` and `probeArtwork`.
+- Added by the review: `tccd_anew` (ends tccd and waits until it answers; `grant` and `forget` call it), `MORE_ROWS=1` before a `grant` or `forget` that another one follows at once, and the calls "TCCAccessPreflight" and "name of the default output" in the objects' `calls`.
 - Verdict sources in the artifact: `round-d.jsonl` (the checks), `facts.log` (rows, "heard with only ...", the media lines), `media-*.log` (the reader's output, artwork as its length).
 
 ## Deviations from Plan
@@ -122,6 +123,17 @@ New:
 **Process note:** the root pin guard ran after the first write of RoundDAudio.swift instead of before it. It passed then and before both commits.
 
 **Total deviations:** 3 auto-fixed. No scope added beyond the two files.
+
+## Post-execution review
+
+Ten findings, all applied; the steps ran in bash 3.2 and the program on Linux against stand-ins, before and after. Nothing has run on a Mac.
+
+- `339a7751`: with no trial heard, no client got a row for the follow-ups. `124166e1`: the refused-then-allowed run always read as "a question or a hang".
+- `27a7128f`: a new afplay after coreaudiod was ended, and a player left by a step that ended at its limit is stopped. Effect on afplay unverified.
+- `2da9472a`: the list is read during four seconds of beeps, under the mark "while the alert sound plays".
+- `4c4377f6`: one restart of tccd per group of rows, and the wait for it stands outside of the checks (launchd holds a job back for 10 s).
+- `4c2c0078`: an earlier question is closed before ProbeN. `c66002b2`: a hanging tap gives up after 30 s, not 45.
+- `60e3304a`: a hang of the permission question or of the output name is named; the watchdog of `preflight` is now its seconds + 10. `c7abd822`: `ms` holds the call alone.
 
 ## Next: what is not proven yet, and what will prove it
 
