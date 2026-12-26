@@ -1149,26 +1149,18 @@ final class Inbox: NSObject, WKScriptMessageHandler {
     }
 }
 
-// WebKit's private switch, read and set through its own method, because a BOOL cannot go through perform.
-func screenCaptureSwitch(_ preferences: WKPreferences, setTo value: Bool?) -> Any {
-    let getter = NSSelectorFromString("_screenCaptureEnabled")
+// Sets WebKit's private switch for screen capture to off through its own method, because a BOOL cannot go through
+// perform. Looked up before use.
+func switchScreenCaptureOff(_ preferences: WKPreferences) -> String {
     let setter = NSSelectorFromString("_setScreenCaptureEnabled:")
-    typealias ReadFlag = @convention(c) (AnyObject, Selector) -> ObjCBool
     typealias WriteFlag = @convention(c) (AnyObject, Selector, ObjCBool) -> Void
-    if let value = value {
-        guard preferences.responds(to: setter),
-            let implementation = class_getMethodImplementation(type(of: preferences), setter)
-        else {
-            return "missing"
-        }
-        unsafeBitCast(implementation, to: WriteFlag.self)(preferences, setter, ObjCBool(value))
-    }
-    guard preferences.responds(to: getter),
-        let implementation = class_getMethodImplementation(type(of: preferences), getter)
+    guard preferences.responds(to: setter),
+        let implementation = class_getMethodImplementation(type(of: preferences), setter)
     else {
         return "missing"
     }
-    return unsafeBitCast(implementation, to: ReadFlag.self)(preferences, getter).boolValue
+    unsafeBitCast(implementation, to: WriteFlag.self)(preferences, setter, false)
+    return "set"
 }
 
 @MainActor
@@ -1188,9 +1180,8 @@ func checkCapture(_ report: Report, switchedOff: Bool) {
     configuration.setURLSchemeHandler(ProbePages(), forURLScheme: pageScheme)
     let inbox = Inbox(report: report)
     configuration.userContentController.add(inbox, name: "probe")
-    report.set("screen_switch_before", screenCaptureSwitch(configuration.preferences, setTo: nil))
     if switchedOff {
-        report.set("screen_switch_after", screenCaptureSwitch(configuration.preferences, setTo: false))
+        report.set("screen_switch", switchScreenCaptureOff(configuration.preferences))
     }
     let delegate: CaptureDelegate = switchedOff ? RefusingDelegate() : CaptureDelegate()
     let window = desktopWindow(answersKey: false)
