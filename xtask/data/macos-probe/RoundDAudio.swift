@@ -129,11 +129,12 @@ final class Report: @unchecked Sendable {
     @discardableResult
     func call(_ name: String, _ body: () -> OSStatus) -> OSStatus {
         lock.lock()
-        let start = DispatchTime.now().uptimeNanoseconds
-        running = (name, start)
+        running = (name, DispatchTime.now().uptimeNanoseconds)
         note("call \(name)")
         writePartial()
         lock.unlock()
+        // From here on: the note and the partial file belong to the probe and not to the call.
+        let start = DispatchTime.now().uptimeNanoseconds
         let status = body()
         let milliseconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
         lock.lock()
