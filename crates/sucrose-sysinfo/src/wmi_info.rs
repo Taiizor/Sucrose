@@ -146,7 +146,7 @@ pub(crate) fn motherboard_payload(info: &MotherboardInfo, state: bool) -> Value 
 
 /// What the Analytic post lists about the computer (legacy `Sucrose.Shared.Space/Helper/User.cs` `GetGraphic`, `GetNetwork`,
 /// `GetProcessor` and `GetNumberOfCores`): the WMI `Name` of every video controller, network adapter and processor, and the core
-/// count of the first processor. A name WMI does not give is `Default` (the legacy fallback text); a list that could not be read
+/// count of the first processor (on macOS the names macOS gives them). A name WMI does not give is `Default` (the legacy fallback text); a list that could not be read
 /// is empty. The values describe the person's computer: they are sent only where the person allowed it and never logged.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceLists {
@@ -161,6 +161,7 @@ pub struct DeviceLists {
 }
 
 /// Reads [`DeviceLists`] from WMI now. The caller keeps the result for the run: WMI is slow, so this never belongs on a main loop.
+/// On macOS the lists come from the interfaces and `sysctl`.
 ///
 /// # Errors
 /// [`SysInfoError::Os`] when no list could be read (WMI is unavailable), [`SysInfoError::Unsupported`] on an OS without a
@@ -205,11 +206,37 @@ pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
     })
 }
 
+/// Reads [`DeviceLists`] of this Mac: the interfaces under their labels, the processor's brand string and its physical
+/// cores. The graphics list is empty: the platform's adapter list has the names, and the caller adds them.
+///
+/// # Errors
+/// [`SysInfoError::Os`] when neither an interface nor a processor could be read.
+#[cfg(target_os = "macos")]
+pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
+    let networks = crate::adapters().unwrap_or_default();
+    let processors: Vec<String> = crate::mac_sysctl::text(c"machdep.cpu.brand_string")
+        .into_iter()
+        .filter(|name| !name.trim().is_empty())
+        .collect();
+    if networks.is_empty() && processors.is_empty() {
+        return Err(SysInfoError::Os {
+            call: "sysctlbyname",
+            message: "neither an interface nor a processor is listed".to_owned(),
+        });
+    }
+    Ok(DeviceLists {
+        graphics: Vec::new(),
+        networks,
+        processors,
+        cores: crate::mac_sysctl::number(c"hw.physicalcpu").unwrap_or(0),
+    })
+}
+
 /// Reads [`DeviceLists`]: this OS has no provider.
 ///
 /// # Errors
 /// Always [`SysInfoError::Unsupported`].
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn device_lists() -> Result<DeviceLists, SysInfoError> {
     Err(SysInfoError::Unsupported("the device lists"))
 }
@@ -520,7 +547,22 @@ mod tests {
                 assert!(!name.trim().is_empty(), "an unreadable name is Default, never empty");
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let lists = device_lists().expect("the Mac has a processor");
+
+            assert!(
+                lists.graphics.is_empty(),
+                "the telemetry takes the adapters of the platform"
+            );
+            assert!(!lists.networks.is_empty(), "a Mac has a configured interface");
+            assert!(!lists.processors.is_empty(), "a Mac has a processor");
+            assert!(lists.cores > 0, "the processor has cores");
+            for name in lists.networks.iter().chain(&lists.processors) {
+                assert!(!name.trim().is_empty(), "a name is never empty");
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         assert_eq!(device_lists(), Err(SysInfoError::Unsupported("the device lists")));
     }
 

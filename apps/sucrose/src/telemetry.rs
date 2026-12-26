@@ -48,6 +48,7 @@ use sucrose_http::{
     soferity::{self, DownloadPostError, OnlineTelemetry},
 };
 use sucrose_platform::PlatformError;
+use sucrose_sysinfo::{DeviceLists, SysInfoError};
 
 use crate::{
     analytic::{Device, analytic_payload, read_device},
@@ -548,9 +549,27 @@ fn run(
     }
 }
 
-/// The real device read: the platform's SMBIOS names and the WMI lists.
+/// `lists` with the graphics adapters `names` where it has none of its own, as on macOS; an error stays the error.
+fn with_platform_graphics(
+    lists: Result<DeviceLists, SysInfoError>,
+    names: Vec<String>,
+) -> Result<DeviceLists, SysInfoError> {
+    lists.map(|mut lists| {
+        if lists.graphics.is_empty() {
+            lists.graphics = names;
+        }
+        lists
+    })
+}
+
+/// The real device read: the platform's SMBIOS names and the WMI lists; on macOS the graphics names are the platform's.
 pub fn real_device() -> Device {
-    read_device(&sucrose_platform::device_names(), sucrose_sysinfo::device_lists())
+    let mut lists = sucrose_sysinfo::device_lists();
+    if cfg!(target_os = "macos") {
+        let adapters = sucrose_platform::current().gpu_adapters();
+        lists = with_platform_graphics(lists, adapters.into_iter().map(|adapter| adapter.name).collect());
+    }
+    read_device(&sucrose_platform::device_names(), lists)
 }
 
 /// What the module is built from; the real one is [`real_parts`].
@@ -1618,5 +1637,41 @@ mod tests {
         unanswered.general.consent_answered = false;
         let (host, _) = lines_during(|| TelemetryHost::start_with(&unanswered, quiet_parts));
         assert!(!host.is_running(), "nothing before the answer");
+    }
+
+    /// 06-57: macOS lists no video controller of its own, so the names of the platform's adapters go out.
+    #[test]
+    fn the_graphics_names_come_from_the_platform_where_the_list_has_none() {
+        let names = vec!["Adapter A".to_owned(), "Adapter B".to_owned()];
+        let lists = DeviceLists {
+            graphics: Vec::new(),
+            networks: vec!["Network A".to_owned()],
+            processors: vec!["Processor A".to_owned()],
+            cores: 8,
+        };
+        assert_eq!(
+            with_platform_graphics(Ok(lists.clone()), names.clone()),
+            Ok(DeviceLists {
+                graphics: names.clone(),
+                ..lists.clone()
+            })
+        );
+
+        let own = DeviceLists {
+            graphics: vec!["Adapter C".to_owned()],
+            ..lists
+        };
+        assert_eq!(
+            with_platform_graphics(Ok(own.clone()), names.clone()),
+            Ok(own),
+            "a filled list keeps its own"
+        );
+
+        let error = SysInfoError::Unsupported("the device lists");
+        assert_eq!(
+            with_platform_graphics(Err(error.clone()), names),
+            Err(error),
+            "an error stays the error"
+        );
     }
 }

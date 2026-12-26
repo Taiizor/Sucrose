@@ -15,8 +15,8 @@ use std::{
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, GraphicTarget, StorageSampler, adapter_counters, adapters, bios_snapshot, motherboard_snapshot,
-    resolve_adapter,
+    GraphicSampler, GraphicTarget, IcmpBackend, PING_TIMEOUT_MS, PingBackend, StorageSampler, adapter_counters,
+    adapters, bios_snapshot, device_lists, motherboard_snapshot, resolve_adapter,
 };
 
 /// One line of a macOS test in the log of CI, straight to the handle of stderr with nothing before the text: the step
@@ -306,4 +306,37 @@ fn the_interfaces_of_this_mac_are_listed_and_counted() {
             "{what}: netstat says {netstat}, the counters {before} before and {after} after"
         );
     }
+}
+
+/// An echo of this Mac's own address is answered without a permission and without an administrator: the socket, the
+/// checksum and the parsing of the reply with its IP header work.
+#[test]
+fn this_mac_answers_its_own_ping() {
+    let echo = IcmpBackend.send("127.0.0.1", PING_TIMEOUT_MS);
+    report(format_args!(
+        "macos system: ping status={} round_trip={} ttl={} fragment={} buffer={}",
+        echo.status, echo.round_trip, echo.ttl, echo.fragment, echo.buffer
+    ));
+    assert!(echo.answered(), "127.0.0.1 did not answer: {echo:?}");
+    assert!(echo.round_trip < 1000, "{echo:?}");
+    assert_eq!(echo.address, "127.0.0.1");
+    assert_eq!(echo.buffer, 32, "the legacy text is echoed");
+    assert_eq!(echo.ttl, 64, "{echo:?}");
+}
+
+/// The lists of the Analytic post hold this Mac's processor, its interfaces and its core count; the graphics names are the
+/// platform's. Only counts are written: the names belong to the computer.
+#[test]
+fn the_device_lists_of_this_mac_are_filled() {
+    let lists = device_lists().expect("the device lists read");
+    report(format_args!(
+        "macos system: device lists processors={} cores={} networks={} graphics={}",
+        lists.processors.len(),
+        lists.cores,
+        lists.networks.len(),
+        lists.graphics.len()
+    ));
+    assert_eq!(lists.processors.len(), 1, "one processor name");
+    assert!(lists.cores > 0, "at least one core");
+    assert!(!lists.networks.is_empty(), "a configured interface");
 }

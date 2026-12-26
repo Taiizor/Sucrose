@@ -105,7 +105,7 @@ pub const STATUS_SUCCESS: i32 = 0;
 /// The status of an echo that got no answer in time.
 pub const STATUS_TIMED_OUT: i32 = 11010;
 /// The status of an echo that could not be sent at all.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub const STATUS_UNKNOWN: i32 = -1;
 
 /// The legacy default time to live of an echo (Skylark `PingManage.Ttl`).
@@ -269,7 +269,11 @@ impl Pinger {
         {
             Ok(Self::with_backend(key, Box::new(system::System::new()), PING_EVERY))
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self::with_backend(key, Box::new(mac::IcmpBackend), PING_EVERY))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = key;
             Err(SysInfoError::Unsupported("ping"))
@@ -327,14 +331,61 @@ impl Drop for Pinger {
     }
 }
 
-#[cfg(windows)]
-mod system {
-    //! The real network: the system resolver, `IcmpSendEcho` and a TCP connect for the timeout fallback.
+#[cfg(any(windows, target_os = "macos"))]
+mod lookup {
+    //! What the echo of both systems has around it, from the standard library alone: the system resolver and the TCP
+    //! connect behind a time-out.
 
     use std::{
         net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs},
         time::{Duration, Instant},
     };
+
+    use super::{HOSTS, PingSend, fallback};
+
+    /// Whether any host of the list resolves.
+    pub(super) fn online() -> bool {
+        HOSTS.iter().any(|(_, host)| {
+            (*host, 80)
+                .to_socket_addrs()
+                .is_ok_and(|mut found| found.next().is_some())
+        })
+    }
+
+    /// The IPv4 addresses of `host`, in the order the resolver gives them.
+    pub(super) fn resolve(host: &str) -> Vec<String> {
+        (host, 80)
+            .to_socket_addrs()
+            .map(|found| {
+                found
+                    .filter_map(|address| match address {
+                        SocketAddr::V4(v4) => Some(v4.ip().to_string()),
+                        SocketAddr::V6(_) => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// `echo`, or for one that timed out the answer of a TCP connect to port 80 of `ip` within `timeout_ms`.
+    pub(super) fn or_connect(echo: PingSend, ip: Ipv4Addr, timeout_ms: u32) -> PingSend {
+        fallback(echo, || {
+            let started = Instant::now();
+            TcpStream::connect_timeout(
+                &SocketAddr::new(ip.into(), 80),
+                Duration::from_millis(u64::from(timeout_ms)),
+            )
+            .ok()
+            .map(|_| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
+        })
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    //! The echo of Windows: `IcmpSendEcho`.
+
+    use std::net::Ipv4Addr;
 
     use windows::Win32::{
         Foundation::{GetLastError, HANDLE},
@@ -344,7 +395,7 @@ mod system {
     };
 
     use super::{
-        DEFAULT_TTL, HOSTS, PAYLOAD, PingBackend, PingSend, STATUS_SUCCESS, STATUS_TIMED_OUT, STATUS_UNKNOWN, fallback,
+        DEFAULT_TTL, PAYLOAD, PingBackend, PingSend, STATUS_SUCCESS, STATUS_TIMED_OUT, STATUS_UNKNOWN, lookup,
     };
 
     /// The do-not-fragment bit of the IP option flags.
@@ -439,25 +490,11 @@ mod system {
 
     impl PingBackend for System {
         fn online(&mut self) -> bool {
-            HOSTS.iter().any(|(_, host)| {
-                (*host, 80)
-                    .to_socket_addrs()
-                    .is_ok_and(|mut found| found.next().is_some())
-            })
+            lookup::online()
         }
 
         fn resolve(&mut self, host: &str) -> Vec<String> {
-            (host, 80)
-                .to_socket_addrs()
-                .map(|found| {
-                    found
-                        .filter_map(|address| match address {
-                            SocketAddr::V4(v4) => Some(v4.ip().to_string()),
-                            SocketAddr::V6(_) => None,
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
+            lookup::resolve(host)
         }
 
         fn send(&mut self, address: &str, timeout_ms: u32) -> PingSend {
@@ -465,20 +502,16 @@ mod system {
                 return PingSend::unanswered(STATUS_UNKNOWN, address);
             };
             let echo = self.echo(ip, timeout_ms);
-            fallback(echo, || {
-                let started = Instant::now();
-                TcpStream::connect_timeout(
-                    &SocketAddr::new(ip.into(), 80),
-                    Duration::from_millis(u64::from(timeout_ms)),
-                )
-                .ok()
-                .map(|_| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
-            })
+            lookup::or_connect(echo, ip, timeout_ms)
         }
     }
 
     const _: () = assert!(STATUS_TIMED_OUT == 11010);
 }
+
+/// The echo of macOS, for its test against this Mac's own address.
+#[cfg(target_os = "macos")]
+pub use mac::IcmpBackend;
 
 /// The names of the network interfaces the OS has counters for (the legacy `PerformanceCounterCategory("Network
 /// Interface").GetInstanceNames()`). On macOS the interfaces it has a configuration for, each as macOS words it with its

@@ -5080,9 +5080,6 @@ fn a_network_threshold_pauses(
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop and uses the network; plan 63 runs it"]
 fn a_ping_threshold_pauses_the_wallpaper() {
-    if !needs("a_ping_threshold_pauses_the_wallpaper", Need::Network) {
-        return;
-    }
     a_network_threshold_pauses(
         "a_ping_threshold_pauses_the_wallpaper",
         "ping-rule",

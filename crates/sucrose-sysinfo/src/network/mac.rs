@@ -1,8 +1,12 @@
-//! The Network group on macOS: the interfaces under the names macOS gives them and their 64-bit byte counters. What is
-//! decided here is pure and tested on every OS; the calls are in `reader`.
+//! The Network group on macOS: the interfaces under the names macOS gives them, their 64-bit byte counters and an ICMP
+//! echo that needs no permission. What is decided here is pure and tested on every OS; the calls are in `reader`.
 
 use std::time::Instant;
 
+use super::PAYLOAD;
+
+#[cfg(target_os = "macos")]
+pub use reader::IcmpBackend;
 #[cfg(target_os = "macos")]
 pub(super) use reader::{Sampler, counters_of, interfaces};
 
@@ -99,18 +103,106 @@ impl Baseline {
     }
 }
 
+/// What an echo reply holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Reply {
+    /// The time to live of the IP header.
+    pub(super) ttl: u8,
+    /// The do-not-fragment bit of the IP header.
+    pub(super) dont_fragment: bool,
+    /// The bytes of echoed data.
+    pub(super) length: usize,
+}
+
+/// The type of an ICMP echo request; its reply has type 0.
+const ECHO_REQUEST: u8 = 8;
+
+/// The Internet checksum of `message` (RFC 1071), with its checksum field still 0: a datagram ICMP socket of macOS sends
+/// what it is given, so the program counts it itself.
+fn checksum(message: &[u8]) -> u16 {
+    let mut sum: u32 = message
+        .chunks(2)
+        .map(|word| {
+            let low = word.get(1).copied().unwrap_or(0);
+            u32::from(u16::from_be_bytes([word[0], low]))
+        })
+        .sum();
+    while sum > 0xFFFF {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// An ICMP echo request with the legacy text as its data.
+pub(super) fn request(id: u16, sequence: u16) -> Vec<u8> {
+    let mut message = vec![ECHO_REQUEST, 0, 0, 0];
+    message.extend(id.to_be_bytes());
+    message.extend(sequence.to_be_bytes());
+    message.extend_from_slice(PAYLOAD);
+    let sum = checksum(&message).to_be_bytes();
+    message[2..4].copy_from_slice(&sum);
+    message
+}
+
+/// The reply to the request of `id` and `sequence` in `bytes`, an IPv4 packet as XNU hands it to an ICMP socket, header
+/// first. `None` for another message, an echo request among them, and for a packet that is cut. Every ICMP socket of the
+/// Mac sees what arrives, so the socket is connected to the address and this reads identifier and sequence.
+pub(super) fn reply(bytes: &[u8], id: u16, sequence: u16) -> Option<Reply> {
+    let first = *bytes.first()?;
+    let header = usize::from(first & 0x0F) * 4;
+    if first >> 4 != 4 || header < 20 {
+        return None;
+    }
+    let [
+        kind,
+        code,
+        _,
+        _,
+        id_high,
+        id_low,
+        sequence_high,
+        sequence_low,
+        data @ ..,
+    ] = bytes.get(header..)?
+    else {
+        return None;
+    };
+    if (*kind, *code) != (0, 0)
+        || u16::from_be_bytes([*id_high, *id_low]) != id
+        || u16::from_be_bytes([*sequence_high, *sequence_low]) != sequence
+    {
+        return None;
+    }
+    // XNU turns the length and the offset of the header into the byte order of the machine before the socket gets the
+    // packet (`ip_input.c`), so the flags are not in the byte the wire has them in.
+    let offset = u16::from_ne_bytes([*bytes.get(6)?, *bytes.get(7)?]);
+    Some(Reply {
+        ttl: *bytes.get(8)?,
+        dont_fragment: offset & 0x4000 != 0,
+        length: data.len(),
+    })
+}
+
 #[cfg(target_os = "macos")]
 mod reader {
     use std::{
         ffi::{CStr, CString, c_int},
-        time::Instant,
+        io,
+        net::{Ipv4Addr, SocketAddr, UdpSocket},
+        os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd},
+        sync::atomic::{AtomicU16, Ordering},
+        time::{Duration, Instant},
     };
 
+    use objc2::rc::autoreleasepool;
     use objc2_core_foundation::{CFDictionary, CFString, CFType};
     use objc2_system_configuration::{SCDynamicStore, SCNetworkInterface};
 
-    use super::{Baseline, Counters, Interface, bsd_of};
-    use crate::{SysInfoError, mac_sysctl};
+    use super::{Baseline, Counters, Interface, Reply, bsd_of, reply, request};
+    use crate::{
+        SysInfoError, mac_sysctl,
+        network::{DEFAULT_TTL, PingBackend, PingSend, STATUS_SUCCESS, STATUS_TIMED_OUT, STATUS_UNKNOWN, lookup},
+    };
 
     /// The key of the dynamic store that says which interface carries the IPv4 default route.
     const IPV4_STATE: &str = "State:/Network/Global/IPv4";
@@ -132,23 +224,26 @@ mod reader {
     /// The interfaces macOS has a configuration for: the hardware ones, without the loopback and the tunnels. Their
     /// addresses are never asked for.
     pub(in crate::network) fn interfaces() -> Vec<Interface> {
-        let primary = primary();
-        let all = SCNetworkInterface::all();
-        // SAFETY: `SCNetworkInterfaceCopyAll` answers with an array of `SCNetworkInterface` objects only.
-        let all = unsafe { all.cast_unchecked::<SCNetworkInterface>() };
-        all.iter()
-            .filter_map(|interface| {
-                let bsd = interface.bsd_name()?.to_string();
-                Some(Interface {
-                    primary: primary.as_deref() == Some(bsd.as_str()),
-                    display: interface
-                        .localized_display_name()
-                        .map(|name| name.to_string())
-                        .filter(|name| !name.is_empty()),
-                    bsd,
+        // The names are looked up through Foundation, and the threads that ask have no pool of their own.
+        autoreleasepool(|_| {
+            let primary = primary();
+            let all = SCNetworkInterface::all();
+            // SAFETY: `SCNetworkInterfaceCopyAll` answers with an array of `SCNetworkInterface` objects only.
+            let all = unsafe { all.cast_unchecked::<SCNetworkInterface>() };
+            all.iter()
+                .filter_map(|interface| {
+                    let bsd = interface.bsd_name()?.to_string();
+                    Some(Interface {
+                        primary: primary.as_deref() == Some(bsd.as_str()),
+                        display: interface
+                            .localized_display_name()
+                            .map(|name| name.to_string())
+                            .filter(|name| !name.is_empty()),
+                        bsd,
+                    })
                 })
-            })
-            .collect()
+                .collect()
+        })
     }
 
     /// The index of the interface named `name`; `None` when there is none.
@@ -229,13 +324,130 @@ mod reader {
                 .next(read.map(|counters| (self.index, counters)), Instant::now())
         }
     }
+
+    /// The `IPStatus` of .NET for what a socket call failed with.
+    fn status_of(error: &io::Error) -> i32 {
+        const DESTINATION_NETWORK_UNREACHABLE: i32 = 11002;
+        const DESTINATION_HOST_UNREACHABLE: i32 = 11003;
+        match error.raw_os_error() {
+            Some(libc::ENETUNREACH | libc::ENETDOWN) => DESTINATION_NETWORK_UNREACHABLE,
+            Some(libc::EHOSTUNREACH | libc::EHOSTDOWN) => DESTINATION_HOST_UNREACHABLE,
+            _ if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => STATUS_TIMED_OUT,
+            _ => STATUS_UNKNOWN,
+        }
+    }
+
+    /// A datagram ICMP socket, which macOS gives every program. The standard library's datagram socket serves it: the
+    /// calls on it (connect, send, receive, the two options) are those of UDP.
+    fn icmp_socket() -> io::Result<UdpSocket> {
+        // SAFETY: the call has no pointer arguments.
+        let descriptor = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, libc::IPPROTO_ICMP) };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the descriptor was just opened and nothing else holds it; the value closes it when dropped.
+        let socket = UdpSocket::from(unsafe { OwnedFd::from_raw_fd(descriptor) });
+        // A renderer the service starts meanwhile must not inherit it.
+        // SAFETY: the descriptor is the open one `socket` holds.
+        if unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The do-not-fragment flag of the legacy echo. A refusal only leaves the flag out.
+        let on: c_int = 1;
+        // SAFETY: the descriptor is the open one `socket` holds, and the value is an int of the size the call is told of.
+        let refused = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::IPPROTO_IP,
+                libc::IP_DONTFRAG,
+                (&raw const on).cast(),
+                size_of::<c_int>() as libc::socklen_t,
+            )
+        };
+        if refused != 0 {
+            tracing::debug!(error = %io::Error::last_os_error(), "the echo goes without the do-not-fragment flag");
+        }
+        Ok(socket)
+    }
+
+    /// The reply to one echo to `address` within `limit`, with the time it took. The time is taken as soon as the reply is
+    /// there, before anything else is done with it.
+    fn exchange(address: Ipv4Addr, limit: Duration) -> io::Result<(Reply, Duration)> {
+        /// One number per echo of the process: two pingers must not take each other's replies.
+        static SEQUENCE: AtomicU16 = AtomicU16::new(0);
+
+        let id = (std::process::id() & 0xFFFF) as u16;
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let socket = icmp_socket()?;
+        socket.connect(SocketAddr::new(address.into(), 0))?;
+        socket.set_ttl(DEFAULT_TTL as u32)?;
+        let message = request(id, sequence);
+        let started = Instant::now();
+        socket.send(&message)?;
+        let mut packet = [0_u8; 1500];
+        loop {
+            // The socket's own limit starts again with every message, so what is left is set before each receive. No
+            // time left must not be set: a limit of 0 means no limit.
+            let left = limit.saturating_sub(started.elapsed());
+            if left < Duration::from_millis(1) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            socket.set_read_timeout(Some(left))?;
+            let length = match socket.recv(&mut packet) {
+                Ok(length) => length,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            };
+            let taken = started.elapsed();
+            let received = packet.get(..length).unwrap_or_default();
+            // The source address of the header, beside the filter the connected socket has.
+            if received.get(12..16) != Some(address.octets().as_slice()) {
+                continue;
+            }
+            if let Some(answer) = reply(received, id, sequence) {
+                return Ok((answer, taken));
+            }
+        }
+    }
+
+    /// The echo of macOS: an unprivileged ICMP socket, and the TCP connect of the Windows reader behind a time-out.
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct IcmpBackend;
+
+    impl PingBackend for IcmpBackend {
+        fn online(&mut self) -> bool {
+            lookup::online()
+        }
+
+        fn resolve(&mut self, host: &str) -> Vec<String> {
+            lookup::resolve(host)
+        }
+
+        fn send(&mut self, address: &str, timeout_ms: u32) -> PingSend {
+            let Ok(ip) = address.parse::<Ipv4Addr>() else {
+                return PingSend::unanswered(STATUS_UNKNOWN, address);
+            };
+            let echo = match exchange(ip, Duration::from_millis(u64::from(timeout_ms))) {
+                Ok((answer, taken)) => PingSend {
+                    status: STATUS_SUCCESS,
+                    address: ip.to_string(),
+                    round_trip: i64::try_from(taken.as_millis()).unwrap_or(i64::MAX),
+                    fragment: answer.dont_fragment,
+                    buffer: i32::try_from(answer.length).unwrap_or(0),
+                    ttl: i32::from(answer.ttl),
+                },
+                Err(error) => PingSend::unanswered(status_of(&error), address),
+            };
+            lookup::or_connect(echo, ip, timeout_ms)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Baseline, Counters, Interface, bsd_of, by_bsd, labels, rates};
+    use super::{Baseline, Counters, Interface, Reply, bsd_of, by_bsd, labels, rates, reply, request};
     use crate::resolve_network_adapter;
 
     fn interface(bsd: &str, display: Option<&str>, primary: bool) -> Interface {
@@ -342,5 +554,94 @@ mod tests {
             baseline.next(Some((7, counted(90_500, 90_000))), after(5_000)),
             (500.0, 0.0)
         );
+    }
+
+    /// The one's complement sum of the 16-bit words of `bytes`, which is 0xFFFF for a message that carries its checksum.
+    fn folded_sum(bytes: &[u8]) -> u32 {
+        let mut sum: u32 = bytes
+            .chunks(2)
+            .map(|word| (u32::from(word[0]) << 8) | u32::from(word.get(1).copied().unwrap_or(0)))
+            .sum();
+        while sum > 0xFFFF {
+            sum = (sum & 0xFFFF) + (sum >> 16);
+        }
+        sum
+    }
+
+    #[test]
+    fn an_echo_request_carries_its_checksum() {
+        for (id, sequence) in [(0, 0), (0x1234, 1), (u16::MAX, u16::MAX), (0xF7FF, 0)] {
+            let bytes = request(id, sequence);
+            assert_eq!(bytes.len(), 40, "8 bytes of header and the 32 of the legacy text");
+            assert_eq!(bytes[..2], [8, 0], "an echo request");
+            assert_eq!(bytes[4..6], id.to_be_bytes());
+            assert_eq!(bytes[6..8], sequence.to_be_bytes());
+            assert_eq!(&bytes[8..], b"TaiizorSkylark_Ping_Package_Data");
+            assert_eq!(folded_sum(&bytes), 0xFFFF, "{id} {sequence}");
+        }
+    }
+
+    /// An IPv4 packet as XNU hands it to an ICMP socket: a header of `words` 32-bit words, its length and offset in the
+    /// byte order of the machine, then an ICMP message of type `kind` with `data` bytes.
+    fn packet(words: u8, kind: u8, id: u16, sequence: u16, data: usize) -> Vec<u8> {
+        let header = usize::from(words) * 4;
+        let mut bytes = vec![0_u8; header];
+        bytes[0] = 0x40 | words;
+        bytes[6..8].copy_from_slice(&0x4000_u16.to_ne_bytes());
+        bytes[8] = 117;
+        bytes[9] = 1;
+        bytes.extend([kind, 0, 0, 0]);
+        bytes.extend(id.to_be_bytes());
+        bytes.extend(sequence.to_be_bytes());
+        bytes.extend(vec![0x61_u8; data]);
+        bytes
+    }
+
+    #[test]
+    fn only_the_own_reply_is_read() {
+        let wanted = Reply {
+            ttl: 117,
+            dont_fragment: true,
+            length: 32,
+        };
+        for words in [5, 6] {
+            assert_eq!(
+                reply(&packet(words, 0, 7, 9, 32), 7, 9),
+                Some(wanted),
+                "{words} words of header"
+            );
+        }
+        let mut fragmentable = packet(5, 0, 7, 9, 0);
+        fragmentable[6..8].copy_from_slice(&0_u16.to_ne_bytes());
+        assert_eq!(
+            reply(&fragmentable, 7, 9),
+            Some(Reply {
+                ttl: 117,
+                dont_fragment: false,
+                length: 0
+            })
+        );
+
+        let own = packet(5, 0, 7, 9, 32);
+        assert_eq!(reply(&own, 8, 9), None, "another identifier");
+        assert_eq!(reply(&own, 7, 10), None, "another sequence");
+        assert_eq!(
+            reply(&packet(5, 8, 7, 9, 32), 7, 9),
+            None,
+            "an echo request, as loopback hands back our own"
+        );
+        assert_eq!(reply(&packet(5, 3, 7, 9, 32), 7, 9), None, "another type");
+        for cut in [0, 1, 19, 20, 27] {
+            assert_eq!(reply(&own[..cut], 7, 9), None, "cut at {cut}");
+        }
+        let mut short_header = own.clone();
+        short_header[0] = 0x44;
+        assert_eq!(reply(&short_header, 7, 9), None, "a header shorter than IPv4 has");
+        let mut long_header = own.clone();
+        long_header[0] = 0x4F;
+        assert_eq!(reply(&long_header[..40], 7, 9), None, "a header longer than the packet");
+        let mut other_version = own;
+        other_version[0] = 0x65;
+        assert_eq!(reply(&other_version, 7, 9), None, "not IPv4");
     }
 }
