@@ -59,6 +59,9 @@ objc2-app-kit = { workspace = true, features = [
     "objc2-core-foundation",
     "objc2-quartz-core",
 ] }
+# The processes Core Audio knows and whether their output runs (os_macos/audio.rs).
+objc2-core-audio = { workspace = true, features = ["std", "AudioHardware", "objc2-core-audio-types"] }
+objc2-core-audio-types = { workspace = true, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = { workspace = true, features = [
     "std",
     "CFArray",

@@ -2,8 +2,17 @@
 //! process tree (itself and the web engine processes it started) and of no other process, so the tree is worked out here,
 //! without any OS call, from one snapshot of (process id, parent process id) pairs. The Windows module takes that snapshot
 //! and applies the level; every other OS reports the call as unsupported.
+//!
+//! Also here, without any OS call, is which sound is another application's (the "play sound only when all applications
+//! are silent" rule): [`plays_for_another`] over the audio sessions of Windows and [`sounds_for_another`] over the
+//! process objects of Core Audio on macOS, and [`BoundedRead`], which keeps a read of Core Audio that does not return
+//! from holding its caller.
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    marker::PhantomData,
+    time::Duration,
+};
 
 /// The process `root` and every process whose parent chain reaches it, in ascending order, each once.
 ///
@@ -61,6 +70,61 @@ pub fn plays_for_another(sessions: &[SessionReading], tree: &[u32]) -> bool {
     })
 }
 
+/// The bundle id macOS gives the process that plays its alert sound (06-54 d_sound_beep). Like the notification sounds
+/// of Windows it is no application's sound.
+pub const ALERT_SOUNDS: &str = "systemsoundserverd";
+
+/// One process object of Core Audio on macOS, with what tells whose sound it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacSound {
+    /// The process that holds the object.
+    pub process: u32,
+    /// Its parent process; 0 where macOS does not tell.
+    pub parent: u32,
+    /// The process macOS holds responsible for it; `None` where macOS gives no answer.
+    pub responsible: Option<u32>,
+    /// Its bundle id; empty for a process without one.
+    pub bundle: String,
+    /// Whether its output runs now.
+    pub running: bool,
+}
+
+/// Whether `sound` is Sucrose's own.
+#[must_use]
+pub fn is_own(_sound: &MacSound, _tree: &[u32], _service_responsible: Option<u32>) -> bool {
+    false
+}
+
+/// Whether any of `sounds` is sound of another application.
+#[must_use]
+pub fn sounds_for_another(_sounds: &[MacSound], _tree: &[u32], _service_responsible: Option<u32>) -> bool {
+    false
+}
+
+/// A read that may never return, run where no caller waits for it longer than the limit it gives.
+pub struct BoundedRead<T> {
+    result: PhantomData<fn() -> T>,
+}
+
+impl<T: Send + 'static> BoundedRead<T> {
+    /// A reader that nothing holds yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self { result: PhantomData }
+    }
+
+    /// Runs `job` and gives what it returned within `limit`.
+    pub fn read(&self, _limit: Duration, _job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        None
+    }
+}
+
+impl<T: Send + 'static> Default for BoundedRead<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// `level` held to the range of a session volume, 0.0 to 1.0; a value that is not a number is silence.
 #[must_use]
 pub fn clamp_level(level: f32) -> f32 {
@@ -105,6 +169,16 @@ impl SessionLevel {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::{
+            Arc, Barrier,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Instant,
+    };
+
     use super::*;
 
     #[test]
@@ -287,5 +361,166 @@ mod tests {
         assert_eq!(clamp_level(1.7), 1.0);
         assert_eq!(clamp_level(f32::NAN), 0.0, "not a number is silence, never full volume");
         assert_eq!(clamp_level(f32::INFINITY), 1.0);
+    }
+
+    /// A process object of Core Audio with its output running: by default another application that launchd started.
+    fn sounding(process: u32, bundle: &str, responsible: Option<u32>) -> MacSound {
+        MacSound {
+            process,
+            parent: 1,
+            responsible,
+            bundle: bundle.to_owned(),
+            running: true,
+        }
+    }
+
+    /// The service (100) with one renderer (101), for which macOS holds the program 7 responsible, as it does for a
+    /// program started from a shell (06-54 d_responsible).
+    const TREE: [u32; 2] = [100, 101];
+    const HOLDER: Option<u32> = Some(7);
+    const WEBKIT: &str = "com.apple.WebKit.GPU";
+
+    #[test]
+    fn own_sound_is_known_by_tree_responsibility_and_webkit() {
+        let own = |sound: MacSound| is_own(&sound, &TREE, HOLDER);
+
+        assert!(own(sounding(101, "", HOLDER)), "a descendant of the service");
+        assert!(
+            own(sounding(500, "com.example.helper", Some(100))),
+            "a process the service is held responsible for"
+        );
+        assert!(
+            own(sounding(501, WEBKIT, Some(101))),
+            "WebKit for a renderer of an opened app"
+        );
+        assert!(
+            own(sounding(502, WEBKIT, HOLDER)),
+            "WebKit with the service's responsible program"
+        );
+        assert!(
+            !own(sounding(503, WEBKIT, Some(600))),
+            "WebKit that Safari is responsible for"
+        );
+        assert!(
+            !own(sounding(504, "com.apple.afplay", HOLDER)),
+            "a player from the same shell shares the responsible program and is another program"
+        );
+        assert!(
+            !own(sounding(505, "com.apple.WebKitten.player", HOLDER)),
+            "only the bundle ids that begin with the entry"
+        );
+    }
+
+    #[test]
+    fn a_webkit_process_nobody_answers_for_counts_as_own() {
+        for responsible in [None, Some(500)] {
+            assert!(
+                is_own(&sounding(500, WEBKIT, responsible), &TREE, HOLDER),
+                "WebKit with {responsible:?}"
+            );
+            for bundle in ["com.example.player", "", "com.apple.Music"] {
+                assert!(
+                    !is_own(&sounding(500, bundle, responsible), &TREE, HOLDER),
+                    "{bundle:?} with {responsible:?} is another program"
+                );
+            }
+        }
+        // The same where macOS answers nothing about the service either.
+        assert!(is_own(&sounding(500, WEBKIT, None), &TREE, None));
+        assert!(!is_own(&sounding(500, WEBKIT, Some(600)), &TREE, None));
+    }
+
+    #[test]
+    fn only_running_output_of_another_program_counts() {
+        let heard = |sounds: &[MacSound]| sounds_for_another(sounds, &TREE, HOLDER);
+        let other = sounding(900, "com.example.player", Some(900));
+        let idle = MacSound {
+            running: false,
+            ..sounding(901, "com.example.player", Some(901))
+        };
+        let alert = sounding(902, ALERT_SOUNDS, None);
+        let nobody = sounding(0, "", None);
+        let own = sounding(101, "", HOLDER);
+        let quiet = [idle, alert, nobody, own];
+
+        assert!(!heard(&[]), "an empty list is silence");
+        assert!(
+            !heard(&quiet),
+            "no output, the alert sound, process 0 and Sucrose's own sound do not count"
+        );
+        assert!(heard(std::slice::from_ref(&other)));
+        for place in 0..=quiet.len() {
+            let mut sounds = quiet.to_vec();
+            sounds.insert(place, other.clone());
+            assert!(heard(&sounds), "another program at place {place}");
+        }
+    }
+
+    #[test]
+    fn a_read_that_hangs_costs_its_limit_once() {
+        let reads = Arc::new(BoundedRead::new());
+        let (release, hang) = mpsc::channel::<()>();
+        let limit = Duration::from_millis(200);
+
+        let started = Instant::now();
+        let first = reads.read(limit, move || {
+            let _ = hang.recv();
+            1
+        });
+        assert_eq!(first, None, "a read that does not end gives nothing");
+        assert!(started.elapsed() >= limit, "after its limit: {:?}", started.elapsed());
+
+        let ran = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&ran);
+        let asked = Instant::now();
+        let second = reads.read(Duration::from_secs(60), move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            2
+        });
+        assert_eq!(second, None, "while the first hangs");
+        assert!(
+            asked.elapsed() < Duration::from_secs(10),
+            "at once: {:?}",
+            asked.elapsed()
+        );
+        assert_eq!(
+            ran.load(Ordering::SeqCst),
+            0,
+            "nothing is started beside the read that hangs"
+        );
+
+        release.send(()).expect("the first read still waits");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let again = loop {
+            if let Some(value) = reads.read(Duration::from_secs(10), || 3) {
+                break value;
+            }
+            assert!(Instant::now() < deadline, "reads work again once the first has ended");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(again, 3);
+
+        // Two callers at the same moment: the second waits for its turn instead of being turned away.
+        let reads = Arc::new(BoundedRead::new());
+        let together = Arc::new(Barrier::new(2));
+        let running = Arc::new(AtomicUsize::new(0));
+        let callers = [4, 5].map(|value| {
+            let (reads, together, running) = (Arc::clone(&reads), Arc::clone(&together), Arc::clone(&running));
+            thread::spawn(move || {
+                together.wait();
+                reads.read(Duration::from_secs(30), move || {
+                    let beside = running.fetch_add(1, Ordering::SeqCst);
+                    thread::sleep(Duration::from_millis(100));
+                    running.fetch_sub(1, Ordering::SeqCst);
+                    (value, beside)
+                })
+            })
+        });
+        let answers = callers.map(|caller| caller.join().expect("a caller ends"));
+        assert_eq!(
+            answers,
+            [Some((4, 0)), Some((5, 0))],
+            "both get their answer, one read at a time"
+        );
     }
 }
