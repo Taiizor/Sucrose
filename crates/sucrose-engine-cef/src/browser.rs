@@ -337,8 +337,14 @@ pub fn next_pump_delay_ms(requested: Option<i64>) -> u32 {
     }
 }
 
-/// How long [`CefHost::close`] pumps for the browser to go away before it gives up and shuts CEF down anyway.
+/// How long [`CefHost::close`] pumps for the browser and its DevTools window to go away before it gives up and shuts CEF
+/// down anyway.
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long [`CefHost::close`] waits for an open DevTools window to go before it closes the browser all the same. Chromium
+/// gives a page half a second to answer that it is left and as much again to unload, and the service gives a closing
+/// renderer 2 s before it ends it, so the browser keeps the other second.
+pub const DEVTOOLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How long [`CefHost::close`] waits for CEF to be ready to close the browser (`DoClose`) before it destroys the
 /// browser window anyway: a page whose unload handlers hang must not keep the window alive until CEF shuts down.
@@ -347,26 +353,61 @@ pub const FORCED_TEAR_DOWN_AFTER: Duration = Duration::from_secs(3);
 /// What one turn of the close loop of [`CefHost::close`] does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloseStep {
-    /// `OnBeforeClose` came: the browser is gone and CEF can shut down.
+    /// Ask CEF to close the browser: no DevTools window is open any more, or it did not close in time.
+    CloseBrowser,
+    /// `OnBeforeClose` came for the browser and for every DevTools window: they are gone and CEF can shut down.
     Done,
     /// Destroy the browser window, which completes the close: CEF is ready (`DoClose` came) or never got ready in
     /// time.
     TearDown,
     /// Pump CEF and look again.
     Pump,
-    /// The time is up: CEF shuts down with the browser still open.
+    /// The time is up: CEF shuts down with the browser or a DevTools window still open.
     GiveUp,
 }
 
-/// The next step of the close loop, given whether the browser is closed, whether CEF is ready to close it, whether its
-/// window was already destroyed and how long the close has taken.
+/// How far the close of a [`CefHost`] has come.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloseProgress {
+    /// How many DevTools windows of the page are open.
+    pub devtools: usize,
+    /// CEF was asked to close the browser.
+    pub asked: bool,
+    /// CEF is ready to close it (`DoClose` came).
+    pub ready: bool,
+    /// Its window was destroyed.
+    pub torn_down: bool,
+    /// It is gone (`OnBeforeClose` came).
+    pub closed: bool,
+}
+
+/// The next step of the close loop, given how far the close has come and how long it has taken.
+///
+/// DevTools go first, and CEF does not shut down while a window of them may still go. A DevTools window is a browser window
+/// of Chrome's own, and one that is left when CEF shuts down is taken apart after the services of Chromium it uses: the
+/// renderer crashed in `CefShutdown`, below `Browser::~Browser`, on every macOS leg of run 51877372415. Without DevTools
+/// the browser is closed at once, with no pump call before.
 #[must_use]
-pub fn close_step(closed: bool, ready: bool, torn_down: bool, elapsed: Duration) -> CloseStep {
-    if closed {
+pub fn close_step(progress: CloseProgress, elapsed: Duration) -> CloseStep {
+    let CloseProgress {
+        devtools,
+        asked,
+        ready,
+        torn_down,
+        closed,
+    } = progress;
+    if !asked {
+        return if devtools > 0 && elapsed < DEVTOOLS_CLOSE_TIMEOUT {
+            CloseStep::Pump
+        } else {
+            CloseStep::CloseBrowser
+        };
+    }
+    if closed && devtools == 0 {
         CloseStep::Done
     } else if elapsed >= CLOSE_TIMEOUT {
         CloseStep::GiveUp
-    } else if !torn_down && (ready || elapsed >= FORCED_TEAR_DOWN_AFTER) {
+    } else if !closed && !torn_down && (ready || elapsed >= FORCED_TEAR_DOWN_AFTER) {
         CloseStep::TearDown
     } else {
         CloseStep::Pump
@@ -492,7 +533,7 @@ mod imp {
         cell::{Cell, RefCell},
         sync::{
             Arc, Mutex, PoisonError,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         thread::{self, ThreadId},
         time::Instant,
@@ -506,10 +547,10 @@ mod imp {
     };
 
     use super::{
-        CONTEXT_TIMEOUT, CefError, CefStart, CloseStep, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH,
-        INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback, ProfileLease, Pump, PumpGuard, Repainted,
-        THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step, do_close_answer, document_script, key_action,
-        set_focus_answer, settings_values, utf8, wait_until, window,
+        CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, FocusRequest, Freeze,
+        IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback,
+        ProfileLease, Pump, PumpGuard, Repainted, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step,
+        do_close_answer, document_script, key_action, set_focus_answer, settings_values, utf8, wait_until, window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -524,6 +565,8 @@ mod imp {
         closing: AtomicBool,
         /// `DoClose` came while closing: CEF waits for Sucrose to destroy the browser window.
         ready_to_close: AtomicBool,
+        /// The DevTools windows of the page.
+        devtools: Arc<DevToolsWindows>,
         on_loaded: LoadedCallback,
         page_calls: PageCallsCallback,
         /// The browser was made on about:blank so that the document-start script could be registered before the page
@@ -643,6 +686,46 @@ mod imp {
                     return;
                 }
                 self.shared.closed.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// How many DevTools windows of the page are open: DevTools that inspect DevTools count too. `HasDevTools` cannot tell:
+    /// CEF forgets the window in `CloseDevTools`, which only asks it to close (`CefDevToolsWindowRunner::CloseDevTools`).
+    #[derive(Default)]
+    struct DevToolsWindows(AtomicUsize);
+
+    impl DevToolsWindows {
+        fn open(&self) -> usize {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    wrap_life_span_handler! {
+        struct DevToolsSpan {
+            windows: Arc<DevToolsWindows>,
+        }
+
+        impl LifeSpanHandler {
+            fn on_after_created(&self, _browser: Option<&mut Browser>) {
+                self.windows.0.fetch_add(1, Ordering::SeqCst);
+            }
+
+            // The page of the window is gone, and with it everything of the window that uses Chromium's services.
+            fn on_before_close(&self, _browser: Option<&mut Browser>) {
+                self.windows.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    wrap_client! {
+        struct DevToolsClient {
+            life_span: LifeSpanHandler,
+        }
+
+        impl Client {
+            fn life_span_handler(&self) -> Option<LifeSpanHandler> {
+                Some(self.life_span.clone())
             }
         }
     }
@@ -864,15 +947,23 @@ mod imp {
     }
 
     /// Shows DevTools for `browser` in a window of its own, on top of nothing (never as a child of the wallpaper), at
-    /// the page point `inspect_at` when given. Only ever called for a user action (D-13).
-    fn show_devtools(browser: &Browser, inspect_at: Option<&Point>) {
+    /// the page point `inspect_at` when given. Only ever called for a user action (D-13). The window counts in `windows`
+    /// for as long as it is open.
+    fn show_devtools(browser: &Browser, windows: &Arc<DevToolsWindows>, inspect_at: Option<&Point>) {
         let Some(host) = browser.host() else { return };
-        host.show_dev_tools(Some(&window::devtools_window_info()), None, None, inspect_at);
+        let mut client = DevToolsClient::new(DevToolsSpan::new(Arc::clone(windows)));
+        host.show_dev_tools(
+            Some(&window::devtools_window_info()),
+            Some(&mut client),
+            None,
+            inspect_at,
+        );
     }
 
     wrap_context_menu_handler! {
         struct PageMenu {
             developer_mode: bool,
+            devtools: Arc<DevToolsWindows>,
         }
 
         impl ContextMenuHandler {
@@ -909,7 +1000,7 @@ mod imp {
                         x: params.xcoord(),
                         y: params.ycoord(),
                     });
-                    show_devtools(browser, at.as_ref());
+                    show_devtools(browser, &self.devtools, at.as_ref());
                 }
                 1
             }
@@ -919,6 +1010,7 @@ mod imp {
     wrap_keyboard_handler! {
         struct PageKeys {
             developer_mode: bool,
+            devtools: Arc<DevToolsWindows>,
         }
 
         impl KeyboardHandler {
@@ -941,7 +1033,7 @@ mod imp {
                         if event.type_ == KeyEventType::RAWKEYDOWN
                             && let Some(browser) = browser
                         {
-                            show_devtools(browser, None);
+                            show_devtools(browser, &self.devtools, None);
                         }
                         1
                     }
@@ -1146,6 +1238,7 @@ mod imp {
                 closed: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 ready_to_close: AtomicBool::new(false),
+                devtools: Arc::default(),
                 on_loaded: Arc::clone(&start.on_loaded),
                 page_calls: Arc::clone(&start.page_calls),
                 skip_blank: AtomicBool::new(false),
@@ -1259,8 +1352,8 @@ mod imp {
                 SpanHandler::new(Arc::clone(&shared)),
                 PageLoadHandler::new(Arc::clone(&shared)),
                 NoDownloads::new(),
-                PageMenu::new(start.developer_mode),
-                PageKeys::new(start.developer_mode),
+                PageMenu::new(start.developer_mode, Arc::clone(&shared.devtools)),
+                PageKeys::new(start.developer_mode, Arc::clone(&shared.devtools)),
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
             );
@@ -1353,7 +1446,7 @@ mod imp {
 
         /// Shows DevTools for this browser in a window of its own: the Portal's Open DevTools button (D-13).
         pub fn open_devtools(&self) {
-            show_devtools(&self.browser, None);
+            show_devtools(&self.browser, &self.shared.devtools, None);
         }
 
         /// Mutes or unmutes the audio of this browser (`CefBrowserHost::SetAudioMuted`): a mute that belongs to the page
@@ -1489,7 +1582,8 @@ mod imp {
             }
         }
 
-        /// Closes the browser, pumps until it is gone and shuts CEF down. Call it before the surface is dropped.
+        /// Closes the browser, pumps until it is gone and shuts CEF down. Call it before the surface is dropped. An open
+        /// DevTools window closes first (see [`close_step`]).
         ///
         /// CEF never gets to send its own close message (see `do_close_answer`): once it is ready (`DoClose`), or
         /// after [`super::FORCED_TEAR_DOWN_AFTER`] without that, the browser window is destroyed here (on macOS the view
@@ -1506,31 +1600,52 @@ mod imp {
             } = self;
             // A CEF reference: it goes before the browser closes.
             drop(observer);
-            // Before CloseBrowser: CEF may ask DoClose from inside it.
-            shared.closing.store(true, Ordering::SeqCst);
-            if let Some(host) = browser.host() {
-                window::pooled(|| host.close_browser(1));
-            }
             let started = Instant::now();
+            let devtools = shared.devtools.open();
+            if devtools > 0 {
+                tracing::info!(windows = devtools, "DevTools is open and closes before the CEF browser");
+                if let Some(host) = browser.host() {
+                    window::pooled(|| host.close_dev_tools());
+                }
+            }
+            let mut asked = false;
             let mut torn_down = false;
             loop {
-                let ready = shared.ready_to_close.load(Ordering::SeqCst);
-                match close_step(
-                    shared.closed.load(Ordering::SeqCst),
-                    ready,
+                let progress = CloseProgress {
+                    devtools: shared.devtools.open(),
+                    asked,
+                    ready: shared.ready_to_close.load(Ordering::SeqCst),
                     torn_down,
-                    started.elapsed(),
-                ) {
+                    closed: shared.closed.load(Ordering::SeqCst),
+                };
+                match close_step(progress, started.elapsed()) {
+                    CloseStep::CloseBrowser => {
+                        if progress.devtools > 0 {
+                            tracing::warn!("DevTools did not close in time, the CEF browser closes before it");
+                        } else if devtools > 0 {
+                            tracing::info!(elapsed_ms = started.elapsed().as_millis(), "DevTools closed");
+                        }
+                        // Before CloseBrowser: CEF may ask DoClose from inside it.
+                        shared.closing.store(true, Ordering::SeqCst);
+                        if let Some(host) = browser.host() {
+                            window::pooled(|| host.close_browser(1));
+                        }
+                        asked = true;
+                    }
                     CloseStep::Done => {
                         tracing::info!(elapsed_ms = started.elapsed().as_millis(), "the CEF browser closed");
                         break;
                     }
                     CloseStep::GiveUp => {
-                        tracing::warn!("the CEF browser did not close in time, CEF shuts down anyway");
+                        tracing::warn!(
+                            closed = progress.closed,
+                            devtools = progress.devtools,
+                            "the CEF browser did not close in time, CEF shuts down anyway"
+                        );
                         break;
                     }
                     CloseStep::TearDown => {
-                        if !ready {
+                        if !progress.ready {
                             tracing::warn!("CEF was not ready to close the browser in time, its window is destroyed");
                         }
                         window::destroy(&browser);
@@ -1559,6 +1674,7 @@ mod imp {
                 closed: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 ready_to_close: AtomicBool::new(false),
+                devtools: Arc::default(),
                 on_loaded: Arc::new(|_, _| {}),
                 page_calls: Arc::new(|_, _| Vec::new()),
                 skip_blank: AtomicBool::new(false),
@@ -1598,6 +1714,24 @@ mod imp {
             assert!(shared.closed.load(Ordering::SeqCst));
         }
 
+        // Called through the handler's C function table, as CEF calls it; no CEF code runs.
+        #[test]
+        fn a_devtools_window_counts_until_its_page_is_gone() {
+            let windows = Arc::<DevToolsWindows>::default();
+            let client = DevToolsClient::new(DevToolsSpan::new(Arc::clone(&windows)));
+            let handler = client.life_span_handler().expect("the DevTools window is watched");
+
+            handler.on_after_created(None);
+            assert_eq!(windows.open(), 1);
+            // DevTools on DevTools: CEF hands the new window the client of the one it inspects.
+            handler.on_after_created(None);
+            assert_eq!(windows.open(), 2);
+            assert_eq!(handler.do_close(None), 0, "a window of its own closes as CEF does it");
+            handler.on_before_close(None);
+            handler.on_before_close(None);
+            assert_eq!(windows.open(), 0);
+        }
+
         #[test]
         fn a_dialog_of_a_page_is_suppressed_and_only_macos_has_the_handler() {
             let handler = NoDialogs::new();
@@ -1615,8 +1749,8 @@ mod imp {
                 SpanHandler::new(shared()),
                 PageLoadHandler::new(shared()),
                 NoDownloads::new(),
-                PageMenu::new(false),
-                PageKeys::new(false),
+                PageMenu::new(false, Arc::default()),
+                PageKeys::new(false, Arc::default()),
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
             );
@@ -1890,22 +2024,84 @@ mod tests {
     }
 
     #[test]
+    fn the_close_waits_for_an_open_devtools_window_before_the_browser_and_before_the_shutdown() {
+        let none = CloseProgress::default();
+        assert_eq!(
+            close_step(none, Duration::ZERO),
+            CloseStep::CloseBrowser,
+            "without DevTools the browser is closed at once"
+        );
+
+        let open = CloseProgress { devtools: 1, ..none };
+        let just_before = DEVTOOLS_CLOSE_TIMEOUT - Duration::from_millis(1);
+        assert_eq!(close_step(open, Duration::ZERO), CloseStep::Pump);
+        assert_eq!(close_step(open, just_before), CloseStep::Pump);
+        assert_eq!(
+            close_step(open, DEVTOOLS_CLOSE_TIMEOUT),
+            CloseStep::CloseBrowser,
+            "a DevTools window that stays does not keep the wallpaper"
+        );
+
+        let gone = CloseProgress {
+            asked: true,
+            ready: true,
+            torn_down: true,
+            closed: true,
+            ..open
+        };
+        assert_eq!(
+            close_step(gone, FORCED_TEAR_DOWN_AFTER),
+            CloseStep::Pump,
+            "the browser is gone, but CEF would shut down over the DevTools window"
+        );
+        assert_eq!(close_step(gone, CLOSE_TIMEOUT), CloseStep::GiveUp);
+        assert_eq!(
+            close_step(CloseProgress { devtools: 0, ..gone }, FORCED_TEAR_DOWN_AFTER),
+            CloseStep::Done
+        );
+        assert_eq!(
+            close_step(
+                CloseProgress {
+                    torn_down: false,
+                    ..gone
+                },
+                FORCED_TEAR_DOWN_AFTER
+            ),
+            CloseStep::Pump,
+            "a browser that is gone has no window to destroy"
+        );
+        // The time DevTools may take leaves the browser its own.
+        assert!(DEVTOOLS_CLOSE_TIMEOUT < FORCED_TEAR_DOWN_AFTER);
+    }
+
+    /// A close without DevTools that CEF was asked for: whether the browser is closed, CEF is ready and the window destroyed.
+    fn asked(closed: bool, ready: bool, torn_down: bool) -> CloseProgress {
+        CloseProgress {
+            devtools: 0,
+            asked: true,
+            ready,
+            torn_down,
+            closed,
+        }
+    }
+
+    #[test]
     fn the_close_destroys_the_browser_window_once_cef_is_ready() {
         let soon = Duration::from_millis(20);
-        assert_eq!(close_step(false, true, false, soon), CloseStep::TearDown);
+        assert_eq!(close_step(asked(false, true, false), soon), CloseStep::TearDown);
         assert_eq!(
-            close_step(false, true, true, soon),
+            close_step(asked(false, true, true), soon),
             CloseStep::Pump,
             "the window goes once"
         );
         assert_eq!(
-            close_step(false, false, false, soon),
+            close_step(asked(false, false, false), soon),
             CloseStep::Pump,
             "CEF is not ready yet"
         );
-        assert_eq!(close_step(true, true, true, soon), CloseStep::Done);
+        assert_eq!(close_step(asked(true, true, true), soon), CloseStep::Done);
         assert_eq!(
-            close_step(true, false, false, Duration::ZERO),
+            close_step(asked(true, false, false), Duration::ZERO),
             CloseStep::Done,
             "a browser already gone needs nothing"
         );
@@ -1914,18 +2110,18 @@ mod tests {
     #[test]
     fn the_close_destroys_the_window_anyway_when_cef_never_gets_ready_and_gives_up_at_the_timeout() {
         let just_before = FORCED_TEAR_DOWN_AFTER - Duration::from_millis(1);
-        assert_eq!(close_step(false, false, false, just_before), CloseStep::Pump);
+        assert_eq!(close_step(asked(false, false, false), just_before), CloseStep::Pump);
         assert_eq!(
-            close_step(false, false, false, FORCED_TEAR_DOWN_AFTER),
+            close_step(asked(false, false, false), FORCED_TEAR_DOWN_AFTER),
             CloseStep::TearDown
         );
         assert_eq!(
-            close_step(false, false, true, CLOSE_TIMEOUT - Duration::from_millis(1)),
+            close_step(asked(false, false, true), CLOSE_TIMEOUT - Duration::from_millis(1)),
             CloseStep::Pump
         );
-        assert_eq!(close_step(false, false, true, CLOSE_TIMEOUT), CloseStep::GiveUp);
-        assert_eq!(close_step(false, true, false, CLOSE_TIMEOUT), CloseStep::GiveUp);
-        assert_eq!(close_step(true, false, true, CLOSE_TIMEOUT), CloseStep::Done);
+        assert_eq!(close_step(asked(false, false, true), CLOSE_TIMEOUT), CloseStep::GiveUp);
+        assert_eq!(close_step(asked(false, true, false), CLOSE_TIMEOUT), CloseStep::GiveUp);
+        assert_eq!(close_step(asked(true, false, true), CLOSE_TIMEOUT), CloseStep::Done);
     }
 
     #[test]

@@ -2777,15 +2777,57 @@ fn webview2_smartscreen_saved_from_the_portal_restarts_only_the_webview2_wallpap
 /// monitor's renderer, which opens the developer tools, logs `devtools opened` and confirms, so the answer is `opened: true`.
 /// A monitor without a wallpaper is answered `opened: false` and nothing opens. Nothing opens the developer tools before
 /// the request. It plays a real wallpaper and opens a real DevTools window, so it runs on purpose and skips where CEF is
-/// not installed; the service and its renderers are stopped when the test ends, which closes the window.
+/// not installed. At its end the service is stopped with the window still open: the renderer closes the window, then the
+/// browser, and comes to its own end ([`ends_with_devtools_open`]).
 #[test]
 #[ignore = "plays a Web wallpaper and opens DevTools on the desktop from a scratch data folder; plan 17 runs it"]
 fn open_devtools_reaches_the_web_renderer() {
-    open_devtools_roundtrip(
+    let service = open_devtools_roundtrip(
         "open_devtools_reaches_the_web_renderer",
         "open-devtools",
         &json!({}),
         None,
+    );
+    if let Some(service) = service {
+        ends_with_devtools_open(service);
+    }
+}
+
+/// Closes `service` as Close Applications does and requires the CEF renderer that has a DevTools window open to end in
+/// order: DevTools, the browser, the renderer. CEF that shuts down over an open DevTools window crashes most of the time,
+/// and a service that is gone reports no crash of its renderer: this test was green on all eight macOS legs of runs
+/// 51847276534, 51864882066 and 51877372415 while each of them wrote a crash report. So the test asks for every step.
+///
+/// On Windows the service may end the renderer first: CEF's own shutdown took longer than the 2 s a closing renderer has
+/// in the one run there (2026-12-26). That is said and is no failure; a renderer that crashed is one, because the service
+/// did not have to end it.
+#[allow(clippy::print_stderr)]
+fn ends_with_devtools_open(mut service: TestService) {
+    let mut launcher = service.connect().expect("the service accepts a launcher");
+    launcher
+        .send(&ToService::Launch(Launch::CloseForUpdate))
+        .expect("the request is sent");
+    assert_eq!(launch_reply(&launcher), LaunchReply::Closing);
+    assert!(
+        service.exits_within(EXIT_TIMEOUT),
+        "the service did not close: {}",
+        service_log(&service)
+    );
+
+    let log = renderer_logs_by_slot(&service)
+        .into_values()
+        .find(|log| log.contains("devtools opened"))
+        .expect("the renderer that opened DevTools has a log");
+    let service_log = service_log(&service);
+    let mut steps = vec!["DevTools closed", "the CEF browser closed", "the renderer stopped"];
+    if cfg!(windows) && service_log.contains("a renderer did not leave in time") {
+        eprintln!("CEF's shutdown after DevTools took longer than the service waits, the renderer was ended");
+        steps.pop();
+    }
+    let ended: Vec<Option<usize>> = steps.iter().map(|line| log.find(line)).collect();
+    assert!(
+        ended.iter().all(Option::is_some) && ended.is_sorted(),
+        "the steps {steps:?} did not come in this order ({ended:?}): {log}\n{service_log}"
     );
 }
 
@@ -2808,10 +2850,10 @@ fn open_devtools_reaches_the_webview2_renderer() {
 
 /// Plays the `hello` Web fixture on a scratch service with `overrides`, asks an unknown monitor and the real one to open
 /// the developer tools and checks the answers and the renderer log. `engine` names the engine the renderer has to start;
-/// the run is skipped when another one starts.
-fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine: Option<&str>) {
+/// the run is skipped when another one starts. The service with DevTools open, or `None` for a skipped run.
+fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine: Option<&str>) -> Option<TestService> {
     if !service_runs(test) || !needs(test, web_engine_need(engine.unwrap_or("Cef"))) {
-        return;
+        return None;
     }
     let service = TestService::start(scratch, overrides);
     copy_web_fixture(&service, "hello");
@@ -2819,7 +2861,7 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
     let report = wait_for_engines(&portal);
     if !report.playable.contains(&WallpaperType::Web) {
         skipped(test, "no web engine is installed next to the executable");
-        return;
+        return None;
     }
     assert_eq!(use_theme(&mut portal, "hello"), UseOutcome::Applied);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 90));
@@ -2838,7 +2880,7 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
             test,
             &format!("{engine} did not start the wallpaper here (the service fell back to another engine)"),
         );
-        return;
+        return None;
     }
     assert!(
         !renderer_logs(&service).contains("devtools opened"),
@@ -2883,6 +2925,7 @@ fn open_devtools_roundtrip(test: &str, scratch: &str, overrides: &Value, engine:
             assert_eq!(starts(log).len(), 1, "the renderer of slot {slot} started again: {log}");
         }
     }
+    Some(service)
 }
 
 /// The next runtime state that names the engine of a wallpaper that runs, skipping the other events.
