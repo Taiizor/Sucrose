@@ -5,7 +5,10 @@
 
 use std::{io::Write as _, process::Command, thread, time::Duration};
 
-use sucrose_sysinfo::{GraphicSampler, GraphicTarget, StorageSampler, resolve_adapter};
+use serde_json::Value;
+use sucrose_sysinfo::{
+    GraphicSampler, GraphicTarget, StorageSampler, bios_snapshot, motherboard_snapshot, resolve_adapter,
+};
 
 /// One line of a macOS test in the log of CI, straight to the handle of stderr with nothing before the text: the step
 /// "Test" runs without `--nocapture`, so the harness keeps what a passing test prints.
@@ -125,4 +128,49 @@ fn the_volumes_of_this_mac_are_listed_without_opening_one() {
             "{disk:?}"
         );
     }
+}
+
+/// The names of the fields of `group` that hold a text. The serial number is one of them and the logs of CI are public,
+/// so only the names are ever written.
+fn filled(group: &Value) -> Vec<String> {
+    group
+        .as_object()
+        .expect("an object")
+        .iter()
+        .filter(|(_, value)| value.as_str().is_some_and(|text| !text.is_empty()))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// The Bios and Motherboard groups of this Mac hold its firmware version, maker and serial number, and the model
+/// identifier `sysctl` gives. No value is written: the release date is only there on an Intel Mac, and the names of the
+/// filled fields tell which.
+#[test]
+fn the_firmware_and_board_of_this_mac_are_read() {
+    let bios = bios_snapshot().expect("the firmware reads");
+    let board = motherboard_snapshot().expect("the board reads");
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", "hw.model"])
+        .output()
+        .expect("sysctl runs");
+    let model = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+
+    let filled: Vec<String> = filled(&bios)
+        .into_iter()
+        .chain(filled(&board).into_iter().map(|name| "board ".to_owned() + &name))
+        .collect();
+    report(format_args!("macos system: firmware filled={filled:?}"));
+    for wanted in [
+        "Version",
+        "Manufacturer",
+        "SerialNumber",
+        "board Product",
+        "board Manufacturer",
+    ] {
+        assert!(filled.iter().any(|name| name == wanted), "a field is empty: {filled:?}");
+    }
+    assert!(
+        board["Product"].as_str() == Some(model.as_str()),
+        "Product is not what sysctl hw.model gives"
+    );
 }

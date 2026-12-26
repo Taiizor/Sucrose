@@ -2,17 +2,27 @@
 //! same [`PowerStatus`] the Windows reader fills, so that the performance rules work unchanged: Low Power Mode is the
 //! battery saver, and a Mac without a battery reads as a PC without one, on AC power.
 
-use super::{AC_ONLINE, NO_SYSTEM_BATTERY, PowerStatus, UNKNOWN};
+use super::{AC_ONLINE, BatteryRow, NO_SYSTEM_BATTERY, PowerStatus, UNKNOWN};
 
 #[cfg(target_os = "macos")]
 pub(super) use reader::read_status;
 
+/// The battery flag bits of the charge classes, as Windows numbers them.
+const HIGH: u8 = 1;
+const LOW: u8 = 2;
+const CRITICAL: u8 = 4;
 /// The battery flag bit that says the battery is charging.
 const CHARGING: u8 = 8;
 
 /// What IOKit says about an internal battery.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct BatterySource {
+    /// The name of the power source.
+    pub(super) name: String,
+    /// The minutes until the battery is empty; -1 while macOS is still working them out.
+    pub(super) minutes_left: Option<i64>,
+    /// Whether IOKit calls the battery's health good; `None` when it says nothing about it.
+    pub(super) health_good: Option<bool>,
     /// The battery is there.
     pub(super) present: bool,
     /// The Mac draws from AC power.
@@ -31,6 +41,12 @@ fn percent_of(current: Option<i64>, max: Option<i64>) -> u8 {
         }
         _ => UNKNOWN,
     }
+}
+
+/// The `Win32_Battery` row of an internal battery.
+pub(super) fn row_of(source: &BatterySource) -> BatteryRow {
+    let _ = source;
+    BatteryRow::default()
 }
 
 /// The status of the internal battery `source` (`None` on a Mac without one) with Low Power Mode on or off.
@@ -104,6 +120,9 @@ mod reader {
                 continue;
             }
             return Ok(Some(BatterySource {
+                name: String::new(),
+                minutes_left: None,
+                health_good: None,
                 present: flag(description, kIOPSIsPresentKey),
                 on_ac: is_text(description, kIOPSPowerSourceStateKey, kIOPSACPowerValue),
                 percent: percent_of(
@@ -143,6 +162,9 @@ mod tests {
 
     fn battery(on_ac: bool, percent: u8, charging: bool) -> BatterySource {
         BatterySource {
+            name: "InternalBattery-0".to_owned(),
+            minutes_left: None,
+            health_good: Some(true),
             present: true,
             on_ac,
             percent,
@@ -161,7 +183,7 @@ mod tests {
 
         let charging = status_of(Some(&battery(true, 80, true)), false);
         assert!(charging.present() && charging.on_ac());
-        assert_eq!(charging.flag, CHARGING);
+        assert_eq!(charging.flag, HIGH | CHARGING);
 
         // A capacity in other units is scaled; a pair that cannot be used is unknown, never 0 %.
         assert_eq!(percent_of(Some(2500), Some(5000)), 50);
@@ -178,6 +200,80 @@ mod tests {
             status_of(Some(&battery(false, UNKNOWN, false)), false).charge_percent(),
             None
         );
+    }
+
+    #[test]
+    fn the_flags_of_a_mac_battery_follow_the_windows_limits() {
+        let flag = |percent: u8, charging: bool| status_of(Some(&battery(charging, percent, charging)), false).flag;
+        for (percent, class) in [
+            (100, HIGH),
+            (67, HIGH),
+            (66, 0),
+            (33, 0),
+            (32, LOW),
+            (5, LOW),
+            (4, CRITICAL),
+            (0, CRITICAL),
+            (UNKNOWN, 0),
+        ] {
+            assert_eq!(flag(percent, false), class, "{percent} %");
+            assert_eq!(flag(percent, true), class | CHARGING, "{percent} %, charging");
+        }
+    }
+
+    #[test]
+    fn the_time_left_counts_only_on_battery() {
+        let seconds = |on_ac: bool, minutes_left: Option<i64>| {
+            let source = BatterySource {
+                minutes_left,
+                ..battery(on_ac, 50, false)
+            };
+            status_of(Some(&source), false).life_time_s
+        };
+        assert_eq!(seconds(false, Some(90)), 5400);
+        assert_eq!(seconds(false, Some(0)), 0);
+        for minutes in [None, Some(-1), Some(i64::MAX)] {
+            assert_eq!(seconds(false, minutes), -1, "{minutes:?}");
+        }
+        assert_eq!(seconds(true, Some(90)), -1, "a Mac on power has no time left");
+    }
+
+    #[test]
+    fn the_battery_row_keeps_unknown_what_macos_does_not_tell() {
+        let source = BatterySource {
+            minutes_left: Some(90),
+            ..battery(false, 55, false)
+        };
+        assert_eq!(
+            row_of(&source),
+            BatteryRow {
+                name: "InternalBattery-0".to_owned(),
+                status: "OK".to_owned(),
+                chemistry: 2,
+                design_voltage: 0,
+                estimated_run_time: 90,
+                description: "Internal Battery".to_owned(),
+                estimated_charge_remaining: 55,
+            }
+        );
+        let status = |health_good| {
+            row_of(&BatterySource {
+                health_good,
+                ..source.clone()
+            })
+            .status
+        };
+        assert_eq!(status(Some(false)), "Degraded");
+        assert_eq!(status(None), "", "a health IOKit does not tell is not made up");
+        for (on_ac, minutes_left) in [(false, None), (false, Some(-1)), (true, Some(90))] {
+            let row = row_of(&BatterySource {
+                on_ac,
+                minutes_left,
+                ..source.clone()
+            });
+            assert_eq!(row.estimated_run_time, 0, "{on_ac} {minutes_left:?}");
+        }
+        assert_eq!(row_of(&battery(false, UNKNOWN, false)).estimated_charge_remaining, 0);
     }
 
     #[test]

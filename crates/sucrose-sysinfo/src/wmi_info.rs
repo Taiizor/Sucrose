@@ -38,6 +38,42 @@ pub(crate) struct MotherboardInfo {
     pub manufacturer: String,
 }
 
+/// What the IOKit registry says about the firmware and the board of a Mac, as `mac_registry::firmware` reads it; a
+/// missing entry is an empty text. It holds the serial number, so it cannot be printed.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+pub(crate) struct MacFirmware {
+    /// `manufacturer` of `IOPlatformExpertDevice`.
+    pub manufacturer: String,
+    /// `version` of `IOPlatformExpertDevice`: the board's, on an Intel Mac.
+    pub board_version: String,
+    /// `IOPlatformSerialNumber` of `IOPlatformExpertDevice`.
+    pub serial_number: String,
+    /// `hw.model`, the model identifier.
+    pub model: String,
+    /// `system-firmware-version` of `IODeviceTree:/chosen` (Apple silicon).
+    pub system_firmware_version: String,
+    /// `vendor` of `IODeviceTree:/rom` (Intel).
+    pub rom_vendor: String,
+    /// `version` of `IODeviceTree:/rom` (Intel).
+    pub rom_version: String,
+    /// `release-date` of `IODeviceTree:/rom` (Intel).
+    pub rom_release_date: String,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacFirmware {
+    /// The fields of the Bios group.
+    fn bios(&self) -> BiosInfo {
+        BiosInfo::default()
+    }
+
+    /// The fields of the Motherboard group.
+    fn board(&self) -> MotherboardInfo {
+        MotherboardInfo::default()
+    }
+}
+
 /// The legacy Bios object of `info`: the keys in the order of `Data.cs`.
 pub(crate) fn bios_payload(info: &BiosInfo, state: bool) -> Value {
     json!({
@@ -347,6 +383,77 @@ mod tests {
 
         assert_eq!(value["Name"], "ASUSTeK B550M");
         assert_eq!(value["State"], true);
+    }
+
+    #[test]
+    fn apple_silicon_and_intel_firmware_fill_the_same_fields() {
+        // Invented entries in the forms the hosted Macs showed (probe run 51989344290).
+        let apple_silicon = MacFirmware {
+            manufacturer: "Apple Inc.".to_owned(),
+            serial_number: "EXAMPLE00001".to_owned(),
+            model: "Mac0,0".to_owned(),
+            system_firmware_version: "mBoot-1.2.3".to_owned(),
+            ..MacFirmware::default()
+        };
+        let intel = MacFirmware {
+            manufacturer: "Apple Inc.".to_owned(),
+            board_version: "1.0".to_owned(),
+            serial_number: "EXAMPLE00002".to_owned(),
+            model: "Macmini0,0".to_owned(),
+            rom_vendor: "Example Vendor".to_owned(),
+            rom_version: "1.2.3".to_owned(),
+            rom_release_date: "01/31/2017".to_owned(),
+            ..MacFirmware::default()
+        };
+        let bios = |firmware: &str, release_date: &str, manufacturer: &str, serial_number: &str| BiosInfo {
+            name: firmware.to_owned(),
+            caption: firmware.to_owned(),
+            version: firmware.to_owned(),
+            description: firmware.to_owned(),
+            release_date: release_date.to_owned(),
+            manufacturer: manufacturer.to_owned(),
+            serial_number: serial_number.to_owned(),
+            current_language: String::new(),
+        };
+        let board = |product: &str, version: &str| MotherboardInfo {
+            product: product.to_owned(),
+            version: version.to_owned(),
+            manufacturer: "Apple Inc.".to_owned(),
+        };
+
+        assert_eq!(
+            apple_silicon.bios(),
+            bios("mBoot-1.2.3", "", "Apple Inc.", "EXAMPLE00001")
+        );
+        assert_eq!(apple_silicon.board(), board("Mac0,0", ""));
+        assert_eq!(
+            intel.bios(),
+            bios("1.2.3", "20170131000000.000000+000", "Example Vendor", "EXAMPLE00002")
+        );
+        assert_eq!(intel.board(), board("Macmini0,0", "1.0"));
+        assert_eq!(MacFirmware::default().bios(), BiosInfo::default());
+
+        let release = |date: &str| {
+            MacFirmware {
+                rom_release_date: date.to_owned(),
+                ..MacFirmware::default()
+            }
+            .bios()
+            .release_date
+        };
+        assert_eq!(release("20170131"), "20170131000000.000000+000");
+        for date in [
+            "",
+            "2017",
+            "31/01/2017",
+            "01/32/2017",
+            "01/31/17",
+            "1/1/2017",
+            "01/31/2017/1",
+            "Sun Oct 11 23:37:33 PDT 2026",
+        ] {
+            assert_eq!(release(date), "", "{date:?}");
+        }
     }
 
     /// Only the shape is checked: the names belong to the person's computer and are never written down.

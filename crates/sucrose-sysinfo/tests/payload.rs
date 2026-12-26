@@ -196,7 +196,7 @@ fn the_unavailable_battery_group_has_the_22_legacy_keys_in_order() {
     assert_eq!(value["State"], false);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_battery_group_of_this_machine_has_the_legacy_keys_and_value_types() {
     let value = battery_snapshot(&read_power_sources().expect("the power sources read"));
@@ -234,26 +234,27 @@ fn the_battery_group_of_this_machine_has_the_legacy_keys_and_value_types() {
     assert!((0.0..=1.0).contains(&life), "LifePercent is a fraction: {life}");
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_bios_group_has_the_legacy_keys_and_texts() {
-    let value = bios_snapshot().expect("WMI gives the BIOS");
+    let value = bios_snapshot().expect("the OS gives the BIOS");
 
     assert_eq!(keys(&value), BIOS_KEYS);
     assert_eq!(value["State"], true);
+    // No message prints a field: the serial number is one of them, and the logs of CI are public.
     for key in BIOS_KEYS.iter().filter(|key| **key != "State") {
-        assert!(value[*key].is_string(), "{key} is a text: {}", value[*key]);
+        assert!(value[*key].is_string(), "{key} is a text");
     }
     assert!(
         value["Manufacturer"].as_str().is_some_and(|text| !text.is_empty()),
-        "WMI knows the BIOS manufacturer"
+        "the OS knows the BIOS manufacturer"
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_motherboard_group_has_the_legacy_keys_and_the_joined_name() {
-    let value = motherboard_snapshot().expect("WMI gives the base board");
+    let value = motherboard_snapshot().expect("the OS gives the base board");
 
     assert_eq!(keys(&value), MOTHERBOARD_KEYS);
     assert_eq!(value["State"], true);
@@ -416,7 +417,7 @@ fn a_processor_sampler_can_be_created_twice_in_one_process() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn other_systems_report_bios_and_motherboard_as_unsupported() {
     assert!(matches!(
@@ -429,7 +430,7 @@ fn other_systems_report_bios_and_motherboard_as_unsupported() {
     ));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn other_systems_report_the_battery_sources_as_unsupported() {
     assert!(matches!(
