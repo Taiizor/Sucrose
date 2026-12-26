@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
 use sucrose_ipc::portal::LaunchReply;
 
 use super::log_span;
@@ -238,4 +239,55 @@ pub fn nothing_started(running: usize, logged: usize, log: &str, reports: [&BTre
 /// field `paused` too.
 pub fn says_pause_changed(line: &str, paused: bool) -> bool {
     line.contains(&format!("pause changed paused={paused}"))
+}
+
+/// The programs whose full-screen Space a display shows now, with the process of each, by `spaces`: the value
+/// `SpacesDisplayConfiguration` of the preferences `com.apple.spaces` as JSON, in which the Dock keeps every display's
+/// Spaces. Apple does not document it. A desktop has the type 0 and names no program; neither does a text of another form.
+pub fn programs_of_the_space_shown(spaces: &str) -> Vec<(String, u32)> {
+    let read: Value = serde_json::from_str(spaces).unwrap_or_default();
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut programs = Vec::new();
+    for monitor in list(&read["Management Data"]["Monitors"]) {
+        let shown = &monitor["Current Space"];
+        let id = &shown["ManagedSpaceID"];
+        // The entry of the list says more than the short one of the Space shown.
+        let space = list(&monitor["Spaces"])
+            .into_iter()
+            .find(|space| !id.is_null() && space["ManagedSpaceID"] == *id)
+            .unwrap_or_else(|| shown.clone());
+        if space["type"].as_u64().is_none_or(|kind| kind == 0) {
+            continue;
+        }
+        // One tile for each program that shares the Space; a Space without tiles names its program itself.
+        let mut tiles = list(&space["TileLayoutManager"]["TileSpaces"]);
+        tiles.push(space);
+        for tile in tiles {
+            let name = tile["appName"].as_str().unwrap_or("?").to_owned();
+            let mut pids = list(&tile["pid"]);
+            pids.push(tile["pid"].clone());
+            for pid in pids.iter().filter_map(Value::as_u64) {
+                let Ok(pid) = u32::try_from(pid) else { continue };
+                if !programs.iter().any(|(_, known)| *known == pid) {
+                    programs.push((name.clone(), pid));
+                }
+            }
+        }
+    }
+    programs
+}
+
+/// Whether the program at `path` may be ended to leave its full-screen Space: not one that macOS itself needs to show the
+/// desktop. The Dock is restarted on its own.
+pub fn may_be_ended_for_the_desktop(path: &str) -> bool {
+    const DESKTOP: [&str; 7] = [
+        "ControlCenter",
+        "Dock",
+        "Finder",
+        "SystemUIServer",
+        "WindowManager",
+        "WindowServer",
+        "loginwindow",
+    ];
+    !DESKTOP.contains(&path.rsplit('/').next().unwrap_or(path))
 }

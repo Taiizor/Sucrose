@@ -257,6 +257,8 @@ impl TestService {
     }
 
     fn start_in(program: &Path, dir: PathBuf, overrides: &Value, log_filter: Option<String>, extras: Extras) -> Self {
+        #[cfg(target_os = "macos")]
+        macos::desktop_in_front(&dir.file_name().unwrap_or_default().to_string_lossy());
         if dir.exists() {
             fs::remove_dir_all(&dir).expect("the scratch folder of an earlier run can be removed");
         }

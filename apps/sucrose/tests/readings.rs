@@ -7,8 +7,9 @@ use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    clocks_in_step, kept_its_time, launch_services_entries, names_a_portal_that_left, next_look,
-    no_portal_is_connected, nothing_started, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    clocks_in_step, kept_its_time, launch_services_entries, may_be_ended_for_the_desktop, names_a_portal_that_left,
+    next_look, no_portal_is_connected, nothing_started, programs_of_the_space_shown, run_each, same_steps,
+    says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -468,4 +469,56 @@ fn a_clock_line_is_no_pause() {
     let paused = "2026-12-25T17:58:10.123456Z  INFO sucrose::render: pause changed paused=true level=Light";
     assert!(says_pause_changed(paused, true) && !says_pause_changed(paused, false));
     assert!(!says_pause_changed(clock, true));
+}
+
+/// A display's Spaces as the Dock keeps them: a desktop, a full-screen Space of one program and one two programs share.
+fn spaces(shown: u32) -> String {
+    serde_json::json!({ "Management Data": { "Management Mode": 1, "Monitors": [
+        // A display that is not connected has no Spaces.
+        { "Display Identifier": "37D8832A-2D66-02CA-B9F7-8F30A301B230" },
+        {
+            "Display Identifier": "Main",
+            "Current Space": { "ManagedSpaceID": shown, "id64": shown, "type": if shown == 1 { 0 } else { 4 }, "uuid": "" },
+            "Spaces": [
+                { "ManagedSpaceID": 1, "id64": 1, "type": 0, "uuid": "" },
+                { "ManagedSpaceID": 7, "type": 4, "pid": 727, "TileLayoutManager": { "TileSpaces": [
+                    { "ManagedSpaceID": 8, "appName": "Setup Assistant", "pid": 727, "type": 0 },
+                ] } },
+                { "ManagedSpaceID": 9, "type": 4, "pid": [801, 802], "TileLayoutManager": { "TileSpaces": [
+                    { "appName": "Safari", "pid": 801 },
+                    { "appName": "Notes", "pid": 802 },
+                ] } },
+                { "ManagedSpaceID": 11, "type": 4, "pid": 903 },
+            ],
+        },
+    ] } })
+    .to_string()
+}
+
+#[test]
+fn a_full_screen_space_names_its_programs_and_a_desktop_names_none() {
+    let named = |shown: u32| programs_of_the_space_shown(&spaces(shown));
+
+    assert_eq!(named(1), [], "a desktop");
+    assert_eq!(named(7), [("Setup Assistant".to_owned(), 727)]);
+    assert_eq!(named(9), [("Safari".to_owned(), 801), ("Notes".to_owned(), 802)]);
+    assert_eq!(named(11), [("?".to_owned(), 903)], "a Space without tiles");
+    assert_eq!(named(12), [], "a Space that is in no list has no process to name");
+    for unreadable in ["", "Could not extract value", "[]", "{\"Management Data\":{}}"] {
+        assert_eq!(programs_of_the_space_shown(unreadable), [], "{unreadable}");
+    }
+}
+
+#[test]
+fn no_program_the_desktop_needs_is_ended() {
+    let core = "/System/Library/CoreServices";
+    for needed in [
+        format!("{core}/Dock.app/Contents/MacOS/Dock"),
+        format!("{core}/Finder.app/Contents/MacOS/Finder"),
+        format!("{core}/loginwindow.app/Contents/MacOS/loginwindow"),
+    ] {
+        assert!(!may_be_ended_for_the_desktop(&needed), "{needed}");
+    }
+    let assistant = format!("{core}/Setup Assistant.app/Contents/MacOS/Setup Assistant");
+    assert!(may_be_ended_for_the_desktop(&assistant));
 }

@@ -14,6 +14,8 @@
 //!   every program of the session hears
 //! - `window borderless <display index>`, `window zoomed`, `window native` → `window shown pid=<pid>`
 //! - `window close` → `window closed`
+//! - `windows` → `windows <owner> pid=<pid> layer=<level> <x>,<y>,<w>,<h>; ...`: every window on screen, the front one first,
+//!   those of the desktop itself too, with the bounds in CoreGraphics points
 //! - `picture get` → `picture restorable_by_path=<true|false> os_wallpaper_restorable=<true|false> <path>`: the desktop
 //!   picture of the first display, through the calls of `sucrose-platform`, whether a restore sets that path again, and
 //!   whether the Portal would ask before it sets another picture
@@ -74,12 +76,14 @@ mod imp {
         NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
         NSWindowStyleMask,
     };
-    use objc2_core_foundation::{CFBoolean, CFDictionary, CGPoint};
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect};
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
         CGConfigureOption, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMirrorsDisplay, CGDisplayMode,
         CGDisplaySetDisplayMode, CGError, CGEvent, CGEventTapLocation, CGEventType, CGMouseButton,
-        CGPreflightPostEventAccess, CGScrollEventUnit, kCGDisplayShowDuplicateLowResolutionModes,
+        CGPreflightPostEventAccess, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
+        CGWindowListCopyWindowInfo, CGWindowListOption, kCGDisplayShowDuplicateLowResolutionModes, kCGNullWindowID,
+        kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
     };
     use objc2_foundation::{
         NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
@@ -237,6 +241,7 @@ mod imp {
                     self.close_window();
                     Ok("window closed".to_owned())
                 }
+                ["windows"] => Ok(format!("windows {}", windows_on_screen().join("; "))),
                 ["picture", "get"] => picture(),
                 ["picture", "set", path @ ..] if !path.is_empty() => Ok(set_picture(&path.join(" "))),
                 ["responsible", pid] => {
@@ -451,6 +456,49 @@ mod imp {
                 pump(&self.app, Duration::from_secs(1));
             }
         }
+    }
+
+    /// The windows on screen as the answer to `windows` lists them. The owner's name needs no permission, a title would.
+    fn windows_on_screen() -> Vec<String> {
+        autoreleasepool(|_| {
+            let Some(list) = CGWindowListCopyWindowInfo(CGWindowListOption::OptionOnScreenOnly, kCGNullWindowID) else {
+                return Vec::new();
+            };
+            // SAFETY: the list holds Core Foundation objects; the type of each one is checked before it is used.
+            let list = unsafe { list.cast_unchecked::<CFType>() };
+            (0..list.len())
+                .filter_map(|index| list.get(index))
+                .filter_map(|window| window_line(window.downcast_ref::<CFDictionary>()?))
+                .collect()
+        })
+    }
+
+    /// One window of [`windows_on_screen`]; `None` when a value every window has is missing or of another type.
+    fn window_line(window: &CFDictionary) -> Option<String> {
+        // SAFETY: constants of CoreGraphics, set before any code of the process runs and never written again.
+        let (name, pid, layer, bounds) =
+            unsafe { (kCGWindowOwnerName, kCGWindowOwnerPID, kCGWindowLayer, kCGWindowBounds) };
+        // SAFETY: a window's description has CFString keys and Core Foundation objects as values, and is only read.
+        let window = unsafe { window.cast_unchecked::<CFString, CFType>() };
+        let value = |key: &CFString| -> Option<CFRetained<CFType>> { window.get(key) };
+        let number = |key: &CFString| value(key)?.downcast_ref::<CFNumber>()?.as_i64();
+        let owner = value(name).and_then(|name| Some(name.downcast_ref::<CFString>()?.to_string()));
+        let bounds = value(bounds)?;
+        let mut rect = CGRect::default();
+        // SAFETY: `bounds` is a CFDictionary, which the function only reads, and `rect` is writable.
+        let read =
+            unsafe { CGRectMakeWithDictionaryRepresentation(Some(bounds.downcast_ref::<CFDictionary>()?), &mut rect) };
+        read.then_some(())?;
+        Some(format!(
+            "{} pid={} layer={} {},{},{},{}",
+            owner.as_deref().unwrap_or("?"),
+            number(pid)?,
+            number(layer)?,
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height
+        ))
     }
 
     /// The answer to `responsible <pid>`. The function is not documented by Apple and may be gone on a later macOS.

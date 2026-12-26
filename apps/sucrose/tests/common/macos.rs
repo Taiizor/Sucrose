@@ -18,7 +18,11 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{self, Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -36,7 +40,10 @@ use sucrose_platform::{
 };
 
 pub use super::readings::{STEP_MS, STEPS};
-use super::readings::{launch_services_entries, no_portal_is_connected, nothing_started, step_of};
+use super::readings::{
+    launch_services_entries, may_be_ended_for_the_desktop, no_portal_is_connected, nothing_started,
+    programs_of_the_space_shown, step_of,
+};
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
 /// runner draws with the software OpenGL renderer and loads the libmpv dylibs for the first time.
@@ -322,6 +329,148 @@ impl Drop for Fixture {
     }
 }
 
+/// `1` in the steps of rust.yml whose tests read the screen: [`desktop_in_front`] looks and acts there only.
+const DESKTOP_CHECK: &str = "SUCROSE_DESKTOP_CHECK";
+
+/// How long a new window may take to be on screen, on the desktop and after what should bring the desktop back.
+const WINDOW_LIMIT: Duration = Duration::from_secs(5);
+const DESKTOP_BACK_LIMIT: Duration = Duration::from_secs(20);
+
+/// Looks whether the screen shows the desktop before the test `before` plays on it, and brings the desktop back where it
+/// does not. macos-26-intel went black 81 to 85 minutes after its login in run 51847276534 and 62 to 64 minutes after it
+/// in run 51877372415: the display was on and the session not locked, no window that came later was on screen, and the
+/// only one above the wallpaper was the Dock's, as on a full-screen Space without a window. What brings that Space up is
+/// not known, so every time is a warning of the job with what the Dock and the window server say about it. The test goes
+/// on either way.
+pub fn desktop_in_front(before: &str) {
+    let set = |name: &str, value: &str| env::var(name).is_ok_and(|read| read == value);
+    if !set(DESKTOP_CHECK, "1") || !set("CI", "true") {
+        return;
+    }
+    // What did not help once costs a minute, and every later test of this program would pay it again.
+    static GIVEN_UP: AtomicBool = AtomicBool::new(false);
+    let mut fixture = Fixture::start();
+    if shows_a_new_window(&mut fixture, WINDOW_LIMIT) {
+        return;
+    }
+    if GIVEN_UP.load(Ordering::SeqCst) {
+        desktop_warning(&format!("the screen still shows no desktop before {before}"));
+        return;
+    }
+    let windows = fixture.send("windows");
+    let script =
+        "/usr/bin/defaults export com.apple.spaces - | /usr/bin/plutil -extract SpacesDisplayConfiguration json -o - -";
+    let (_, spaces) = run_tool("/bin/sh", &["-c", script]);
+    let owners = programs_of_the_space_shown(&spaces);
+    let whose = if owners.is_empty() {
+        "no program".to_owned()
+    } else {
+        format!("{owners:?}")
+    };
+    desktop_warning(&format!(
+        "the screen showed no desktop before {before}: a new window was not on screen; the Dock names {whose} for the Space \
+         shown; on screen: {windows}"
+    ));
+    explain_missing_desktop(&spaces);
+
+    let running = process_table();
+    let mut ended = Vec::new();
+    for (name, pid) in &owners {
+        let program = running.iter().find(|(running, ..)| running == pid);
+        if program.is_some_and(|(_, _, path)| may_be_ended_for_the_desktop(path)) {
+            send_signal(*pid, "-9");
+            ended.push(format!("{name} [{pid}]"));
+        }
+    }
+    if !ended.is_empty() && shows_a_new_window(&mut fixture, DESKTOP_BACK_LIMIT) {
+        desktop_warning(&format!("the end of {} brought the desktop back", ended.join(", ")));
+        return;
+    }
+    let (asked, said) = run_tool("/usr/bin/killall", &["Dock"]);
+    println!("macos desktop: killall Dock succeeded={asked} {said}");
+    if shows_a_new_window(&mut fixture, DESKTOP_BACK_LIMIT) {
+        desktop_warning("a new Dock brought the desktop back");
+    } else {
+        GIVEN_UP.store(true, Ordering::SeqCst);
+        desktop_warning("neither the end of the Space's programs nor a new Dock brought the desktop back");
+    }
+}
+
+/// Whether a borderless window `fixture` shows is on screen within `limit`. It is closed again.
+fn shows_a_new_window(fixture: &mut Fixture, limit: Duration) -> bool {
+    let answer = fixture.send("window borderless 0");
+    let Some(pid) = answer
+        .strip_prefix("window shown pid=")
+        .and_then(|pid| pid.trim().parse().ok())
+    else {
+        println!("macos desktop: no window to look for, so the desktop was not checked");
+        return true;
+    };
+    let deadline = Instant::now() + limit;
+    let shown = loop {
+        let on_screen = sucrose_platform::macos::window_server_windows(pid)
+            .iter()
+            .any(|window| window.onscreen && window.layer == 0);
+        if on_screen || Instant::now() >= deadline {
+            break on_screen;
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+    fixture.send("window close");
+    shown
+}
+
+/// A warning of the CI job, on a line of its own: the test harness leaves the line with the test's name open.
+fn desktop_warning(text: &str) {
+    println!("\n::warning title=macOS desktop::{text}");
+}
+
+/// Prints what may tell where the Space came from: how the Dock keeps the Spaces, the programs of macOS that started last
+/// and what the programs that manage the screen logged in the last ten minutes.
+fn explain_missing_desktop(spaces: &str) {
+    let spaces: String = spaces.chars().take(6000).collect();
+    println!("macos desktop: the Spaces: {spaces}");
+    // The time a program has run first, "[[days-]hours:]minutes:seconds": the shorter text is the shorter time.
+    let (_, listed) = run_tool("/bin/ps", &["-axww", "-o", "etime=,lstart=,pid=,ppid=,comm="]);
+    let mut started: Vec<&str> = listed
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            [" /System/", " /usr/", " /Applications/"]
+                .iter()
+                .any(|part| line.contains(part))
+        })
+        .collect();
+    started.sort_by_key(|line| {
+        let ran = line.split_whitespace().next().unwrap_or_default();
+        (ran.len(), ran)
+    });
+    started.truncate(40);
+    println!(
+        "macos desktop: the programs of macOS that started last (run for, started, process, parent):\n{}",
+        started.join("\n")
+    );
+    let about = "(process == \"Dock\" OR process == \"WindowManager\" OR process == \"loginwindow\") AND \
+                 (eventMessage CONTAINS[c] \"space\" OR eventMessage CONTAINS[c] \"fullscreen\" OR \
+                 eventMessage CONTAINS[c] \"full screen\")";
+    let args = [
+        "show",
+        "--last",
+        "10m",
+        "--info",
+        "--style",
+        "compact",
+        "--predicate",
+        about,
+    ];
+    let (_, logged) = run_tool("/usr/bin/log", &args);
+    let lines: Vec<String> = logged.lines().map(|line| line.chars().take(300).collect()).collect();
+    println!(
+        "macos desktop: the system log about Spaces and full screen:\n{}",
+        lines[lines.len().saturating_sub(80)..].join("\n")
+    );
+}
+
 /// The app the tests open, a copy of what `cargo xtask app-bundle` made.
 pub const APP: &str = "/Applications/Sucrose.app";
 
@@ -601,6 +750,7 @@ impl AppUnderTest {
             Path::new(APP_PROGRAMS).join("sucrose").is_file(),
             "no {APP}: build it with cargo xtask app-bundle and copy it there"
         );
+        desktop_in_front(test);
         let home = PathBuf::from(env::var_os("HOME").expect("HOME is set"));
         let data = home.join("Library").join("Application Support").join("Sucrose");
         let app = Self {

@@ -423,11 +423,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/make-video"
           swiftc -swift-version 5 -O xtask/data/macos-fixtures/MakeVideo.swift -o "$RUNNER_TEMP/make-video/make-video"
           "$RUNNER_TEMP/make-video/make-video" target/macos-video
-      # From here on the tests read the screen. In run 51847276534 macos-26-intel, 79 minutes old, showed nothing but black
-      # to every screenshot although the wallpaper's own window had its picture. The likely cause is an image that nobody uses
-      # and that turned its display off or started its screen saver (display.txt of the engine evidence says it next time).
-      # caffeinate holds the display on until the job ends (the runner ends it then), and the saver no longer starts by
-      # itself; the screen saver test starts its own. The lines before and after say what the image had set.
+      # From here on the tests read the screen, on an image that nobody uses. caffeinate holds its display on until the job
+      # ends (the runner ends it then), and the screen saver no longer starts by itself; the screen saver test starts its own.
+      # The lines before and after say what the image had set. This does not keep macos-26-intel from going black after about
+      # an hour (runs 51847276534 and 51877372415): there the display was on and the desktop gone. SUCROSE_DESKTOP_CHECK in
+      # the steps below looks for that before each test, says it in a warning and tries to bring the desktop back
+      # (desktop_in_front in apps/sucrose/tests/common/macos.rs); display.txt of the engine evidence says what the system did.
       - name: Keep the display on (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         shell: bash
@@ -625,6 +626,7 @@ jobs:
         shell: bash
         env:
           SUCROSE_APP_TEST: "1"
+          SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_APP_SIGNATURE: adhoc
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app
         run: |
@@ -707,6 +709,7 @@ jobs:
         timeout-minutes: 15
         env:
           SUCROSE_APP_TEST: "1"
+          SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_APP_SIGNATURE: selfsigned
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/selfsigned
         run: |
@@ -722,6 +725,7 @@ jobs:
         timeout-minutes: 20
         env:
           SUCROSE_APP_TEST: "1"
+          SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/fallback
         run: |
           mkdir -p target/macos-app/fallback
@@ -737,6 +741,7 @@ jobs:
         timeout-minutes: 25
         shell: bash
         env:
+          SUCROSE_DESKTOP_CHECK: "1"
           # Absolute: a test runs in apps/sucrose. mpv plays the tone video where the tests ask for an H.264 one too.
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
           SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
@@ -774,6 +779,7 @@ jobs:
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
           SUCROSE_TEST_VIRTUAL_DISPLAY_2X: ${{ matrix.virtual_display_2x && '1' || '' }}
           SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
+          SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-engines
         run: |
           # Turns a display on that went off all the same: the caffeinate above only keeps one on.
@@ -837,9 +843,28 @@ jobs:
             cp -R "$log" "$folder/" || true
           done
           cp target/macos-player-tests.log target/macos-engines/ || true
-          # Whether the display was on while the pictures were taken.
-          { pmset -g log | grep -E 'Display is turned' | tail -20; pgrep -lf 'ScreenSaverEngine|caffeinate'; } \
-            > target/macos-engines/display.txt 2>&1 || true
+          # Whether the display was on and showed the desktop while the pictures were taken: the programs of macOS that started
+          # in the last two hours (run for, started, process, parent), the windows on screen, the front one first, the Spaces
+          # as the Dock keeps them and what the programs that manage the screen logged about them. Every part is bounded;
+          # perl's alarm ends a "log show" that takes too long.
+          about='(process == "Dock" OR process == "WindowManager" OR process == "loginwindow")'
+          about+=' AND (eventMessage CONTAINS[c] "space" OR eventMessage CONTAINS[c] "fullscreen"'
+          about+=' OR eventMessage CONTAINS[c] "full screen")'
+          {
+            pmset -g log | grep -E 'Display is turned' | tail -20 || true
+            pgrep -lf 'ScreenSaverEngine|caffeinate' || true
+            echo '== programs of macOS that started in the last two hours'
+            ps -axww -o etime=,lstart=,pid=,ppid=,comm= | grep -E ' /(System|usr|Applications)/' \
+              | awk '$1 !~ /-/ && (split($1, ran, ":") < 3 || ran[1] < 2) { print length($1), $0 }' \
+              | sort -k1,1n -k2,2 | cut -d ' ' -f 2- | cut -c 1-200 | sed -n 1,250p || true
+            echo '== windows on screen'
+            echo windows | target/debug/examples/macos_fixture | tr ';' '\n' | sed -n 1,100p || true
+            echo '== Spaces'
+            defaults read com.apple.spaces SpacesDisplayConfiguration | sed -n 1,200p || true
+            echo '== the system log about Spaces and full screen'
+            perl -e 'alarm shift; exec @ARGV' 120 \
+              log show --last 2h --info --style compact --predicate "$about" | tail -200 | cut -c 1-300 || true
+          } > target/macos-engines/display.txt 2>&1
           cat target/macos-engines/display.txt
           ls -lR target/macos-engines
       - name: Upload the macOS engine evidence
@@ -862,6 +887,7 @@ jobs:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
           SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
+          SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/service-pictures
         run: |
           caffeinate -u -t 2 || true
