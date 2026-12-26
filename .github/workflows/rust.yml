@@ -72,10 +72,13 @@ jobs:
           # `full` leg; a `short` leg runs them once per engine and type, without the two-display variants (06-CONTEXT D-57
           # (10)). macos-26-intel was the slowest leg (49 minutes in run 51606664000). An Intel leg with a cold Rust cache
           # needed 102 and 118 minutes in run 51847276534, so these two have 150.
+          # gpu_load: whether the image's GPU driver reports a utilization, the d_gpu line of 06-PROBE.md (probe run
+          # 51989344290): `none` on all three, so the graphics tests accept there that no load can be read.
           - os: macos-latest
             arch: aarch64
             limit: 120
             engine_tests: full
+            gpu_load: none
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -86,6 +89,7 @@ jobs:
             cache_key: macos-15-intel
             limit: 150
             engine_tests: full
+            gpu_load: none
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -95,6 +99,7 @@ jobs:
             cache_key: macos-26-intel
             limit: 150
             engine_tests: short
+            gpu_load: none
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -449,6 +454,7 @@ jobs:
         timeout-minutes: 30
         env:
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
+          SUCROSE_TEST_GPU_LOAD: ${{ matrix.gpu_load }}
         run: cargo test --workspace --no-fail-fast ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
       # D-09: the built program must name macOS 14.2 as its minimum. "Build the tests" has built it already, for the
       # integration tests of apps/sucrose. No `cargo build -p` here: -p resolves features differently and rebuilds.
@@ -966,12 +972,14 @@ jobs:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
           SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
           SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_TEST_GPU_LOAD: ${{ matrix.gpu_load }}
         run: |
           caffeinate -u -t 2 || true
           tests=(
-            # The performance rules on the memory and the processor, with the built-in GIF renderer
+            # The performance rules on the memory, the processor and the graphics load, with the built-in GIF renderer
             a_processor_rule_pauses_the_wallpaper
             a_memory_rule_pauses_the_wallpaper
+            a_graphics_rule_samples_the_selected_adapter
             a_rule_change_from_the_portal_takes_effect_at_once
             # The Heavy pause, which the Memory rule starts
             a_heavy_pause_keeps_the_picture_and_releases_mpv

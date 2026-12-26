@@ -117,8 +117,6 @@ pub enum Need {
     Vlc,
     /// The audio sessions of other programs and of the wallpaper.
     AudioSessions,
-    /// The load of the graphics adapter: its performance rule.
-    Graphic,
     /// Network and ping readings: the Network rule and the system data a page gets.
     Network,
     /// libmpv beside the program, which macOS has once `cargo xtask fetch-engines` placed it.
@@ -162,7 +160,6 @@ pub fn needs(test: &str, need: Need) -> bool {
             return false;
         }
         Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
-        Need::Graphic => ("the load of the graphics adapter is not read on macOS yet", "D"),
         Need::Network => ("network readings are not read on macOS yet", "D"),
     };
     say(format_args!("{test}: skipped on macOS, {reason}, Round {round}"));

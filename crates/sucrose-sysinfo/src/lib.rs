@@ -12,6 +12,8 @@ mod audio;
 mod date;
 mod graphic;
 #[cfg(target_os = "macos")]
+mod mac_registry;
+#[cfg(target_os = "macos")]
 mod mac_sysctl;
 mod media;
 mod memory;

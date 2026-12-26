@@ -1,13 +1,17 @@
 //! The Graphic group: the legacy `GetGraphicInfo` object, and the load of one graphics adapter that the Graphic rule
-//! reads. The load is the PDH counter `GPU Engine\Utilization Percentage`, summed over the 3D engines of the adapter
-//! (the instances whose name ends in `engtype_3D` and contains the adapter's LUID), clamped to a percentage, with the
-//! running minimum and maximum the legacy code keeps. The instance list is read again on every sample, so a process
-//! that starts using the GPU is counted.
+//! reads, clamped to a percentage, with the running minimum and maximum the legacy code keeps. On Windows the load is
+//! the PDH counter `GPU Engine\Utilization Percentage`, summed over the 3D engines of the adapter (the instances whose
+//! name ends in `engtype_3D` and contains the adapter's LUID); the instance list is read again on every sample, so a
+//! process that starts using the GPU is counted. On macOS it is what the adapter's driver reports for the whole device
+//! in the `PerformanceStatistics` of its IOKit accelerator, so it is not the 3D engines alone, and a driver that
+//! reports none gives no load.
 
 use serde_json::{Value, json};
 
 use crate::{SysInfoError, float};
 
+/// The vendor id of Apple's GPUs.
+const VENDOR_APPLE: u32 = 0x106B;
 /// The PCI vendor id of AMD.
 const VENDOR_AMD: u32 = 0x1002;
 /// The PCI vendor id of Intel.
@@ -33,11 +37,12 @@ pub struct GraphicTarget {
     pub vendor_id: u32,
 }
 
-/// The `Manufacturer` text of a vendor id: AMD, Intel, NVIDIA, Microsoft, else Unknown.
+/// The `Manufacturer` text of a vendor id: AMD, Apple, Intel, NVIDIA, Microsoft, else Unknown.
 #[must_use]
 pub fn vendor_name(vendor_id: u32) -> &'static str {
     match vendor_id {
         VENDOR_AMD => "AMD",
+        VENDOR_APPLE => "Apple",
         VENDOR_INTEL => "Intel",
         VENDOR_NVIDIA => "NVIDIA",
         VENDOR_MICROSOFT => "Microsoft",
@@ -82,20 +87,34 @@ pub(crate) fn summed_load<S: AsRef<str>>(instances: impl IntoIterator<Item = (S,
 /// part first (`os_macos/gpu.rs` and `gpu_mac.rs` of sucrose-platform). `None` for any other text.
 #[cfg(any(target_os = "macos", test))]
 fn registry_id(luid: &str) -> Option<u64> {
-    let _ = luid;
-    None
+    let half = |text: &str| {
+        let digits = text.strip_prefix("0x")?;
+        // Checked here because `from_str_radix` also takes a sign.
+        let eight = digits.len() == 8 && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+        eight.then(|| u32::from_str_radix(digits, 16).ok()).flatten()
+    };
+    let (high, low) = luid.split_once('_')?;
+    Some(u64::from(half(high)?) << 32 | u64::from(half(low)?))
 }
+
+/// The names a macOS GPU driver publishes its load under, in `PerformanceStatistics`, the first one there is taken:
+/// Stats (exelban/stats, `Modules/GPU/reader.swift`) reads "Device Utilization %" and then "GPU Activity(%)" (older AMD
+/// and Intel drivers), fastfetch (`detection/gpu/gpu_apple.c`) the first, and sysinfo (`unix/apple/gpu.rs`) the first and
+/// then "Device Utilization". Apple documents none of them.
+#[cfg(any(target_os = "macos", test))]
+const UTILIZATION_KEYS: [&str; 3] = ["Device Utilization %", "Device Utilization", "GPU Activity(%)"];
 
 /// The load among the numbers a driver publishes in `PerformanceStatistics`, which `number` reads by name.
 #[cfg(any(target_os = "macos", test))]
 fn utilization(number: &dyn Fn(&str) -> Option<i64>) -> Option<f32> {
-    let _ = number;
-    None
+    let percent = UTILIZATION_KEYS.iter().find_map(|key| number(key))?;
+    // 0 to 100 is held exactly by a single-precision number.
+    Some(percent.clamp(0, 100) as f32)
 }
 
 /// Keeps the figures between samples and writes the legacy object.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct Tracker {
     name: String,
     manufacturer: &'static str,
@@ -105,7 +124,7 @@ pub(crate) struct Tracker {
     min: f32,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Tracker {
     /// The legacy initial figures: nothing sampled, the minimum at 100, the name and manufacturer of the adapter when it
     /// is known.
@@ -240,13 +259,91 @@ impl GraphicSampler {
     }
 }
 
+/// Reads the load of one graphics adapter. It holds the adapter's IOKit accelerator and the running figures, so it
+/// exists only while an armed rule or a page needs the load (D-24) and releases the accelerator when dropped.
+#[cfg(target_os = "macos")]
+pub struct GraphicSampler {
+    target: GraphicTarget,
+    accelerator: crate::mac_registry::Entry,
+    tracker: Tracker,
+}
+
+#[cfg(target_os = "macos")]
+impl GraphicSampler {
+    /// Takes the accelerator of the adapter: the `IOAccelerator` service whose registry entry id is the one in `luid`
+    /// (the Metal device's registry id), else the only accelerator there is.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when no accelerator has the id and there is not exactly one.
+    pub fn new(luid: &str, name: &str, vendor_id: u32) -> Result<Self, SysInfoError> {
+        let mut accelerators = crate::mac_registry::services(c"IOAccelerator");
+        let found =
+            registry_id(luid).and_then(|wanted| accelerators.iter().position(|entry| entry.id() == Some(wanted)));
+        let index = match found {
+            Some(index) => index,
+            None if accelerators.len() == 1 => 0,
+            None => {
+                return Err(SysInfoError::Os {
+                    call: "IOServiceGetMatchingServices",
+                    message: "no accelerator matches the adapter".to_owned(),
+                });
+            }
+        };
+        let target = GraphicTarget {
+            name: name.to_owned(),
+            luid: luid.to_owned(),
+            vendor_id,
+        };
+        Ok(Self {
+            tracker: Tracker::new(Some(&target)),
+            target,
+            accelerator: accelerators.swap_remove(index),
+        })
+    }
+
+    /// The adapter this sampler measures.
+    #[must_use]
+    pub fn target(&self) -> &GraphicTarget {
+        &self.target
+    }
+
+    /// How many sources the load is read from: the one accelerator.
+    #[must_use]
+    pub fn instances(&self) -> usize {
+        1
+    }
+
+    /// The load of the adapter in percent, 0..=100, as its driver reports it now. The first reading is a load already.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when the driver publishes no statistics or none of the names a load has.
+    pub fn load(&mut self) -> Result<f32, SysInfoError> {
+        self.accelerator
+            .dictionary("PerformanceStatistics")
+            .and_then(|statistics| utilization(&|key| statistics.number(key)))
+            .ok_or_else(|| SysInfoError::Os {
+                call: "IORegistryEntryCreateCFProperty",
+                message: "the driver reports no utilization".to_owned(),
+            })
+    }
+
+    /// Takes a reading and returns the group. A reading that fails keeps the figures it has, so a driver without a
+    /// load leaves `State` false.
+    pub fn sample(&mut self) -> Value {
+        if let Ok(load) = self.load() {
+            self.tracker.record(load);
+        }
+        self.tracker.payload()
+    }
+}
+
 /// Reads the load of one graphics adapter (not available on this OS).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct GraphicSampler {
     target: GraphicTarget,
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl GraphicSampler {
     /// Opens the counters.
     ///
@@ -428,7 +525,12 @@ mod tests {
     #[test]
     fn the_utilization_is_taken_from_the_first_key_a_driver_has() {
         let load = |statistics: &[(&str, i64)]| {
-            utilization(&|key| statistics.iter().find(|(name, _)| *name == key).map(|(_, value)| *value))
+            utilization(&|key| {
+                statistics
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
+            })
         };
 
         let all = [

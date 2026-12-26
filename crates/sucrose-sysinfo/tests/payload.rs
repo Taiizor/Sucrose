@@ -7,12 +7,13 @@
 use std::{thread, time::Duration};
 
 use serde_json::Value;
+#[cfg(not(target_os = "macos"))]
+use sucrose_sysinfo::GraphicSampler;
 use sucrose_sysinfo::{
-    DiskThroughput, DriveRow, GraphicSampler, NetworkReading, PingSend, PowerSources, ProcessorSampler,
-    StorageReadings, battery_snapshot, battery_unavailable, bios_snapshot, bios_unavailable, graphic_unavailable,
-    memory_snapshot, memory_unavailable, motherboard_snapshot, motherboard_unavailable, network_snapshot,
-    network_unavailable, processor_unavailable, read_power_sources, storage_snapshot, storage_unavailable,
-    storage_units,
+    DiskThroughput, DriveRow, NetworkReading, PingSend, PowerSources, ProcessorSampler, StorageReadings,
+    battery_snapshot, battery_unavailable, bios_snapshot, bios_unavailable, graphic_unavailable, memory_snapshot,
+    memory_unavailable, motherboard_snapshot, motherboard_unavailable, network_snapshot, network_unavailable,
+    processor_unavailable, read_power_sources, storage_snapshot, storage_unavailable, storage_units,
 };
 #[cfg(windows)]
 use sucrose_sysinfo::{GraphicTarget, SysInfoError, resolve_adapter};
@@ -437,7 +438,7 @@ fn other_systems_report_the_battery_sources_as_unsupported() {
     ));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn other_systems_report_the_graphic_counters_as_unsupported() {
     assert!(matches!(

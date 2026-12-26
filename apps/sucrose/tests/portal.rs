@@ -4861,9 +4861,15 @@ fn a_processor_rule_pauses_the_wallpaper() {
 #[allow(clippy::print_stderr)]
 fn a_graphics_rule_samples_the_selected_adapter() {
     const NAME: &str = "a_graphics_rule_samples_the_selected_adapter";
-    if !service_runs(NAME) || !needs(NAME, Need::Graphic) {
+    const NO_ADAPTER: &str = "no graphics adapter to measure";
+    const NO_LOAD: &str = "the graphics load could not be read";
+    if !service_runs(NAME) {
         return;
     }
+    // Where the GPU's driver reports no utilization (the hosted Macs: `SUCROSE_TEST_GPU_LOAD=none`, rust.yml from the
+    // probe's d_gpu) there is no load to sample, and the warning that says so stands for the sample. Elsewhere only a
+    // sample passes.
+    let excused = std::env::var("SUCROSE_TEST_GPU_LOAD").is_ok_and(|value| value == "none");
     let service = TestService::start_logging(
         "graphics-rule",
         &json!({
@@ -4888,9 +4894,14 @@ fn a_graphics_rule_samples_the_selected_adapter() {
         );
     }
 
+    let sample = |line: &str| line.contains("graphics load sampled") || excused && line.contains(NO_LOAD);
     let log = wait_for_service_log(&service, "a graphics load sample", |log| {
-        log.contains("graphics load sampled")
+        log.lines().any(sample) || excused && log.contains(NO_ADAPTER)
     });
+    if excused && log.contains(NO_ADAPTER) {
+        eprintln!("{NAME}: {NO_ADAPTER}, and SUCROSE_TEST_GPU_LOAD=none");
+        return;
+    }
     let chosen = log
         .lines()
         .find(|line| line.contains("graphics adapter chosen"))
@@ -4901,10 +4912,7 @@ fn a_graphics_rule_samples_the_selected_adapter() {
         .unwrap_or_default()
         .to_owned();
     assert!(!saved.is_empty(), "the chosen adapter was saved");
-    let sampled = log
-        .lines()
-        .find(|line| line.contains("graphics load sampled"))
-        .expect("the line was just found");
+    let sampled = log.lines().find(|line| sample(line)).expect("the line was just found");
     eprintln!("{NAME}: {sampled}");
     assert!(
         sampled.contains(&saved),
