@@ -183,6 +183,17 @@ Not run: every macOS test, every ignored service test (also on Windows), `cargo 
 - A Task 2 verify run died with `rustc-LLVM ERROR: out of memory`; with `CARGO_BUILD_JOBS=1` and `2` it went through. Not a code error.
 - The first re-run of Task 1's verify after its commit failed in rustc with "only metadata stub found for `rlib` dependency `core`". The same commands passed on the next runs without a change. The cause was not found.
 
+## Post-execution review
+
+Three warnings and five minor findings, all held and applied; the sources (configd's SCNetworkInterface.c) were read again. Nothing of it has run on a Mac.
+
+- `d3fc2b84`: a label holds the BSD name once (macOS writes "Ethernet Adapter (en4)" itself), in one form for good; the Portal compares whole texts.
+- `dd557aee`: without a chosen adapter nothing is saved on macOS; `ThroughputSampler` takes the stored name and follows the default route every 10 s (IPv4, IPv6, most traffic, en0), for the rule and the hub. The interface list is waited for 2 s at most, on its own thread, and never on the service loop for the rule. Serial ports are left out. The hub's Network test runs on macOS.
+- `34e2c692`: SystemNetwork State and Online in the nine-group test, the farthest host for the ping rule, pictures of the WKWebView test.
+- Ask the log of push 2 for `network labels=[...] list_ms=` and `ping host=... round_trip=`.
+- Not proven: the VPN, IPv6-only and first-minutes-after-a-start cases (a real Mac only).
+- Changed names: `NetworkTarget::adapter` is an `Option`; new `sucrose_sysinfo::SAMPLER_FINDS_ADAPTER`, `ThroughputSampler::adapter`, `RULE_ADAPTERS`, `farthest_host`.
+
 ## Known Stubs
 
 None. The graphics list of `device_lists()` is empty on macOS by design; `real_device` fills it.
