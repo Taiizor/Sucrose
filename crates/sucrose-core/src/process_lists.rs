@@ -105,9 +105,12 @@ pub const VIRTUAL_APPS: &[&str] = &[
     "SbieSvc.exe",
 ];
 
-/// The remote-control programs of macOS (06-CONTEXT D-64 (3)). The names are those of the executables. A program that
-/// runs all the time once its product is installed or switched on is not here, see [`ALWAYS_RUNNING_MACOS`]: a session
-/// into this Mac through such a product does not make the Remote rule true, one through macOS Screen Sharing does.
+/// The remote-control programs of macOS (06-CONTEXT D-64 (3)). The names are those of the executables. The programs in
+/// [`ALWAYS_RUNNING_MACOS`] are not here: a session into this Mac through one of them does not make the Remote rule true,
+/// one through macOS Screen Sharing does. Four names of this list also belong to a program that runs all the time as the
+/// signed-in user, and the Remote rule then holds all the time: RustDesk with its service installed (`RustDesk --server`,
+/// its LaunchAgent), probably AnyDesk and TeamViewer (each installs a LaunchAgent; not checked on a Mac), and `parsecd`,
+/// which is Parsec's program and also a part of macOS (`CoreParsec.framework/parsecd`, Siri Suggestions).
 pub const REMOTE_TOOLS_MACOS: &[&str] = &[
     "AnyDesk",
     "TeamViewer",
@@ -140,7 +143,9 @@ pub const VIRTUAL_APPS_MACOS: &[&str] = &[
     "prl_vm_app",
     "prl_macvm_app",
     "VMware Fusion", // not checked on a Mac
-    "vmware-vmx",    // not checked on a Mac
+    // Not checked on a Mac. VMware calls it a process of root, and only programs of the signed-in user count: a virtual
+    // machine that runs without the Fusion window probably does not make the rule true.
+    "vmware-vmx",
     "UTM",
     "QEMULauncher",
     "VirtualBox",
@@ -161,8 +166,8 @@ pub const VIRTUAL_APPS_MACOS: &[&str] = &[
     "MuMuPlayer",                       // not checked on a Mac
 ];
 
-/// What is left out of the macOS lists because it runs all the time once its product is installed or switched on, so
-/// that an installed product alone never holds a rule for ever (06-CONTEXT D-64 (3)): the Chrome Remote Desktop host and
+/// What is left out of the macOS lists because it runs all the time once its product is installed or switched on and
+/// would hold a rule for ever (06-CONTEXT D-64 (3)); [`REMOTE_TOOLS_MACOS`] says which listed names still can: the Chrome Remote Desktop host and
 /// its helpers, the RealVNC servers and agents, Splashtop Streamer, JumpConnect, the NoMachine server, TeamViewer's
 /// service, Apple's Remote Management agent, and the Parallels and VirtualBox services.
 pub const ALWAYS_RUNNING_MACOS: &[&str] = &[

@@ -73,6 +73,9 @@ impl ProcessWatch {
 /// The length of `struct xinpgen`, which starts the table and closes it; its first word is that length.
 #[cfg(any(target_os = "macos", test))]
 const HEADER: usize = 24;
+/// Where `xinpgen` holds how many connections follow.
+#[cfg(any(target_os = "macos", test))]
+const ANNOUNCED: usize = 4;
 /// The kind of an `xinpcb_n` item.
 #[cfg(any(target_os = "macos", test))]
 const INPUT_BLOCK: u32 = 0x010;
@@ -90,9 +93,9 @@ const STATE: usize = 36;
 const ESTABLISHED: u32 = 4;
 
 /// Whether `table` holds an established connection whose local port is `local_port`; `None` when the table is not of the
-/// layout above. An item starts with its length and its kind and the next one follows at the next multiple of 8; an
-/// item no longer than the header ends the table, as `netstat` reads it. A connection is one item of each of several
-/// kinds, of which the two named above are read.
+/// layout above, or when its header announces connections and none could be read. An item starts with its length and its
+/// kind and the next one follows at the next multiple of 8; an item no longer than the header ends the table, as
+/// `netstat` reads it. A connection is one item of each of several kinds, of which the two named above are read.
 #[cfg(any(target_os = "macos", test))]
 fn established(table: &[u8], local_port: u16) -> Option<bool> {
     let word = |at: usize| -> Option<u32> {
@@ -102,6 +105,8 @@ fn established(table: &[u8], local_port: u16) -> Option<bool> {
     if table.len() < HEADER || usize::try_from(word(0)?).ok()? != HEADER {
         return None;
     }
+    let announced = word(ANNOUNCED)?;
+    let mut read = false;
     let (mut port, mut state) = (None, None);
     let mut at = HEADER;
     while let (Some(length), Some(kind)) = (word(at), word(at + 4)) {
@@ -129,6 +134,7 @@ fn established(table: &[u8], local_port: u16) -> Option<bool> {
             _ => {}
         }
         if let (Some(local), Some(now)) = (port, state) {
+            read = true;
             if local == local_port && now == ESTABLISHED {
                 return Some(true);
             }
@@ -136,7 +142,7 @@ fn established(table: &[u8], local_port: u16) -> Option<bool> {
         }
         at = at.checked_add(length.checked_next_multiple_of(8)?)?;
     }
-    Some(false)
+    (read || announced == 0).then_some(false)
 }
 
 /// The processes and the table of connections of a Mac. No call here needs a permission or an administrator.
@@ -153,7 +159,7 @@ mod mac {
     const PROC_UID_ONLY: u32 = 4;
     /// The program of Apple's Screen Sharing server, which `launchd` starts when somebody connects (06-PROBE.md,
     /// d_apple_names, d_screen_sharing). It runs as root.
-    const SCREEN_SHARING: &str =
+    pub(super) const SCREEN_SHARING: &str =
         "/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd";
     /// The port Screen Sharing is reached at.
     const SCREEN_SHARING_PORT: u16 = 5900;
@@ -483,6 +489,31 @@ mod table_tests {
     }
 
     #[test]
+    fn a_table_whose_connections_cannot_be_read_is_not_known() {
+        // The kinds have other numbers: the header announces a connection and no pair is found.
+        let mut renumbered = Vec::new();
+        item(&mut renumbered, HEADER, 0);
+        renumbered[4..8].copy_from_slice(&1_u32.to_ne_bytes());
+        item(&mut renumbered, 104, 0x400);
+        item(&mut renumbered, 204, 0x800);
+        item(&mut renumbered, HEADER, 0);
+        assert_eq!(established(&renumbered, PORT), None);
+
+        // An item no longer than the header in front ends the table before its first connection.
+        let mut in_front = Vec::new();
+        item(&mut in_front, HEADER, 0);
+        in_front[4..8].copy_from_slice(&1_u32.to_ne_bytes());
+        item(&mut in_front, 16, 0x400);
+        connection(&mut in_front, PORT, ESTABLISHED, IPV4);
+        assert_eq!(established(&in_front, PORT), None);
+
+        // One that was read is enough, whatever the header says.
+        let mut known = table(&[(PORT, LISTEN, IPV4)]);
+        known[4..8].copy_from_slice(&2_u32.to_ne_bytes());
+        assert_eq!(established(&known, PORT), Some(false));
+    }
+
+    #[test]
     fn a_cut_item_an_empty_one_and_an_unknown_kind_do_no_harm() {
         let whole = table(&[(PORT, ESTABLISHED, IPV4)]);
         for length in 0..=whole.len() {
@@ -547,6 +578,16 @@ mod macos_tests {
             assert_eq!(listening, Some(false), "{family}: a listener is no session");
             assert_eq!(connected, Some(true), "{family}: the connection is found");
         }
+    }
+
+    #[test]
+    fn the_screen_sharing_server_is_where_it_is_looked_for() {
+        // It does not run on a hosted Mac, so a wrong path would read as "no session" there.
+        assert!(
+            std::path::Path::new(mac::SCREEN_SHARING).is_file(),
+            "{} is not on this Mac",
+            mac::SCREEN_SHARING
+        );
     }
 
     #[test]
