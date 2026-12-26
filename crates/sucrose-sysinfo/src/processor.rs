@@ -132,25 +132,51 @@ impl Tracker {
 #[cfg(any(target_os = "macos", test))]
 type Ticks = [u32; 4];
 
+/// The ticks of one processor between two readings; `None` when a counter stepped back.
+///
+/// The counters are 32 bits wide and start at 0 again, so each difference is taken by wrapping, and one of half that range
+/// or more (248 days of ticks) is a step back. macOS reads a processor's idle time and the time stamp of its idle phase one
+/// after the other without a lock (`recount_processor_usage` in XNU's osfmk/kern/recount.c): a processor that wakes up in
+/// between is reported without the phase the reading before had counted.
+#[cfg(any(target_os = "macos", test))]
+fn ticks_between(before: &Ticks, after: &Ticks) -> Option<Ticks> {
+    let ticks: Ticks = std::array::from_fn(|state| after[state].wrapping_sub(before[state]));
+    ticks.iter().all(|count| *count < 1 << 31).then_some(ticks)
+}
+
 /// The load in percent of the processors counted in `before` and `after`, two readings of their ticks: the busy ticks over
-/// all ticks between them. `None` when no counter moved.
+/// all ticks between them. A processor whose counter stepped back is left out. `None` when no counter moved.
 #[cfg(any(target_os = "macos", test))]
 fn load(before: &[Ticks], after: &[Ticks]) -> Option<f32> {
     let (mut busy, mut all) = (0_u64, 0_u64);
-    for (before, after) in before.iter().zip(after) {
-        // The counters are 32 bits wide and start at 0 again, so each difference is taken by wrapping.
-        let [user, system, idle, nice] =
-            std::array::from_fn(|state| u64::from(after[state].wrapping_sub(before[state])));
+    for ticks in before
+        .iter()
+        .zip(after)
+        .filter_map(|(before, after)| ticks_between(before, after))
+    {
+        let [user, system, idle, nice] = ticks.map(u64::from);
         busy += user + system + nice;
         all += user + system + idle + nice;
     }
     (all > 0).then(|| (busy as f64 * 100.0 / all as f64) as f32)
 }
 
+/// The reading the next one is compared with: `after`, but still `before` for a processor whose counter stepped back. The
+/// next reading has the missing idle phase again, and compared with `after` it would count that whole phase as one second.
+#[cfg(any(target_os = "macos", test))]
+fn newest(before: &[Ticks], mut after: Vec<Ticks>) -> Vec<Ticks> {
+    for (before, after) in before.iter().zip(&mut after) {
+        if ticks_between(before, after).is_none() {
+            *after = *before;
+        }
+    }
+    after
+}
+
 #[cfg(any(target_os = "macos", test))]
 impl Tracker {
-    /// Takes one sample from two readings of every core's ticks. A core without new ticks keeps its last load, and so
-    /// does the whole processor when no core has any.
+    /// Takes one sample from two readings of every core's ticks. A core without new ticks, or with a counter that stepped
+    /// back, keeps its last load, and so does the whole processor when no core has new ones.
     pub(crate) fn record_ticks(&mut self, before: &[Ticks], after: &[Ticks]) {
         let cores: Vec<(usize, f32)> = before
             .iter()
@@ -547,7 +573,7 @@ impl ProcessorSampler {
         {
             self.collected = std::time::Instant::now();
             self.tracker.record_ticks(&self.ticks, &ticks);
-            self.ticks = ticks;
+            self.ticks = newest(&self.ticks, ticks);
         }
         self.tracker.payload()
     }
@@ -647,6 +673,35 @@ mod tests {
         let one = [after[0], [110, 10, 80, 0]];
         tracker.record_ticks(&after, &one);
         assert_eq!(loads(&tracker), (Some(100.0), Some(60.0), Some(100.0)));
+    }
+
+    #[test]
+    fn a_counter_that_steps_back_gives_no_load_and_no_jump_afterwards() {
+        // 30 of 100 ticks busy per second. The second reading of the first core lacks 40 s of idle time that the reading
+        // before had counted.
+        let start: [Ticks; 2] = [[100, 50, 9_000, 0]; 2];
+        let back: [Ticks; 2] = [[130, 50, 5_000, 0], [130, 50, 9_070, 0]];
+        let later: [Ticks; 2] = [[160, 50, 9_140, 0]; 2];
+
+        assert_eq!(
+            load(&start[..1], &back[..1]),
+            None,
+            "neither a wrap nor busy ticks alone"
+        );
+        assert_eq!(load(&start, &back), Some(30.0), "the other core still counts");
+
+        let mut tracker = Tracker::new(Some(info()), 2);
+        tracker.record(30.0, &[(0, 30.0), (1, 30.0)]);
+        tracker.record_ticks(&start, &back);
+        let kept = newest(&start, back.to_vec());
+        assert_eq!(kept, [start[0], back[1]]);
+        tracker.record_ticks(&kept, &later);
+
+        let value = tracker.payload();
+        for figure in ["Now", "Min", "Max", "CoresNow", "CoresMin", "CoresMax"] {
+            assert_eq!(value[figure].as_f64(), Some(30.0), "{figure}: {value}");
+        }
+        assert_eq!(value["Cores"][0]["Now"].as_f64(), Some(30.0));
     }
 
     #[cfg(target_os = "macos")]
