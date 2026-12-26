@@ -12,6 +12,10 @@
 //     round-c-cef covered <side bundle> <page>   the page uncovered, half and fully covered by another process
 //     round-c-cef end <side bundle> <page>       start a second host, SIGKILL it and time the end of its helpers
 //     round-c-cef stay <side bundle> <page>      the host that "end" kills; it prints no result
+//     round-c-cef media <side bundle> <page> [made-up]
+//                                                a page asks for the microphone, the camera and the screen (plan 06-53,
+//                                                06-CONTEXT D-61): what the permission handler is called with, and what the
+//                                                page gets. "made-up" gives Chromium its own made-up devices
 //     <helper app> --type=...                    a Chromium child process
 //
 // The program writes <page> itself and serves it as https://sucrose.probe/index.html, so that the page has cookies.
@@ -47,6 +51,7 @@
 #include "include/cef_browser.h"
 #include "include/cef_client.h"
 #include "include/cef_cookie.h"
+#include "include/cef_permission_handler.h"
 #include "include/cef_scheme.h"
 #include "include/cef_stream.h"
 #include "include/wrapper/cef_library_loader.h"
@@ -61,6 +66,11 @@ static void probeLoadError(int code, const std::string& text);
 static void probeDoClose(void* view);
 static void probeClosed();
 static void probeTerminated(int status, int code);
+static void probeMediaAsked(uint32_t requested, bool cancelled);
+
+// Set by main for the check "media", before CEF starts. The other checks leave both off.
+static bool gMediaCheck = false;
+static bool gMadeUp = false;
 
 // ---- CEF classes (begin) ----
 
@@ -78,7 +88,16 @@ class ProbeApp : public CefApp, public CefBrowserProcessHandler {
     // Cast discovery looks for devices on the local network, which macOS asks the user about.
     std::string disabled = command_line->GetSwitchValue("disable-features").ToString();
     disabled += disabled.empty() ? "" : ",";
-    command_line->AppendSwitchWithValue("disable-features", disabled + "MediaRouter,DialMediaRouteProvider");
+    disabled += "MediaRouter,DialMediaRouteProvider";
+    if (gMediaCheck) {
+      // Chromium's own DNS client made macOS ask about the local network on the arm64 images in Round C.
+      disabled += ",AsyncDns";
+    }
+    command_line->AppendSwitchWithValue("disable-features", disabled);
+    if (gMadeUp) {
+      // Made-up devices only. use-fake-ui-for-media-stream would answer in place of the permission handler.
+      command_line->AppendSwitch("use-fake-device-for-media-stream");
+    }
   }
 
   void OnContextInitialized() override { probeContextReady(); }
@@ -94,6 +113,7 @@ class ProbeClient : public CefClient,
                     public CefDisplayHandler,
                     public CefLoadHandler,
                     public CefLifeSpanHandler,
+                    public CefPermissionHandler,
                     public CefRequestHandler {
  public:
   ProbeClient() = default;
@@ -102,6 +122,32 @@ class ProbeClient : public CefClient,
   CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
   CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
   CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+
+  // Only the check "media" answers permission requests; without a handler the default of the Alloy style stands.
+  CefRefPtr<CefPermissionHandler> GetPermissionHandler() override {
+    if (!gMediaCheck) {
+      return nullptr;
+    }
+    return this;
+  }
+
+  // Refuses whatever asks for the screen, else allows exactly what was asked for.
+  bool OnRequestMediaAccessPermission(CefRefPtr<CefBrowser> browser,
+                                      CefRefPtr<CefFrame> frame,
+                                      const CefString& requesting_origin,
+                                      uint32_t requested_permissions,
+                                      CefRefPtr<CefMediaAccessCallback> callback) override {
+    const uint32_t desktop =
+        CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE | CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE;
+    const bool cancel = (requested_permissions & desktop) != 0;
+    probeMediaAsked(requested_permissions, cancel);
+    if (cancel) {
+      callback->Cancel();
+    } else {
+      callback->Continue(requested_permissions);
+    }
+    return true;
+  }
 
   bool OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                         cef_log_severity_t level,
@@ -858,6 +904,9 @@ static double gStart = 0;
 static int gReportNumber = 0;
 static NSString* gWanted = nil;
 static NSDictionary* gReport = nil;
+// The request of the media page that runs now, and what the permission handler was called with during each.
+static NSString* gAsking = nil;
+static NSMutableDictionary* gAsked = nil;
 
 static void probeContextReady() {
   gContextReady = true;
@@ -901,6 +950,12 @@ static void probeTerminated(int status, int code) {
   setFact(@"renderer_terminated", [NSString stringWithFormat:@"status %d, code %d", status, code]);
 }
 
+static void probeMediaAsked(uint32_t requested, bool cancelled) {
+  NSString* name = gAsking ? gAsking : @"unasked";
+  gAsked[name] = @{@"bits" : @(requested), @"answer" : cancelled ? @"cancelled" : @"continued"};
+  setFact(@"handler_calls", [gAsked copy]);
+}
+
 static const char* const kPage = R"HTML(<!doctype html>
 <html><body style="margin:0;display:flex;width:100vw;height:100vh;overflow:hidden">
 <div style="flex:1;background:#f00"></div><div style="flex:1;background:#00f"></div>
@@ -940,6 +995,45 @@ function report(tag) {
 </script></body></html>
 )HTML";
 
+// The page of the check "media": each request is started by the program and has 15 s, the one for getDisplayMedia by a
+// click. Every track is stopped at once; no label and no device id is read.
+static const char* const kMediaPage = R"HTML(<!doctype html>
+<html><body style="margin:0;width:100vw;height:100vh;background:#333">
+<script>
+var results = {secure: window.isSecureContext, devices: typeof navigator.mediaDevices,
+  visibility: document.visibilityState};
+function ask(name, start) {
+  var request;
+  try { request = start(); } catch (error) { results[name] = error.name; return; }
+  results[name] = 'waiting';
+  var done = false;
+  function finish(word) { if (!done) { done = true; results[name] = word; } }
+  setTimeout(function () { finish('open'); }, 15000);
+  request.then(function (stream) {
+    var track = stream.getTracks()[0];
+    var word = track ? 'track ' + track.readyState : 'no track';
+    stream.getTracks().forEach(function (each) { each.stop(); });
+    finish(word);
+  }, function (error) { finish(error.name); });
+}
+function askAudio() { ask('audio', function () { return navigator.mediaDevices.getUserMedia({audio: true}); }); }
+function askVideo() { ask('video', function () { return navigator.mediaDevices.getUserMedia({video: true}); }); }
+function askDesktop() {
+  ask('desktop', function () {
+    return navigator.mediaDevices.getUserMedia({audio: false, video: {mandatory: {chromeMediaSource: 'desktop'}}});
+  });
+}
+document.addEventListener('click', function () {
+  results.clicked = true;
+  ask('display', function () { return navigator.mediaDevices.getDisplayMedia({video: true}); });
+});
+function report(tag) { console.log('probe ' + tag + ' ' + JSON.stringify(results)); }
+</script></body></html>
+)HTML";
+
+// What startCef writes and serves; the check "media" puts its own page here.
+static const char* gPageText = kPage;
+
 // Asks the page for its counters.
 static NSDictionary* pageReport(void) {
   if (!gBrowser) {
@@ -965,7 +1059,7 @@ static NSDictionary* pageReport(void) {
 // Loads the framework out of the side bundle, makes the application, starts CEF and serves the page. The application is
 // made before the framework is loaded unless ROUND_C_APP says "after".
 static bool startCef(NSString* side, NSString* page, NSString* cache, char* argv[]) {
-  NSString* html = [NSString stringWithUTF8String:kPage];
+  NSString* html = [NSString stringWithUTF8String:gPageText];
   if (![html writeToFile:page atomically:YES encoding:NSUTF8StringEncoding error:nil]) {
     setFact(@"error", @"the page was not written");
     return false;
@@ -1021,7 +1115,7 @@ static bool startCef(NSString* side, NSString* page, NSString* cache, char* argv
             return gContextReady;
           })));
   setFact(@"page_served", @(CefRegisterSchemeHandlerFactory("https", "sucrose.probe",
-                                                              new PageFactory(std::string(kPage)))));
+                                                              new PageFactory(std::string(gPageText)))));
   return true;
 }
 
@@ -1313,6 +1407,70 @@ static void checkEnd(NSString* side, NSString* page) {
   reportDialogs(gDialogsBefore);
 }
 
+// One request of the media page: started by the program, or by a click for getDisplayMedia, which needs a gesture.
+static NSDictionary* mediaRequest(NSString* name, NSString* script) {
+  gAsking = name;
+  if (script) {
+    CefRefPtr<CefFrame> frame = gBrowser->GetMainFrame();
+    frame->ExecuteJavaScript(script.UTF8String, frame->GetURL(), 0);
+  } else {
+    CefMouseEvent event;
+    event.x = 50;
+    event.y = 50;
+    CefRefPtr<CefBrowserHost> host = gBrowser->GetHost();
+    host->SendMouseClickEvent(event, MBT_LEFT, false, 1);
+    host->SendMouseClickEvent(event, MBT_LEFT, true, 1);
+  }
+  NSString* word = nil;
+  // The page gives up after 15 s; a moment more for its answer to arrive.
+  double limit = now() + 17;
+  while (now() < limit) {
+    pump(0.5);
+    id value = pageReport()[name];
+    if ([value isKindOfClass:[NSString class]] && ![value isEqualToString:@"waiting"]) {
+      word = value;
+      break;
+    }
+  }
+  NSDictionary* handler = gAsked[name];
+  NSDictionary* result = @{
+    @"bits" : handler ? handler[@"bits"] : @"not called",
+    @"answer" : handler ? handler[@"answer"] : @"none",
+    @"page" : word ? word : @"no answer",
+  };
+  setFact(name, result);
+  return result;
+}
+
+static void checkMedia(NSString* side, NSString* page, NSString* cache, char* argv[]) {
+  gPageText = kMediaPage;
+  gAsked = [NSMutableDictionary dictionary];
+  setFact(@"made_up_devices", @(gMadeUp));
+  startWatcher();
+  if (!startCef(side, page, cache, argv)) {
+    reportDialogs(gDialogsBefore);
+    return;
+  }
+  NSWindow* window = desktopWindow(NSMakeRect(100, 100, 640, 360));
+  [window orderFrontRegardless];
+  if (openPage(window)) {
+    pump(1);
+    NSDictionary* first = pageReport();
+    setFact(@"page", first);
+    mediaRequest(@"audio", @"askAudio()");
+    mediaRequest(@"video", @"askVideo()");
+    mediaRequest(@"desktop", @"askDesktop()");
+    mediaRequest(@"display", nil);
+    // A handler that was called for no request of its own stands here too.
+    setFact(@"handler_calls", [gAsked copy]);
+    setFact(@"page_at_end", pageReport());
+  }
+  stopCef();
+  [window orderOut:nil];
+  [window close];
+  reportDialogs(gDialogsBefore);
+}
+
 static int runHelper(int argc, char* argv[]) {
   NSString* executable = ownExecutable();
   NSString* library = [[executable stringByDeletingLastPathComponent]
@@ -1339,7 +1497,7 @@ int main(int argc, char* argv[]) {
     gResultFd = dup(1);
     dup2(2, 1);
     if (argc < 4) {
-      note(@"usage: round-c-cef host|covered|end|stay <side bundle> <page>");
+      note(@"usage: round-c-cef host|covered|end|stay|media <side bundle> <page> [made-up]");
       return 2;
     }
     NSString* mode = [NSString stringWithUTF8String:argv[1]];
@@ -1371,6 +1529,12 @@ int main(int argc, char* argv[]) {
       // This process starts no CEF; it needs an application only to read the helpers' own.
       [NSApplication sharedApplication];
       checkEnd(side, page);
+    } else if ([mode isEqualToString:@"media"]) {
+      gMediaCheck = true;
+      gMadeUp = argc > 4 && strcmp(argv[4], "made-up") == 0;
+      startWatchdog(100, false);
+      // A profile of its own, so that no run of another check has answered anything in it.
+      checkMedia(side, page, [folder stringByAppendingPathComponent:@"cef-cache-media"], argv);
     } else if ([mode isEqualToString:@"stay"]) {
       startWatchdog(150, false);
       gPrinted = true;
