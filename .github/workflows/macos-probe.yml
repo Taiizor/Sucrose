@@ -18,6 +18,8 @@ name: macOS probe
 # microphone, camera and screen, where the addresses of System Settings lead and which language a bundle is shown in.
 # Its events are posted and its windows moved on the runner only, its pages are its own files, it downloads CEF as
 # round_c did, and its permission rows stay until the runner is thrown away.
+# It asks twice what a running process learns of a new row: with the row alone, and with the notification that tccd's
+# program names for a changed access, and the distributed one of Accessibility, posted after the row.
 # Its part of 06-54 reads the sources of the system data (memory, time zone, processor, graphics, network, ping, volumes,
 # power, firmware, processes, the TCP table) beside Apple's own tools. It changes the runner's time zone and switches its
 # Screen Sharing on, and puts both back, attaches a disk image, sends one echo to 1.1.1.1 and fetches the adapter's archive
@@ -2035,7 +2037,7 @@ jobs:
           rows
       - name: "Check: desktop focus around a grant"
         if: ${{ !cancelled() }}
-        timeout-minutes: 3
+        timeout-minutes: 5
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-d.sh"
@@ -2069,6 +2071,128 @@ jobs:
           check_app ProbeI focus 25 5
           # Command W closes the Finder window.
           check round-d-input post 15 key 13 command wait 500 key 13 command
+          # The first process above read the desktop only while it had no permission. One trusted process now reads
+          # through five states; the facts carry the time of each, the rows of the check theirs.
+          mark "focus: a new process of ProbeI, after the row: the desktop, a Finder window, TextEdit"
+          check_app ProbeI focus 80 45 --watch 70 &
+          background=$!
+          up ProbeI-focus-3 rows
+          sleep 2
+          fact "focus states: the desktop clicked with no Finder window at $(date +%s)"
+          check round-d-input post 15 list Finder beside Finder
+          sleep 4
+          fact "focus states: a Finder window opened at $(date +%s)"
+          limited 10 open "$RUNNER_TEMP/finder-probe"
+          sleep 5
+          fact "focus states: the desktop clicked beside the Finder window at $(date +%s)"
+          check round-d-input post 15 list Finder beside Finder
+          sleep 4
+          fact "focus states: the Finder window in front again at $(date +%s)"
+          limited 10 open "$RUNNER_TEMP/finder-probe"
+          sleep 5
+          fact "focus states: TextEdit in front at $(date +%s)"
+          limited 20 open -a TextEdit "$RUNNER_TEMP/probe.txt"
+          sleep 5
+          fact "focus states: done at $(date +%s)"
+          wait "$background"
+          killall TextEdit
+          limited 10 open "$RUNNER_TEMP/finder-probe"
+          sleep 2
+          check round-d-input post 15 key 13 command wait 500 key 13 command
+          rows
+      # A row written into the database posts nothing to a running process, while a switch in System Settings goes
+      # through tccd. So the three cases of a running process once more, started without a row: the row, tccd anew, and
+      # then what tccd's own program names as the notification of a changed access.
+      - name: "Check: a permission with its notification"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          for program in /System/Library/PrivateFrameworks/TCC.framework/Support/tccd \
+            /System/Library/PrivateFrameworks/TCC.framework/Resources/tccd; do
+            if [ -f "$program" ]; then
+              echo "== $program"
+              strings "$program" | grep -iE 'changed'
+            else
+              echo "== not there: $program"
+            fi
+          done > "$OUT/tccd-strings.log"
+          cat "$OUT/tccd-strings.log"
+          names=$(grep -ohE 'com\.apple\.[A-Za-z0-9._-]+' "$OUT/tccd-strings.log" | grep -i 'changed' \
+            | grep -iE 'tcc|access' | sort -u | head -n 8)
+          if [ -z "$names" ]; then
+            fact "notification: tccd names none that looks like a changed access: these runs are left out"
+            exit 0
+          fi
+          fact "notification: names found in tccd: $(echo $names)"
+          # drop <service> <client>: the row of this one client leaves both databases; the image's own rows stay.
+          drop() {
+            local db
+            for db in system user; do
+              tcc_sql "$db" "DELETE FROM access WHERE service = $(sql_text "$1") AND client = $(sql_text "$2");"
+            done
+            tccd_anew
+          }
+          # notify <case>: posts each name found.
+          notify() {
+            local name status
+            for name in $names; do
+              sudo notifyutil -p "$name"
+              status=$?
+              fact "notification $1: posted $name at $(date +%s), exit $status"
+            done
+          }
+
+          drop kTCCServiceAudioCapture dev.sucrose.ProbeD
+          mark "notification: preflight in ProbeD, started without a row"
+          fact "notification preflight: started at $(date +%s)"
+          check_app ProbeD preflight 70 45 &
+          background=$!
+          sleep 5
+          grant kTCCServiceAudioCapture 2 dev.sucrose.ProbeD
+          fact "notification preflight: the row is there at $(date +%s)"
+          sleep 5
+          notify preflight
+          wait "$background"
+          drop kTCCServiceAudioCapture dev.sucrose.ProbeD
+
+          drop kTCCServiceListenEvent dev.sucrose.ProbeI
+          keys=(beside Finder wait 500)
+          for cycle in $(seq 28); do
+            keys+=(key 0 wait 700 key 123 wait 700)
+          done
+          mark "notification: the key taps of ProbeI, started without a row"
+          check_app ProbeI keys 80 50 &
+          background=$!
+          up ProbeI-keys-3 first_tap_made
+          check round-d-input post 70 "${keys[@]}" &
+          poster=$!
+          sleep 7
+          grant kTCCServiceListenEvent 2 dev.sucrose.ProbeI
+          fact "notification keys: the row is there at $(date +%s)"
+          sleep 5
+          notify keys
+          wait "$poster"
+          wait "$background"
+          killall UserNotificationCenter universalAccessAuthWarn
+
+          drop kTCCServiceAccessibility dev.sucrose.ProbeI
+          mark "notification: focus in ProbeI, started without a row"
+          check_app ProbeI focus 80 40 --watch 70 &
+          background=$!
+          sleep 8
+          grant kTCCServiceAccessibility 2 dev.sucrose.ProbeI
+          fact "notification focus: the row is there at $(date +%s)"
+          sleep 5
+          notify focus
+          sleep 5
+          # And the distributed notification that a switch for Accessibility brings.
+          posted=$(limited 20 osascript -l JavaScript -e 'ObjC.import("Foundation");
+            $.NSDistributedNotificationCenter.defaultCenter.postNotificationNameObjectUserInfoDeliverImmediately(
+              "com.apple.accessibility.api", $(), $(), true); "yes"')
+          fact "notification focus: com.apple.accessibility.api posted: ${posted:-no} at $(date +%s)"
+          wait "$background"
           rows
       - name: "Check: a page behind the desktop"
         if: ${{ !cancelled() }}
