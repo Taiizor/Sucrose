@@ -258,36 +258,82 @@ fn free_bytes(important: Option<i64>, plain: Option<i64>, blocks_available: u64,
         .unwrap_or_else(|| blocks_available.saturating_mul(block_size))
 }
 
-/// The read and write rates of a Mac's disks between two readings of their counters.
+/// What one disk of a Mac has read and written since it started.
 #[cfg(any(target_os = "macos", test))]
-fn rates(before: &[(String, u64, u64)], after: &[(String, u64, u64)], seconds: f64) -> Vec<DiskThroughput> {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct DiskCount {
+    /// Its BSD name.
+    name: String,
+    /// The bytes read.
+    read: u64,
+    /// The bytes written.
+    written: u64,
+    /// It is a mounted disk image: a file on another disk.
+    image: bool,
+}
+
+/// The shortest time a rate is measured over, in seconds: over less, one write that ends in between looks like gigabytes
+/// a second.
+#[cfg(any(target_os = "macos", test))]
+const SHORTEST_RATE: f64 = 0.1;
+
+/// The read and write rates of a Mac's disks between two readings of their counters, with their sum. A mounted disk image
+/// is a disk of its own in the list, but not in the sum: its traffic is also the traffic of the disk its file is on.
+#[cfg(any(target_os = "macos", test))]
+fn rates(before: &[DiskCount], after: &[DiskCount], seconds: f64) -> Vec<DiskThroughput> {
     let per_second = |now: u64, then: u64| {
-        if seconds > 0.0 {
+        if seconds >= SHORTEST_RATE {
             rate(now.saturating_sub(then) as f64 / seconds)
         } else {
             0.0
         }
     };
-    let mut disks: Vec<DiskThroughput> = after
-        .iter()
-        .filter_map(|(name, read, written)| {
-            let (_, read_before, written_before) = before.iter().find(|(other, ..)| other == name)?;
-            Some(DiskThroughput {
-                name: name.clone(),
-                read: per_second(*read, *read_before),
-                write: per_second(*written, *written_before),
-            })
-        })
-        .collect();
-    if !disks.is_empty() {
-        let total = DiskThroughput {
-            name: TOTAL.to_owned(),
-            read: disks.iter().map(|disk| disk.read).sum(),
-            write: disks.iter().map(|disk| disk.write).sum(),
+    let mut total = DiskThroughput {
+        name: TOTAL.to_owned(),
+        read: 0.0,
+        write: 0.0,
+    };
+    let mut disks = Vec::new();
+    for now in after {
+        let Some(then) = before.iter().find(|other| other.name == now.name) else {
+            continue;
         };
+        let disk = DiskThroughput {
+            name: now.name.clone(),
+            read: per_second(now.read, then.read),
+            write: per_second(now.written, then.written),
+        };
+        if !now.image {
+            total.read += disk.read;
+            total.write += disk.write;
+        }
+        disks.push(disk);
+    }
+    if !disks.is_empty() {
         disks.push(total);
     }
     disks
+}
+
+/// The reading of a Mac's disk counters that the next rates are measured from.
+#[cfg(any(target_os = "macos", test))]
+struct Counted {
+    disks: Vec<DiskCount>,
+    at: std::time::Instant,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Counted {
+    /// The rates since this reading, whose place `disks`, read at `now`, takes. A reading too soon for a rate leaves the
+    /// older one in place, so what was read and written until then is in the next rates.
+    fn next(&mut self, disks: Vec<DiskCount>, now: std::time::Instant) -> Vec<DiskThroughput> {
+        let seconds = now.saturating_duration_since(self.at).as_secs_f64();
+        let rates = rates(&self.disks, &disks, seconds);
+        if seconds >= SHORTEST_RATE {
+            *self = Self { disks, at: now };
+        }
+        rates
+    }
 }
 
 /// The name PDH gives the sum of its instances, which the Mac's lists use too.
@@ -585,20 +631,27 @@ mod volumes {
     }
 }
 
-/// What each disk of a Mac has read and written since it started, under its BSD name, sorted by it.
+/// The counters of every disk of a Mac, sorted by name.
+///
+/// A mounted disk image names a file as the place of its device, which is Apple's word for it (`kIOPropertyInterconnectFileKey`
+/// in IOStorageProtocolCharacteristics.h). A device that says nothing about itself counts as a disk.
 #[cfg(target_os = "macos")]
-fn disk_counters() -> Vec<(String, u64, u64)> {
+fn disk_counters() -> Vec<DiskCount> {
     objc2::rc::autoreleasepool(|_| {
         let mut disks: Vec<_> = crate::mac_registry::services(c"IOBlockStorageDriver")
             .iter()
             .filter_map(|driver| {
                 let statistics = driver.dictionary("Statistics")?;
                 let count = |name| u64::try_from(statistics.number(name)?).ok();
-                Some((
-                    driver.child_text(c"IOMedia", "BSD Name")?,
-                    count("Bytes (Read)")?,
-                    count("Bytes (Write)")?,
-                ))
+                Some(DiskCount {
+                    name: driver.child_text(c"IOMedia", "BSD Name")?,
+                    read: count("Bytes (Read)")?,
+                    written: count("Bytes (Write)")?,
+                    image: driver
+                        .dictionary_above("Protocol Characteristics")
+                        .and_then(|device| device.text("Physical Interconnect Location"))
+                        .is_some_and(|place| place == "File"),
+                })
             })
             .collect();
         disks.sort();
@@ -610,9 +663,8 @@ fn disk_counters() -> Vec<(String, u64, u64)> {
 /// volumes, asked at most every 10 s. It exists only while a page needs the group (D-24).
 #[cfg(target_os = "macos")]
 pub struct StorageSampler {
-    /// The disk counters of the last reading and when it was made.
-    counters: Vec<(String, u64, u64)>,
-    counted: std::time::Instant,
+    /// The disk counters the next rates are measured from.
+    counted: Counted,
     /// The drives of the last good reading and when it was made.
     drives: Vec<DriveRow>,
     drives_at: Option<std::time::Instant>,
@@ -628,8 +680,10 @@ impl StorageSampler {
     /// None on macOS: a Mac without a counted disk has no rates, and the volumes are listed all the same.
     pub fn new() -> Result<Self, SysInfoError> {
         Ok(Self {
-            counters: disk_counters(),
-            counted: std::time::Instant::now(),
+            counted: Counted {
+                disks: disk_counters(),
+                at: std::time::Instant::now(),
+            },
             drives: Vec::new(),
             drives_at: None,
             drives_error: None,
@@ -644,13 +698,7 @@ impl StorageSampler {
     pub fn read(&mut self) -> Result<StorageReadings, SysInfoError> {
         let counters = disk_counters();
         let now = std::time::Instant::now();
-        let physical = rates(
-            &self.counters,
-            &counters,
-            now.duration_since(self.counted).as_secs_f64(),
-        );
-        self.counters = counters;
-        self.counted = now;
+        let physical = self.counted.next(counters, now);
         if self.drives_at.is_none_or(|at| at.elapsed() >= DRIVES_EVERY) {
             self.drives_at = Some(now);
             match volumes::read() {
@@ -799,20 +847,29 @@ mod tests {
         }
     }
 
+    /// The counters of disks as `(name, read, written)`, none of them an image.
+    fn counters(disks: &[(&str, u64, u64)]) -> Vec<DiskCount> {
+        disks
+            .iter()
+            .map(|(name, read, written)| DiskCount {
+                name: (*name).to_owned(),
+                read: *read,
+                written: *written,
+                image: false,
+            })
+            .collect()
+    }
+
+    /// The rates as `(name, read, write)`.
+    fn figures(disks: Vec<DiskThroughput>) -> Vec<(String, f32, f32)> {
+        disks
+            .into_iter()
+            .map(|disk| (disk.name, disk.read, disk.write))
+            .collect()
+    }
+
     #[test]
     fn disk_counters_give_rates_and_a_total() {
-        let counters = |disks: &[(&str, u64, u64)]| {
-            disks
-                .iter()
-                .map(|(name, read, written)| ((*name).to_owned(), *read, *written))
-                .collect::<Vec<_>>()
-        };
-        let figures = |disks: Vec<DiskThroughput>| {
-            disks
-                .into_iter()
-                .map(|disk| (disk.name, disk.read, disk.write))
-                .collect::<Vec<_>>()
-        };
         let before = counters(&[("disk0", 1000, 500), ("disk1", 0, 0)]);
 
         let after = counters(&[("disk0", 5096, 1524), ("disk1", 200, 100)]);
@@ -836,6 +893,61 @@ mod tests {
         assert_eq!(rates(&before, &[], 2.0), []);
         assert_eq!(rates(&[], &after, 2.0), []);
         assert_eq!(figures(rates(&before, &after, 0.0))[2], ("_Total".to_owned(), 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_mounted_disk_image_is_listed_but_not_counted_twice_in_the_total() {
+        // The image's file is on disk0, so the 2000 bytes read from the image are among the 3000 of disk0.
+        let disks = |read: u64, from_image: u64| {
+            let mut disks = counters(&[("disk0", read, 0), ("disk3", from_image, 0)]);
+            disks[1].image = true;
+            disks
+        };
+
+        assert_eq!(
+            figures(rates(&disks(0, 0), &disks(3000, 2000), 1.0)),
+            [
+                ("disk0".to_owned(), 3000.0, 0.0),
+                ("disk3".to_owned(), 2000.0, 0.0),
+                ("_Total".to_owned(), 3000.0, 0.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reading_too_soon_gives_no_rate_and_loses_no_bytes() {
+        let start = std::time::Instant::now();
+        let after = |milliseconds| start + std::time::Duration::from_millis(milliseconds);
+        let mut counted = Counted {
+            disks: counters(&[("disk0", 0, 0)]),
+            at: start,
+        };
+
+        // One write of 1 MiB that ends within the first millisecond is no gigabyte a second.
+        let soon = counted.next(counters(&[("disk0", 0, 1_048_576)]), after(1));
+        assert_eq!(
+            figures(soon),
+            [("disk0".to_owned(), 0.0, 0.0), ("_Total".to_owned(), 0.0, 0.0)]
+        );
+        let first = counted.next(counters(&[("disk0", 0, 1_048_576)]), after(1000));
+        assert_eq!(figures(first)[1], ("_Total".to_owned(), 0.0, 1_048_576.0));
+        // From then on each rate is measured from the reading before.
+        let second = counted.next(counters(&[("disk0", 0, 1_048_676)]), after(2000));
+        assert_eq!(figures(second)[1], ("_Total".to_owned(), 0.0, 100.0));
+    }
+
+    /// The disk macOS runs from is not taken for an image. The line says how many images there are: macOS mounts some of
+    /// its own.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_disk_of_this_mac_is_no_image() {
+        let disks = disk_counters();
+        let images = disks.iter().filter(|disk| disk.image).count();
+        crate::report(format_args!(
+            "macos system: disk drivers={} images={images}",
+            disks.len()
+        ));
+        assert!(disks.iter().any(|disk| !disk.image), "{disks:?}");
     }
 
     #[test]

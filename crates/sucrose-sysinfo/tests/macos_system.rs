@@ -3,7 +3,14 @@
 
 #![cfg(target_os = "macos")]
 
-use std::{io::Write as _, process::Command, thread, time::Duration};
+use std::{
+    fs::{self, File},
+    io::Write as _,
+    path::PathBuf,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 use sucrose_sysinfo::{
@@ -76,17 +83,47 @@ fn the_graphics_load_of_this_mac_is_read_or_said_to_be_missing() {
     assert_eq!(value["Name"], target.name.as_str());
 }
 
-/// `/` is listed with the size `df -k /` gives, a volume macOS hides is not, and the disks have their rates. No volume
-/// name and no serial number is written: only counts, sizes and whether a field was filled.
+/// A file of this process in the temporary folder, removed when dropped.
+struct ScratchFile(PathBuf);
+
+impl ScratchFile {
+    /// Writes `bytes` bytes and waits until the disk has them.
+    fn written(name: &str, bytes: usize) -> Self {
+        let file = Self(std::env::temp_dir().join(format!("sucrose-{name}-{}", std::process::id())));
+        let mut handle = File::create(&file.0).expect("the temporary folder takes a file");
+        handle.write_all(&vec![0x5A; bytes]).expect("the file is written");
+        handle.sync_all().expect("the file reaches the disk");
+        file
+    }
+}
+
+impl Drop for ScratchFile {
+    fn drop(&mut self) {
+        // Nothing can be done about a file that does not go: it is in the temporary folder.
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// `/` is listed with the size `df -k /` gives, a volume macOS hides is not, and the disks have their rates: what the test
+/// writes meanwhile is in their sum. No volume name and no serial number is written: only counts, sizes, times and
+/// whether a field was filled.
 #[test]
 fn the_volumes_of_this_mac_are_listed_without_opening_one() {
     let mut sampler = StorageSampler::new().expect("the storage sampler starts");
+    let _written = ScratchFile::written("disk-rate", 16 * 1024 * 1024);
     thread::sleep(Duration::from_millis(1100));
+    let started = Instant::now();
     let readings = sampler.read().expect("the volumes and disks read");
+    let read_ms = started.elapsed().as_secs_f64() * 1000.0;
     let failed = sampler.take_drives_error();
     let disks = readings.physical.iter().filter(|disk| disk.name != "_Total").count();
+    let written = readings
+        .physical
+        .iter()
+        .find(|disk| disk.name == "_Total")
+        .map(|disk| disk.write);
     report(format_args!(
-        "macos system: volumes={} disks={disks}",
+        "macos system: volumes={} disks={disks} read_ms={read_ms:.1} total_write={written:?}",
         readings.drives.len()
     ));
     assert!(failed.is_none(), "getfsstat lists the volumes: {failed:?}");
@@ -129,6 +166,11 @@ fn the_volumes_of_this_mac_are_listed_without_opening_one() {
         "macOS counts per disk, not per volume"
     );
     assert_eq!(names(&readings.physical).last().map(String::as_str), Some("_Total"));
+    assert!(
+        written.is_some_and(|rate| rate > 0.0),
+        "the 16 MiB the test wrote are in no rate: {:?}",
+        readings.physical
+    );
     for disk in readings.physical.iter().chain(&readings.logical) {
         assert!(
             disk.read.is_finite() && disk.read >= 0.0 && disk.write.is_finite() && disk.write >= 0.0,

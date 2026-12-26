@@ -10,7 +10,8 @@ use objc2_core_foundation::{CFData, CFDictionary, CFNumber, CFRetained, CFString
 use objc2_io_kit::{
     IO_OBJECT_NULL, IOIteratorNext, IOObjectConformsTo, IOObjectRelease, IORegistryEntryCopyFromPath,
     IORegistryEntryCreateCFProperty, IORegistryEntryGetChildIterator, IORegistryEntryGetRegistryEntryID,
-    IORegistryEntryInPlane, IOServiceGetMatchingServices, IOServiceMatching, io_object_t, kIOServicePlane,
+    IORegistryEntryInPlane, IORegistryEntrySearchCFProperty, IOServiceGetMatchingServices, IOServiceMatching,
+    io_object_t, kIORegistryIterateParents, kIORegistryIterateRecursively, kIOServicePlane,
 };
 
 use crate::{SysInfoError, wmi_info::MacFirmware};
@@ -54,6 +55,24 @@ impl Entry {
     /// The property named `key` when it is a dictionary.
     pub(crate) fn dictionary(&self, key: &str) -> Option<Dictionary> {
         self.property(key)?.downcast::<CFDictionary>().ok().map(Dictionary)
+    }
+
+    /// The dictionary named `key` of this entry or, in the service plane, of the nearest entry above it that has one.
+    pub(crate) fn dictionary_above(&self, key: &str) -> Option<Dictionary> {
+        let mut plane = name(kIOServicePlane);
+        let key = CFString::from_str(key);
+        // SAFETY: `self.0` is an object this value holds, `plane` is the buffer of a plane's name, NUL-terminated, `key` is a
+        // CFString that lives through the call, and no allocator means the default one. The copy is the caller's.
+        let value = unsafe {
+            IORegistryEntrySearchCFProperty(
+                self.0,
+                &mut plane,
+                Some(&key),
+                None,
+                kIORegistryIterateParents | kIORegistryIterateRecursively,
+            )
+        };
+        value?.downcast::<CFDictionary>().ok().map(Dictionary)
     }
 
     /// The property named `key` as a text: a string, or the bytes of a data value up to their first NUL, which is how
@@ -138,15 +157,22 @@ impl Drop for Entry {
 pub(crate) struct Dictionary(CFRetained<CFDictionary>);
 
 impl Dictionary {
+    /// The value named `key`.
+    fn value(&self, key: &str) -> Option<CFRetained<CFType>> {
+        // SAFETY: a dictionary of an IOKit property has CFString keys and CoreFoundation values; the callers check the type
+        // of the value.
+        let values = unsafe { self.0.cast_unchecked::<CFString, CFType>() };
+        values.get(&CFString::from_str(key))
+    }
+
     /// The whole number named `key`; `None` when it is missing or is no number that fits.
     pub(crate) fn number(&self, key: &str) -> Option<i64> {
-        // SAFETY: a dictionary of an IOKit property has CFString keys and CoreFoundation values; the type of the value is
-        // checked below.
-        let values = unsafe { self.0.cast_unchecked::<CFString, CFType>() };
-        values
-            .get(&CFString::from_str(key))?
-            .downcast_ref::<CFNumber>()?
-            .as_i64()
+        self.value(key)?.downcast_ref::<CFNumber>()?.as_i64()
+    }
+
+    /// The text named `key`; `None` when it is missing or is no string.
+    pub(crate) fn text(&self, key: &str) -> Option<String> {
+        self.value(key)?.downcast_ref::<CFString>().map(ToString::to_string)
     }
 }
 
