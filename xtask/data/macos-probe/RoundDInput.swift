@@ -299,7 +299,10 @@ func checkMouse(_ report: Report, seconds: Int) {
     for second in 1...max(seconds, 1) {
         tally.thisSecond = [:]
         pump(1)
-        perSecond.append(["second": second, "epoch": epoch(), "counts": tally.thisSecond])
+        perSecond.append([
+            "second": second, "epoch": epoch(), "counts": tally.thisSecond,
+            "front": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none",
+        ])
         report.set("per_second", perSecond)
         report.set("totals", tally.totals)
         report.set("where", tally.places)

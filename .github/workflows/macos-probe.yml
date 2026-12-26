@@ -1360,6 +1360,19 @@ jobs:
             result_of "$app" "$name" | tee -a round-d.jsonl
           }
 
+          # up <label> <key>: waits up to 15 s until the app in the background has written this fact, so that nothing is
+          # posted before it listens.
+          up() {
+            local tick
+            for tick in $(seq 150); do
+              if grep -q "\"$2\"" "$OUT/check-$1.partial" 2> /dev/null; then
+                return 0
+              fi
+              sleep 0.1
+            done
+            fact "check-$1 did not write $2 within 15 s"
+          }
+
           xml_text() {
             printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
           }
@@ -1969,19 +1982,21 @@ jobs:
           . "$RUNNER_TEMP/round-d.sh"
           rows
           printf 'Probe\n' > "$RUNNER_TEMP/probe.txt"
+          mark "mouse: a monitor in ProbeI, which has no permission row, while bash posts"
+          check_app ProbeI mouse 50 30 &
+          background=$!
+          up ProbeI-mouse monitor_made
+          # First a click on the desktop, so that the Finder is in front and not ProbeI: a global monitor gets no event of its
+          # own program. Then, with no window open: the desktop, the Dock, the menu bar, a drag that ends outside the first
+          # display and both wheels.
+          check round-d-input post 40 click 60 mid wait 800 move 60 mid wait 300 move 90 mid wait 300 \
+            move mid end-20 wait 500 move mid 5 wait 300 move 40 5 wait 500 \
+            move 60 mid wait 300 drag 60 mid end+300 mid wait 800 \
+            move 60 mid wait 300 wheel lines -3 wait 300 wheel pixels -40 wait 500
+          # Then the TextEdit window, with its menu closed again.
           limited 20 open -a TextEdit "$RUNNER_TEMP/probe.txt"
           sleep 4
-          mark "mouse: a monitor in ProbeI, which has no permission row, while bash posts"
-          check_app ProbeI mouse 40 20 &
-          background=$!
-          sleep 5
-          # The desktop, the TextEdit window (with its menu closed again), the Dock, the menu bar, a desktop click, a drag that
-          # ends outside the first display and both wheels.
-          check round-d-input post 30 move 60 mid wait 300 move 90 mid wait 300 \
-            window TextEdit wait 300 rightclick here wait 500 key 53 wait 500 \
-            move mid end-20 wait 500 move mid 5 wait 300 move 40 5 wait 500 \
-            move 60 mid wait 300 click 60 mid wait 800 drag 60 mid end+300 mid wait 800 \
-            move 60 mid wait 300 wheel lines -3 wait 300 wheel pixels -40 wait 500
+          check round-d-input post 30 window TextEdit wait 300 rightclick here here wait 500 key 53 wait 500
           wait "$background"
           killall TextEdit
       - name: "Check: the keys around a grant"
