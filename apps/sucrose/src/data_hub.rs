@@ -1301,14 +1301,21 @@ mod tests {
     fn the_system_sampler_gives_the_date_and_leaves_out_what_this_os_cannot_read() {
         let sample = system_sampler();
 
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         assert!(sample(DataGroup::Storage).is_none(), "no disk counters on this OS");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let text = sample(DataGroup::Date).expect("the date reads");
             let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
             assert_eq!(value["State"], true);
             assert!(!text.contains('\n'), "compact, as the legacy payload");
+        }
+        // Only the State is compared: the group holds the volumes' serial numbers, which no message may print.
+        #[cfg(target_os = "macos")]
+        {
+            let text = sample(DataGroup::Storage).expect("the storage group reads");
+            let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            assert_eq!(value["State"], true);
         }
     }
 

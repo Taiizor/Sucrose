@@ -163,6 +163,66 @@ fn rate(value: f64) -> f32 {
     value.max(0.0) as f32
 }
 
+/// The mount flags of XNU's `bsd/sys/mount.h` the drive rows of a Mac come from. They stand here because the part that
+/// reads them is built on every OS for its tests, where libc is no dependency.
+#[cfg(any(target_os = "macos", test))]
+const MNT_LOCAL: u32 = 0x0000_1000;
+/// The volume is on a medium that can be taken out; libc has no constant for it.
+#[cfg(any(target_os = "macos", test))]
+const MNT_REMOVABLE: u32 = 0x0000_0200;
+/// The volume is not shown to a person.
+#[cfg(any(target_os = "macos", test))]
+const MNT_DONTBROWSE: u32 = 0x0010_0000;
+#[cfg(target_os = "macos")]
+const _: () = assert!(MNT_LOCAL == libc::MNT_LOCAL as u32 && MNT_DONTBROWSE == libc::MNT_DONTBROWSE as u32);
+
+/// One mounted volume of a Mac as `getfsstat` and, for a local one, Foundation tell it. It holds the volume's serial
+/// number, so it is never printed.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Default)]
+struct MacVolume {
+    /// Where it is mounted.
+    mount: String,
+    /// The name of its file system.
+    file_system: String,
+    /// The mount flags.
+    flags: u32,
+    /// Its size in blocks.
+    blocks: u64,
+    /// The size of a block in bytes.
+    block_size: u64,
+    /// The free bytes.
+    available: u64,
+    /// The volume's name.
+    name: String,
+    /// The volume's UUID.
+    uuid: String,
+    /// The longest file name it allows.
+    name_max: i64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacVolume {
+    /// The drive row of the volume; `None` for one macOS does not show.
+    fn row(&self) -> Option<DriveRow> {
+        None
+    }
+}
+
+/// The free bytes of a volume of a Mac.
+#[cfg(any(target_os = "macos", test))]
+fn free_bytes(important: Option<i64>, blocks_available: u64, block_size: u64) -> u64 {
+    let _ = (important, blocks_available, block_size);
+    0
+}
+
+/// The read and write rates of a Mac's disks between two readings of their counters.
+#[cfg(any(target_os = "macos", test))]
+fn rates(before: &[(String, u64, u64)], after: &[(String, u64, u64)], seconds: f64) -> Vec<DiskThroughput> {
+    let _ = (before, after, seconds);
+    Vec::new()
+}
+
 /// How long the drive list of `Win32_LogicalDisk` is kept before WMI is asked again (the legacy peak time, 10 s).
 #[cfg(windows)]
 const DRIVES_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
@@ -360,6 +420,109 @@ mod tests {
         assert!((paired[0].write - 2.0).abs() < f32::EPSILON);
         assert_eq!(paired[1].name, "_Total");
         assert!((paired[1].write - 5.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_mounted_volume_becomes_a_drive_row() {
+        let local = MacVolume {
+            mount: "/".to_owned(),
+            file_system: "apfs".to_owned(),
+            flags: MNT_LOCAL,
+            blocks: 1000,
+            block_size: 4096,
+            available: 1_638_400,
+            name: "Disk".to_owned(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_owned(),
+            name_max: 255,
+        };
+        assert_eq!(
+            local.row(),
+            Some(DriveRow {
+                size: 4_096_000,
+                name: "/".to_owned(),
+                caption: "/".to_owned(),
+                drive_type: 3,
+                media_type: 12,
+                compressed: false,
+                free_space: 1_638_400,
+                file_system: "apfs".to_owned(),
+                volume_name: "Disk".to_owned(),
+                description: "Local Fixed Disk".to_owned(),
+                supports_disk_quotas: false,
+                volume_serial_number: "00000000-0000-0000-0000-000000000000".to_owned(),
+                maximum_component_length: 255,
+                supports_file_based_compression: false,
+            })
+        );
+        let drive = |flags: u32| {
+            MacVolume {
+                mount: "/Volumes/Other".to_owned(),
+                flags,
+                ..local.clone()
+            }
+            .row()
+            .map(|row| (row.drive_type, row.media_type, row.description, row.name, row.caption))
+        };
+        let other = || "/Volumes/Other".to_owned();
+        assert_eq!(
+            drive(MNT_LOCAL | MNT_REMOVABLE),
+            Some((2, 11, "Removable Disk".to_owned(), other(), other()))
+        );
+        assert_eq!(drive(0), Some((4, 12, "Network Connection".to_owned(), other(), other())));
+        assert_eq!(drive(MNT_LOCAL | MNT_DONTBROWSE), None);
+        assert_eq!(drive(MNT_DONTBROWSE), None);
+
+        // More free than the size (purgeable space counted twice) never makes the used space negative.
+        let full = MacVolume {
+            available: u64::MAX,
+            ..local
+        };
+        assert_eq!(full.row().map(|row| row.free_space), Some(4_096_000));
+
+        // The capacity for important usage is what the Finder shows; without one, what statfs calls free.
+        assert_eq!(free_bytes(Some(9000), 2, 4096), 9000);
+        for important in [None, Some(0), Some(-1)] {
+            assert_eq!(free_bytes(important, 2, 4096), 8192, "{important:?}");
+        }
+    }
+
+    #[test]
+    fn disk_counters_give_rates_and_a_total() {
+        let counters = |disks: &[(&str, u64, u64)]| {
+            disks
+                .iter()
+                .map(|(name, read, written)| ((*name).to_owned(), *read, *written))
+                .collect::<Vec<_>>()
+        };
+        let figures = |disks: Vec<DiskThroughput>| {
+            disks
+                .into_iter()
+                .map(|disk| (disk.name, disk.read, disk.write))
+                .collect::<Vec<_>>()
+        };
+        let before = counters(&[("disk0", 1000, 500), ("disk1", 0, 0)]);
+
+        let after = counters(&[("disk0", 5096, 1524), ("disk1", 200, 100)]);
+        assert_eq!(
+            figures(rates(&before, &after, 2.0)),
+            [
+                ("disk0".to_owned(), 2048.0, 512.0),
+                ("disk1".to_owned(), 100.0, 50.0),
+                ("_Total".to_owned(), 2148.0, 562.0),
+            ]
+        );
+
+        // A disk that came or went has no rate, and a counter that went back reads 0.
+        let changed = counters(&[("disk0", 900, 700), ("disk2", 4096, 4096)]);
+        assert_eq!(
+            figures(rates(&before, &changed, 2.0)),
+            [("disk0".to_owned(), 0.0, 100.0), ("_Total".to_owned(), 0.0, 100.0)]
+        );
+
+        // Without a disk in both readings there is no total to make up.
+        assert_eq!(rates(&before, &[], 2.0), []);
+        assert_eq!(rates(&[], &after, 2.0), []);
+        assert_eq!(figures(rates(&before, &after, 0.0))[2], ("_Total".to_owned(), 0.0, 0.0));
     }
 
     #[test]
