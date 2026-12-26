@@ -7,12 +7,17 @@ name: macOS probe
 # Job `round_c` (plans 06-30 and 06-31): whether WKWebView plays real web themes through the custom scheme of D-41,
 # what WebKit and AVFoundation do when a wallpaper is covered, captured, looped or handed a file they cannot play,
 # whether CEF starts in the layout Sucrose plans to ship, and whether libVLC draws into a plain view and stops.
-# No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json and round-c.jsonl.
-# `probe` and `round_b` no longer run: their verdicts are written down in 06-PROBE.md.
-# `round_c` contacts the project's store (six public themes, never committed or uploaded), youtube.com with the public
-# fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloads CEF from its maker's build
-# server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned SHA256 before it
-# is opened.
+# Job `round_d` (plans 06-52 to 06-54): the facts Round D depends on. Its part of 06-52 asks what a Core Audio tap gives
+# a program that is allowed, refused, refused and then allowed, or never asked. Its steps write rows into the permission
+# databases of the throwaway runner and remove them again (06-CONTEXT D-62 and D-66); no program of the repository does.
+# The tap that nobody was asked for is the last check, because macOS's question can stay on the screen.
+# No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json, round-c.jsonl and
+# round-d.jsonl.
+# `probe`, `round_b` and `round_c` no longer run: their verdicts are written down in 06-PROBE.md.
+# `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
+# with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
+# maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
+# SHA256 before it was opened.
 #
 # Trigger: a push to develop-rust that changes this file or the probe. There is no manual trigger:
 # GitHub offers one only for a workflow that is on the default branch (develop), as release.yml explains.
@@ -678,7 +683,9 @@ jobs:
           name: round-b-${{ matrix.os }}
           path: round-b-out
 
+  # Off since plan 06-52: its verdict is written down in 06-PROBE.md, "Round C verdict (plan 06-31)".
   round_c:
+    if: false
     name: round C (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -1179,3 +1186,565 @@ jobs:
             round-c-out/*.jsonl
             round-c-out/*.log
             round-c-out/*.png
+
+  round_d:
+    name: round D (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 60
+    env:
+      # Everything that is uploaded is written here: results, logs and pictures, never a sound file.
+      OUT: ${{ github.workspace }}/round-d-out
+    steps:
+      - uses: actions/checkout@v7
+      # The functions every later step reads from round-d.sh. Round D has its own: check of round_c writes to that
+      # round's file and ends every process of the program it ran, while here one run plays and another one measures.
+      - name: Round D helpers and facts
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/round-d.py" <<'PY'
+          # round-d.py heard|stuck|empty <stem>: a yes (0) or a no about the result of one check.
+          import json
+          import sys
+
+          what, stem = sys.argv[1], sys.argv[2]
+          result = {}
+          for suffix in (".json", ".partial"):
+              try:
+                  with open(stem + suffix, encoding="utf-8") as handle:
+                      result = json.loads(handle.read().strip().splitlines()[-1])
+                  break
+              except (OSError, ValueError, IndexError):
+                  pass
+          if what == "heard":
+              sys.exit(0 if (result.get("peak_thousandths") or 0) > 0 else 1)
+          if what == "stuck":
+              sys.exit(0 if not result or result.get("watchdog") or result.get("question") else 1)
+          if what == "empty":
+              sys.exit(0 if result.get("count") == 0 else 1)
+          sys.exit(2)
+          PY
+          cat > "$RUNNER_TEMP/round-d.sh" <<'HELPERS'
+          # A step that reads this file goes through all of its checks, whatever one of them answers.
+          set +e +o pipefail
+
+          # Ends a process and everything it started.
+          kill_tree() {
+            local pid=$1 child
+            for child in $(pgrep -P "$pid" || true); do
+              kill_tree "$child"
+            done
+            kill -9 "$pid" 2>/dev/null || true
+          }
+          # limited <seconds> <command...>: runs the command, ends its process tree after the limit and prints
+          # "timeout: <command>". LIMITED_STATUS holds the exit status; the function itself never fails a step.
+          limited() {
+            local seconds=$1 ticks=0
+            shift
+            "$@" &
+            local pid=$!
+            while ps -p "$pid" > /dev/null 2>&1; do
+              if [ "$ticks" -ge $((seconds * 10)) ]; then
+                echo "timeout: $*" >&2
+                kill_tree "$pid"
+                break
+              fi
+              sleep 0.1
+              ticks=$((ticks + 1))
+            done
+            LIMITED_STATUS=0
+            wait "$pid" || LIMITED_STATUS=$?
+            echo "exit $LIMITED_STATUS: $*" >&2
+          }
+
+          # fact <words>: one line for the verdict, in the step's log and in facts.log, which is uploaded.
+          fact() {
+            echo "fact: $*" | tee -a "$OUT/facts.log"
+          }
+          # mark <words>: what the checks that follow are about, in round-d.jsonl and the log. No quotes in the words.
+          mark() {
+            echo "=== $*"
+            printf '{"check":"mark","mark":"%s"}\n' "$*" >> "$OUT/round-d.jsonl"
+          }
+
+          # The name of a check's files, check-<LABEL>.*: <program or bundle>-<check>, numbered when it was used.
+          new_label() {
+            LABEL=$1
+            local next=2
+            while [ -e "$OUT/check-$LABEL.log" ]; do
+              LABEL="$1-$next"
+              next=$((next + 1))
+            done
+            : > "$OUT/check-$LABEL.log"
+          }
+          # result_of <program or bundle> <check>: the object the check printed, else the facts it had written when
+          # it was ended, else a no_result object with the exit code.
+          result_of() {
+            if [ -s "$OUT/check-$LABEL.json" ]; then
+              cat "$OUT/check-$LABEL.json"
+            elif [ -s "$OUT/check-$LABEL.partial" ]; then
+              cat "$OUT/check-$LABEL.partial"
+            else
+              printf '{"check":"%s","program":"%s","ok":false,"no_result":true,"exit":%s}\n' "$2" "$1" "$LIMITED_STATUS"
+            fi
+          }
+
+          # check <program> <check> <seconds> [arguments]: one check of $RUNNER_TEMP/<program> under the limit. Its
+          # notes and its object are printed and the object is appended to round-d.jsonl. It ends only the process
+          # tree it started, and only at the limit.
+          check() {
+            local program=$1 name=$2 seconds=$3
+            shift 3
+            cd "$OUT"
+            new_label "$program-$name"
+            if [ ! -x "$RUNNER_TEMP/$program" ]; then
+              echo "$program did not compile" >> "check-$LABEL.log"
+              printf '{"check":"%s","program":"%s","ok":false,"error":"did not compile"}\n' "$name" "$program" \
+                | tee -a round-d.jsonl
+              return 0
+            fi
+            export ROUND_D_PARTIAL="$OUT/check-$LABEL.partial"
+            limited "$seconds" "$RUNNER_TEMP/$program" "$name" "$@" > "check-$LABEL.json" 2>> "check-$LABEL.log"
+            echo "--- notes of $LABEL"
+            cat "check-$LABEL.log"
+            echo "--- result of $LABEL"
+            result_of "$program" "$name" | tee -a round-d.jsonl
+          }
+
+          # check_app <bundle> <check> <seconds> [arguments]: the same for $RUNNER_TEMP/<bundle>.app opened by macOS,
+          # so that the app is responsible for itself. The program writes its files from --out.
+          check_app() {
+            local app=$1 name=$2 seconds=$3
+            shift 3
+            cd "$OUT"
+            new_label "$app-$name"
+            local program="$RUNNER_TEMP/$app.app/Contents/MacOS/$app" pid
+            if [ ! -x "$program" ]; then
+              echo "$app.app was not made" >> "check-$LABEL.log"
+              printf '{"check":"%s","program":"%s","ok":false,"error":"did not compile"}\n' "$name" "$app" \
+                | tee -a round-d.jsonl
+              return 0
+            fi
+            limited "$seconds" open -n -W -a "$RUNNER_TEMP/$app.app" --args "$name" "$@" --out "$OUT/check-$LABEL" \
+              >> "check-$LABEL.log" 2>&1
+            # The app is not a child of open: what is left of it after the limit is ended by the id it wrote.
+            if [ -s "check-$LABEL.pid" ]; then
+              pid=$(cat "check-$LABEL.pid")
+              if ps -p "$pid" -o command= | grep -q -F "$program"; then
+                echo "still running when open was done, ended: $pid" >> "check-$LABEL.log"
+                kill_tree "$pid"
+              fi
+            fi
+            echo "--- notes of $LABEL"
+            cat "check-$LABEL.log"
+            echo "--- result of $LABEL"
+            result_of "$app" "$name" | tee -a round-d.jsonl
+          }
+
+          xml_text() {
+            printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+          }
+          # bundle <bundle> <program> [<Info.plist key> <text>]...: $RUNNER_TEMP/<bundle>.app from that program, as
+          # dev.sucrose.<bundle> without a Dock icon, its executable named <bundle>, signed ad hoc last.
+          bundle() {
+            local name=$1 program=$2 app="$RUNNER_TEMP/$1.app"
+            shift 2
+            rm -rf "$app"
+            if [ ! -x "$RUNNER_TEMP/$program" ]; then
+              fact "$name.app: $program did not compile"
+              return 0
+            fi
+            mkdir -p "$app/Contents/MacOS"
+            cp "$RUNNER_TEMP/$program" "$app/Contents/MacOS/$name"
+            {
+              echo '<?xml version="1.0" encoding="UTF-8"?>'
+              echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+              echo '<plist version="1.0"><dict>'
+              printf '<key>%s</key><string>%s</string>\n' \
+                CFBundleIdentifier "dev.sucrose.$name" CFBundleName "$name" CFBundleExecutable "$name" \
+                CFBundlePackageType APPL CFBundleVersion 1 CFBundleShortVersionString 1.0 LSMinimumSystemVersion 14.2
+              while [ "$#" -ge 2 ]; do
+                printf '<key>%s</key><string>%s</string>\n' "$1" "$(xml_text "$2")"
+                shift 2
+              done
+              echo '<key>LSUIElement</key><true/></dict></plist>'
+            } > "$app/Contents/Info.plist"
+            plutil -lint "$app/Contents/Info.plist" && codesign --force -s - "$app"
+          }
+
+          # The two permission databases of this throwaway runner (06-CONTEXT D-62, D-66 (1)): only a step of this
+          # workflow writes them, never a program of the repository.
+          TCC_SYSTEM="/Library/Application Support/com.apple.TCC/TCC.db"
+          TCC_USER="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          TCC_SERVICES="'kTCCServiceAudioCapture', 'kTCCServiceListenEvent', 'kTCCServiceAccessibility',
+            'kTCCServicePostEvent', 'kTCCServiceMicrophone', 'kTCCServiceCamera'"
+          # tcc_sql system|user <statement>
+          tcc_sql() {
+            if [ "$1" = system ]; then
+              sudo sqlite3 -cmd ".timeout 10000" "$TCC_SYSTEM" "$2" 2>&1
+            else
+              sqlite3 -cmd ".timeout 10000" "$TCC_USER" "$2" 2>&1
+            fi
+          }
+          sql_text() {
+            printf "'%s'" "$(printf '%s' "$1" | sed "s/'/''/g")"
+          }
+          # The rows of the services this round uses, and of nothing else.
+          rows() {
+            local db
+            for db in system user; do
+              fact "rows of the $db database (service|client|client_type|auth_value):"
+              tcc_sql "$db" "SELECT service, client, client_type, auth_value FROM access
+                WHERE service IN ($TCC_SERVICES) ORDER BY service, client;" | tee -a "$OUT/facts.log"
+            done
+          }
+          # grant <service> <0|2> <client>...: one row for each client in both databases, then tccd starts again.
+          # 2 allows and 0 refuses; a client with a slash is the path of a program, else a bundle id.
+          grant() {
+            local service=$1 value=$2 client type db now answer
+            shift 2
+            now=$(date +%s)
+            for client in "$@"; do
+              case "$client" in
+                */*) type=1 ;;
+                *) type=0 ;;
+              esac
+              for db in system user; do
+                if answer=$(tcc_sql "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value,
+                  auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type,
+                  indirect_object_identifier, indirect_object_code_identity, flags, last_modified, pid, pid_version,
+                  boot_uuid, last_reminded) VALUES ($(sql_text "$service"), $(sql_text "$client"), $type, $value, 4, 1,
+                  NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL, 'UNUSED', 0);"); then
+                  fact "grant $db $service $value $client"
+                else
+                  fact "grant FAILED $db $service $value $client: $answer"
+                fi
+              done
+            done
+            sudo killall tccd || true
+          }
+          # forget <service>: every row of the service leaves both databases.
+          forget() {
+            local db answer
+            for db in system user; do
+              if ! answer=$(tcc_sql "$db" "DELETE FROM access WHERE service = $(sql_text "$1");"); then
+                fact "forget FAILED $db $1: $answer"
+              fi
+            done
+            sudo killall tccd || true
+          }
+
+          # play <file>: the file over and over with afplay, in the background, until hush.
+          play() {
+            ( while :; do afplay "$1" || sleep 1; done ) > /dev/null 2>&1 &
+            PLAYER=$!
+          }
+          hush() {
+            kill -STOP "$PLAYER" 2>/dev/null
+            kill_tree "$PLAYER"
+            wait "$PLAYER" 2>/dev/null
+          }
+
+          # heard: whether the last check heard something above silence.
+          heard() {
+            python3 -I "$RUNNER_TEMP/round-d.py" heard "$OUT/check-$LABEL"
+          }
+          # after_tap: a tap that met a question or hung ends that window and Core Audio starts again, so that the
+          # next one starts clean.
+          after_tap() {
+            if python3 -I "$RUNNER_TEMP/round-d.py" stuck "$OUT/check-$LABEL"; then
+              fact "a question or a hang in check-$LABEL: UserNotificationCenter and coreaudiod are ended"
+              killall UserNotificationCenter
+              sudo killall coreaudiod
+              sleep 3
+            fi
+          }
+          HELPERS
+          . "$RUNNER_TEMP/round-d.sh"
+          fact "$(sw_vers -productVersion) $(uname -m)"
+          fact "$(csrutil status)"
+          swiftc --version
+          for db in system user; do
+            fact "schema of access in the $db database:"
+            tcc_sql "$db" ".schema access" | tee -a "$OUT/facts.log"
+          done
+          rows
+      - name: Compile the audio program
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          swiftc -swift-version 5 -O xtask/data/macos-probe/RoundDAudio.swift -o "$RUNNER_TEMP/round-d-audio" \
+            2>&1 | tee "$OUT/compile-round-d-audio.log"
+      - name: Make ProbeD.app and ProbeN.app
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          bundle ProbeD round-d-audio NSAudioCaptureUsageDescription "Probe: listens to the sound of this Mac."
+          bundle ProbeN round-d-audio NSAudioCaptureUsageDescription "Probe: listens to the sound of this Mac."
+      - name: "Check: devices, responsible programs and the tones"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          forget kTCCServiceAudioCapture
+          rows
+          check round-d-audio devices 20
+          if python3 -I "$RUNNER_TEMP/round-d.py" empty "$OUT/check-$LABEL"; then
+            fact "no audio device: coreaudiod is started again, once"
+            sudo killall coreaudiod
+            sleep 5
+            check round-d-audio devices 20
+          fi
+          check round-d-audio tone 30 "$RUNNER_TEMP/tone.wav" 120 0.2
+          check round-d-audio tone 30 "$RUNNER_TEMP/silence.wav" 120 0
+          check round-d-audio responsible 30
+          check_app ProbeD responsible 40
+      - name: "Check: the preflight answer before and after a row"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          forget kTCCServiceAudioCapture
+          rows
+          mark "preflight in ProbeD before any row"
+          check_app ProbeD preflight 15 1
+          mark "preflight in ProbeD while a row for its bundle id is written after 5 s"
+          check_app ProbeD preflight 40 20 &
+          background=$!
+          sleep 5
+          grant kTCCServiceAudioCapture 2 dev.sucrose.ProbeD
+          wait "$background"
+          rows
+          forget kTCCServiceAudioCapture
+      # Which client's row counts, for an app opened by macOS and for a program started from the shell.
+      - name: "Check: the tap, one client allowed at a time"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          agent=$(ps -axo comm= | grep 'hosted-compute-agent$' | head -n 1)
+          fact "runner agent: ${agent:-not found}"
+          inside="$RUNNER_TEMP/ProbeD.app/Contents/MacOS/ProbeD"
+          : > "$RUNNER_TEMP/worked-app"
+          : > "$RUNNER_TEMP/worked-shell"
+          # alone <words> <client>: a row for this client and for no other.
+          alone() {
+            mark "tap with only $1 allowed"
+            forget kTCCServiceAudioCapture
+            if [ -z "$2" ]; then
+              fact "no client for $1"
+              return 1
+            fi
+            grant kTCCServiceAudioCapture 2 "$2"
+            rows
+          }
+          # tried app|shell <words> <client>
+          tried() {
+            if heard; then
+              fact "heard with only $2: yes"
+              echo "$3" >> "$RUNNER_TEMP/worked-$1"
+            else
+              fact "heard with only $2: no"
+            fi
+            after_tap
+          }
+          play "$RUNNER_TEMP/tone.wav"
+          if alone "the bundle id of ProbeD" dev.sucrose.ProbeD; then
+            check_app ProbeD tap 60 6
+            tried app "the bundle id of ProbeD" dev.sucrose.ProbeD
+          fi
+          if alone "the path of the program inside ProbeD" "$inside"; then
+            check_app ProbeD tap 60 6
+            tried app "the path of the program inside ProbeD" "$inside"
+          fi
+          if alone "the path of the program run from the shell" "$RUNNER_TEMP/round-d-audio"; then
+            check round-d-audio tap 60 6
+            tried shell "the path of the program run from the shell" "$RUNNER_TEMP/round-d-audio"
+          fi
+          if alone "the runner agent" "$agent"; then
+            check round-d-audio tap 60 6
+            tried shell "the runner agent" "$agent"
+          fi
+          if alone "/bin/bash" /bin/bash; then
+            check round-d-audio tap 60 6
+            tried shell "/bin/bash" /bin/bash
+          fi
+          hush
+          forget kTCCServiceAudioCapture
+      - name: "Check: the tap with what worked allowed"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          # The follow-ups run the way that heard the tone: from the shell if a shell trial did, else as the app.
+          way=shell
+          if [ ! -s "$RUNNER_TEMP/worked-shell" ] && [ -s "$RUNNER_TEMP/worked-app" ]; then
+            way=app
+          fi
+          clients=()
+          for list in "$RUNNER_TEMP/worked-app" "$RUNNER_TEMP/worked-shell"; do
+            while IFS= read -r client; do
+              clients+=("$client")
+            done < "$list"
+          done
+          if [ "$${#clients[@]}" -eq 0 ]; then
+            fact "no trial heard anything: every client is allowed for the follow-ups"
+            clients=(dev.sucrose.ProbeD "$RUNNER_TEMP/ProbeD.app/Contents/MacOS/ProbeD" "$RUNNER_TEMP/round-d-audio" /bin/bash)
+            agent=$(ps -axo comm= | grep 'hosted-compute-agent$' | head -n 1)
+            if [ -n "$agent" ]; then
+              clients+=("$agent")
+            fi
+          fi
+          fact "the follow-ups run from the $way"
+          forget kTCCServiceAudioCapture
+          grant kTCCServiceAudioCapture 2 "${clients[@]}"
+          rows
+          # tap_follow <seconds of listening> [pid ...]
+          tap_follow() {
+            if [ "$way" = app ]; then
+              check_app ProbeD tap 60 "$@"
+            else
+              check round-d-audio tap 60 "$@"
+            fi
+            after_tap
+          }
+          mark "tap on a silent Mac"
+          tap_follow 6
+          afplay "$RUNNER_TEMP/silence.wav" > /dev/null 2>&1 &
+          quiet=$!
+          afplay "$RUNNER_TEMP/tone.wav" > /dev/null 2>&1 &
+          loud=$!
+          sleep 2
+          mark "tap of the afplay that plays the silent file only, while another one plays the tone"
+          tap_follow 6 "$quiet"
+          mark "tap of the afplay that plays the tone only"
+          tap_follow 6 "$loud"
+          kill "$quiet" "$loud"
+          wait "$quiet" "$loud" 2>/dev/null
+          play "$RUNNER_TEMP/tone.wav"
+          mark "tap killed with -9 while it runs"
+          tap_follow 20 &
+          background=$!
+          sleep 7
+          program="$RUNNER_TEMP/round-d-audio"
+          if [ "$way" = app ]; then
+            program="$RUNNER_TEMP/ProbeD.app/Contents/MacOS/ProbeD"
+          fi
+          if pkill -9 -f "^$program tap"; then
+            fact "the tapping process was killed with -9"
+          else
+            fact "no tapping process to kill"
+          fi
+          wait "$background"
+          mark "tap started again after the kill"
+          tap_follow 6
+          old=$(SwitchAudioSource -c -t output)
+          other=$(SwitchAudioSource -a -t output | grep -v -x -F "$old" | head -n 1)
+          fact "outputs SwitchAudioSource lists: $(SwitchAudioSource -a -t output | tr '\n' ';')"
+          if [ -n "$old" ] && [ -n "$other" ]; then
+            trap 'SwitchAudioSource -t output -s "$old"' EXIT
+            mark "tap while the default output changes"
+            tap_follow 12 &
+            background=$!
+            sleep 6
+            if SwitchAudioSource -t output -s "$other"; then
+              fact "the default output changed to the other device"
+            fi
+            wait "$background"
+            SwitchAudioSource -t output -s "$old"
+            trap - EXIT
+          else
+            fact "no second output: the default output was not changed"
+          fi
+          hush
+          forget kTCCServiceAudioCapture
+      - name: "Check: the tap refused"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          play "$RUNNER_TEMP/tone.wav"
+          forget kTCCServiceAudioCapture
+          grant kTCCServiceAudioCapture 0 dev.sucrose.ProbeD
+          rows
+          mark "refused: preflight and tap of ProbeD"
+          check_app ProbeD preflight 15 1
+          check_app ProbeD tap 60 6
+          after_tap
+          rows
+          hush
+          forget kTCCServiceAudioCapture
+      - name: "Check: the tap refused, then allowed while it runs"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          play "$RUNNER_TEMP/tone.wav"
+          forget kTCCServiceAudioCapture
+          grant kTCCServiceAudioCapture 0 dev.sucrose.ProbeD
+          rows
+          mark "refused at first and allowed after 8 s, in one running ProbeD"
+          check_app ProbeD look 60 20 &
+          background=$!
+          sleep 8
+          grant kTCCServiceAudioCapture 2 dev.sucrose.ProbeD
+          wait "$background"
+          after_tap
+          rows
+          hush
+          forget kTCCServiceAudioCapture
+      # The steps of plans 06-53 and 06-54 go here, before the last check: a question that nobody answers can stay on
+      # the screen and hold up Core Audio for as long as it stands.
+      - name: "Check: the tap before anybody was asked"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          forget kTCCServiceAudioCapture
+          rows
+          mark "ProbeN, which never gets a row: preflight, then a tap nobody was asked for"
+          check_app ProbeN preflight 15 1
+          play "$RUNNER_TEMP/tone.wav"
+          check_app ProbeN tap 130 3 --watch 110 &
+          background=$!
+          sleep 10
+          limited 20 screencapture -x "$OUT/unasked.png"
+          mark "devices from another process while ProbeN waits"
+          check round-d-audio devices 20
+          wait "$background"
+          hush
+          killall UserNotificationCenter
+          check_app ProbeN preflight 15 1
+          rows
+      - name: Round D results
+        if: ${{ !cancelled() }}
+        timeout-minutes: 1
+        shell: bash
+        run: |
+          cat "$OUT/round-d.jsonl" || echo "no round-d.jsonl"
+          cat "$OUT/facts.log" || echo "no facts.log"
+      # Exactly these three kinds of files: no sound file and no database can be among them.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: round-d-${{ matrix.os }}
+          path: |
+            round-d-out/*.jsonl
+            round-d-out/*.log
+            round-d-out/*.png
