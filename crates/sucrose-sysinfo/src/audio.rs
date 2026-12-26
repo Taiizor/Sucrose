@@ -1,10 +1,11 @@
-//! The Audio group: the legacy `GetAudioInfo` object, whose `Data`, `DataLeft` and `DataRight` are the spectrum of what the default
-//! render device plays. The spectrum comes from a WASAPI loopback capture of that device, fed to the legacy visualizer
+//! The Audio group: the legacy `GetAudioInfo` object, whose `Data`, `DataLeft` and `DataRight` are the spectrum of what the
+//! computer plays. On Windows the spectrum comes from a WASAPI loopback capture of the default render device, on macOS
+//! from a Core Audio process tap of every program (06-CONTEXT D-09); both feed the legacy visualizer
 //! ([`crate::visualizer`]). The capture exists only while a running page asks for the Audio group (D-24, D-008): the data hub
 //! starts it with the first such page and drops it with the last.
 //!
-//! Captured samples never leave the capture thread: they live in the visualizer's in-memory ring, and only the 128-band
-//! magnitudes are published (T-04-62). The media-session fields of the object are at their legacy defaults unless the caller
+//! Captured samples stay in memory: they live in the visualizer's ring (on macOS also in the ring between the IO block
+//! and the visualizer) until the next ones replace them, and only the 128-band magnitudes are published (T-04-62). The media-session fields of the object are at their legacy defaults unless the caller
 //! passes the keys of a [`crate::MediaSession`] (`snapshot_with`, `audio_unavailable_with`).
 
 use std::{
@@ -18,6 +19,11 @@ use crate::{SysInfoError, visualizer::Bands};
 
 #[cfg(any(target_os = "macos", test))]
 mod rebuild;
+#[cfg(target_os = "macos")]
+mod tap;
+
+#[cfg(target_os = "macos")]
+pub use tap::DEVICE_UID_PREFIX;
 
 /// How the samples of a captured packet are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,11 +146,10 @@ pub fn audio_unavailable_with(media: &Map<String, Value>) -> Value {
 /// The Audio group of a capture that hears nothing: 128 zeros per array, and the media keys as they are.
 #[must_use]
 pub fn audio_silent_with(media: &Map<String, Value>) -> Value {
-    let _ = media;
-    audio_unavailable()
+    payload(Some(&Bands::silent()), Some(media))
 }
 
-/// A running loopback capture of the default render device: a worker thread that keeps the latest bands.
+/// A running capture of what the computer plays: a worker thread that keeps the latest bands.
 pub struct AudioCapture {
     latest: Arc<Mutex<Bands>>,
     format: String,
@@ -154,12 +159,14 @@ pub struct AudioCapture {
 }
 
 impl AudioCapture {
-    /// Opens the default render device in shared loopback mode and starts the worker. The first bands are 128 zeros, so a
-    /// page sees a silent device as silence.
+    /// Starts the worker. The first bands are 128 zeros, so a page sees silence as silence. On Windows the default render
+    /// device is opened in shared loopback mode before this returns. On macOS this returns before the first call of Core
+    /// Audio, which can take long or never return: the tap is built and built again behind it, and the bands stay at rest
+    /// while there is none.
     ///
     /// # Errors
-    /// [`SysInfoError::Os`] when there is no render device or it cannot be captured,
-    /// [`SysInfoError::Unsupported`] on an OS without a provider.
+    /// [`SysInfoError::Os`] when there is no render device or it cannot be captured (Windows) or the thread cannot be
+    /// started, [`SysInfoError::Unsupported`] on an OS without a provider.
     pub fn start() -> Result<Self, SysInfoError> {
         let latest = Arc::new(Mutex::new(Bands::silent()));
         let (stop, stopped) = mpsc::channel::<()>();
@@ -212,7 +219,8 @@ impl AudioCapture {
 
 impl Drop for AudioCapture {
     fn drop(&mut self) {
-        // Closing the channel wakes the worker at once; the join ends the capture before the device is let go.
+        // Closing the channel wakes the worker at once. On Windows the join ends the capture before the device is let go;
+        // on macOS the worker never calls Core Audio, so the join takes one turn of it, also while a call hangs.
         drop(self.stop.take());
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
@@ -222,13 +230,58 @@ impl Drop for AudioCapture {
     }
 }
 
+/// What a set of processes plays: how many of them Core Audio knows, and the highest sample of their mix.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProcessSound {
+    /// The processes that have a process object of Core Audio.
+    pub processes: usize,
+    /// The highest magnitude of a sample during the window; 0 for silence.
+    pub peak: f32,
+}
+
+/// Listens to `processes` alone for `window`, the measuring aid of the tests. It calls Core Audio on the thread of the
+/// caller and needs the permission for the sound of the Mac, without which it reads zeros.
+///
+/// # Errors
+/// [`SysInfoError::Os`] when the tap of those processes cannot be built.
+#[cfg(target_os = "macos")]
+pub fn process_sound(processes: &[u32], window: std::time::Duration) -> Result<ProcessSound, SysInfoError> {
+    tap::process_sound(processes, window)
+}
+
 /// The text of a capture format for the log.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn describe(rate: u32, channels: usize, format: SampleFormat) -> String {
     format!("{rate} Hz, {channels} channels, {}", format.name())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod platform {
+    use std::{
+        sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
+        thread::JoinHandle,
+    };
+
+    use super::{rebuild, tap};
+    use crate::{SysInfoError, visualizer::Bands};
+
+    /// The one Core Audio thread this process has for the tap.
+    static SEAT: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn spawn(
+        latest: Arc<Mutex<Bands>>,
+        stopped: mpsc::Receiver<()>,
+        ready: mpsc::SyncSender<Result<String, SysInfoError>>,
+    ) -> Result<JoinHandle<()>, SysInfoError> {
+        rebuild::spawn(latest, stopped, ready, &SEAT, rebuild::LIMITS, tap::run).map_err(|error| SysInfoError::Os {
+            call: "spawn the audio capture thread",
+            message: error.to_string(),
+        })
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use std::{
         sync::{Arc, Mutex, mpsc},
@@ -776,7 +829,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn an_os_without_a_provider_reports_unsupported() {
         assert!(matches!(AudioCapture::start(), Err(SysInfoError::Unsupported(_))));

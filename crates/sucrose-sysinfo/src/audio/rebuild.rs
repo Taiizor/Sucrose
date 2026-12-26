@@ -204,27 +204,59 @@ pub(crate) struct Sink {
 }
 
 impl Watch {
-    pub(crate) fn during<T>(&self, _name: &'static str, _kind: Kind, call: impl FnOnce() -> T) -> T {
-        call()
+    /// Runs `call` under its name, so that the supervisor sees when it does not return.
+    pub(crate) fn during<T>(&self, name: &'static str, kind: Kind, call: impl FnOnce() -> T) -> T {
+        {
+            let mut running = lock(&self.call);
+            running.0 += 1;
+            running.1 = Some(Call {
+                number: running.0,
+                name,
+                kind,
+                since: Instant::now(),
+            });
+        }
+        let result = call();
+        lock(&self.call).1 = None;
+        result
     }
 
+    /// Whether the capture of this thread has ended, so that nothing more is built for it.
     pub(crate) fn closed(&self) -> bool {
-        false
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn current(&self) -> Option<Call> {
+        lock(&self.call).1
     }
 }
 
 impl Seat {
+    /// The seat of `flag`; `None` while another thread holds it.
     pub(crate) fn take(flag: &'static AtomicBool) -> Option<Self> {
-        Some(Self(flag))
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for Seat {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
 impl Rebuild {
-    pub(crate) fn new(_now: Instant) -> Self {
+    /// Rules that want the first build at once.
+    pub(crate) fn new(now: Instant) -> Self {
         Self {
             up: false,
             signalled: None,
-            retry: None,
+            retry: Some(now),
             hold: None,
             stuck: false,
             failures: 0,
@@ -234,17 +266,120 @@ impl Rebuild {
         }
     }
 
-    pub(crate) fn on(&mut self, _event: TapEvent, _now: Instant) {}
+    /// Whether a tap stands.
+    pub(crate) fn is_up(&self) -> bool {
+        self.up
+    }
 
-    pub(crate) fn due(&mut self, _now: Instant) -> Option<Step> {
-        None
+    pub(crate) fn on(&mut self, event: TapEvent, now: Instant) {
+        match event {
+            TapEvent::DefaultOutput | TapEvent::DeviceDied | TapEvent::RateChanged | TapEvent::ServiceRestarted => {
+                self.signal(now);
+            }
+            TapEvent::Clocks { wall, steady } => {
+                if let Some((wall_before, steady_before)) = self.clocks.replace((wall, steady))
+                    && let Ok(passed) = wall.duration_since(wall_before)
+                    && passed > steady.saturating_duration_since(steady_before) + WAKE_GAP
+                {
+                    self.signal(now);
+                }
+            }
+            TapEvent::Zeros { playing } => self.zeros(&playing, now),
+            TapEvent::Heard => self.asked = None,
+            TapEvent::Built => {
+                self.up = true;
+                self.failures = 0;
+                self.retry = None;
+            }
+            TapEvent::Failed => {
+                self.up = false;
+                self.retry = Some(now + BACKOFF[self.failures.min(BACKOFF.len() - 1)]);
+                self.failures = self.failures.saturating_add(1);
+            }
+            TapEvent::Stuck => self.stuck = true,
+            TapEvent::Returned => {
+                self.stuck = false;
+                self.hold = Some(now + AFTER_STUCK);
+                if !self.up {
+                    self.retry = Some(now + AFTER_STUCK);
+                }
+            }
+        }
+    }
+
+    fn signal(&mut self, now: Instant) {
+        self.signalled = Some(now + DEBOUNCE);
+    }
+
+    /// Exact zeros while `playing` have running output: one build for a set of programs, another one when a new program
+    /// plays or sound was heard in between, and never two within a minute. A wallpaper that plays silence and a paused
+    /// player cost one build this way.
+    fn zeros(&mut self, playing: &[u32], now: Instant) {
+        if playing.is_empty() {
+            return;
+        }
+        let new = self
+            .asked
+            .as_ref()
+            .is_none_or(|asked| playing.iter().any(|process| !asked.contains(process)));
+        let recently = self
+            .asked_at
+            .is_some_and(|at| now.saturating_duration_since(at) < ZERO_BUILD_EVERY);
+        if new && !recently {
+            self.asked = Some(playing.iter().copied().collect());
+            self.asked_at = Some(now);
+            self.signal(now);
+        }
+    }
+
+    /// The next step that is due; asked again after a [`Step::TearDown`], it gives the [`Step::Build`] that follows.
+    pub(crate) fn due(&mut self, now: Instant) -> Option<Step> {
+        if self.stuck || self.hold.is_some_and(|until| now < until) {
+            return None;
+        }
+        if ![self.signalled, self.retry].iter().flatten().any(|at| now >= *at) {
+            return None;
+        }
+        if self.up {
+            self.up = false;
+            return Some(Step::TearDown);
+        }
+        self.signalled = None;
+        self.retry = None;
+        self.hold = None;
+        Some(Step::Build)
+    }
+}
+
+/// The bits of the magnitude of a sample; 0 for one that is not a number.
+fn magnitude(sample: f32) -> u32 {
+    if sample.is_finite() { sample.abs().to_bits() } else { 0 }
+}
+
+impl Analyser {
+    /// Pushes the block into the visualizer, a result every 16 ms of it at most, and publishes the latest one. Zeros that
+    /// meet bands at rest change nothing and cost nothing.
+    fn feed(&mut self, latest: &Mutex<Bands>) -> bool {
+        let sound = self.block.iter().any(|sample| *sample != 0.0);
+        if !sound && self.visualizer.is_idle() {
+            return false;
+        }
+        let step = (self.visualizer.sample_rate() as usize * 16 / 1000).max(1) * 2;
+        for part in self.block.chunks(step) {
+            self.visualizer.push(part, 2);
+            if let Some(bands) = self.visualizer.take() {
+                *lock(latest) = bands;
+            }
+        }
+        sound
     }
 }
 
 impl Sink {
+    /// A sink for samples at `rate` Hz.
     pub(crate) fn new(rate: u32) -> Self {
         Self {
-            ring: Vec::new(),
+            ring: std::iter::repeat_with(AtomicU64::default).take(RING).collect(),
             written: AtomicU64::new(0),
             buffers: AtomicU64::new(0),
             heard: AtomicU64::new(0),
@@ -260,25 +395,252 @@ impl Sink {
         }
     }
 
-    pub(crate) fn set_rate(&self, _rate: u32) {}
-
-    pub(crate) fn push(&self, _samples: &[f32], _channels: usize) {}
-
-    pub(crate) fn push_silence(&self, _frames: usize) {}
-
-    pub(crate) fn settle(&self, _now: Instant, _latest: &Mutex<Bands>) -> bool {
-        false
+    /// The rate of the buffers from now on, from the Core Audio thread.
+    pub(crate) fn set_rate(&self, rate: u32) {
+        self.rate.store(rate, Ordering::Release);
     }
 
+    /// One buffer of interleaved samples of `channels` channels: the first is the left one, the second the right one, a
+    /// mono buffer feeds both. For the IO block, which is its only caller.
+    pub(crate) fn push(&self, samples: &[f32], channels: usize) {
+        let frames = samples.chunks_exact(channels.max(1)).map(|frame| {
+            let left = frame.first().copied().unwrap_or(0.0);
+            (left, frame.get(1).copied().unwrap_or(left))
+        });
+        self.store(frames);
+    }
+
+    /// A buffer of `frames` frames that holds no data: silence that took its time.
+    pub(crate) fn push_silence(&self, frames: usize) {
+        self.store(std::iter::repeat_n((0.0, 0.0), frames.min(RING)));
+    }
+
+    /// Atomics only: this runs on the real-time thread.
+    fn store(&self, frames: impl Iterator<Item = (f32, f32)>) {
+        let mut at = self.written.load(Ordering::Relaxed);
+        let mut peak = 0;
+        for (left, right) in frames {
+            if let Some(slot) = self.ring.get(at as usize & (RING - 1)) {
+                let frame = u64::from(left.to_bits()) | (u64::from(right.to_bits()) << 32);
+                slot.store(frame, Ordering::Relaxed);
+            }
+            at = at.wrapping_add(1);
+            peak = peak.max(magnitude(left)).max(magnitude(right));
+        }
+        self.written.store(at, Ordering::Release);
+        if peak > 0 {
+            self.peak.fetch_max(peak, Ordering::Relaxed);
+            self.heard.fetch_add(1, Ordering::Relaxed);
+        }
+        self.buffers.fetch_add(1, Ordering::Release);
+    }
+
+    /// Makes bands of what has come, into `latest`. Once no buffer has come for 40 ms the time that passed is fed as
+    /// silence until the bands are at rest, so they fall between two taps, on a Mac that calls nobody while nothing plays
+    /// and while a call hangs. Whether the bands move.
+    pub(crate) fn settle(&self, now: Instant, latest: &Mutex<Bands>) -> bool {
+        let mut analyser = lock(&self.analyser);
+        let analyser = &mut *analyser;
+        let rate = self.rate.load(Ordering::Acquire).max(1);
+        if analyser.visualizer.sample_rate() != rate {
+            analyser.visualizer = Visualizer::new(rate);
+            *lock(latest) = Bands::silent();
+        }
+        let mut sound = false;
+        let buffers = self.buffers.load(Ordering::Acquire);
+        if buffers != analyser.buffers {
+            analyser.buffers = buffers;
+            analyser.last_buffer = Some(now);
+            let written = self.written.load(Ordering::Acquire);
+            let from = analyser.read.max(written.saturating_sub(RING as u64));
+            analyser.read = written;
+            analyser.block.clear();
+            for at in from..written {
+                let frame = self
+                    .ring
+                    .get(at as usize & (RING - 1))
+                    .map_or(0, |slot| slot.load(Ordering::Relaxed));
+                analyser.block.push(f32::from_bits(frame as u32));
+                analyser.block.push(f32::from_bits((frame >> 32) as u32));
+            }
+            sound = analyser.feed(latest);
+        } else if let Some(last) = analyser.last_buffer
+            && !analyser.visualizer.is_idle()
+            && now.saturating_duration_since(last) >= SILENCE_AFTER
+        {
+            let frames = (now.saturating_duration_since(last).as_secs_f64() * f64::from(rate)).min(MAX_SILENCE_FRAMES);
+            analyser.block.clear();
+            analyser.block.resize(frames as usize * 2, 0.0);
+            analyser.last_buffer = Some(now);
+            analyser.feed(latest);
+        }
+        sound || !analyser.visualizer.is_idle()
+    }
+
+    /// How many buffers held sound so far.
     pub(crate) fn heard(&self) -> u64 {
-        0
+        self.heard.load(Ordering::Relaxed)
     }
 
+    /// The highest magnitude of a sample so far.
     pub(crate) fn peak(&self) -> f32 {
-        0.0
+        f32::from_bits(self.peak.load(Ordering::Relaxed))
     }
 }
 
+/// The Core Audio thread of one capture, as its supervisor sees it.
+struct Running {
+    orders: mpsc::Sender<Order>,
+    reports: mpsc::Receiver<Report>,
+    watch: Arc<Watch>,
+    rebuild: Rebuild,
+    /// The number of the call that was named as hanging.
+    stuck: Option<u64>,
+    /// How many buffers with sound had come at the last turn.
+    heard: u64,
+    /// Since when nothing was heard.
+    quiet_since: Instant,
+}
+
+impl Running {
+    /// Starts the Core Audio thread, which holds `seat` for as long as it lives.
+    fn start(seat: Seat, worker: impl FnOnce(Link) + Send + 'static, sink: &Arc<Sink>) -> Option<Self> {
+        let (orders, taken) = mpsc::channel();
+        let (reports, received) = mpsc::channel();
+        let watch = Arc::<Watch>::default();
+        let link = Link {
+            orders: taken,
+            reports,
+            sink: Arc::clone(sink),
+            watch: Arc::clone(&watch),
+        };
+        let spawned = thread::Builder::new().name("audio-tap".to_owned()).spawn(move || {
+            let _seat = seat;
+            worker(link);
+        });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "the thread for the sound of the Mac cannot be started");
+            return None;
+        }
+        let now = Instant::now();
+        Some(Self {
+            orders,
+            reports: received,
+            watch,
+            rebuild: Rebuild::new(now),
+            stuck: None,
+            heard: sink.heard(),
+            quiet_since: now,
+        })
+    }
+
+    /// One turn of the rules.
+    fn turn(&mut self, now: Instant, sink: &Sink, limits: Limits) {
+        // A send that fails means that the thread has ended, which only a panic does; the bands stay at rest then.
+        while let Ok(report) = self.reports.try_recv() {
+            match report {
+                Report::Event(event) => {
+                    if event == TapEvent::Built {
+                        self.quiet_since = now;
+                    }
+                    self.rebuild.on(event, now);
+                }
+                Report::RateMayHaveChanged => {
+                    let _ = self.orders.send(Order::CheckRate);
+                }
+            }
+        }
+        self.look_for_a_hanging_call(now, limits);
+        self.rebuild.on(
+            TapEvent::Clocks {
+                wall: SystemTime::now(),
+                steady: now,
+            },
+            now,
+        );
+        let heard = sink.heard();
+        if heard != self.heard {
+            self.heard = heard;
+            self.quiet_since = now;
+            self.rebuild.on(TapEvent::Heard, now);
+        }
+        if self.rebuild.is_up()
+            && self.stuck.is_none()
+            && now.saturating_duration_since(self.quiet_since) >= QUIET_BEFORE_ASKING
+        {
+            self.quiet_since = now;
+            let _ = self.orders.send(Order::Playing);
+        }
+        while let Some(step) = self.rebuild.due(now) {
+            let _ = self.orders.send(match step {
+                Step::TearDown => Order::TearDown,
+                Step::Build => Order::Build,
+            });
+        }
+    }
+
+    fn look_for_a_hanging_call(&mut self, now: Instant, limits: Limits) {
+        let call = self.watch.current();
+        if let Some(number) = self.stuck
+            && call.is_none_or(|call| call.number != number)
+        {
+            self.stuck = None;
+            tracing::info!("Core Audio has answered again");
+            self.rebuild.on(TapEvent::Returned, now);
+        }
+        if let Some(call) = call
+            && self.stuck.is_none()
+            && now.saturating_duration_since(call.since)
+                >= match call.kind {
+                    Kind::Short => limits.short,
+                    Kind::Long => limits.long,
+                }
+        {
+            self.stuck = Some(call.number);
+            tracing::warn!(
+                call = call.name,
+                "a Core Audio call does not return; pages get silence until it does"
+            );
+            self.rebuild.on(TapEvent::Stuck, now);
+        }
+    }
+}
+
+/// The supervisor of one capture: it settles the bands and applies the rules until `stopped` closes, and then closes the
+/// order channel of the Core Audio thread without waiting for it. While the thread of an earlier capture holds `seat`,
+/// nothing is started and the bands stay at rest.
+pub(crate) fn supervise(
+    latest: &Mutex<Bands>,
+    stopped: &mpsc::Receiver<()>,
+    seat: &'static AtomicBool,
+    limits: Limits,
+    worker: impl FnOnce(Link) + Send + 'static,
+) {
+    let sink = Arc::new(Sink::new(48_000));
+    let mut worker = Some(worker);
+    let mut running = None;
+    let mut wait = Duration::ZERO;
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(wait) {
+        if worker.is_some()
+            && let Some(taken) = Seat::take(seat)
+            && let Some(body) = worker.take()
+        {
+            running = Running::start(taken, body, &sink);
+        }
+        let now = Instant::now();
+        let moving = sink.settle(now, latest);
+        if let Some(running) = &mut running {
+            running.turn(now, &sink, limits);
+        }
+        wait = if moving { BUSY_TURN } else { REST_TURN };
+    }
+    if let Some(running) = running {
+        // Before the channel closes, so that an order that still waits is not carried out.
+        running.watch.close();
+    }
+}
+
+/// Starts the supervising thread of a capture. `ready` is told before anything of Core Audio is called.
 pub(crate) fn spawn(
     latest: Arc<Mutex<Bands>>,
     stopped: mpsc::Receiver<()>,
@@ -287,20 +649,9 @@ pub(crate) fn spawn(
     limits: Limits,
     worker: impl FnOnce(Link) + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
-    // Not yet: the worker runs on the thread of the capture itself, which a drop joins.
     thread::Builder::new().name("audio-capture".to_owned()).spawn(move || {
         let _ = ready.send(Ok("Core Audio tap".to_owned()));
-        let _ = (latest, seat, limits);
-        let (orders, taken) = mpsc::channel();
-        let (reports, _kept) = mpsc::channel();
-        let _ = orders.send(Order::Build);
-        worker(Link {
-            orders: taken,
-            reports,
-            sink: Arc::new(Sink::new(48_000)),
-            watch: Arc::default(),
-        });
-        let _ = stopped.recv();
+        supervise(&latest, &stopped, seat, limits, worker);
     })
 }
 
@@ -344,7 +695,11 @@ mod tests {
         rebuild.on(TapEvent::RateChanged, at + ms(200));
         rebuild.on(TapEvent::ServiceRestarted, at + ms(400));
 
-        assert_eq!(steps(&mut rebuild, at + ms(1300)), [], "a second after the last signal, not after the first");
+        assert_eq!(
+            steps(&mut rebuild, at + ms(1300)),
+            [],
+            "a second after the last signal, not after the first"
+        );
         assert_eq!(steps(&mut rebuild, at + ms(1400)), [Step::TearDown, Step::Build]);
         rebuild.on(TapEvent::Built, at + secs(2));
         assert_eq!(steps(&mut rebuild, at + secs(100)), [], "one rebuild for all of them");
@@ -371,7 +726,11 @@ mod tests {
             },
             start + secs(11),
         );
-        assert_eq!(steps(&mut rebuild, start + secs(20)), [], "a clock set back is no sleep");
+        assert_eq!(
+            steps(&mut rebuild, start + secs(20)),
+            [],
+            "a clock set back is no sleep"
+        );
 
         let mut rebuild = built(start);
         rebuild.on(clocks(Duration::ZERO, secs(1)), start + secs(1));
@@ -429,7 +788,11 @@ mod tests {
         rebuild.on(TapEvent::DefaultOutput, at);
         assert_eq!(steps(&mut rebuild, at + secs(1)), [Step::TearDown, Step::Build]);
         rebuild.on(TapEvent::Failed, at + secs(1));
-        assert_eq!(rebuild.due(at + secs(3)), Some(Step::Build), "a tap that stood starts the waits anew");
+        assert_eq!(
+            rebuild.due(at + secs(3)),
+            Some(Step::Build),
+            "a tap that stood starts the waits anew"
+        );
     }
 
     #[test]
@@ -441,12 +804,20 @@ mod tests {
         rebuild.on(TapEvent::Stuck, start + secs(70));
         rebuild.on(TapEvent::DefaultOutput, start + secs(71));
         rebuild.on(TapEvent::ServiceRestarted, start + secs(200));
-        assert_eq!(steps(&mut rebuild, start + secs(3600)), [], "nothing while the call hangs");
+        assert_eq!(
+            steps(&mut rebuild, start + secs(3600)),
+            [],
+            "nothing while the call hangs"
+        );
 
         rebuild.on(TapEvent::Returned, start + secs(3600));
         rebuild.on(TapEvent::Failed, start + secs(3600));
         assert_eq!(steps(&mut rebuild, start + secs(3629)), []);
-        assert_eq!(steps(&mut rebuild, start + secs(3630)), [Step::Build], "30 s after it has returned");
+        assert_eq!(
+            steps(&mut rebuild, start + secs(3630)),
+            [Step::Build],
+            "30 s after it has returned"
+        );
 
         // A build that hung and succeeded after all is not built again.
         rebuild.on(TapEvent::Stuck, start + secs(3700));
@@ -467,7 +838,12 @@ mod tests {
 
     fn highest(latest: &Mutex<Bands>) -> f64 {
         let bands = lock(latest);
-        bands.mono.iter().chain(&bands.left).chain(&bands.right).fold(0.0, |high, value| high.max(*value))
+        bands
+            .mono
+            .iter()
+            .chain(&bands.left)
+            .chain(&bands.right)
+            .fold(0.0, |high, value| high.max(*value))
     }
 
     #[test]
@@ -594,7 +970,10 @@ mod tests {
         while SEAT.load(Ordering::SeqCst) && Instant::now() < until {
             thread::sleep(ms(10));
         }
-        assert!(!SEAT.load(Ordering::SeqCst), "the seat is free when the first thread ended");
+        assert!(
+            !SEAT.load(Ordering::SeqCst),
+            "the seat is free when the first thread ended"
+        );
         assert!(Seat::take(&SEAT).is_some());
     }
 
@@ -603,29 +982,32 @@ mod tests {
         static SEAT: AtomicBool = AtomicBool::new(false);
         let (seen, orders) = mpsc::channel();
         let capture = Started::new(&SEAT, move |link: Link| {
+            let mut checked = false;
             while let Ok(order) = link.orders.recv() {
                 let _ = seen.send(order);
-                let report = match order {
-                    Order::Build => Report::Event(TapEvent::Built),
-                    Order::TearDown => continue,
-                    Order::Playing => continue,
-                    Order::CheckRate => Report::Event(TapEvent::RateChanged),
-                };
-                let _ = link.reports.send(report);
-                if order == Order::Build {
-                    let _ = link.reports.send(Report::RateMayHaveChanged);
-                }
-                if order == Order::CheckRate {
-                    break;
+                match order {
+                    Order::Build => {
+                        link.watch
+                            .during("a call that returns", Kind::Short, || link.sink.set_rate(48_000));
+                        let _ = link.reports.send(Report::Event(TapEvent::Built));
+                        if !checked {
+                            let _ = link.reports.send(Report::RateMayHaveChanged);
+                        }
+                    }
+                    Order::CheckRate => {
+                        checked = true;
+                        let _ = link.reports.send(Report::Event(TapEvent::RateChanged));
+                    }
+                    Order::TearDown | Order::Playing => {}
                 }
             }
-            while link.orders.recv().is_ok() {}
         });
         let next = || orders.recv_timeout(secs(10)).expect("an order");
 
         assert_eq!(next(), Order::Build);
         assert_eq!(next(), Order::CheckRate);
         assert_eq!(next(), Order::TearDown, "the rate changed, so the tap is built again");
+        assert_eq!(next(), Order::Build);
         capture.end();
         assert_eq!(LIMITS.short, secs(5));
         assert_eq!(LIMITS.long, secs(70));
