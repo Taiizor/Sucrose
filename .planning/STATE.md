@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-48-PLAN.md
-last_updated: "2026-12-26T04:55:01.491Z"
+stopped_at: Completed 06-51-PLAN.md
+last_updated: "2026-12-26T08:48:33.129Z"
 last_activity: 2026-12-26
-last_activity_desc: Phase 06 execution started
-state_head: 6ee8b15732f97fd279291450682f28d9e4588f10
+last_activity_desc: Executed Phase 6 Round C (06-30..06-51)
+state_head: a794997d473d549a0ec7705aafd268d4c92d0d1d
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 343
-  completed_plans: 342
+  completed_plans: 343
   percent: 63
 ---
 
@@ -27,11 +27,11 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 ## Current Position
 
-Phase: 06 (M5 — macOS) — EXECUTING Round C; Rounds A and B executed, Rounds D–F not planned yet
-Plan: 51 of 51 planned plans, 50 of them done; 06-51 is next (Round C is 06-30..06-51, waves 27..48, one plan per wave); Rounds D–F are planned one at a time (06-CONTEXT D-38)
-Status: Ready to execute
-Last activity: 2026-12-26 - 06-48 executed: the 22 waiting service tests run on macOS; run 51877372415 (push 5, repeat 2) was green on all ten jobs with 06-47 and 06-48; the fixes made after it (CEF DevTools closed before the browser, a step for crash reports, the look for a lost desktop) first run at push 6; MAC-02 stays Pending
-Next step: `/gsd-execute-phase 6` for Round C, next 06-51, the last plan of Round C: the proof table for MAC-02, push 6 and the docs pass (what push 6 has to show is under "Next" in 06-48-SUMMARY.md). The orchestrator may push `develop-rust` at the six CI checkpoints without asking (06-CONTEXT D-53, Round C only). Stops B and C of the probe were not met. The run that counts for push 5 tested ff8ab337, which is on origin. MAC-02 is decided by 06-51 only and is expected to stay Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Phase: 06 (M5 — macOS) — Rounds A to C executed; Rounds D–F not planned yet
+Plan: 51 of 51 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Rounds D–F are planned one at a time (06-CONTEXT D-38)
+Status: Round C executed; ready to plan Round D (the phase is not complete)
+Last activity: 2026-12-26 - Executed Phase 6 Round C (06-30..06-51): CEF, WKWebView, libVLC, the built-in AVFoundation player and the built-in GIF renderer on macOS; closed on CI run 51911142716 (push 6, commit 0591b7ca), all ten jobs green; MAC-02 stays Pending
+Next step: ask the maintainer the end-of-round questions of Round C (the pictures and the sixteen Turkish texts under "For the maintainer" in 06-51-SUMMARY.md; the answer goes into that file), then `/gsd-plan-phase 6` → "Add more plans" for Round D (06-CONTEXT D-38). Pushes of Round D need a new permission: D-53 covered Round C only. MAC-02 stays Pending with MAC-01 and MAC-04 until the one real-Mac session after Round F (the proof table is in 06-VALIDATION.md). Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 12 decisions without a plan (D-02, D-03, D-06, D-10, D-12, D-15, D-17, D-26, D-28, D-30, D-43, D-46) and the requirements MAC-03, MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round D: microphone and camera of web pages with macOS's own question (D-57 (1)). For Round E: the uninstall also removes the WebKit folder (D-57 (3)). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [██████░░░░] 63%
 
@@ -399,6 +399,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P49 | 43 min | 2 tasks | 13 files |
 | Phase 06 P50 | 26 min | 2 tasks | 14 files |
 | Phase 06 P48 | 9h 16m | 3 tasks | 30 files |
+| Phase 06 P51 | 3h 45min | 2 tasks | 12 files |
 
 ## Accumulated Context
 
@@ -932,6 +933,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-50: Web Inspector stays English and Built-in keeps each file's engine label; Safari menu names follow Apple's guide pages of each language
 - [Phase 06]: 06-48: the NSProcessInfo activity of D-087 stays until the real-Mac session measures it (RM-91) and goes then if it changes nothing
 - [Phase 06]: 06-48: on the hosted Macs mpv and libVLC draw in software and are judged by their clocks, not by equal pictures
+- [Phase 06]: 06-51: MAC-02 is not marked; 50 of 66 rows of the Round C proof table say real Mac only (run 51911142716, D-01, D-38)
+- [Phase 06]: 06-51: macOS looks at a black capture three times before a Heavy pause stays at Light; Windows keeps one look (D-044)
 
 ### Pending Todos
 
@@ -1055,6 +1058,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-26T04:54:01.724Z
-Stopped at: Completed 06-48-PLAN.md
+Last session: 2026-12-26T08:47:42.910Z
+Stopped at: Completed 06-51-PLAN.md
 Resume file: None

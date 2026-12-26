@@ -920,7 +920,7 @@ Plans:
   3. The tray menu works, Sucrose starts at login through a LaunchAgent, and its data lives under the macOS config directory.
   4. An unsigned package installs Sucrose and later updates it.
   5. Every `?` in the macOS column of `docs/FEATURES.md` (including the lock screen) is investigated and set, and features macOS cannot do, such as Application wallpapers, are hidden or explained in the Portal through platform capabilities.
-**Plans**: 50/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
+**Plans**: 51/51 plans executed (06-CONTEXT D-38: Round A 06-01..06-08 executed; Round B 06-09..06-29 executed; Round C = engines, 06-30..06-51, planned 2026-12-24; Rounds D–F are planned one at a time)
 Plans:
 **Wave 1**
 - [x] 06-01-PLAN.md — the macOS probe job and its verdict (06-PROBE.md); rust.yml: deployment target 14.2, the macos-15-intel and macos-26-intel legs, --no-fail-fast; D-09 in DECISIONS (push 1)
@@ -1067,7 +1067,7 @@ Plans:
 - [x] 06-50-PLAN.md — the 16 new Portal texts in ko, ms, nb, nl, pl, pt, ro, ru, sv, tr, uk, zh; the awaited-translation filter removed
 
 **Wave 48** *(blocked on Wave 47 completion)*
-- [ ] 06-51-PLAN.md — the proof table for MAC-02 per engine, the last run (push 6), the docs pass, the material for the maintainer
+- [x] 06-51-PLAN.md — the proof table for MAC-02 per engine, the last run (push 6), the docs pass, the material for the maintainer
 
 **Cross-cutting constraints:** <!-- gsd:generated -->
 - Complete rule (verbatim): (1) the run finished and every proof of the requirement's last part passed → the SUMMARY lists it in `requirements-completed`; (2) the run finished but a proof of the requirement measured a FAIL or a step of it was not checked → the SUMMARY's front matter says `status: complete` (the run finished), the requirement is left out of `requirements-completed`, and the failure or the unchecked step is recorded verbatim and flagged for /gsd-verify-work; (3) the run was skipped or did not finish → a halted SUMMARY (`status: halted`) with `requirements-completed: []`. MAC-01 and MAC-02 stay out of requirements-completed in Round A whatever the result
@@ -1123,7 +1123,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8
 | 3. M2 — Service, IPC and Portal connected | 50/50 | Complete    | 2026-11-25 |
 | 4. M3 — Engines and the wallpaper API | 91/91 | Complete    | 2026-12-02 |
 | 5. M4 — Product features | 122/122 | Complete    | 2026-12-17 |
-| 6. M5 — macOS | 50/51 | In Progress | - |
+| 6. M5 — macOS | 51/51 | In Progress | - |
 | 7. M6 — Linux (X11, then Wayland compositors) | 0/TBD | Not started | - |
 | 8. M7 — Parity sign-off | 0/TBD | Not started | - |
 
