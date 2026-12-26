@@ -290,6 +290,16 @@ func preflight() -> Any {
     return Int(function("kTCCServiceAudioCapture" as CFString, nil))
 }
 
+// The same as one of the report's calls, so that one that does not come back has a name.
+func askPreflight(_ report: Report) -> Any {
+    var answer: Any = "missing"
+    report.call("TCCAccessPreflight") {
+        answer = preflight()
+        return noErr
+    }
+    return answer
+}
+
 // The process macOS holds responsible for a process, or nil when the function is missing.
 func responsible(_ pid: pid_t) -> pid_t? {
     // RTLD_DEFAULT is the pointer -2; Swift does not import the macro.
@@ -389,6 +399,15 @@ func defaultOutputName() -> String {
     return device == 0 ? "none" : readString(device, kAudioObjectPropertyName) ?? "unnamed"
 }
 
+func askOutputName(_ report: Report) -> String {
+    var name = "none"
+    report.call("name of the default output") {
+        name = defaultOutputName()
+        return noErr
+    }
+    return name
+}
+
 // MARK: - devices, responsible, preflight
 
 func checkDevices(_ report: Report) {
@@ -447,7 +466,7 @@ func checkPreflight(_ report: Report, seconds: Int) {
     var changes: [JSON] = []
     var last = ""
     for second in 0..<max(seconds, 1) {
-        let answer = preflight()
+        let answer = askPreflight(report)
         answers.append(["s": second, "answer": answer])
         report.set("answers", answers)
         if "\(answer)" != last {
@@ -577,8 +596,8 @@ func writeBack(_ report: Report, _ tap: AudioObjectID) -> JSON {
 
 // Tap, private aggregate device made of the tap alone (auto start off), IO block, start, listen, take down again.
 func runTap(_ report: Report, seconds: Double, pids: [pid_t]) {
-    report.set("preflight_before", preflight())
-    report.set("default_output_before", defaultOutputName())
+    report.set("preflight_before", askPreflight(report))
+    report.set("default_output_before", askOutputName(report))
 
     var objects: [AudioObjectID]?
     if !pids.isEmpty {
@@ -613,8 +632,8 @@ func runTap(_ report: Report, seconds: Double, pids: [pid_t]) {
         if tap != 0 {
             report.call("AudioHardwareDestroyProcessTap") { AudioHardwareDestroyProcessTap(tap) }
         }
-        report.set("default_output_after", defaultOutputName())
-        report.set("preflight_after", preflight())
+        report.set("default_output_after", askOutputName(report))
+        report.set("preflight_after", askPreflight(report))
     }
     guard created == noErr, tap != 0 else {
         return
@@ -686,7 +705,7 @@ func checkLook(_ report: Report, seconds: Int) {
     var looks: [JSON] = []
     for second in 0..<seconds {
         let start = Date()
-        var entry: JSON = ["s": second, "preflight": preflight()]
+        var entry: JSON = ["s": second, "preflight": askPreflight(report)]
         let description = makeDescription(nil)
         var tap = AudioObjectID(0)
         let created = report.call("AudioHardwareCreateProcessTap") { AudioHardwareCreateProcessTap(description, &tap) }
@@ -785,7 +804,7 @@ func checkProcesses(_ report: Report) {
     report.set("count", list.count)
     report.set("running", list.filter { ($0["running_output"] as? Int) == 1 })
     report.set("processes", list)
-    report.set("preflight", preflight())
+    report.set("preflight", askPreflight(report))
 }
 
 // How a listed process stands to the player.
@@ -1062,7 +1081,8 @@ func run(_ raw: [String]) -> Int32 {
         guard let seconds = rest.first.flatMap({ Int($0) }) else {
             return usage()
         }
-        let limit = watch ?? Double(seconds + 30)
+        // Before the workflow's own limits (15 s for one second, 40 s for twenty), so that the call that hangs is named.
+        let limit = watch ?? Double(seconds + 10)
         supervise(report, watch: limit, application: application) { checkPreflight(report, seconds: seconds) }
     case "tap":
         guard let seconds = rest.first.flatMap({ Double($0) }) else {
