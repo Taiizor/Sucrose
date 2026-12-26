@@ -1998,7 +1998,7 @@ jobs:
           sleep 4
           check round-d-input post 30 window TextEdit wait 300 rightclick here here wait 500 key 53 wait 500
           wait "$background"
-          killall TextEdit
+          killall TextEdit || true
       - name: "Check: the keys around a grant"
         if: ${{ !cancelled() }}
         timeout-minutes: 3
@@ -2105,7 +2105,8 @@ jobs:
           mark "capture: refused, the screen capture switch left on and then set off"
           check_app ProbeE capture 40 on
           check_app ProbeE capture 40 off
-          killall UserNotificationCenter
+          # Without a question there is nothing to end, and the last command's status is the step's.
+          killall UserNotificationCenter || true
       - name: "Check: the panes of System Settings"
         if: ${{ !cancelled() }}
         timeout-minutes: 4
@@ -2135,7 +2136,7 @@ jobs:
           pane Privacy_LocalNetwork "$privacy?Privacy_LocalNetwork"
           pane LoginItems x-apple.systempreferences:com.apple.LoginItems-Settings.extension
           pane Desktop x-apple.systempreferences:com.apple.Desktop-Settings.extension
-          killall "System Settings"
+          killall "System Settings" || true
       - name: "Check: the languages of a bundle"
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -2524,7 +2525,7 @@ jobs:
           mark "CEF: Chromium's made-up devices, the rows allowed"
           check round-c-cef media 130 "$SIDE" "$RUNNER_TEMP/cef-page.html" made-up
           end_helpers
-          killall UserNotificationCenter
+          killall UserNotificationCenter || true
       # Every other check stands before this one: a question that nobody answers can stay on the screen and hold up Core
       # Audio for as long as it stands.
       - name: "Check: the tap before anybody was asked"
