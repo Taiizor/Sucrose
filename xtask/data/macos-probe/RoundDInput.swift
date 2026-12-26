@@ -844,7 +844,11 @@ let capturePage = """
           var word = track ? 'track ' + track.readyState : 'no track';
           stream.getTracks().forEach(function (each) { each.stop(); });
           resolve(word);
-        }, function (error) { resolve(error.name); });
+        }, function (error) {
+          // WebKit names a missing device OverconstrainedError; these requests hold no constraint that could fail.
+          var none = error.name === 'OverconstrainedError' || error.name === 'NotFoundError';
+          resolve(none ? 'no device (' + error.name + ')' : error.name);
+        });
       });
     }
     ask('audio').then(function (word) { post('audio', word); return ask('video'); })
