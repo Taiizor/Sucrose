@@ -269,7 +269,8 @@ fn netstat_counters(bsd: &str) -> (u64, u64) {
 }
 
 /// The interface of the default route is listed first under its BSD name, and the 64-bit counters read for it are those
-/// `netstat -ibn` shows, within 5 %. Only BSD names and byte counts are written.
+/// `netstat -ibn` shows, within 5 %. Only the names of the
+/// interfaces and byte counts are written.
 #[test]
 fn the_interfaces_of_this_mac_are_listed_and_counted() {
     let listed = adapters().expect("the interfaces are listed");
@@ -289,6 +290,18 @@ fn the_interfaces_of_this_mac_are_listed_and_counted() {
         names.first().copied(),
         Some(primary.as_str()),
         "the default route's interface is not first"
+    );
+    // The names of macOS are no secret of the computer; they show whether a label holds its BSD name once.
+    report(format_args!("macos system: network labels={listed:?}"));
+    for (label, bsd) in listed.iter().zip(&names) {
+        assert!(
+            label.matches(&format!("({bsd})")).count() <= 1,
+            "{label:?} holds its BSD name twice"
+        );
+    }
+    assert!(
+        first.ends_with(&format!(" ({primary})")),
+        "macOS gave no name for the first interface: {first:?}"
     );
 
     let before = adapter_counters(first).expect("the counters of the first interface read");

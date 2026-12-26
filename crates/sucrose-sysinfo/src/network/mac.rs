@@ -37,13 +37,25 @@ pub(super) struct Counters {
 pub(super) struct Baseline(Option<(u32, Counters, Instant)>);
 
 impl Interface {
-    /// The adapter name the Portal lists and the settings store: `Wi-Fi (en0)`, or the BSD name alone.
+    /// The adapter name the Portal lists and the settings store: `Wi-Fi (en0)`, or the BSD name alone. An Ethernet port
+    /// without a slot or a product name has its BSD name in the name macOS shows already (`Ethernet Adapter (en4)`,
+    /// "generic-ether" and "usb-ether" in configd's SCNetworkInterface.c), so that one is taken off first: a label has
+    /// one form for good, because it is stored and compared as a whole.
     fn label(&self) -> String {
-        match &self.display {
-            Some(display) => format!("{display} ({})", self.bsd),
-            None => self.bsd.clone(),
+        let shown = self.display.as_deref().unwrap_or_default();
+        let name = without_bsd(shown, &self.bsd).unwrap_or(shown);
+        if name.is_empty() || name == self.bsd {
+            return self.bsd.clone();
         }
+        format!("{name} ({})", self.bsd)
     }
+}
+
+/// `shown` without the BSD name in parentheses at its end, the wide ones of Chinese and Japanese included; `None` when it
+/// does not end with it.
+fn without_bsd<'a>(shown: &'a str, bsd: &str) -> Option<&'a str> {
+    let inside = shown.trim_end().strip_suffix([')', '）'])?.strip_suffix(bsd)?;
+    inside.strip_suffix(['(', '（']).map(str::trim_end)
 }
 
 /// The labels of `interfaces`, the one of the default route first and the others in the order macOS lists them.
@@ -462,6 +474,19 @@ mod tests {
     fn an_interface_is_named_by_macos_and_its_bsd_name() {
         assert_eq!(interface("en0", Some("Wi-Fi"), false).label(), "Wi-Fi (en0)");
         assert_eq!(interface("en0", None, false).label(), "en0");
+        for (display, wanted) in [
+            // What macOS calls an Ethernet port without a slot or a product name.
+            ("Ethernet Adapter (en4)", "Ethernet Adapter (en4)"),
+            ("以太网适配器（en4）", "以太网适配器 (en4)"),
+            ("en4", "en4"),
+            ("USB LAN (2)", "USB LAN (2) (en4)"),
+            ("Adapter (en40)", "Adapter (en40) (en4)"),
+            ("(en4)", "en4"),
+        ] {
+            let label = interface("en4", Some(display), false).label();
+            assert_eq!(label, wanted, "{display}");
+            assert_eq!(bsd_of(&label), "en4", "{display}");
+        }
     }
 
     #[test]
@@ -476,13 +501,15 @@ mod tests {
 
     #[test]
     fn the_stored_adapter_is_found_by_its_bsd_name_in_any_language() {
-        let adapters = ["Wi-Fi (en0)".to_owned(), "Ethernet Adapter (en4) (en4)".to_owned()];
+        let adapters = ["Wi-Fi (en0)".to_owned(), "Ethernet Adapter (en4)".to_owned()];
         assert_eq!(by_bsd("WLAN (en0)", &adapters), Some("Wi-Fi (en0)".to_owned()));
-        assert_eq!(
-            by_bsd("en4", &adapters),
-            Some("Ethernet Adapter (en4) (en4)".to_owned())
-        );
-        assert_eq!(bsd_of("Ethernet Adapter (en4) (en4)"), "en4");
+        for stored in ["en4", "Ethernet-Adapter (en4)", "Ethernet Adapter (en4) (en4)"] {
+            assert_eq!(
+                by_bsd(stored, &adapters),
+                Some("Ethernet Adapter (en4)".to_owned()),
+                "{stored}"
+            );
+        }
         assert_eq!(bsd_of("en0"), "en0");
         assert_eq!(by_bsd("x (en9)", &adapters), None);
         assert_eq!(by_bsd("", &adapters), None);
