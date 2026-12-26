@@ -11,7 +11,8 @@
 //! The Analytic post (05-58, legacy `SendAnalytic`) goes out right after the first Online post and then every 10 minutes until the
 //! first success; after that the Analytic timer of this run is over (a restart of the module, the switch off and on, sends it again).
 //! A network error or a 5xx keeps the 10-minute cadence; a 4xx is a rejection and the third one in a run stops the Analytic post
-//! for good (the legacy code repeated every 10 minutes for ever, which a 422 never cures). The device (WMI) is read once per run
+//! for good (the legacy code repeated every 10 minutes for ever, which a 422 never cures). The device (WMI; on macOS the interfaces, `sysctl` and
+//! the platform's adapters) is read once per run
 //! on the module's own thread, at the first Analytic try.
 //!
 //! The crash-report upload (05-59) scans `<data>/Cache/Report` at the module's start and every 60 s while error reporting is allowed
@@ -194,7 +195,7 @@ struct Shared {
     settings: Mutex<Settings>,
 }
 
-/// Reads the computer for the Analytic payload; the real one asks the platform and WMI ([`real_device`]). It runs once per run, on
+/// Reads the computer for the Analytic payload; the real one asks the platform and the device lists ([`real_device`]). It runs once per run, on
 /// the module's thread, at the first Analytic try.
 pub type DeviceReader = fn() -> Device;
 
