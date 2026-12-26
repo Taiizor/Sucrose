@@ -1,6 +1,7 @@
 //! The worker of the slow signals of the performance rules (D-008, D-23, D-36): the signals that cost a scan or a counter
 //! read of the OS and are not announced by an event. Today that is the process list, for the Remote rule (a remote-control
-//! tool runs) and the Virtual rule (a virtual machine or emulator runs), and the processor and graphics loads, for the
+//! tool runs, and on macOS also: somebody controls this Mac through Screen Sharing) and the Virtual rule (a virtual
+//! machine or emulator runs), and the processor and graphics loads, for the
 //! Processor and Graphic rules (PERF-06), and the power state (on Windows `GetSystemPowerStatus` and the
 //! `EnergySaverState` registry value, on macOS the power sources of IOKit and Low Power Mode), for the Battery and
 //! Battery saver rules (PERF-08), and the ping and the throughput of one network
@@ -21,7 +22,7 @@ use std::{
 };
 
 use crossbeam_channel::{RecvTimeoutError, Sender, bounded};
-use sucrose_core::process_lists::{REMOTE_TOOLS, VIRTUAL_APPS, matched};
+use sucrose_core::process_lists::{matched, remote_tools, virtual_apps};
 pub use sucrose_sysinfo::GraphicTarget;
 use sucrose_sysinfo::{
     GraphicSampler, Pinger, PowerStatus, ProcessWatch, ProcessorSampler, ThroughputSampler, energy_saver_state,
@@ -45,6 +46,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// The name the module logs under.
 const MODULE: &str = "process watch";
+
+/// What the log names an incoming Screen Sharing session.
+const SCREEN_SHARING: &str = "Screen Sharing";
 
 /// The adapters of the platform as the graphics load needs them.
 pub fn graphic_targets(adapters: &[sucrose_platform::GpuAdapter]) -> Vec<GraphicTarget> {
@@ -74,7 +78,7 @@ pub struct NetworkTarget {
 /// Which slow signals the armed rules need.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Wants {
-    /// The Remote rule is armed: look for a tool of the remote list.
+    /// The Remote rule is armed: look for a tool of the remote list, and on macOS for an incoming session.
     pub remote_tool: bool,
     /// The Virtual rule is armed: look for a program of the virtual list.
     pub virtual_app: bool,
@@ -111,9 +115,9 @@ impl Wants {
 /// The latest answers of the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SlowSignals {
-    /// A remote-control tool of the legacy list runs.
+    /// A remote-control tool of the OS's list runs, or somebody controls this Mac through Screen Sharing.
     pub remote_tool: bool,
-    /// A virtual machine or emulator program of the legacy list runs.
+    /// A virtual machine or emulator program of the OS's list runs.
     pub virtual_app: bool,
     /// The processor load in percent, `None` until it was read.
     pub cpu_load: Option<f32>,
@@ -232,6 +236,9 @@ type LoadSource = Box<dyn FnMut() -> Loads + Send>;
 /// Reads the power state once; `None` when the OS could not say.
 type PowerSource = Box<dyn FnMut() -> Option<PowerSample> + Send>;
 
+/// Asks once whether somebody controls this Mac through Screen Sharing; why it could not be told otherwise.
+type SessionSource = Box<dyn FnMut() -> Result<bool, String> + Send>;
+
 /// Reads the ping and the throughput once; `None` while the counters are being primed.
 type NetworkSource = Box<dyn FnMut() -> Option<NetworkSample> + Send>;
 
@@ -243,6 +250,8 @@ struct Sources {
     loads: Option<LoadSource>,
     power: Option<PowerSource>,
     network: Option<NetworkSource>,
+    /// Only on macOS, and only while the Remote rule is armed.
+    session: Option<SessionSource>,
 }
 
 /// The running worker; none of its lists is looked at unless its rule is armed.
@@ -270,6 +279,13 @@ impl SignalWorker {
         } else {
             None
         };
+        // `cfg!` and not the attribute: the source and its type are used on every OS, and only macOS opens one.
+        let session: Option<SessionSource> = (wants.remote_tool && cfg!(target_os = "macos") && names.is_some())
+            .then(ProcessWatch::start)
+            .and_then(Result::ok)
+            .map(|mut watch| {
+                Box::new(move || watch.incoming_session().map_err(|error| error.to_string())) as SessionSource
+            });
         let loads: Option<LoadSource> = wants.loads().then(|| {
             let mut real = RealLoads::new(&wants);
             Box::new(move || real.read()) as LoadSource
@@ -307,6 +323,7 @@ impl SignalWorker {
                 loads,
                 power,
                 network,
+                session,
             },
         )
     }
@@ -597,23 +614,41 @@ fn run(
     let mut remote = LastMatch::default();
     let mut virtual_app = LastMatch::default();
     let mut failed = false;
+    let mut session_failed = false;
     let mut last_power: Option<PowerSample> = None;
     let mut tick = 0_u32;
     loop {
         if let Some(source) = sources.names.as_mut()
             && tick.is_multiple_of(process_every)
         {
+            // Asked only while the Remote rule is armed; one that cannot be told leaves the answer of the list as it is.
+            let session = match sources.session.as_mut().filter(|_| wants.remote_tool) {
+                Some(session) => match session() {
+                    Ok(running) => {
+                        session_failed = false;
+                        running.then_some(SCREEN_SHARING)
+                    }
+                    Err(error) => {
+                        if !session_failed {
+                            session_failed = true;
+                            tracing::warn!(%error, "cannot tell an incoming Screen Sharing session");
+                        }
+                        None
+                    }
+                },
+                None => None,
+            };
             match source() {
                 Ok(names) => {
                     failed = false;
                     let names = names.iter().map(String::as_str);
                     let remote_now = if wants.remote_tool {
-                        matched(names.clone(), REMOTE_TOOLS)
+                        matched(names.clone(), remote_tools(std::env::consts::OS)).or(session)
                     } else {
                         None
                     };
                     let virtual_now = if wants.virtual_app {
-                        matched(names, VIRTUAL_APPS)
+                        matched(names, virtual_apps(std::env::consts::OS))
                     } else {
                         None
                     };
@@ -638,9 +673,13 @@ fn run(
                         failed = true;
                         tracing::warn!(%error, "the process list could not be read");
                     }
-                    remote.changed(None);
+                    if remote.changed(session)
+                        && let Some(name) = session
+                    {
+                        tracing::info!(name, "remote tool matched");
+                    }
                     virtual_app.changed(None);
-                    shared.remote_tool.store(false, Ordering::Relaxed);
+                    shared.remote_tool.store(session.is_some(), Ordering::Relaxed);
                     shared.virtual_app.store(false, Ordering::Relaxed);
                 }
             }

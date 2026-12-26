@@ -1,6 +1,7 @@
-//! The legacy lists of remote-control tools and of virtual machine or emulator programs, as data (PERF-09, D-23): the
-//! Remote and Virtual rules are true while a process whose file name is in the list runs. The lists keep the order and
-//! the spelling of `Remote.cs` and `Virtual.cs` of the C# app; a name is matched whole, ignoring ASCII case only.
+//! The lists of remote-control tools and of virtual machine or emulator programs, as data (PERF-09, D-23): the Remote
+//! and Virtual rules are true while a process whose file name is in the list runs. The legacy lists keep the order and
+//! the spelling of `Remote.cs` and `Virtual.cs` of the C# app; macOS has lists of its own (06-CONTEXT D-14, D-46, as
+//! amended by D-64). A name is matched whole, ignoring ASCII case only.
 
 /// The remote-control tools of the legacy `Remote.GetApp` (52 entries).
 pub const REMOTE_TOOLS: &[&str] = &[
@@ -104,15 +105,137 @@ pub const VIRTUAL_APPS: &[&str] = &[
     "SbieSvc.exe",
 ];
 
-/// The first entry of `list`, in list order, whose name equals one of `names` ignoring ASCII case, spelled as the list
-/// has it; `None` when none does, for an empty list or no names alike. Only the returned list entry is ever worth logging:
-/// the process names are the caller's data and are dropped.
+/// The remote-control programs of macOS (06-CONTEXT D-64 (3)). The names are those of the executables. A program that
+/// runs all the time once its product is installed or switched on is not here, see [`ALWAYS_RUNNING_MACOS`]: a session
+/// into this Mac through such a product does not make the Remote rule true, one through macOS Screen Sharing does.
+pub const REMOTE_TOOLS_MACOS: &[&str] = &[
+    "AnyDesk",
+    "TeamViewer",
+    "RustDesk",
+    "Splashtop Business",
+    "vncviewer",
+    "rvncconnect",
+    "TurboVNC Viewer",
+    "Windows App",
+    "Microsoft Remote Desktop",
+    "Parallels Client",
+    "Jump Desktop",
+    "LogMeIn Client",
+    "nxplayer",
+    "parsecd",
+    "remote_assistance_host",
+    "Screen Sharing",
+    "Remote Desktop", // not checked on a Mac
+    "GoToMyPC",       // not checked on a Mac
+    "Zoho Assist",    // not checked on a Mac
+    "RemotePC",       // not checked on a Mac
+    "xfreerdp",       // not checked on a Mac
+];
+
+/// The virtual machine and emulator programs of macOS (06-CONTEXT D-64 (3) and (4)). An entry with a slash is the end of
+/// a path, for a program whose own name says nothing. `com.apple.Virtualization.VirtualMachine` runs for every virtual
+/// machine of Apple's framework, Docker Desktop's too, as WSL2 and Docker count on Windows.
+pub const VIRTUAL_APPS_MACOS: &[&str] = &[
+    "prl_client_app",
+    "prl_vm_app",
+    "prl_macvm_app",
+    "VMware Fusion", // not checked on a Mac
+    "vmware-vmx",    // not checked on a Mac
+    "UTM",
+    "QEMULauncher",
+    "VirtualBox",
+    "VirtualBoxVM",
+    "VBoxHeadless",
+    "VirtualBuddy",
+    "com.apple.Virtualization.VirtualMachine",
+    "qemu-system-aarch64",
+    "qemu-system-aarch64-headless",
+    "qemu-system-x86_64",          // not checked on a Mac
+    "qemu-system-x86_64-headless", // not checked on a Mac
+    "qemu-system-armel",
+    "qemu-system-armel-headless",
+    "genymotion",
+    "player.app/Contents/MacOS/player", // Genymotion's device window
+    "BlueStacks",                       // not checked on a Mac
+    "NoxAppPlayer",                     // not checked on a Mac
+    "MuMuPlayer",                       // not checked on a Mac
+];
+
+/// What is left out of the macOS lists because it runs all the time once its product is installed or switched on, so
+/// that an installed product alone never holds a rule for ever (06-CONTEXT D-64 (3)): the Chrome Remote Desktop host and
+/// its helpers, the RealVNC servers and agents, Splashtop Streamer, JumpConnect, the NoMachine server, TeamViewer's
+/// service, Apple's Remote Management agent, and the Parallels and VirtualBox services.
+pub const ALWAYS_RUNNING_MACOS: &[&str] = &[
+    "remoting_me2me_host",
+    "remoting_me2me_host_service",
+    "remoting_agent_process_broker",
+    "vncserver",
+    "vncserver_service",
+    "vncagent",
+    "vncserverui",
+    "rvncserver",
+    "rvncagent",
+    "rvncserverui",
+    "Splashtop Streamer",
+    "SRStreamerDaemon",
+    "JumpConnect",
+    "nxserver",
+    "nxnode",
+    "nxrunner",
+    "TeamViewer_Service",
+    "ARDAgent",
+    "prl_disp_service",
+    "VBoxSVC",
+];
+
+/// The remote-control list of the OS named `os`, a value of `std::env::consts::OS`: macOS has its own, every other OS
+/// the legacy one.
+#[must_use]
+pub fn remote_tools(os: &str) -> &'static [&'static str] {
+    if os == "macos" {
+        REMOTE_TOOLS_MACOS
+    } else {
+        REMOTE_TOOLS
+    }
+}
+
+/// The virtual machine list of the OS named `os`, as [`remote_tools`] takes it.
+#[must_use]
+pub fn virtual_apps(os: &str) -> &'static [&'static str] {
+    if os == "macos" {
+        VIRTUAL_APPS_MACOS
+    } else {
+        VIRTUAL_APPS
+    }
+}
+
+/// The first entry of `list`, in list order, that one of `names` is, ignoring ASCII case, spelled as the list has it;
+/// `None` when none does, for an empty list or no names alike. A name is a file name or a path with either separator: an
+/// entry is compared with its last part, and an entry that holds a slash with the end of the path from a separator on.
+/// Only the returned list entry is ever worth logging: the names are the caller's data and are dropped.
 #[must_use]
 pub fn matched<'a>(names: impl IntoIterator<Item = &'a str>, list: &[&'static str]) -> Option<&'static str> {
-    let running: std::collections::HashSet<String> = names.into_iter().map(str::to_ascii_lowercase).collect();
-    list.iter()
-        .copied()
-        .find(|entry| running.contains(&entry.to_ascii_lowercase()))
+    let paths: Vec<String> = names.into_iter().map(str::to_ascii_lowercase).collect();
+    let files: std::collections::HashSet<&str> = paths.iter().map(|path| last_part(path)).collect();
+    list.iter().copied().find(|entry| {
+        let entry = entry.to_ascii_lowercase();
+        if entry.contains('/') {
+            paths.iter().any(|path| ends_with_parts(path, &entry))
+        } else {
+            files.contains(entry.as_str())
+        }
+    })
+}
+
+/// What follows the last separator of `path`; all of it when it has none.
+fn last_part(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Whether `path` ends with the whole parts `tail`.
+fn ends_with_parts(path: &str, tail: &str) -> bool {
+    path.strip_suffix(tail)
+        .is_some_and(|before| before.is_empty() || before.ends_with(['/', '\\']))
 }
 
 #[cfg(test)]

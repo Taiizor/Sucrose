@@ -991,6 +991,8 @@ jobs:
             a_ping_threshold_pauses_the_wallpaper
             an_upload_threshold_pauses_the_wallpaper
             a_download_threshold_pauses_the_wallpaper
+            # The Remote and Virtual rules, with copies of the test fixture under the names of listed programs
+            a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper
             # The nine system groups in a page of both web engines
             every_data_group_reaches_a_web_theme_on_cef
             every_data_group_reaches_a_web_theme_on_the_os_web_view

@@ -451,7 +451,7 @@ fn what_each_reader_costs() {
     ));
 
     measured("battery", Duration::ZERO, || {
-        battery_snapshot(&read_power_sources().expect("the power sources read"));
+        std::hint::black_box(battery_snapshot(&read_power_sources().expect("the power sources read")));
     });
     measured("firmware", Duration::ZERO, || {
         bios_snapshot().expect("the firmware reads");

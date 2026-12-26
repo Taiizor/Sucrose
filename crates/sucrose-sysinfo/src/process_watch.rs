@@ -1,13 +1,15 @@
-//! The names of the running processes, for the Remote and Virtual rules (PERF-09, D-23, D-36). The service holds a
-//! [`ProcessWatch`] only while one of those rules is armed (D-008) and reads it every 2 s.
+//! The running processes, for the Remote and Virtual rules (PERF-09, D-23, D-36), and on macOS whether somebody controls
+//! this Mac through Screen Sharing (06-CONTEXT D-14, D-46). The service holds a [`ProcessWatch`] only while one of those
+//! rules is armed (D-008) and reads it every 2 s.
 //!
 //! D-36 outcome: a non-elevated session may not subscribe to `Win32_ProcessStartTrace` (access denied, 0x80041003, on
-//! the maintainer's medium-integrity session), so the names come from a ToolHelp snapshot of the processes. Only the
-//! caller's match against the legacy lists leaves this module's result: the names themselves are never logged here.
+//! the maintainer's medium-integrity session), so on Windows the file names come from a ToolHelp snapshot of the
+//! processes. macOS gives the program paths of the signed-in user's processes (06-CONTEXT D-64 (5)). Only the caller's
+//! match against the lists leaves this module's result: the names and paths themselves are never logged here.
 
 use crate::SysInfoError;
 
-/// The source of the running process names.
+/// The source of the running processes.
 #[derive(Debug)]
 pub struct ProcessWatch {
     _private: (),
@@ -20,22 +22,251 @@ impl ProcessWatch {
         {
             snapshot::names().map(|_| Self { _private: () })
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            mac::user_programs().map(|_| Self { _private: () })
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Err(SysInfoError::Unsupported("the process list"))
         }
     }
 
-    /// The file names of the processes running now, as Windows reports them (UTF-16 converted), in no particular order.
+    /// The processes running now, in no particular order: on Windows the file names of all of them as the OS reports them
+    /// (UTF-16 converted), on macOS the program paths of those of the signed-in user.
     pub fn names(&mut self) -> Result<Vec<String>, SysInfoError> {
         #[cfg(windows)]
         {
             snapshot::names()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            mac::user_programs()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             Err(SysInfoError::Unsupported("the process list"))
         }
+    }
+
+    /// Whether somebody controls this Mac through Screen Sharing now: its daemon runs and a connection to its port is
+    /// established. Only macOS answers; a macOS whose table of connections has another layout answers
+    /// [`SysInfoError::Unsupported`], never a guess.
+    pub fn incoming_session(&mut self) -> Result<bool, SysInfoError> {
+        #[cfg(target_os = "macos")]
+        {
+            mac::incoming_session()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(SysInfoError::Unsupported("an incoming Screen Sharing session"))
+        }
+    }
+}
+
+// The table `sysctlbyname("net.inet.tcp.pcblist_n")` gives. Its structures are private: the XNU headers
+// bsd/netinet/in_pcb.h (`xinpgen`, `xinpcb_n`), bsd/netinet/tcp_var.h (`xtcpcb_n`) and bsd/sys/socketvar.h (the `XSO_`
+// kinds), all under `#pragma pack(4)`, and `get_pcblist_n` of bsd/netinet/in_pcblist.c, the same in xnu-11417 (macOS 15)
+// and xnu-12377 (macOS 26). The offsets were computed from those definitions and compared with `netstat` on macOS 15 and
+// 26 (06-PROBE.md, d_tcp).
+
+/// The length of `struct xinpgen`, which starts the table and closes it; its first word is that length.
+#[cfg(any(target_os = "macos", test))]
+const HEADER: usize = 24;
+/// The kind of an `xinpcb_n` item.
+#[cfg(any(target_os = "macos", test))]
+const INPUT_BLOCK: u32 = 0x010;
+/// The kind of an `xtcpcb_n` item.
+#[cfg(any(target_os = "macos", test))]
+const CONTROL_BLOCK: u32 = 0x020;
+/// Where `xinpcb_n` holds the local port, in network byte order.
+#[cfg(any(target_os = "macos", test))]
+const LOCAL_PORT: usize = 18;
+/// Where `xtcpcb_n` holds the state of the connection.
+#[cfg(any(target_os = "macos", test))]
+const STATE: usize = 36;
+/// `TCPS_ESTABLISHED` of bsd/netinet/tcp_fsm.h.
+#[cfg(any(target_os = "macos", test))]
+const ESTABLISHED: u32 = 4;
+
+/// Whether `table` holds an established connection whose local port is `local_port`; `None` when the table is not of the
+/// layout above. An item starts with its length and its kind and the next one follows at the next multiple of 8; an
+/// item no longer than the header ends the table, as `netstat` reads it. A connection is one item of each of several
+/// kinds, of which the two named above are read.
+#[cfg(any(target_os = "macos", test))]
+fn established(table: &[u8], local_port: u16) -> Option<bool> {
+    let word = |at: usize| -> Option<u32> {
+        let bytes = table.get(at..at.checked_add(4)?)?;
+        Some(u32::from_ne_bytes(bytes.try_into().ok()?))
+    };
+    if table.len() < HEADER || usize::try_from(word(0)?).ok()? != HEADER {
+        return None;
+    }
+    let (mut port, mut state) = (None, None);
+    let mut at = HEADER;
+    while let (Some(length), Some(kind)) = (word(at), word(at + 4)) {
+        let length = usize::try_from(length).ok()?;
+        if length <= HEADER {
+            break;
+        }
+        let item = table.get(at..at.checked_add(length)?)?;
+        match kind {
+            INPUT_BLOCK => {
+                // A kind that comes a second time starts the next connection.
+                if port.is_some() {
+                    state = None;
+                }
+                let bytes = item.get(LOCAL_PORT..LOCAL_PORT + 2)?;
+                port = Some(u16::from_be_bytes(bytes.try_into().ok()?));
+            }
+            CONTROL_BLOCK => {
+                if state.is_some() {
+                    port = None;
+                }
+                let bytes = item.get(STATE..STATE + 4)?;
+                state = Some(u32::from_ne_bytes(bytes.try_into().ok()?));
+            }
+            _ => {}
+        }
+        if let (Some(local), Some(now)) = (port, state) {
+            if local == local_port && now == ESTABLISHED {
+                return Some(true);
+            }
+            (port, state) = (None, None);
+        }
+        at = at.checked_add(length.checked_next_multiple_of(8)?)?;
+    }
+    Some(false)
+}
+
+/// The processes and the table of connections of a Mac. No call here needs a permission or an administrator.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::{
+        ffi::{CStr, c_int, c_void},
+        io, ptr,
+    };
+
+    use crate::SysInfoError;
+
+    /// `PROC_UID_ONLY` of bsd/sys/proc_info.h: the processes of one user. The `libc` crate has no name for it.
+    const PROC_UID_ONLY: u32 = 4;
+    /// The program of Apple's Screen Sharing server, which `launchd` starts when somebody connects (06-PROBE.md,
+    /// d_apple_names, d_screen_sharing). It runs as root.
+    const SCREEN_SHARING: &str =
+        "/System/Library/CoreServices/RemoteManagement/screensharingd.bundle/Contents/MacOS/screensharingd";
+    /// The port Screen Sharing is reached at.
+    const SCREEN_SHARING_PORT: u16 = 5900;
+
+    /// The process ids `list` writes. `list` is given a buffer and its size in bytes and returns how many ids it wrote,
+    /// or for a null buffer about how many there are. An empty list is an error: there is always a process.
+    fn pids(call: &'static str, list: impl Fn(*mut c_void, c_int) -> usize) -> Result<Vec<libc::pid_t>, SysInfoError> {
+        let mut room = list(ptr::null_mut(), 0).saturating_add(64);
+        // A list that fills the buffer may have been cut short: it is read again into twice the room.
+        for _ in 0..4 {
+            let mut pids: Vec<libc::pid_t> = vec![0; room];
+            let bytes = c_int::try_from(size_of_val(pids.as_slice())).map_err(|_| SysInfoError::Os {
+                call,
+                message: "too many processes".to_owned(),
+            })?;
+            let count = list(pids.as_mut_ptr().cast(), bytes);
+            if count == 0 {
+                break;
+            }
+            if count < room {
+                pids.truncate(count);
+                return Ok(pids);
+            }
+            room = room.saturating_mul(2);
+        }
+        Err(SysInfoError::Os {
+            call,
+            message: "no complete list of processes".to_owned(),
+        })
+    }
+
+    /// The path of the program of the process `pid`; `None` for one that is gone or whose program was replaced.
+    fn path_of(pid: libc::pid_t) -> Option<String> {
+        let mut buffer = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: `buffer` has room for the bytes the call is told of, which is the size it asks for.
+        let length = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+        let length = usize::try_from(length).ok().filter(|length| *length > 0)?;
+        Some(String::from_utf8_lossy(buffer.get(..length)?).into_owned())
+    }
+
+    /// The program paths of the processes of the signed-in user.
+    pub(super) fn user_programs() -> Result<Vec<String>, SysInfoError> {
+        // SAFETY: no preconditions.
+        let user = unsafe { libc::getuid() };
+        let own = pids("proc_listpids", |buffer, bytes| {
+            // SAFETY: `buffer` is null with a size of 0, or has room for `bytes` bytes. This call answers in bytes.
+            let written = unsafe { libc::proc_listpids(PROC_UID_ONLY, user, buffer, bytes) };
+            usize::try_from(written).unwrap_or(0) / size_of::<libc::pid_t>()
+        })?;
+        let paths: Vec<String> = own.into_iter().filter(|pid| *pid > 0).filter_map(path_of).collect();
+        if paths.is_empty() {
+            return Err(SysInfoError::Os {
+                call: "proc_pidpath",
+                message: "no process of this user has a path".to_owned(),
+            });
+        }
+        Ok(paths)
+    }
+
+    /// Whether the program at `path` runs, whoever the user is.
+    pub(super) fn runs(path: &str) -> Result<bool, SysInfoError> {
+        let every = pids("proc_listallpids", |buffer, bytes| {
+            // SAFETY: `buffer` is null with a size of 0, or has room for `bytes` bytes. This call answers in processes.
+            let written = unsafe { libc::proc_listallpids(buffer, bytes) };
+            usize::try_from(written).unwrap_or(0)
+        })?;
+        Ok(every
+            .into_iter()
+            .filter(|pid| *pid > 0)
+            .any(|pid| path_of(pid).is_some_and(|found| found == path)))
+    }
+
+    /// Every TCP connection of the Mac, as the kernel lays them out.
+    pub(super) fn tcp_table() -> Result<Vec<u8>, SysInfoError> {
+        const NAME: &CStr = c"net.inet.tcp.pcblist_n";
+        let failed = || SysInfoError::Os {
+            call: "sysctlbyname",
+            message: io::Error::last_os_error().to_string(),
+        };
+        let mut length: libc::size_t = 0;
+        // SAFETY: `NAME` is NUL-terminated; a null buffer asks for the length only, and no new value is given.
+        let status = unsafe { libc::sysctlbyname(NAME.as_ptr(), ptr::null_mut(), &mut length, ptr::null_mut(), 0) };
+        if status != 0 {
+            return Err(failed());
+        }
+        // Room for the connections that are made between the two calls; with more the call fails and is made again at the
+        // next poll.
+        let mut table = vec![0_u8; length + length / 4 + 4096];
+        let mut length: libc::size_t = table.len();
+        // SAFETY: `table` has room for the `length` bytes the call is told of, and no new value is given.
+        let status = unsafe {
+            libc::sysctlbyname(
+                NAME.as_ptr(),
+                table.as_mut_ptr().cast(),
+                &mut length,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        if status != 0 {
+            return Err(failed());
+        }
+        table.truncate(length);
+        Ok(table)
+    }
+
+    /// Whether somebody controls this Mac through Screen Sharing. The table is only read while its server runs.
+    pub(super) fn incoming_session() -> Result<bool, SysInfoError> {
+        if !runs(SCREEN_SHARING)? {
+            return Ok(false);
+        }
+        super::established(&tcp_table()?, SCREEN_SHARING_PORT)
+            .ok_or(SysInfoError::Unsupported("an incoming Screen Sharing session"))
     }
 }
 
