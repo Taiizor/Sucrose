@@ -176,6 +176,17 @@ No entry in docs/DECISIONS.md. `d_memory` agreed with vm_stat within 0.3 %, so t
 
 **Total:** 3 auto-fixes and one move. No scope change.
 
+## Post-execution review
+
+Seven findings, all held and are applied, two of them further than proposed. No macOS code of the fixes has run on a Mac.
+
+- `56c0e47b`: the mpv pause test arms the rule once mpv has drawn (up to 8.3 s after the start on Intel); the resume test compares the held frame with the first frame drawn after the resume, so it now does prove that no black gap shows. The run where the frame went 1.2 s too early is its unit test.
+- `6dacc3d6`: the libVLC pause test does the same after `vlc first frame` and plays `steps.mp4` on macOS.
+- `71629812`: a tick counter that steps back gives no load. The proposed "no movement" would have read busy ticks alone as 100 %, and the next sample would have counted the missing idle phase as one second: the core is left out and its older reading kept.
+- `3f7f0abd` (product, macOS): a Heavy pause waits up to 30 s until mpv has drawn, instead of staying at Light after three black looks. Proven by a unit test only; no runner test starts a pause before the first frame.
+- `498dac93`: the data hub test reads Memory and Processor on macOS too.
+- Settled: `vm_kernel_page_size` is the kernel's page size under Rosetta as well (read in XNU's mach_init.c and Apple's vm_stat.c); the reason stands at the call.
+
 ## Issues Encountered
 
 - The first test builds failed for lack of commit memory (rustc 0xc0000409, "failed to mmap rmeta"); with `-j 2` they passed. Not a code error.
