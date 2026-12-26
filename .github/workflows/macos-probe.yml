@@ -2267,10 +2267,10 @@ jobs:
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-d.sh"
-          # mount, with the name of every volume under /Volumes but the job's own image replaced.
+          # mount, with the name of every volume under /Volumes but the job's own image and every UUID replaced.
           mounts() {
-            mount | sed -E '/ on \/Volumes\/SucroseProbe \(/!s# on /Volumes/.* \(# on /Volumes/(other) (#' \
-              | tee -a "$OUT/mount.log"
+            mount | sed -E -e '/ on \/Volumes\/SucroseProbe \(/!s# on /Volumes/.* \(# on /Volumes/(other) (#' \
+              -e 's/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}/(uuid)/g' | tee -a "$OUT/mount.log"
           }
           mark "storage: the volumes as they are"
           check round-d-system storage 30

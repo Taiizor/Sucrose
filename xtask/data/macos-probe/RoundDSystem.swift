@@ -603,7 +603,9 @@ func checkStorage(_ report: Report) {
     for entry in entries.prefix(max(Int(got), 0)) {
         let mount = fixedText(entry.f_mntonname)
         let flags = entry.f_flags
-        var shown = mount
+        // The mount point of a simulator runtime holds a UUID.
+        var shown = mount.replacingOccurrences(
+            of: "[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", with: "(uuid)", options: .regularExpression)
         if mount.hasPrefix("/Volumes/") && mount != ownVolume {
             others += 1
             shown = "/Volumes/(other-\(others))"
