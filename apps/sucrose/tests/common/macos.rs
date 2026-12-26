@@ -201,7 +201,7 @@ pub struct FixtureDisplay {
 
 /// The example the test build made. Cargo puts a test binary some folders below the profile folder (how many depends
 /// on the toolchain) and the examples in the profile folder's `examples`, so the folders above this binary are tried.
-fn fixture_program() -> PathBuf {
+pub fn fixture_program() -> PathBuf {
     let own = env::current_exe().expect("the own path");
     let name = format!("examples/macos_fixture{}", env::consts::EXE_SUFFIX);
     let tried: Vec<PathBuf> = own.ancestors().skip(1).map(|folder| folder.join(&name)).collect();

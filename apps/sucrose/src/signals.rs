@@ -700,8 +700,8 @@ mod tests {
     use sucrose_sysinfo::PowerStatus;
 
     use super::{
-        GraphicTarget, LoadSource, Loads, NetworkSample, NetworkTarget, PowerSample, SignalWorker, SlowSignals,
-        Sources, Wants, pack_power, power_sample, unpack_power,
+        GraphicTarget, LoadSource, Loads, NetworkSample, NetworkTarget, PowerSample, Shared, SignalWorker, SlowSignals,
+        Sources, Wants, pack_power, power_sample, run, unpack_power,
     };
 
     const FAST: Duration = Duration::from_millis(10);
@@ -758,6 +758,7 @@ mod tests {
                 loads: None,
                 power: None,
                 network: None,
+                session: None,
             },
         );
         (worker, reads)
@@ -768,6 +769,22 @@ mod tests {
     fn a_pass_finished(reads: &AtomicU32) -> bool {
         eventually(|| reads.load(Ordering::Acquire) >= 2)
     }
+
+    /// The process names the tests make up, each on the list of the OS they run on: macOS has no extensions and leaves
+    /// VBoxSVC out.
+    const fn on_this_os(windows: &'static str, macos: &'static str) -> &'static str {
+        if cfg!(target_os = "macos") { macos } else { windows }
+    }
+
+    const ANYDESK: &str = on_this_os("AnyDesk.exe", "/Applications/AnyDesk.app/Contents/MacOS/AnyDesk");
+    const VBOX: &str = on_this_os(
+        "VBoxSVC.exe",
+        "/Applications/VirtualBox.app/Contents/MacOS/VBoxHeadless",
+    );
+    const VMWARE: &str = on_this_os(
+        "vmware.exe",
+        "/Applications/VMware Fusion.app/Contents/Library/vmware-vmx",
+    );
 
     fn both() -> Wants {
         Wants {
@@ -783,7 +800,7 @@ mod tests {
 
     #[test]
     fn a_remote_tool_and_a_virtual_program_are_told_apart() {
-        let list = names(&["explorer.exe", "AnyDesk.exe"]);
+        let list = names(&["explorer.exe", ANYDESK]);
         let worker = worker(both(), &list);
         assert!(wait_for(
             &worker,
@@ -793,7 +810,7 @@ mod tests {
                 ..SlowSignals::default()
             }
         ));
-        set(&list, Ok(vec!["explorer.exe", "VBoxSVC.exe"]));
+        set(&list, Ok(vec!["explorer.exe", VBOX]));
         assert!(wait_for(
             &worker,
             SlowSignals {
@@ -806,9 +823,129 @@ mod tests {
         assert!(wait_for(&worker, SlowSignals::default()));
     }
 
+    /// The messages of the events the capturing thread logs, each with its `name` field.
+    #[derive(Clone, Default)]
+    struct Messages(Arc<Mutex<Vec<String>>>);
+
+    impl Messages {
+        fn count(&self, wanted: &str) -> usize {
+            let lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            lines.iter().filter(|line| line.contains(wanted)).count()
+        }
+    }
+
+    struct Line(String);
+
+    impl tracing::field::Visit for Line {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            use std::fmt::Write as _;
+
+            let _ = write!(self.0, "{}={value:?} ", field.name());
+        }
+    }
+
+    impl tracing::Subscriber for Messages {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut line = Line(String::new());
+            event.record(&mut line);
+            self.0.lock().unwrap_or_else(PoisonError::into_inner).push(line.0);
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// Runs the worker's loop on this thread for `passes` passes over `list`, the session source answering with
+    /// `answer`, and returns what it published, what it logged and how often the source was asked.
+    fn session_passes(
+        wants: Wants,
+        list: &'static [&'static str],
+        passes: u32,
+        answer: fn(u32) -> Result<bool, String>,
+    ) -> (bool, Messages, u32) {
+        let (stop, stopped) = crossbeam_channel::bounded::<()>(0);
+        let mut stop = Some(stop);
+        let mut read = 0;
+        let asked = Arc::new(AtomicU32::new(0));
+        let counted = Arc::clone(&asked);
+        let sources = Sources {
+            names: Some(Box::new(move || {
+                read += 1;
+                // Closing the channel ends the loop after this pass.
+                if read == passes {
+                    stop.take();
+                }
+                Ok(list.iter().map(|name| (*name).to_owned()).collect())
+            })),
+            loads: None,
+            power: None,
+            network: None,
+            session: Some(Box::new(move || answer(counted.fetch_add(1, Ordering::Relaxed) + 1))),
+        };
+        let shared = Shared::default();
+        let messages = Messages::default();
+        crate::test_log::with_subscriber(messages.clone(), || {
+            run(&wants, &shared, &stopped, Duration::from_millis(1), 1, sources);
+        });
+        (
+            shared.remote_tool.load(Ordering::Relaxed),
+            messages,
+            asked.load(Ordering::Relaxed),
+        )
+    }
+
+    #[test]
+    fn the_screen_sharing_session_counts_as_a_remote_tool() {
+        let remote_only = || Wants {
+            remote_tool: true,
+            ..Wants::default()
+        };
+
+        // A session and no matching name: a remote tool, named "Screen Sharing" once.
+        let (remote_tool, log, asked) = session_passes(remote_only(), &["finder"], 3, |_| Ok(true));
+        assert!(remote_tool);
+        assert_eq!(asked, 3);
+        assert_eq!(log.count("remote tool matched name=\"Screen Sharing\""), 1);
+
+        // No session and no matching name.
+        let (remote_tool, _, _) = session_passes(remote_only(), &["finder"], 3, |_| Ok(false));
+        assert!(!remote_tool);
+
+        // With only the Virtual rule armed the source is never asked.
+        let virtual_only = Wants {
+            virtual_app: true,
+            ..Wants::default()
+        };
+        let (remote_tool, _, asked) = session_passes(virtual_only, &["finder"], 3, |_| Ok(true));
+        assert!(!remote_tool);
+        assert_eq!(asked, 0);
+
+        // A source that fails leaves the answer of the list as it is, and is reported once.
+        let failing = |_| Err("the layout is not known".to_owned());
+        let (remote_tool, log, asked) = session_passes(remote_only(), &["anydesk.exe", "AnyDesk"], 4, failing);
+        assert!(remote_tool, "the list still counts");
+        assert_eq!(asked, 4);
+        assert_eq!(log.count("cannot tell an incoming Screen Sharing session"), 1);
+        let (remote_tool, _, _) = session_passes(remote_only(), &["finder"], 2, failing);
+        assert!(!remote_tool);
+    }
+
     #[test]
     fn a_list_that_is_not_wanted_is_never_looked_at() {
-        let list = names(&["anydesk.exe", "vmware.exe"]);
+        let list = names(&[ANYDESK, VMWARE]);
         let remote_only = worker(
             Wants {
                 remote_tool: true,
@@ -845,7 +982,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_list_matches_nothing() {
-        let list = names(&["anydesk.exe"]);
+        let list = names(&[ANYDESK]);
         let worker = worker(both(), &list);
         assert!(wait_for(
             &worker,
@@ -869,7 +1006,7 @@ mod tests {
 
     #[test]
     fn dropping_the_worker_ends_its_thread() {
-        let list = names(&["anydesk.exe"]);
+        let list = names(&[ANYDESK]);
         let worker = worker(both(), &list);
         assert_eq!(worker.wants(), both());
         // The join inside drop returns only when the thread has ended; a hang here fails the test run.
@@ -914,6 +1051,7 @@ mod tests {
                 loads: Some(source),
                 power: None,
                 network: None,
+                session: None,
             },
         )
     }
@@ -964,6 +1102,7 @@ mod tests {
                 loads: None,
                 power: Some(source),
                 network: None,
+                session: None,
             },
         )
     }
@@ -1108,6 +1247,7 @@ mod tests {
                 })),
                 power: None,
                 network: None,
+                session: None,
             },
         );
         let count = || *reads.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1135,6 +1275,7 @@ mod tests {
                 loads: None,
                 power: None,
                 network: Some(source),
+                session: None,
             },
         )
     }

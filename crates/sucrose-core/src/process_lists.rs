@@ -117,7 +117,10 @@ pub fn matched<'a>(names: impl IntoIterator<Item = &'a str>, list: &[&'static st
 
 #[cfg(test)]
 mod tests {
-    use super::{REMOTE_TOOLS, VIRTUAL_APPS, matched};
+    use super::{
+        ALWAYS_RUNNING_MACOS, REMOTE_TOOLS, REMOTE_TOOLS_MACOS, VIRTUAL_APPS, VIRTUAL_APPS_MACOS, matched,
+        remote_tools, virtual_apps,
+    };
 
     #[test]
     fn the_lists_keep_the_legacy_length() {
@@ -131,6 +134,56 @@ mod tests {
         assert_eq!(REMOTE_TOOLS.last(), Some(&"vinagre.exe"));
         assert_eq!(VIRTUAL_APPS.first(), Some(&"nox.exe"));
         assert_eq!(VIRTUAL_APPS.last(), Some(&"SbieSvc.exe"));
+    }
+
+    #[test]
+    fn a_name_matches_the_last_part_of_a_path() {
+        let list: &[&str] = &["UTM"];
+        assert_eq!(matched(["/Applications/UTM.app/Contents/MacOS/UTM"], list), Some("UTM"));
+        assert_eq!(matched([r"C:\tools\utm"], list), Some("UTM"));
+        assert_eq!(matched(["/x/utm"], list), Some("UTM"));
+        assert_eq!(matched(["/x/UTM Helper"], list), None);
+        assert_eq!(matched(["/x/UTM/helper"], list), None);
+    }
+
+    #[test]
+    fn a_generic_name_needs_the_end_of_its_path() {
+        let genymotion = "/Applications/Genymotion.app/Contents/MacOS/player.app/Contents/MacOS/player";
+        let entry = "player.app/Contents/MacOS/player";
+        assert_eq!(matched([genymotion], &[entry]), Some(entry));
+        assert_eq!(matched([genymotion], VIRTUAL_APPS_MACOS), Some(entry));
+        assert_eq!(matched(["/usr/local/bin/player"], VIRTUAL_APPS_MACOS), None);
+        // The end of the path counts only from a separator on.
+        assert_eq!(
+            matched(["/Applications/myplayer.app/Contents/MacOS/player"], &[entry]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_macos_lists_leave_out_what_runs_all_the_time() {
+        let entries: Vec<String> = REMOTE_TOOLS_MACOS
+            .iter()
+            .chain(VIRTUAL_APPS_MACOS)
+            .map(|entry| entry.to_ascii_lowercase())
+            .collect();
+        for name in ALWAYS_RUNNING_MACOS {
+            assert!(!entries.contains(&name.to_ascii_lowercase()), "{name} is on a list");
+            assert_eq!(matched([*name], REMOTE_TOOLS_MACOS), None, "{name}");
+            assert_eq!(matched([*name], VIRTUAL_APPS_MACOS), None, "{name}");
+        }
+        let distinct: std::collections::HashSet<&String> = entries.iter().collect();
+        assert_eq!(distinct.len(), entries.len(), "an entry stands twice");
+    }
+
+    #[test]
+    fn each_os_gets_its_own_lists() {
+        assert_eq!(remote_tools("macos"), REMOTE_TOOLS_MACOS);
+        assert_eq!(virtual_apps("macos"), VIRTUAL_APPS_MACOS);
+        for os in ["windows", "linux"] {
+            assert_eq!(remote_tools(os), REMOTE_TOOLS, "{os}");
+            assert_eq!(virtual_apps(os), VIRTUAL_APPS, "{os}");
+        }
     }
 
     #[test]

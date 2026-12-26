@@ -4851,6 +4851,134 @@ fn a_processor_rule_pauses_the_wallpaper() {
     assert_eq!(runtime.rule_condition, Some(RuleCondition::Processor));
 }
 
+/// A copy of the macOS test fixture under the name of another program, running until it is dropped. The fixture ends by
+/// itself when its stdin ends, so a test that dies leaves none behind.
+#[cfg(target_os = "macos")]
+struct NamedProgram(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl NamedProgram {
+    fn start(folder: &std::path::Path, name: &str) -> Self {
+        let copy = folder.join(name);
+        std::fs::copy(common::macos::fixture_program(), &copy).expect("the fixture can be copied");
+        let child = std::process::Command::new(&copy)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("the copy named {name} does not start: {error}"));
+        Self(child)
+    }
+
+    fn runs(&mut self) -> bool {
+        matches!(self.0.try_wait(), Ok(None))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for NamedProgram {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        // Longer than the fixture's own limit of 20 s for a main thread that does not end.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while self.runs() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if self.runs() {
+            // It did not end by itself; nothing is left to do with a failure here.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+/// A folder of this test process in the temporary folder, removed when dropped.
+#[cfg(target_os = "macos")]
+struct ProgramFolder(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Drop for ProgramFolder {
+    fn drop(&mut self) {
+        // Nothing can be done about a folder that does not go: it is in the temporary folder.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// On macOS a program of the lists pauses the wallpaper and its end lets it go (PERF-09, D-14, D-64 (3)): a copy of the
+/// test fixture named UTM for the Virtual rule, then one named AnyDesk for the Remote rule, both rules on Pause and every
+/// other one on Resume. The worker reads the programs of this user every 2 s and the governor acts after 5 polls and
+/// recovers after 3. Before each copy starts, 15 s pass in which no rule acts: nothing on the image holds one by itself.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder and starts two programs; rust.yml runs it"]
+#[allow(clippy::print_stderr)]
+fn a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper() {
+    const NAME: &str = "a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper";
+    // Longer than the 5 polls a rule needs to act, one a second, after the list was read once, which takes up to 2 s.
+    const QUIET: std::time::Duration = std::time::Duration::from_secs(15);
+    if !service_runs(NAME) {
+        return;
+    }
+    let programs = ProgramFolder(std::env::temp_dir().join(format!("sucrose-programs-{}", std::process::id())));
+    std::fs::create_dir_all(&programs.0).expect("the temporary folder takes a folder");
+    let service = TestService::start(
+        "remote-virtual-rule",
+        &json!({
+            "Engine": { "Gif": "XavierLive" },
+            "Backgroundog": rules_resume_except(&[
+                ("VirtualPerformance", json!("Pause")),
+                ("RemotePerformance", json!("Pause")),
+            ]),
+        }),
+    );
+    write_gif_theme(&service, "gif-anim");
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    assert_eq!(use_theme(&mut portal, "gif-anim"), UseOutcome::Applied);
+    wait_for_engine_starts_on_every_slot(&service, 1);
+    let acted = |log: &str| log.lines().filter(|line| line.contains("rule active")).count();
+
+    for (program, condition, matched) in [
+        ("UTM", RuleCondition::Virtual, "virtual app matched"),
+        ("AnyDesk", RuleCondition::Remote, "remote tool matched"),
+    ] {
+        let before = acted(&service_log(&service));
+        std::thread::sleep(QUIET);
+        let log = service_log(&service);
+        assert_eq!(acted(&log), before, "a rule acts without the program {program}: {log}");
+
+        let mut running = NamedProgram::start(&programs.0, program);
+        let started = std::time::Instant::now();
+        let rule = format!("{condition:?}");
+        let log = wait_for_service_log(&service, "the rule of the program becoming active", |log| {
+            log.lines()
+                .any(|line| line.contains("rule active") && line.contains(&rule))
+        });
+        eprintln!(
+            "{NAME}: {program} held the {rule} rule after {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        assert!(running.runs(), "the program {program} is still running");
+        assert!(
+            log.lines()
+                .any(|line| line.contains(matched) && line.contains(&format!("name=\"{program}\""))),
+            "the worker named the entry {program}: {log}"
+        );
+        let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
+        assert_eq!(runtime.rule_condition, Some(condition));
+
+        drop(running);
+        let ended = std::time::Instant::now();
+        wait_for_service_log(&service, "the rule recovering after the program ended", |log| {
+            log.lines()
+                .any(|line| line.contains("rule recovered") && line.contains(&rule))
+        });
+        wait_for_runtime(&portal, None, |runtime| runtime.rule != RuleState::Paused);
+        eprintln!(
+            "{NAME}: the wallpaper went on {:.1} s after {program} ended",
+            ended.elapsed().as_secs_f64()
+        );
+    }
+}
+
 /// The graphics rule measures the adapter of the machine (PERF-06, D-24): GraphicPerformance Pause, GraphicUsage 1 and no
 /// GraphicAdapter stored; the service chooses the first hardware adapter and saves it (the legacy auto-fill), and the worker
 /// reads the 3D load of that adapter once a second (the debug line `graphics load sampled` names it). Whether the rule

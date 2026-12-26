@@ -15,8 +15,9 @@ use std::{
 
 use serde_json::Value;
 use sucrose_sysinfo::{
-    GraphicSampler, GraphicTarget, IcmpBackend, PING_TIMEOUT_MS, PingBackend, StorageSampler, adapter_counters,
-    adapters, bios_snapshot, device_lists, motherboard_snapshot, resolve_adapter,
+    GraphicSampler, GraphicTarget, IcmpBackend, PING_TIMEOUT_MS, PingBackend, ProcessWatch, ProcessorSampler,
+    StorageSampler, ThroughputSampler, adapter_counters, adapters, battery_snapshot, bios_snapshot, device_lists,
+    memory_snapshot, motherboard_snapshot, read_power_sources, resolve_adapter,
 };
 
 /// One line of a macOS test in the log of CI, straight to the handle of stderr with nothing before the text: the step
@@ -339,4 +340,126 @@ fn the_device_lists_of_this_mac_are_filled() {
     assert_eq!(lists.processors.len(), 1, "one processor name");
     assert!(lists.cores > 0, "at least one core");
     assert!(!lists.networks.is_empty(), "a configured interface");
+}
+
+/// The list the Remote and Virtual rules read holds the programs of this user by their paths, this test among them, and
+/// the question after an incoming Screen Sharing session is answered. No path but the own one is looked for, and none is
+/// written: only the count and the times.
+#[test]
+fn the_processes_of_this_user_are_listed() {
+    let own = fs::canonicalize(std::env::current_exe().expect("the own path")).expect("the own file is there");
+    let mut watch = ProcessWatch::start().expect("the process list reads");
+
+    let started = Instant::now();
+    let paths = watch.names().expect("the process list reads");
+    let read_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let found = paths
+        .iter()
+        .any(|path| fs::canonicalize(path).is_ok_and(|path| path == own));
+    let started = Instant::now();
+    let session = watch.incoming_session();
+    let session_ms = started.elapsed().as_secs_f64() * 1000.0;
+    report(format_args!(
+        "macos system: processes own={} read_ms={read_ms:.1} screen_sharing_session={session:?} session_ms={session_ms:.1}",
+        paths.len()
+    ));
+
+    assert!(found, "the path of this test is not among the {} listed", paths.len());
+    assert!(
+        paths.iter().all(|path| path.starts_with('/')),
+        "a listed program has no path"
+    );
+    assert!(session.is_ok(), "the session question has no answer: {session:?}");
+}
+
+/// How often `what_each_reader_costs` reads each group.
+const READS: u32 = 20;
+
+/// The mean time of `READS` calls of `read` in microseconds. `gap` is waited before each call and not counted: the
+/// processor's sampler keeps its figures when it is asked again within 250 ms.
+fn measured(reader: &str, gap: Duration, mut read: impl FnMut()) {
+    let mut total = Duration::ZERO;
+    for _ in 0..READS {
+        thread::sleep(gap);
+        let started = Instant::now();
+        read();
+        total += started.elapsed();
+    }
+    report(format_args!(
+        "macos system measurement {reader} {} per read",
+        (total / READS).as_micros()
+    ));
+}
+
+/// What one read of each group of system data and of the process list costs on this Mac, in microseconds. Nothing that
+/// was read is written.
+#[test]
+fn what_each_reader_costs() {
+    measured("memory", Duration::ZERO, || {
+        memory_snapshot().expect("the memory reads");
+    });
+
+    let mut processor = ProcessorSampler::new().expect("the processor reads");
+    measured("processor", Duration::from_millis(260), || {
+        processor.sample();
+    });
+
+    let adapters_of_the_platform: Vec<GraphicTarget> = sucrose_platform::current()
+        .gpu_adapters()
+        .into_iter()
+        .map(|adapter| GraphicTarget {
+            name: adapter.name,
+            luid: adapter.luid,
+            vendor_id: adapter.vendor_id,
+        })
+        .collect();
+    let graphics = resolve_adapter("", &adapters_of_the_platform)
+        .and_then(|(target, _)| GraphicSampler::new(&target.luid, &target.name, target.vendor_id).ok());
+    match graphics {
+        Some(mut graphics) => measured("graphics", Duration::ZERO, || {
+            graphics.sample();
+        }),
+        None => report(format_args!(
+            "macos system measurement graphics none: no adapter with an accelerator on this Mac"
+        )),
+    }
+
+    let first = adapters().expect("the interfaces are listed").into_iter().next();
+    match first {
+        Some(first) => {
+            let mut throughput = ThroughputSampler::new(&first).expect("the counters open");
+            measured("network", Duration::ZERO, || {
+                throughput.read().expect("the counters read");
+            });
+        }
+        None => report(format_args!(
+            "macos system measurement network none: no configured interface on this Mac"
+        )),
+    }
+
+    // A new sampler each time: the one that is kept reads the volume list only every 10 s, and this is the read with it.
+    let mut total = Duration::ZERO;
+    for _ in 0..READS {
+        let mut storage = StorageSampler::new().expect("the storage sampler starts");
+        let started = Instant::now();
+        storage.read().expect("the volumes and disks read");
+        total += started.elapsed();
+    }
+    report(format_args!(
+        "macos system measurement storage {} per read",
+        (total / READS).as_micros()
+    ));
+
+    measured("battery", Duration::ZERO, || {
+        battery_snapshot(&read_power_sources().expect("the power sources read"));
+    });
+    measured("firmware", Duration::ZERO, || {
+        bios_snapshot().expect("the firmware reads");
+        motherboard_snapshot().expect("the board reads");
+    });
+
+    let mut watch = ProcessWatch::start().expect("the process list reads");
+    measured("processes", Duration::ZERO, || {
+        watch.names().expect("the process list reads");
+    });
 }
