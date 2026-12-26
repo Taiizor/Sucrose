@@ -2,10 +2,11 @@
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the activity of a playing wallpaper, the GPUs, the language, addresses, known folders, device name and clock
 //! (shell.rs), the save panel, the thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon
-//! and start at login; the rest is still unsupported.rs.
+//! and start at login, and which processes have sound (audio.rs); the rest is still unsupported.rs.
 
 mod activity;
 mod application;
+mod audio;
 mod awake;
 mod desktop_icons;
 mod display;
@@ -16,6 +17,7 @@ mod hold;
 mod login_item;
 mod observers;
 mod os_wallpaper;
+mod responsible;
 mod save_dialog;
 mod session;
 mod shell;
@@ -46,6 +48,7 @@ pub(crate) use crate::unsupported::{
     windows_ubr,
 };
 pub use activity::playing_activity;
+pub(crate) use audio::{own_sound_processes, sounds};
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
@@ -97,6 +100,7 @@ impl Platform for Current {
             known_folders: true,
             save_dialog: true,
             shell_thumbnail: true,
+            other_audio_detection: true,
             gpu_preference: gpu::has_gpu_choice(),
             ..Capabilities::default()
         }
@@ -120,6 +124,10 @@ impl Platform for Current {
 
     fn screen_saver_running(&self) -> Option<bool> {
         session::screen_saver_running()
+    }
+
+    fn other_audio_playing(&self, own_root: u32) -> Result<bool, PlatformError> {
+        audio::other_audio_playing(own_root)
     }
 
     fn user_key(&self) -> Result<String, PlatformError> {

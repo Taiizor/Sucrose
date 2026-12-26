@@ -11,7 +11,9 @@
 use std::{
     collections::{BTreeSet, HashMap},
     marker::PhantomData,
-    time::Duration,
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// The process `root` and every process whose parent chain reaches it, in ascending order, each once.
@@ -74,6 +76,10 @@ pub fn plays_for_another(sessions: &[SessionReading], tree: &[u32]) -> bool {
 /// of Windows it is no application's sound.
 pub const ALERT_SOUNDS: &str = "systemsoundserverd";
 
+/// The beginnings of the bundle ids of processes that play for an application without being its descendant: WebKit
+/// plays a page's sound in a process that launchd starts (06-54 d_sound_own).
+pub const PLAYS_FOR_AN_APP: &[&str] = &["com.apple.WebKit."];
+
 /// One process object of Core Audio on macOS, with what tells whose sound it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacSound {
@@ -89,33 +95,115 @@ pub struct MacSound {
     pub running: bool,
 }
 
-/// Whether `sound` is Sucrose's own.
+/// Whether `sound` is Sucrose's own, for a service whose process tree is `tree` and for which macOS holds
+/// `service_responsible` responsible. It is when
+///
+/// 1. its process is in the tree, or
+/// 2. the process macOS holds responsible for it is in the tree (an opened `Sucrose.app`), or
+/// 3. its bundle id begins with an entry of [`PLAYS_FOR_AN_APP`] and the process held responsible for it is the
+///    service's (a service started from a shell), is missing or is itself.
+///
+/// By rule 3 the WebKit process of another program counts as own where macOS names nobody but that process.
 #[must_use]
-pub fn is_own(_sound: &MacSound, _tree: &[u32], _service_responsible: Option<u32>) -> bool {
-    false
+pub fn is_own(sound: &MacSound, tree: &[u32], service_responsible: Option<u32>) -> bool {
+    if tree.contains(&sound.process) || sound.responsible.is_some_and(|holder| tree.contains(&holder)) {
+        return true;
+    }
+    PLAYS_FOR_AN_APP.iter().any(|start| sound.bundle.starts_with(start))
+        && sound
+            .responsible
+            .is_none_or(|holder| holder == sound.process || Some(holder) == service_responsible)
 }
 
-/// Whether any of `sounds` is sound of another application.
+/// Whether any of `sounds` is sound of another application: its output runs, and it is neither process 0, nor the
+/// alert sound ([`ALERT_SOUNDS`]), nor Sucrose's own ([`is_own`]). With no sound the answer is no, and it does not
+/// depend on the order.
 #[must_use]
-pub fn sounds_for_another(_sounds: &[MacSound], _tree: &[u32], _service_responsible: Option<u32>) -> bool {
-    false
+pub fn sounds_for_another(sounds: &[MacSound], tree: &[u32], service_responsible: Option<u32>) -> bool {
+    sounds.iter().any(|sound| {
+        sound.running && sound.process != 0 && sound.bundle != ALERT_SOUNDS && !is_own(sound, tree, service_responsible)
+    })
 }
 
-/// A read that may never return, run where no caller waits for it longer than the limit it gives.
+/// A read that may never return, run where no caller waits for it longer than the limit it gives: a call of Core Audio
+/// while macOS's question about the sound stands (06-54 d_tap_unasked).
+///
+/// One job runs at a time, on a thread of its own. A caller that comes while the job of another is still within its
+/// limit waits for its turn; while an earlier job has outlived its limit every caller gets `None` at once and nothing
+/// is started, until that job has ended.
 pub struct BoundedRead<T> {
+    turns: Arc<Turns>,
     result: PhantomData<fn() -> T>,
 }
 
+/// Who may run next.
+#[derive(Default)]
+struct Turns {
+    /// When the job that runs now is overdue; `None` while none runs.
+    due: Mutex<Option<Instant>>,
+    free: Condvar,
+}
+
+impl Turns {
+    /// Every change of `due` is one assignment, so a panic of another holder leaves it whole.
+    fn due(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.due.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The turn of one job: dropped when the job ends, also by a panic, and when its thread cannot start.
+struct Turn(Arc<Turns>);
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.due() = None;
+        self.0.free.notify_all();
+    }
+}
+
 impl<T: Send + 'static> BoundedRead<T> {
-    /// A reader that nothing holds yet.
+    /// A reader that runs nothing yet.
     #[must_use]
     pub fn new() -> Self {
-        Self { result: PhantomData }
+        Self {
+            turns: Arc::default(),
+            result: PhantomData,
+        }
     }
 
-    /// Runs `job` and gives what it returned within `limit`.
-    pub fn read(&self, _limit: Duration, _job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-        None
+    /// Runs `job` and gives what it returned, if it did within `limit` of this call.
+    pub fn read(&self, limit: Duration, job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let until = Instant::now() + limit;
+        let mut due = self.turns.due();
+        while let Some(overdue) = *due {
+            let now = Instant::now();
+            if now >= overdue || now >= until {
+                return None;
+            }
+            due = self
+                .turns
+                .free
+                .wait_timeout(due, overdue.min(until) - now)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *due = Some(Instant::now() + limit);
+        drop(due);
+        let turn = Turn(Arc::clone(&self.turns));
+        let (sender, answer) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("bounded-read".to_owned())
+            .spawn(move || {
+                let value = job();
+                // Free before the answer goes out, so the caller's next read finds it free.
+                drop(turn);
+                // Nobody listens any more when the job was too late.
+                let _ = sender.send(value);
+            })
+            .ok()?;
+        answer
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .ok()
     }
 }
 
@@ -169,14 +257,9 @@ impl SessionLevel {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::{
-            Arc, Barrier,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        },
-        thread,
-        time::Instant,
+    use std::sync::{
+        Barrier,
+        atomic::{AtomicUsize, Ordering},
     };
 
     use super::*;

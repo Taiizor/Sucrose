@@ -455,7 +455,8 @@ pub struct Capabilities {
     /// the per-wallpaper volume of web pages. Where this is `false` the call is unsupported and the caller says so once.
     pub audio_session_volume: bool,
     /// Whether another application's sound can be detected ([`Platform::other_audio_playing`]): the "play sound only
-    /// while all applications are silent" rule. Where this is `false` the rule logs that once and stays off (D-002).
+    /// while all applications are silent" rule. Windows (the audio sessions) and macOS (Core Audio's process objects).
+    /// Where this is `false` the rule logs that once and stays off (D-002).
     pub other_audio_detection: bool,
     /// Session, power and screen saver state can be read and announced ([`Platform::session_snapshot`],
     /// [`Platform::screen_saver_running`], [`LoopSignals`]): the lock, sleep, user switch, log out and screen saver
@@ -799,6 +800,24 @@ pub fn memory_detail() -> MemoryDetail {
     }
 }
 
+/// The processes whose sound is Sucrose's own when the service is the process `root`: `root` and its descendants, and
+/// every other process with a Core Audio object that [`audio::is_own`] holds for (WebKit plays a page's sound in a
+/// process launchd starts). The descendants alone when Core Audio does not answer, which can take 2 s: never call it
+/// under a lock or on a main loop.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn own_sound_processes(root: u32) -> Vec<u32> {
+    imp::own_sound_processes(root)
+}
+
+/// Every process object of Core Audio, without changing anything (a measuring aid, as [`audio_session_levels`] is on
+/// Windows: sound is checked by number, not by ear). No sound is read. The bundle ids it holds are for comparing only
+/// and are never logged. Can take 2 s when Core Audio does not answer.
+#[cfg(target_os = "macos")]
+pub fn sounds() -> Result<Vec<audio::MacSound>, PlatformError> {
+    imp::sounds()
+}
+
 /// Reads the volume, mute and stream peak of every audio session of the default render device whose process is in
 /// `processes`, without changing anything (a measurement aid: sound is checked by number, not by ear). A session of any
 /// other process is skipped by its process id; no name is ever read. Empty where the machine has no render device; an error
@@ -1110,9 +1129,12 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("per-process audio session volume"))
     }
 
-    /// Whether any application outside the process tree of `own_root` plays sound now: an active, unmuted session above
-    /// volume 0 on the default render device that is not the system sounds. The sessions are only read, never changed, and
-    /// no application is named. No render device or no session is `false`. Fails with [`PlatformError::Unsupported`] where
+    /// Whether any application outside the process tree of `own_root` plays sound now. On Windows: an active, unmuted
+    /// session above volume 0 on the default render device that is not the system sounds. On macOS: a process whose
+    /// output runs, on any device, that is not the alert sound service and not Sucrose's own ([`audio::is_own`]);
+    /// macOS shows no level or mute of another program. The sessions are only read, never changed, and no application
+    /// is named. No render device or no session is `false`. A call of Core Audio that does not return fails after at
+    /// most 2 s. Fails with [`PlatformError::Unsupported`] where
     /// [`Capabilities::other_audio_detection`] is false; `own_root` is the caller's own process id, never a value that came
     /// over IPC.
     fn other_audio_playing(&self, own_root: u32) -> Result<bool, PlatformError> {

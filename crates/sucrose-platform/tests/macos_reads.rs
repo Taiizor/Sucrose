@@ -9,8 +9,9 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command},
     thread,
+    time::{Duration, Instant},
 };
 
 use image::{
@@ -292,4 +293,118 @@ fn the_runner_has_no_gpu_choice() {
     report(format_args!("gpu_preference {choice}, reason {reason:?}"));
     assert!(!choice);
     assert_eq!(reason, "one GPU");
+}
+
+/// A program this test started, ended when it drops.
+struct Ended(Child);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Writes a WAV file of a 440 Hz tone at a gain of 0.05: 16 bit mono at 44.1 kHz.
+fn write_tone(path: &Path, seconds: u32) {
+    const RATE: u32 = 44_100;
+    let samples = RATE * seconds;
+    let data = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes()); // bytes a second
+    wav.extend_from_slice(&2_u16.to_le_bytes()); // bytes a sample
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // bits a sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for n in 0..samples {
+        let angle = std::f64::consts::TAU * 440.0 * f64::from(n) / f64::from(RATE);
+        #[allow(clippy::cast_possible_truncation, reason = "a twentieth of full scale fits")]
+        let sample = (angle.sin() * 0.05 * f64::from(i16::MAX)) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(path, wav).expect("the tone file is written");
+}
+
+/// Whether macOS names a default output device.
+fn has_an_output_device() -> bool {
+    let output = Command::new("/usr/sbin/system_profiler")
+        .arg("SPAudioDataType")
+        .output()
+        .expect("system_profiler runs");
+    String::from_utf8_lossy(&output.stdout).contains("Default Output Device: Yes")
+}
+
+#[test]
+fn the_sounding_processes_of_this_mac_are_read_without_a_permission() {
+    let scratch = Scratch::new("tone");
+    let tone = scratch.0.join("tone.wav");
+    write_tone(&tone, 30);
+    let mut player = Ended(
+        Command::new("/usr/bin/afplay")
+            .arg(&tone)
+            .spawn()
+            .expect("afplay starts"),
+    );
+    let pid = player.0.id();
+
+    // A read is far inside this on an image with a device; the player needs a moment to open its output.
+    let end = Instant::now() + Duration::from_secs(10);
+    let (found, count, took) = loop {
+        let asked = Instant::now();
+        let sounds = sucrose_platform::sounds();
+        let took = asked.elapsed();
+        if let Ok(sounds) = &sounds
+            && let Some(found) = sounds.iter().find(|sound| sound.process == pid && sound.running)
+        {
+            break (found.clone(), sounds.len(), took);
+        }
+        if Instant::now() >= end {
+            assert!(has_an_output_device(), "no output device on this image");
+            let listed = sounds.map(|sounds| (sounds.len(), sounds.iter().filter(|sound| sound.running).count()));
+            panic!(
+                "afplay (pid {pid}, ended: {:?}) has no running output after 10 s; processes and running: {listed:?}",
+                player.0.try_wait()
+            );
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    // The one line 06-62 looks for, without the prefix of `report`.
+    writeln!(
+        std::io::stderr(),
+        "macos audio: processes={count} read in {} ms",
+        took.as_millis()
+    )
+    .expect("stderr is writable");
+    let own = std::process::id();
+    let own_sound = sucrose_platform::own_sound_processes(own);
+    report(format_args!(
+        "afplay pid={pid} parent={} responsible={:?}, this process {own}, its own sound processes {own_sound:?}",
+        found.parent, found.responsible
+    ));
+    assert_eq!(found.parent, own, "the parent of the player is read");
+    assert!(own_sound.contains(&pid), "a player this process started is its own");
+
+    drop(player);
+    // macOS drops the process at its end; 3 s leaves a loaded runner room.
+    let ended = Instant::now();
+    loop {
+        let sounds = sucrose_platform::sounds().expect("the processes are read");
+        if !sounds.iter().any(|sound| sound.process == pid && sound.running) {
+            break;
+        }
+        assert!(
+            ended.elapsed() < Duration::from_secs(3),
+            "afplay (pid {pid}) is still listed with running output {:?} after its end",
+            ended.elapsed()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    report(format_args!("gone {} ms after its end", ended.elapsed().as_millis()));
 }
