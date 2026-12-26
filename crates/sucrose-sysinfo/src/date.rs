@@ -21,6 +21,23 @@ pub(crate) struct LocalTime {
     pub millisecond: u16,
 }
 
+/// The local time of the fields of a C `tm`, in the order year, month, weekday, day, hour, minute, second, with the
+/// nanoseconds of the `timespec` it was made from.
+#[cfg(any(target_os = "macos", test))]
+fn of_tm(parts: [i32; 7], nanoseconds: i64) -> LocalTime {
+    let _ = (parts, nanoseconds);
+    LocalTime {
+        year: 0,
+        month: 0,
+        day_of_week: 0,
+        day: 0,
+        hour: 0,
+        minute: 0,
+        second: 0,
+        millisecond: 0,
+    }
+}
+
 /// The name .NET gives a `DayOfWeek` value.
 fn day_name(day_of_week: u16) -> &'static str {
     match day_of_week {
@@ -161,6 +178,72 @@ mod tests {
             value["DayOfYear"], 330,
             "2026 is not a leap year: 304 days before November + 26"
         );
+    }
+
+    #[test]
+    fn a_tm_becomes_the_local_time() {
+        // `tm` counts the years from 1900, the months from 0 and the weekdays from Sunday.
+        let time = of_tm([126, 0, 0, 4, 13, 5, 9], 999_999_999);
+
+        assert_eq!(
+            time,
+            LocalTime {
+                year: 2026,
+                month: 1,
+                day_of_week: 0,
+                day: 4,
+                hour: 13,
+                minute: 5,
+                second: 9,
+                millisecond: 999,
+            }
+        );
+        assert_eq!(snapshot(&time)["DayOfWeek"], "Sunday");
+        assert_eq!(of_tm([126, 11, 3, 31, 23, 59, 60], 0).second, 59, "a leap second");
+    }
+
+    /// The reading beside what Apple's own `date` prints for the zone this Mac is set to.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_date_is_the_clock_of_this_mac() {
+        const DAY: i64 = 86_400;
+        let value = date_snapshot().expect("the local time reads");
+        let output = std::process::Command::new("/bin/date")
+            .arg("+%Y %m %d %w %H %M %S")
+            .output()
+            .expect("date runs");
+        let text = String::from_utf8(output.stdout).expect("date prints text");
+        let tool: Vec<i64> = text
+            .split_whitespace()
+            .map(|part| part.parse().unwrap_or_else(|_| panic!("date prints numbers: {text}")))
+            .collect();
+        let [year, month, day, weekday, hour, minute, second] = tool[..] else {
+            panic!("date prints seven numbers: {text}");
+        };
+        let ours = |key: &str| value[key].as_i64().unwrap_or_else(|| panic!("{key}: {value}"));
+        let seconds = ours("Hour") * 3600 + ours("Minute") * 60 + ours("Second");
+        let tool_seconds = hour * 3600 + minute * 60 + second;
+        crate::report(format_args!(
+            "macos system: date {}-{}-{} {}:{}:{} {}, date says {}",
+            ours("Year"),
+            ours("Month"),
+            ours("Day"),
+            ours("Hour"),
+            ours("Minute"),
+            ours("Second"),
+            value["DayOfWeek"],
+            text.trim()
+        ));
+
+        // `date` runs after the reading; the difference is taken around midnight.
+        let later = (tool_seconds - seconds).rem_euclid(DAY);
+        assert!(later <= 2, "the reading {value} is within 2 s of {text}");
+        // Both sides of a midnight name different days, each rightly.
+        if tool_seconds >= seconds {
+            assert_eq!((ours("Year"), ours("Month"), ours("Day")), (year, month, day), "{text}");
+            let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+            assert_eq!(value["DayOfWeek"], names[weekday as usize % 7], "{text}");
+        }
     }
 
     #[test]

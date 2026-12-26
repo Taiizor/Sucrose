@@ -126,6 +126,27 @@ impl Tracker {
     }
 }
 
+/// The ticks of one logical processor as macOS counts them: user, system, idle and nice.
+#[cfg(any(target_os = "macos", test))]
+type Ticks = [u32; 4];
+
+/// The load in percent of the processors counted in `before` and `after`, two readings of their ticks: the busy ticks over
+/// all ticks between them. `None` when no counter moved.
+#[cfg(any(target_os = "macos", test))]
+fn load(before: &[Ticks], after: &[Ticks]) -> Option<f32> {
+    let _ = (before, after);
+    None
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Tracker {
+    /// Takes one sample from two readings of every core's ticks. A core without new ticks keeps its last load, and so
+    /// does the whole processor when no core has any.
+    pub(crate) fn record_ticks(&mut self, before: &[Ticks], after: &[Ticks]) {
+        let _ = (before, after);
+    }
+}
+
 /// The Processor group of the legacy default, which a page sees while the counters cannot be read: `State` false, empty
 /// text, nothing sampled, the minimums at 100.
 #[must_use]
@@ -418,6 +439,57 @@ mod tests {
             cores: 4,
             threads: 8,
         }
+    }
+
+    #[test]
+    fn the_load_of_a_core_comes_from_its_ticks_also_when_they_wrap() {
+        // User 30, system 15 and nice 5 of 100 ticks: the third counter is the idle one.
+        let moved = |from: Ticks, by: Ticks| std::array::from_fn(|state| from[state].wrapping_add(by[state]));
+        let start: Ticks = [100, 50, 1000, 10];
+        assert_eq!(load(&[start], &[moved(start, [30, 15, 50, 5])]), Some(50.0));
+
+        // Each counter is 32 bits wide and starts at 0 again.
+        let full: Ticks = [u32::MAX - 9, u32::MAX, u32::MAX - 49, u32::MAX - 1];
+        assert_eq!(load(&[full], &[moved(full, [30, 15, 50, 5])]), Some(50.0));
+
+        assert_eq!(load(&[start], &[moved(start, [0, 0, 100, 0])]), Some(0.0));
+        assert_eq!(load(&[start], &[moved(start, [100, 0, 0, 0])]), Some(100.0));
+        // Several processors are counted together by their ticks, not by their loads.
+        assert_eq!(
+            load(
+                &[start, start],
+                &[moved(start, [300, 0, 0, 0]), moved(start, [0, 0, 100, 0])]
+            ),
+            Some(75.0)
+        );
+        assert_eq!(load(&[start], &[start]), None);
+        assert_eq!(load(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_core_without_new_ticks_keeps_its_load() {
+        let mut tracker = Tracker::new(Some(info()), 2);
+        let before: [Ticks; 2] = [[0, 0, 0, 0]; 2];
+        let after: [Ticks; 2] = [[60, 0, 40, 0], [10, 10, 80, 0]];
+        let loads = |tracker: &Tracker| {
+            let value = tracker.payload();
+            (
+                value["Now"].as_f64(),
+                value["Cores"][0]["Now"].as_f64(),
+                value["Cores"][1]["Now"].as_f64(),
+            )
+        };
+
+        tracker.record_ticks(&before, &after);
+        assert_eq!(loads(&tracker), (Some(40.0), Some(60.0), Some(20.0)));
+
+        tracker.record_ticks(&after, &after);
+        assert_eq!(loads(&tracker), (Some(40.0), Some(60.0), Some(20.0)));
+
+        // One core moved: the other keeps its figure, and the whole is that of the ticks there are.
+        let one = [after[0], [110, 10, 80, 0]];
+        tracker.record_ticks(&after, &one);
+        assert_eq!(loads(&tracker), (Some(100.0), Some(60.0), Some(100.0)));
     }
 
     #[test]
