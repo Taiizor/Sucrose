@@ -1025,6 +1025,24 @@ jobs:
             cp -R target/tmp/portal/macos-tracer/Log target/macos-tracer/
           fi
           ls -lR target/macos-tracer
+      # A renderer that crashes after the service asked it to close changes no test: a CEF wallpaper that closed with DevTools
+      # open crashed on all eight macOS legs of runs 51847276534, 51864882066 and 51877372415, and every test was green. No
+      # test of these legs makes Sucrose or CEF's helper crash, the child of the unwind test above excepted.
+      - name: No crash report of Sucrose (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        shell: bash
+        run: |
+          folder="$HOME/Library/Logs/DiagnosticReports"
+          [ -d "$folder" ] || exit 0
+          found=0
+          while IFS= read -r report; do
+            grep -q child_entry_of_the_unwind_test "$report" && continue
+            echo "::error::a crash report of this job: $(basename "$report")"
+            head -c 400 "$report"
+            echo
+            found=1
+          done < <(find "$folder" -type f \( -name 'sucrose*.ips' -o -name 'Sucrose Helper*.ips' \))
+          exit "$found"
       - name: Upload the macOS tracer evidence
         if: ${{ always() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v7

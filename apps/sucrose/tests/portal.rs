@@ -2799,10 +2799,13 @@ fn open_devtools_reaches_the_web_renderer() {
 /// 51847276534, 51864882066 and 51877372415 while each of them wrote a crash report. So the test asks for every step.
 ///
 /// On Windows the service may end the renderer first: CEF's own shutdown took longer than the 2 s a closing renderer has
-/// in the one run there (2026-12-26). That is said and is no failure; a renderer that crashed is one, because the service
-/// did not have to end it.
+/// in one of the two runs that got that far there (2026-12-26; 0.2 s in the other). That is said and is no failure; a
+/// renderer that crashed is one, because the service did not have to end it.
 #[allow(clippy::print_stderr)]
 fn ends_with_devtools_open(mut service: TestService) {
+    // The answer came when the engine took the command. The first window after a build can take some seconds (a virus scan
+    // on Windows, 5 s on 2026-12-26), and a renderer that is still opening it hears of the close too late.
+    wait_for_renderer_log(&service, "DevTools window opened", os_secs(30, 90));
     let mut launcher = service.connect().expect("the service accepts a launcher");
     launcher
         .send(&ToService::Launch(Launch::CloseForUpdate))

@@ -708,7 +708,8 @@ mod imp {
 
         impl LifeSpanHandler {
             fn on_after_created(&self, _browser: Option<&mut Browser>) {
-                self.windows.0.fetch_add(1, Ordering::SeqCst);
+                let windows = self.windows.0.fetch_add(1, Ordering::SeqCst) + 1;
+                tracing::info!(windows, "DevTools window opened");
             }
 
             // The page of the window is gone, and with it everything of the window that uses Chromium's services.
