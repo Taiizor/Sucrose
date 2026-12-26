@@ -2004,6 +2004,90 @@ jobs:
           # Command W closes the Finder window.
           check round-d-input post 15 key 13 command wait 500 key 13 command
           rows
+      - name: "Check: a page behind the desktop"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          mark "page: a web view in a desktop-level window that does not say it is key"
+          check_app ProbeI page 40 plain
+          mark "page: the same in a window that answers isKeyWindow"
+          check_app ProbeI page 40 key
+      - name: "Check: what a page can capture"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          bundle ProbeE round-d-input \
+            NSMicrophoneUsageDescription "Probe: asks for the microphone." \
+            NSCameraUsageDescription "Probe: asks for the camera." \
+            NSAudioCaptureUsageDescription "Probe: listens to the sound of this Mac." \
+            CFBundleDevelopmentRegion en
+          limited 60 system_profiler SPAudioDataType SPCameraDataType 2>&1 | tee "$OUT/devices.log"
+          # A page never asks here without a row, because the question would stay open.
+          grant kTCCServiceMicrophone 2 dev.sucrose.ProbeE
+          grant kTCCServiceCamera 2 dev.sucrose.ProbeE
+          rows
+          mark "capture: allowed, the screen capture switch left on and then set off"
+          check_app ProbeE capture 40 on
+          check_app ProbeE capture 40 off
+          grant kTCCServiceMicrophone 0 dev.sucrose.ProbeE
+          grant kTCCServiceCamera 0 dev.sucrose.ProbeE
+          rows
+          mark "capture: refused, the screen capture switch left on and then set off"
+          check_app ProbeE capture 40 on
+          check_app ProbeE capture 40 off
+          killall UserNotificationCenter
+      - name: "Check: the panes of System Settings"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          # pane <name> <open arguments...>: opens it, reads the title of the front window, pictures it and closes System Settings.
+          pane() {
+            local name=$1
+            shift
+            killall "System Settings" 2> /dev/null
+            sleep 1
+            limited 10 open "$@"
+            sleep 4
+            check round-d-input pane 20 "$name"
+            limited 20 screencapture -x "$OUT/pane-$name.png"
+          }
+          mark "panes: System Settings with no address, then each address"
+          pane start -a "System Settings"
+          privacy=x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension
+          pane Privacy_Accessibility "$privacy?Privacy_Accessibility"
+          pane Privacy_Microphone "$privacy?Privacy_Microphone"
+          pane Privacy_Camera "$privacy?Privacy_Camera"
+          pane Privacy_AudioCapture "$privacy?Privacy_AudioCapture"
+          pane Privacy_ListenEvent "$privacy?Privacy_ListenEvent"
+          pane Privacy_FilesAndFolders "$privacy?Privacy_FilesAndFolders"
+          pane Privacy_LocalNetwork "$privacy?Privacy_LocalNetwork"
+          pane LoginItems x-apple.systempreferences:com.apple.LoginItems-Settings.extension
+          pane Desktop x-apple.systempreferences:com.apple.Desktop-Settings.extension
+          killall "System Settings"
+      - name: "Check: the languages of a bundle"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          resources="$RUNNER_TEMP/ProbeE.app/Contents/Resources"
+          for folder in en.lproj de.lproj zh-Hans.lproj nb.lproj; do
+            mkdir -p "$resources/$folder"
+            printf '"NSAudioCaptureUsageDescription" = "Probe text %s";\n' "${folder%.lproj}" \
+              > "$resources/$folder/InfoPlist.strings"
+          done
+          codesign --force -s - "$RUNNER_TEMP/ProbeE.app"
+          mark "languages: what a bundle with en, de, zh-Hans and nb picks"
+          check_app ProbeE languages 30 -AppleLanguages "(de)"
+          check_app ProbeE languages 30 -AppleLanguages "(zh-Hans-CN)"
+          check_app ProbeE languages 30 -AppleLanguages "(nb-NO)"
+          check_app ProbeE languages 30 -AppleLanguages "(ca)"
       # The steps of plans 06-53 and 06-54 go here, before the last check: a question that nobody answers can stay on
       # the screen and hold up Core Audio for as long as it stands.
       - name: "Check: the tap before anybody was asked"
