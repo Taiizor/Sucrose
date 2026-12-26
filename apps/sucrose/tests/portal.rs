@@ -5274,7 +5274,8 @@ fn a_field_number_is_read_from_a_log_line() {
 /// rule that pauses (MemoryUsage 1), the renderer pauses like Light, the surface holds the picture (a share of lit pixels
 /// above 0.01) and mpv stops its file; `PerformanceAction` Memory Resume plays on from the saved position (within 0.2 s)
 /// with the loop it had. It plays the `tone-video` fixture on the desktop from a scratch data folder, so it runs on
-/// purpose.
+/// purpose. On macOS the rule starts at Resume and is turned to Pause once mpv has drawn: a hosted Mac took up to 8 s from
+/// the start to the first picture, longer than the 5 polls a rule armed from the start waits.
 #[test]
 #[ignore = "plays a video on the desktop from a scratch data folder; plan 65 runs it"]
 #[allow(clippy::print_stderr)]
@@ -5299,7 +5300,7 @@ fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
         &json!({
             "Engine": { "Video": "MpvPlayerLive", "WallpaperLoop": true },
             "Backgroundog": rules_resume_except(&[
-                ("MemoryPerformance", json!("Pause")),
+                ("MemoryPerformance", json!(if cfg!(target_os = "macos") { "Resume" } else { "Pause" })),
                 ("MemoryUsage", json!(1)),
                 ("PausePerformanceType", json!("Heavy")),
             ]),
@@ -5321,6 +5322,13 @@ fn a_heavy_pause_keeps_the_picture_and_releases_mpv() {
         let line = starts(log)[0];
         eprintln!("{NAME}: slot {slot}: {line}");
         assert!(line.contains("engine=\"Mpv\""), "mpv plays on slot {slot}: {log}");
+    }
+    if cfg!(target_os = "macos") {
+        wait_for_line_on_every_slot(&service, MPV_HAS_DRAWN, 90);
+        portal.request(&PortalRequest::Change(SettingChange::PerformanceAction {
+            condition: RuleCondition::Memory,
+            action: FullScreenAction::Pause,
+        }));
     }
 
     // The rule acts after 5 polls; the Light step comes first, the held picture and the release after it.
@@ -5403,11 +5411,53 @@ fn a_log_instant_is_read_from_a_line_and_a_span_crosses_midnight() {
     assert!((log_span(10.0, 12.5) - 2.5).abs() < 1e-9);
 }
 
+/// What mpv's render thread logs once it has drawn the first frame of a file (macOS only).
+const MPV_HAS_DRAWN: &str = "mpv rendered first frame";
+
+/// The line of a renderer's `log` that says mpv shows its picture again after the first Heavy resume. Elsewhere mpv's clock
+/// starts when the frame is on screen. On `macos` it starts before the render thread has drawn, up to 2 s before on a
+/// hosted Mac, so there it is the first frame drawn after the resume.
+fn shown_after_resume(log: &str, macos: bool) -> Option<&str> {
+    if !macos {
+        return log
+            .lines()
+            .find(|line| line.contains("playback started on the new source"));
+    }
+    log.lines()
+        .skip_while(|line| !line.contains("heavy resume"))
+        .find(|line| line.contains(MPV_HAS_DRAWN))
+}
+
+/// The renderer of macos-26-intel in run 51815984029 let go of the held frame 1.2 s before mpv had drawn again, and mpv's
+/// clock had started by then.
+#[test]
+fn the_picture_after_a_resume_is_the_drawn_one_on_macos() {
+    let log = "\
+2026-12-24T01:00:02.000000Z  INFO sucrose_engine_mpv::player: playback started hwdec=no
+2026-12-24T01:00:02.500000Z  INFO sucrose_engine_mpv::macos: mpv rendered first frame width=1920 height=1080
+2026-12-24T01:00:20.000000Z  INFO sucrose_engine_mpv::engine: heavy resume position=3.2 loop_file=\"inf\"
+2026-12-24T01:00:20.227413Z  INFO sucrose_engine_mpv::player: playback started on the new source position=3.2
+2026-12-24T01:00:21.066524Z  INFO sucrose::render::heavy: held frame released engine=\"Mpv\" after_ms=1066
+2026-12-24T01:00:22.262438Z  INFO sucrose_engine_mpv::macos: mpv rendered first frame width=1920 height=1080
+";
+    let after_the_resume = |line: &str| log_instant(line).expect("a timestamp") - (3600.0 + 20.0);
+
+    let drawn = shown_after_resume(log, true).expect("the frame drawn after the resume");
+    assert!((after_the_resume(drawn) - 2.262_438).abs() < 1e-6, "{drawn}");
+    let clock = shown_after_resume(log, false).expect("the start of the clock");
+    assert!((after_the_resume(clock) - 0.227_413).abs() < 1e-6, "{clock}");
+
+    // The frame of the start does not stand in for the one that is still to come.
+    let early = log.rsplit_once("2026-12-24T01:00:22").expect("the last line").0;
+    assert_eq!(shown_after_resume(early, true), None);
+}
+
 /// A Heavy resume on mpv keeps the held frame until mpv shows its first frame again (D-044, 04-71 H1). With
 /// PausePerformanceType Heavy and the Memory rule pausing, the surface holds the picture and mpv stops its file; on
 /// `PerformanceAction` Memory Resume mpv loads the file again, which lasts as long as decoding from the keyframe before
 /// the saved position. Per slot, the held frame must go (`held frame released`) no earlier than mpv's first frame after
-/// the resume (`playback started on the new source`): letting it go before shows the surface's black. The clip comes from
+/// the resume (`playback started on the new source`, on macOS the frame drawn after it, see [`shown_after_resume`]):
+/// letting it go before shows the surface's black. The clip comes from
 /// `SUCROSE_TEST_VIDEO` and is copied into a scratch data folder; the test only tells the fix apart with a clip whose
 /// reload takes longer than a second (a 4K clip with keyframes 10 s apart reloads in 2-3 s). It plays on the desktop,
 /// so it runs on purpose.
@@ -5502,6 +5552,7 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
         condition: RuleCondition::Memory,
         action: FullScreenAction::Resume,
     }));
+    let macos = cfg!(target_os = "macos");
     let needles = [
         "heavy resume",
         "playback started on the new source",
@@ -5510,7 +5561,7 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 60));
     while !renderer_logs_by_slot(&service)
         .values()
-        .all(|log| needles.iter().all(|needle| log.contains(needle)))
+        .all(|log| needles.iter().all(|needle| log.contains(needle)) && shown_after_resume(log, macos).is_some())
     {
         assert!(
             std::time::Instant::now() < deadline,
@@ -5527,14 +5578,19 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
                 .unwrap_or_else(|| panic!("slot {slot} logs {needle} with a timestamp: {log}"))
         };
         let resumed = instant("heavy resume");
-        let shown = log_span(resumed, instant("playback started on the new source"));
+        let shown = shown_after_resume(log, macos)
+            .and_then(log_instant)
+            .expect("the line of the picture has a timestamp");
+        let shown = log_span(resumed, shown);
         let released = log_span(resumed, instant("held frame released"));
         eprintln!(
             "{NAME}: slot {slot}: first frame {shown:.3} s after the resume, held frame released at {released:.3} s, gap {:.3} s",
             (shown - released).max(0.0)
         );
+        // The render thread writes its line just after the word that lets the held frame go.
+        let line_late = if macos { 0.01 } else { 0.0 };
         assert!(
-            released >= shown,
+            released >= shown - line_late,
             "slot {slot}: the held frame went {released:.3} s after the resume, mpv's first frame only came at {shown:.3} s, so the \
              desktop was black for {:.3} s",
             shown - released
