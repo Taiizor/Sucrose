@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-51-PLAN.md
-last_updated: "2026-12-26T16:30:57.973Z"
+stopped_at: Completed 06-52-PLAN.md
+last_updated: "2026-12-26T17:17:57.185Z"
 last_activity: 2026-12-26
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: c8db664d818e556183d865e53be4aa75333f5ba6
+state_head: 001f21ad96a54116e8923391261afce719821b2f
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 343
+  completed_plans: 344
   percent: 63
 ---
 
@@ -28,7 +28,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 51 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 52 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute Round D
 Last activity: 2026-12-26 - Planned Phase 6 Round D (06-52..06-75): system data, system audio, media session, input forwarding, desktop focus, Remote and Virtual rules, microphone and camera, permission notes; the end-of-round questions of Round C are answered (06-CONTEXT D-63, 06-51-SUMMARY.md)
 Next step: `/gsd-execute-phase 6` for Round D, starting with the probe 06-52 to 06-54 (push 1). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. 06-54 stops for the maintainer when the probe meets one of its stops (M, S, T). MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. `check api-coverage.verify-pre` fails on two rows of COVERAGE.md until 06-63 shortens them. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
@@ -400,6 +400,7 @@ Progress: [██████░░░░] 63%
 | Phase 06 P50 | 26 min | 2 tasks | 14 files |
 | Phase 06 P48 | 9h 16m | 3 tasks | 30 files |
 | Phase 06 P51 | 3h 45min | 2 tasks | 12 files |
+| Phase 06 P52 | 20 min | 2 tasks | 2 files |
 
 ## Accumulated Context
 
@@ -935,6 +936,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-48: on the hosted Macs mpv and libVLC draw in software and are judged by their clocks, not by equal pictures
 - [Phase 06]: 06-51: MAC-02 is not marked; 50 of 66 rows of the Round C proof table say real Mac only (run 51911142716, D-01, D-38)
 - [Phase 06]: 06-51: macOS looks at a black capture three times before a Heavy pause stays at Light; Windows keeps one look (D-044)
+- [Phase 06]: 06-52: the probe apps' executables are named after their bundle (ProbeD.app/Contents/MacOS/ProbeD); the follow-up taps run the way that heard the tone
+- [Phase 06]: 06-52: the round_d step limits add up to 44 of the job's 60 minutes, so 06-53 and 06-54 keep theirs within about 15
 
 ### Pending Todos
 
@@ -1058,6 +1061,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-26T08:47:42.910Z
-Stopped at: Completed 06-51-PLAN.md
+Last session: 2026-12-26T17:16:58.736Z
+Stopped at: Completed 06-52-PLAN.md
 Resume file: None
