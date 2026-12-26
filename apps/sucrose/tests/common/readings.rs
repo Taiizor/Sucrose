@@ -317,3 +317,29 @@ pub fn may_be_ended_for_the_desktop(name: &str, pid: u32, own: u32, running: &[(
     };
     program == name && !DESKTOP.contains(&program) && !comes_from(own, pid) && !comes_from(pid, own)
 }
+
+/// What the renderer logs when a DevTools window is still open after the time it has to close.
+const DEVTOOLS_LATE: &str = "DevTools did not close in time";
+
+/// What is wrong with how the CEF renderer of `log` ended, which had a DevTools window open when the service of
+/// `service_log` closed, or `None`. DevTools, the browser and the renderer end in this order; CEF that shuts down over an
+/// open DevTools window crashes most of the time, and a renderer that crashed lacks a step.
+///
+/// Two of the steps can come too late without a crash, on every OS:
+/// - DevTools has a second. Chromium may take as long to close a window, and the browser then closes all the same.
+/// - The service ends a renderer 2 s after it asked. CEF's own shutdown alone took 1.0 s and 3.7 s on macos-26-intel (runs
+///   51877372415 and 51703266066; 0.17 s is usual) and more than 1.9 s once on Windows (2026-12-26).
+pub fn devtools_end_problem(log: &str, service_log: &str) -> Option<String> {
+    let first = if log.contains(DEVTOOLS_LATE) {
+        DEVTOOLS_LATE
+    } else {
+        "DevTools closed"
+    };
+    let mut steps = vec![first, "the CEF browser closed", "the renderer stopped"];
+    if service_log.contains("a renderer did not leave in time") {
+        steps.pop();
+    }
+    let ended: Vec<Option<usize>> = steps.iter().map(|step| log.find(step)).collect();
+    (ended.contains(&None) || !ended.is_sorted())
+        .then(|| format!("the steps {steps:?} did not come in this order ({ended:?})"))
+}

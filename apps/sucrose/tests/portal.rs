@@ -7,8 +7,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
     ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_CLOSED, OS_WEB_VIEW_ENGINE, PortalClient,
-    TestService, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs, service_runs,
-    skipped, start_for_libvlc, use_theme, wait_for_engines, write_gif_theme,
+    TestService, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs,
+    readings::devtools_end_problem, service_runs, skipped, start_for_libvlc, use_theme, wait_for_engines,
+    write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -2798,9 +2799,8 @@ fn open_devtools_reaches_the_web_renderer() {
 /// and a service that is gone reports no crash of its renderer: this test was green on all eight macOS legs of runs
 /// 51847276534, 51864882066 and 51877372415 while each of them wrote a crash report. So the test asks for every step.
 ///
-/// On Windows the service may end the renderer first: CEF's own shutdown took longer than the 2 s a closing renderer has
-/// in one of the two runs that got that far there (2026-12-26; 0.2 s in the other). That is said and is no failure; a
-/// renderer that crashed is one, because the service did not have to end it.
+/// DevTools may take longer than the engine waits for it, and CEF's own shutdown longer than the service waits for the
+/// renderer. That is said and is no failure; a renderer that crashed is one ([`devtools_end_problem`]).
 #[allow(clippy::print_stderr)]
 fn ends_with_devtools_open(mut service: TestService) {
     // The answer came when the engine took the command. The first window after a build can take some seconds (a virus scan
@@ -2822,16 +2822,16 @@ fn ends_with_devtools_open(mut service: TestService) {
         .find(|log| log.contains("devtools opened"))
         .expect("the renderer that opened DevTools has a log");
     let service_log = service_log(&service);
-    let mut steps = vec!["DevTools closed", "the CEF browser closed", "the renderer stopped"];
-    if cfg!(windows) && service_log.contains("a renderer did not leave in time") {
-        eprintln!("CEF's shutdown after DevTools took longer than the service waits, the renderer was ended");
-        steps.pop();
+    for late in log
+        .lines()
+        .chain(service_log.lines())
+        .filter(|line| line.contains(" in time"))
+    {
+        eprintln!("the end with DevTools open: {late}");
     }
-    let ended: Vec<Option<usize>> = steps.iter().map(|line| log.find(line)).collect();
-    assert!(
-        ended.iter().all(Option::is_some) && ended.is_sorted(),
-        "the steps {steps:?} did not come in this order ({ended:?}): {log}\n{service_log}"
-    );
+    if let Some(problem) = devtools_end_problem(&log, &service_log) {
+        panic!("{problem}: {log}\n{service_log}");
+    }
 }
 
 /// The same steps with the web engine WebView2 (plan 25, D-13): skipped when WebView2 cannot play Web here (the service

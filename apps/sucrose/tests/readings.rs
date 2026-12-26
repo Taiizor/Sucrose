@@ -7,9 +7,9 @@ use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
 use common::readings::{
     FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    clocks_in_step, kept_its_time, launch_services_entries, may_be_ended_for_the_desktop, names_a_portal_that_left,
-    native_fullscreen_sticks, next_look, no_portal_is_connected, nothing_started, programs_of_the_space_shown,
-    run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    clocks_in_step, devtools_end_problem, kept_its_time, launch_services_entries, may_be_ended_for_the_desktop,
+    names_a_portal_that_left, native_fullscreen_sticks, next_look, no_portal_is_connected, nothing_started,
+    programs_of_the_space_shown, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -574,5 +574,35 @@ fn native_fullscreen_is_left_out_on_one_image_only() {
         ("x86_64", ""),
     ] {
         assert!(!native_fullscreen_sticks(arch, version), "{arch} {version}");
+    }
+}
+
+#[test]
+fn a_late_end_with_devtools_open_is_told_from_a_crash() {
+    const ASKED: &str = "INFO imp: DevTools is open and closes before the CEF browser windows=1\n";
+    const DEVTOOLS: &str = "INFO imp: DevTools closed elapsed_ms=87\n";
+    const LATE: &str = "WARN imp: DevTools did not close in time, the CEF browser closes before it\n";
+    const BROWSER: &str = "INFO imp: the CEF browser closed elapsed_ms=105\n";
+    const RENDERER: &str = "INFO sucrose::render: the renderer stopped\n";
+    const ENDED: &str = "WARN sucrose::service: a renderer did not leave in time, stopping it slot=0\n";
+    for (log, service, fine) in [
+        ([ASKED, DEVTOOLS, BROWSER, RENDERER].concat(), "", true),
+        // DevTools took its whole second, CEF's shutdown the rest of the two, or both.
+        ([ASKED, LATE, BROWSER, RENDERER].concat(), "", true),
+        ([ASKED, DEVTOOLS, BROWSER].concat(), ENDED, true),
+        ([ASKED, LATE, BROWSER].concat(), ENDED, true),
+        // It crashed in CEF's shutdown, while the browser closed, or while DevTools did.
+        ([ASKED, DEVTOOLS, BROWSER].concat(), "", false),
+        ([ASKED, LATE].concat(), "", false),
+        (ASKED.to_owned(), "", false),
+        // The browser never closed, and the service only ended what hung.
+        ([ASKED, LATE].concat(), ENDED, false),
+        (ASKED.to_owned(), ENDED, false),
+        // The browser went first, as before DevTools closed at all.
+        ([ASKED, BROWSER, DEVTOOLS, RENDERER].concat(), "", false),
+        ([BROWSER, RENDERER].concat(), "", false),
+    ] {
+        let problem = devtools_end_problem(&log, service);
+        assert_eq!(problem.is_none(), fine, "{problem:?}: {log}{service}");
     }
 }
