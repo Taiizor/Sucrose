@@ -78,6 +78,21 @@ pub(crate) fn summed_load<S: AsRef<str>>(instances: impl IntoIterator<Item = (S,
     (total as f32).clamp(0.0, 100.0)
 }
 
+/// The registry id in the LUID text of an adapter as macOS lists it: the id of the Metal device in the PDH form, high
+/// part first (`os_macos/gpu.rs` and `gpu_mac.rs` of sucrose-platform). `None` for any other text.
+#[cfg(any(target_os = "macos", test))]
+fn registry_id(luid: &str) -> Option<u64> {
+    let _ = luid;
+    None
+}
+
+/// The load among the numbers a driver publishes in `PerformanceStatistics`, which `number` reads by name.
+#[cfg(any(target_os = "macos", test))]
+fn utilization(number: &dyn Fn(&str) -> Option<i64>) -> Option<f32> {
+    let _ = number;
+    None
+}
+
 /// Keeps the figures between samples and writes the legacy object.
 #[derive(Debug, Clone)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -387,6 +402,55 @@ mod tests {
         assert_eq!(value["Max"].as_f64(), Some(40.0));
         assert_eq!(value["Min"].as_f64(), Some(10.0));
         assert_eq!(value["Manufacturer"], "NVIDIA");
+    }
+
+    #[test]
+    fn the_registry_id_is_read_from_the_luid_text() {
+        // The form gpu_mac.rs of sucrose-platform writes: the high and the low half, eight hexadecimal digits each.
+        for id in [0_u64, 0x0A1B, 0x1_0000_0A1B, u64::MAX] {
+            let text = format!("0x{:08X}_0x{:08X}", (id >> 32) as u32, id as u32);
+            assert_eq!(registry_id(&text), Some(id), "{text}");
+        }
+        for text in [
+            "",
+            "0x00000000",
+            "0x00000000_0x0000A1B",
+            "0x00000000_0x0000A1B20",
+            "00000000_0000A1B2",
+            "0x0000000G_0x0000A1B2",
+            "0x+0000001_0x0000A1B2",
+            "0x00000000_0x0000A1B2_0x00000000",
+        ] {
+            assert_eq!(registry_id(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn the_utilization_is_taken_from_the_first_key_a_driver_has() {
+        let load = |statistics: &[(&str, i64)]| {
+            utilization(&|key| statistics.iter().find(|(name, _)| *name == key).map(|(_, value)| *value))
+        };
+
+        let all = [
+            ("GPU Activity(%)", 30),
+            ("Device Utilization", 20),
+            ("Device Utilization %", 10),
+        ];
+        assert_eq!(load(&all), Some(10.0));
+        assert_eq!(load(&all[..2]), Some(20.0));
+        assert_eq!(load(&all[..1]), Some(30.0));
+        assert_eq!(load(&[("Device Utilization %", 0)]), Some(0.0), "an idle GPU is read");
+        assert_eq!(load(&[("Device Utilization %", 250)]), Some(100.0));
+        assert_eq!(load(&[("Device Utilization %", -3)]), Some(0.0));
+        assert_eq!(load(&[]), None);
+        assert_eq!(load(&[("Renderer Utilization %", 50)]), None, "no other key is a load");
+    }
+
+    #[test]
+    fn an_apple_gpu_names_its_maker() {
+        assert_eq!(vendor_name(0x106B), "Apple");
+        let value = Tracker::new(Some(&target("Apple GPU", 0x106B))).payload();
+        assert_eq!(value["Manufacturer"], "Apple");
     }
 
     #[test]
