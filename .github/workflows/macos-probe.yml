@@ -1417,6 +1417,19 @@ jobs:
                 WHERE service IN ($TCC_SERVICES) ORDER BY service, client;" | tee -a "$OUT/facts.log"
             done
           }
+          # tccd_anew: ends tccd, so that it reads the rows again, and waits until it answers. launchd may hold a job back
+          # that it started less than 10 s ago (launchd.plist, ThrottleInterval), and that wait must not go into a call
+          # that the next check measures. MORE_ROWS=1 before a grant or a forget says that another one follows at once: two
+          # ends within a second would bring exactly that wait, so the last one does it for both.
+          tccd_anew() {
+            if [ "$MORE_ROWS" = 1 ]; then
+              return 0
+            fi
+            sudo killall tccd || true
+            limited 15 env -u ROUND_D_PARTIAL "$RUNNER_TEMP/round-d-audio" preflight 1 > /dev/null 2>&1
+            # Asked by root it is the system's tccd. limited cannot end a process of root, so perl's alarm does.
+            limited 15 sudo perl -e 'alarm 12; exec @ARGV' "$RUNNER_TEMP/round-d-audio" preflight 1 > /dev/null 2>&1
+          }
           # grant <service> <0|2> <client>...: one row for each client in both databases, then tccd starts again.
           # 2 allows and 0 refuses; a client with a slash is the path of a program, else a bundle id.
           grant() {
@@ -1440,7 +1453,7 @@ jobs:
                 fi
               done
             done
-            sudo killall tccd || true
+            tccd_anew
           }
           # forget <service>: every row of the service leaves both databases.
           forget() {
@@ -1450,7 +1463,7 @@ jobs:
                 fact "forget FAILED $db $1: $answer"
               fi
             done
-            sudo killall tccd || true
+            tccd_anew
           }
 
           # play <file>: the file over and over with afplay, in the background, until hush.
@@ -1582,7 +1595,7 @@ jobs:
           grant kTCCServiceAudioCapture 2 dev.sucrose.ProbeD
           wait "$background"
           rows
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
       # Which client's row counts, for an app opened by macOS and for a program started from the shell.
       - name: "Check: the tap, one client allowed at a time"
         if: ${{ !cancelled() }}
@@ -1598,7 +1611,7 @@ jobs:
           # alone <words> <client>: a row for this client and for no other.
           alone() {
             mark "tap with only $1 allowed"
-            forget kTCCServiceAudioCapture
+            MORE_ROWS=1 forget kTCCServiceAudioCapture
             if [ -z "$2" ]; then
               fact "no client for $1"
               return 1
@@ -1638,7 +1651,7 @@ jobs:
             tried shell "/bin/bash" /bin/bash
           fi
           hush
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
       - name: "Check: the tap with what worked allowed"
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -1665,7 +1678,7 @@ jobs:
             fi
           fi
           fact "the follow-ups run from the $way"
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
           grant kTCCServiceAudioCapture 2 "${clients[@]}"
           rows
           # tap_follow <seconds of listening> [pid ...]
@@ -1726,7 +1739,7 @@ jobs:
             fact "no second output: the default output was not changed"
           fi
           hush
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
       - name: "Check: the tap refused"
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -1734,7 +1747,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-d.sh"
           play "$RUNNER_TEMP/tone.wav"
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
           grant kTCCServiceAudioCapture 0 dev.sucrose.ProbeD
           rows
           mark "refused: preflight and tap of ProbeD"
@@ -1743,7 +1756,7 @@ jobs:
           after_tap
           rows
           hush
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
       - name: "Check: the tap refused, then allowed while it runs"
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -1751,7 +1764,7 @@ jobs:
         run: |
           . "$RUNNER_TEMP/round-d.sh"
           play "$RUNNER_TEMP/tone.wav"
-          forget kTCCServiceAudioCapture
+          MORE_ROWS=1 forget kTCCServiceAudioCapture
           grant kTCCServiceAudioCapture 0 dev.sucrose.ProbeD
           rows
           mark "refused at first and allowed after 8 s, in one running ProbeD"
@@ -2059,13 +2072,13 @@ jobs:
             CFBundleDevelopmentRegion en
           limited 60 system_profiler SPAudioDataType SPCameraDataType 2>&1 | tee "$OUT/devices.log"
           # A page never asks here without a row, because the question would stay open.
-          grant kTCCServiceMicrophone 2 dev.sucrose.ProbeE
+          MORE_ROWS=1 grant kTCCServiceMicrophone 2 dev.sucrose.ProbeE
           grant kTCCServiceCamera 2 dev.sucrose.ProbeE
           rows
           mark "capture: allowed, the screen capture switch left on and then set off"
           check_app ProbeE capture 40 on
           check_app ProbeE capture 40 off
-          grant kTCCServiceMicrophone 0 dev.sucrose.ProbeE
+          MORE_ROWS=1 grant kTCCServiceMicrophone 0 dev.sucrose.ProbeE
           grant kTCCServiceCamera 0 dev.sucrose.ProbeE
           rows
           mark "capture: refused, the screen capture switch left on and then set off"
@@ -2472,20 +2485,20 @@ jobs:
             clients+=("$agent")
           fi
           lay_out_helper copy
-          grant kTCCServiceMicrophone 2 "${clients[@]}"
+          MORE_ROWS=1 grant kTCCServiceMicrophone 2 "${clients[@]}"
           grant kTCCServiceCamera 2 "${clients[@]}"
           rows
           mark "CEF: a page asks for a device, the rows allowed"
           check round-c-cef media 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
           end_helpers
-          grant kTCCServiceMicrophone 0 "${clients[@]}"
+          MORE_ROWS=1 grant kTCCServiceMicrophone 0 "${clients[@]}"
           grant kTCCServiceCamera 0 "${clients[@]}"
           rows
           mark "CEF: the same, the rows refused"
           check round-c-cef media 130 "$SIDE" "$RUNNER_TEMP/cef-page.html"
           end_helpers
           # Allowed again, so that the made-up devices show what the answer of the handler gives.
-          grant kTCCServiceMicrophone 2 "${clients[@]}"
+          MORE_ROWS=1 grant kTCCServiceMicrophone 2 "${clients[@]}"
           grant kTCCServiceCamera 2 "${clients[@]}"
           mark "CEF: Chromium's made-up devices, the rows allowed"
           check round-c-cef media 130 "$SIDE" "$RUNNER_TEMP/cef-page.html" made-up
