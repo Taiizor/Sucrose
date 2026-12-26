@@ -158,6 +158,16 @@ Smaller choices: `cim_date` takes `mm/dd/yyyy` (what the Intel images have) and 
 
 **Total:** 1 auto-fix, 2 additions. No scope change.
 
+## Post-execution review
+
+Eight findings, all held; seven are applied and the last (the volume list on the hub's thread) is measured first. Nothing of it has run on a Mac.
+
+- `9a0b653f`: free space of exFAT and the like from the plain capacity; an external disk with a fixed medium is DriveType 3, as Win32_LogicalDisk has it, by `NSURLVolumeIsRemovableKey`. Not proven: that key's answer for a USB SSD, and the 0 on exFAT (reported by others).
+- `de804fcb`: "publishes no statistics", "reports no utilization" and "is gone" are three errors; a hosted Mac passes with the second only, and a new test holds every adapter's registry id against the accelerators. A page drops the load of a GPU that is gone; IOKit still answers for its entry, so `IORegistryEntryInPlane` is asked.
+- `75cb2545`: `_Total` leaves mounted disk images out (location "File" in the device's Protocol Characteristics, IOStorageProtocolCharacteristics.h; the probe saw no such property, so `images=` in the log is the first proof); no rate over less than 0.1 s; the volume test writes 16 MiB and wants them in the total.
+- For the record of push 2: ask for `graphics name=Apple Paravirtual device` and `graphics adapters=1 accelerators=1`, `disk drivers=... images=...` and `read_ms=`. Above about 50 ms the volume list belongs on a thread of its own.
+- Changed names: `storage::rates` takes `DiskCount`, `free_bytes` the plain capacity too; new `Counted`, `Entry::{is_attached, dictionary_above}`, `Dictionary::text`.
+
 ## Issues Encountered
 
 - The first run of Task 2's verify ran out of commit memory (`rustc-LLVM ERROR: out of memory`); with `-j 2` it passed. Not a code error.
