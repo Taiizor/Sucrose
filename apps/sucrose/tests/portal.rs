@@ -5607,57 +5607,484 @@ fn a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame() {
     }
 }
 
-/// The page of the system-data fixture keeps each group it receives in `window.__data`; this Bun script reads it through the
-/// developer port (CDP `Runtime.evaluate`) and prints, per key, the State and the length of every list. It is written
-/// into the scratch folder by the test, never kept in the repository.
-const SYSTEM_DATA_PROBE: &str = r#"const port = Number(Bun.argv[2]);
-const targets: any[] = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
-const page = targets.find((t) => t.type === "page" && String(t.url).startsWith("https://sucrose.wallpaper.engine/"));
-if (!page) {
-  console.log("{}");
-  process.exit(0);
-}
-const expression = "JSON.stringify(Object.fromEntries(Object.entries(window.__data || {}).map(([key, group]) => [key, Object.fromEntries(Object.entries(group || {}).filter(([name, value]) => name === 'State' || Array.isArray(value)).map(([name, value]) => [name, Array.isArray(value) ? value.length : value]))])))";
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-socket.onopen = () => socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression, returnByValue: true } }));
-socket.onmessage = (event) => {
-  const message = JSON.parse(String(event.data));
-  if (message.id === 1) {
-    console.log(message.result?.result?.value ?? "{}");
-    process.exit(0);
-  }
-};
-setTimeout(() => {
-  console.log("{}");
-  process.exit(0);
-}, 8000);
-"#;
+/// The page of the system-data fixture keeps each group it receives in `window.__data`; this expression gives, per key, the
+/// State and the length of every list, and no other value.
+const SYSTEM_DATA_PROBE: &str = "JSON.stringify(Object.fromEntries(Object.entries(window.__data || {}).map(([key, group]) => [key, Object.fromEntries(Object.entries(group || {}).filter(([name, value]) => name === 'State' || Array.isArray(value)).map(([name, value]) => [name, Array.isArray(value) ? value.length : value]))])))";
 
-/// What the page behind the developer port `port` holds in `window.__data`, as the probe prints it; `None` when Bun cannot
-/// run or the page has nothing yet.
+/// What the page behind the developer port `port` holds in `window.__data`, as [`SYSTEM_DATA_PROBE`] gives it; `None` when
+/// nothing answers.
 fn read_system_data(service: &TestService, port: u16) -> Option<Value> {
-    let script = service.dir.join("read-system-data.ts");
-    std::fs::write(&script, SYSTEM_DATA_PROBE).expect("the probe script can be written");
-    let output = std::process::Command::new("bun")
-        .arg(&script)
-        .arg(port.to_string())
-        .current_dir(&service.dir)
-        .output()
-        .ok()?;
-    serde_json::from_slice(&output.stdout).ok()
+    evaluate_in_page(service, port, SYSTEM_DATA_PROBE)
+}
+
+/// Whether this image's GPU driver reports no utilization (`SUCROSE_TEST_GPU_LOAD=none`, rust.yml on the hosted Macs): the
+/// Graphic group of a page then has State false.
+fn gpu_load_is_excused() -> bool {
+    std::env::var("SUCROSE_TEST_GPU_LOAD").is_ok_and(|value| value == "none")
+}
+
+/// Each system group a page can ask for, with the keys of the legacy object in the order the legacy code writes them, as
+/// the tests of sucrose-sysinfo hold them (`tests/payload.rs`, `src/date.rs`).
+const DATA_GROUPS: [(&str, &[&str]); 9] = [
+    (
+        "SystemDate",
+        &[
+            "Day",
+            "Hour",
+            "Year",
+            "Month",
+            "State",
+            "Minute",
+            "Second",
+            "Kind",
+            "DayOfYear",
+            "Millisecond",
+            "DayOfWeek",
+        ],
+    ),
+    (
+        "SystemMemory",
+        &[
+            "Name",
+            "State",
+            "MemoryLoad",
+            "MemoryUsed",
+            "VirtualName",
+            "MemoryAvailable",
+            "VirtualMemoryLoad",
+            "VirtualMemoryUsed",
+            "VirtualMemoryAvailable",
+        ],
+    ),
+    (
+        "SystemProcessor",
+        &[
+            "Max",
+            "Min",
+            "Now",
+            "Core",
+            "Name",
+            "Type",
+            "Cores",
+            "State",
+            "Thread",
+            "CoresMax",
+            "CoresMin",
+            "CoresNow",
+            "ProcessorCount",
+        ],
+    ),
+    ("SystemGraphic", &["Max", "Min", "Now", "Name", "State", "Manufacturer"]),
+    (
+        "SystemNetwork",
+        &[
+            "Host",
+            "Name",
+            "Ping",
+            "State",
+            "Total",
+            "Online",
+            "Upload",
+            "Download",
+            "PingData",
+            "TotalData",
+            "UploadData",
+            "PingAddress",
+            "DownloadData",
+            "FormatTotalData",
+            "FormatUploadData",
+            "FormatDownloadData",
+        ],
+    ),
+    (
+        "SystemStorage",
+        &["State", "Drivers", "LogicalDrivers", "PhysicalDrivers"],
+    ),
+    (
+        "SystemBattery",
+        &[
+            "Name",
+            "State",
+            "Status",
+            "Chemistry",
+            "SavingMode",
+            "BatteryFlag",
+            "Description",
+            "LifePercent",
+            "SaverStatus",
+            "FullLifetime",
+            "ACPowerStatus",
+            "DesignVoltage",
+            "LifeRemaining",
+            "ChargeStatus",
+            "BatteryLifeTime",
+            "PowerPlanType",
+            "EstimatedRunTime",
+            "EnergySaverType",
+            "PowerLineStatus",
+            "BatteryLifePercent",
+            "BatteryFullLifeTime",
+            "EstimatedChargeRemaining",
+        ],
+    ),
+    (
+        "SystemBios",
+        &[
+            "Name",
+            "State",
+            "Caption",
+            "Version",
+            "Description",
+            "ReleaseDate",
+            "Manufacturer",
+            "SerialNumber",
+            "CurrentLanguage",
+        ],
+    ),
+    (
+        "SystemMotherboard",
+        &["Name", "State", "Product", "Version", "Manufacturer"],
+    ),
+];
+
+/// What the page of the data groups theme hands out through the developer port: per group the list of its keys and its
+/// State, and beside them four facts that are nobody's. No other value leaves the page, so no message and no line of a
+/// test can hold what a group says about the computer.
+const DATA_GROUPS_PROBE: &str = r#"JSON.stringify({
+  groups: Object.fromEntries(Object.entries(window.__data || {}).map(([name, group]) => [name, { keys: Object.keys(group || {}), State: (group || {}).State }])),
+  ProcessorCount: window.__data?.SystemProcessor?.ProcessorCount ?? 0,
+  MemoryUsed: window.__data?.SystemMemory?.MemoryUsed ?? 0,
+  ProductLength: String(window.__data?.SystemMotherboard?.Product ?? "").length,
+  Volumes: window.__data?.SystemStorage?.Drivers?.length ?? 0
+})"#;
+
+/// What is wrong with the `group` the page handed out as `read` (its `keys` and its `State`), against the legacy `keys`;
+/// `None` when the keys are these in this order and State is a boolean.
+fn group_problem(group: &str, read: &Value, keys: &[&str]) -> Option<String> {
+    let found: Vec<&str> = read["keys"]
+        .as_array()
+        .map(|list| list.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if found != keys {
+        return Some(format!("{group}: keys {found:?}, not {keys:?}"));
+    }
+    let state = &read["State"];
+    (!state.is_boolean()).then(|| format!("{group}: State is {state} with the keys {found:?}"))
+}
+
+/// Everything that is wrong with what a page handed out through [`DATA_GROUPS_PROBE`]; empty when all nine groups came as
+/// they should. `battery` is the State this computer's own power reading gives.
+fn data_group_problems(read: &Value, battery: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, keys) in DATA_GROUPS {
+        let group = &read["groups"][name];
+        if group.is_null() {
+            problems.push(format!("{name}: not received"));
+        } else if let Some(problem) = group_problem(name, group, keys) {
+            problems.push(problem);
+        }
+    }
+    for (name, wanted) in [
+        ("SystemDate", json!(true)),
+        ("SystemMemory", json!(true)),
+        ("SystemProcessor", json!(true)),
+        ("SystemGraphic", json!(!gpu_load_is_excused())),
+        ("SystemStorage", json!(true)),
+        ("SystemBattery", battery.clone()),
+        ("SystemBios", json!(true)),
+        ("SystemMotherboard", json!(true)),
+    ] {
+        let state = &read["groups"][name]["State"];
+        if *state != wanted {
+            problems.push(format!("{name}: State {state}, not {wanted}"));
+        }
+    }
+    for fact in ["ProcessorCount", "MemoryUsed", "ProductLength"] {
+        if read[fact].as_f64().is_none_or(|value| value <= 0.0) {
+            problems.push(format!("{fact} is {}", read[fact]));
+        }
+    }
+    problems
+}
+
+/// A copy of the system-data theme whose `SucroseCompatible.json` asks for all nine groups and whose page keeps the last
+/// object of each, draws no text and is red until all nine have come with exactly the legacy keys in their order, then
+/// green.
+fn write_data_groups_theme(service: &TestService) {
+    copy_web_fixture(service, "system-data");
+    let theme = service.dir.join("Library").join("system-data");
+    let compatible = theme.join("SucroseCompatible.json");
+    let mut calls: Value = serde_json::from_slice(&std::fs::read(&compatible).expect("the fixture has the file"))
+        .expect("the file is JSON");
+    for (name, _) in DATA_GROUPS {
+        calls[name] = json!(format!("Sucrose('{name}', {{0}});"));
+    }
+    std::fs::write(&compatible, calls.to_string()).expect("the calls can be written");
+    let keys: serde_json::Map<String, Value> = DATA_GROUPS
+        .iter()
+        .map(|(name, keys)| ((*name).to_owned(), json!(keys)))
+        .collect();
+    let page = DATA_GROUPS_PAGE.replace("__KEYS__", &Value::Object(keys).to_string());
+    std::fs::write(theme.join("index.html"), page).expect("the page can be written");
+}
+
+/// The page of [`write_data_groups_theme`]; `__KEYS__` is the legacy key list of each group.
+const DATA_GROUPS_PAGE: &str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sucrose test: data groups</title>
+<style>html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #ff0000; }</style>
+</head>
+<body>
+<script>
+  var KEYS = __KEYS__;
+  window.__data = {};
+  function Sucrose(name, data) {
+    window.__data[name] = data;
+    var complete = Object.keys(KEYS).every(function (group) {
+      var value = window.__data[group];
+      return !!value && typeof value === "object" && Object.keys(value).join() === KEYS[group].join();
+    });
+    var colour = complete ? "#00ff00" : "#ff0000";
+    document.documentElement.style.background = colour;
+    document.body.style.background = colour;
+  }
+</script>
+</body>
+</html>
+"##;
+
+/// The mean resident size and the processor use of the service `pid` over 30 s, while a page takes all nine groups.
+#[cfg(target_os = "macos")]
+#[allow(clippy::print_stdout)]
+fn measure_the_service(pid: u32) {
+    use std::time::{Duration, Instant};
+
+    // The resident size in MB and the processor time used so far in seconds, as `ps` says them.
+    let usage = || -> (f64, f64) {
+        let (done, listed) = common::macos::run_tool("/bin/ps", &["-o", "rss=,time=", "-p", &pid.to_string()]);
+        let mut words = listed.split_whitespace();
+        let rss = words.next().and_then(|word| word.parse::<f64>().ok());
+        let time = words.next().and_then(|word| {
+            word.split(':').try_fold(0.0, |seconds, part| {
+                part.parse::<f64>().ok().map(|part| seconds * 60.0 + part)
+            })
+        });
+        match (done, rss, time) {
+            (true, Some(rss), Some(time)) => (rss / 1024.0, time),
+            _ => panic!("ps says nothing about the service {pid}: {listed}"),
+        }
+    };
+    let (_, before) = usage();
+    let started = Instant::now();
+    let mut memory = Vec::new();
+    while started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_secs(5));
+        memory.push(usage().0);
+    }
+    let (_, after) = usage();
+    let cpu = (after - before) / started.elapsed().as_secs_f64() * 100.0;
+    let memory = memory.iter().sum::<f64>() / memory.len() as f64;
+    println!("macos system measurement service rss {memory:.0} MB cpu {cpu:.1} % (nine groups, mean of 30 s)");
+}
+
+/// Waits up to 60 s on every display until the data groups page is green. WKWebView has no developer port, so the page
+/// is judged by its picture: red until the nine groups are there with their keys.
+#[cfg(target_os = "macos")]
+fn turns_green_on_every_display(test: &str, service: &TestService) {
+    use common::macos::{Block, Fixture, evidence_dir, ordered, screenshot_problem, wait_seen, wrong_blocks};
+
+    // Inside the display, clear of the menu bar and the Dock.
+    const POINTS: [(f64, f64); 5] = [(0.25, 0.3), (0.75, 0.3), (0.5, 0.5), (0.25, 0.7), (0.75, 0.7)];
+    let green = POINTS.map(|(x, y)| Block { x, y, rgb: [0, 255, 0] });
+    let mut fixture = Fixture::start();
+    let folder = evidence_dir().unwrap_or_else(|| service.dir.join("shots"));
+    for (index, display) in ordered(&mut fixture).iter().enumerate() {
+        // `screencapture -D` counts the displays from 1, the main one first.
+        let number = u32::try_from(index).expect("a few displays") + 1;
+        let picture = folder.join(format!("data-groups-webkit-{number}.png"));
+        wait_seen(&format!("a green page on display {number}"), 60, || {
+            if let Some(problem) = screenshot_problem("macos system", number, &picture) {
+                return Err(problem);
+            }
+            let wrong = wrong_blocks(&picture, display, &green, 48)?;
+            wrong.is_empty().then_some(()).ok_or_else(|| format!("{wrong:?}"))
+        })
+        .unwrap_or_else(|problem| panic!("{test}: {problem}: {}", renderer_logs(service)));
+    }
+}
+
+/// The nine system groups of a page on `engine_name` (WAPI-03): the theme asks for all of them and each arrives with the
+/// legacy keys in the legacy order. Through the developer port of every renderer (`port` plus its slot) the test reads the
+/// keys, the States and four harmless facts; WKWebView, which has no such port, shows its answer as a colour. It plays a
+/// real wallpaper on the desktop, so it runs on purpose and skips where the engine, or Bun on Windows, is missing.
+#[allow(clippy::print_stderr)]
+fn every_data_group_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
+    let need = if engine_name == "Cef" {
+        Need::Cef
+    } else {
+        Need::OsWebView
+    };
+    if !service_runs(test) || !needs(test, need) {
+        return;
+    }
+    if cfg!(windows) && std::process::Command::new("bun").arg("--version").output().is_err() {
+        skipped(test, "Bun is not on the PATH");
+        return;
+    }
+    // At "info": no line of the service or a renderer then holds what a group says.
+    let service = TestService::start_logging(
+        scratch,
+        &json!({
+            "Engine": { "Web": engine_setting, "DeveloperPort": port },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+        "info",
+    );
+    write_data_groups_theme(&service);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+        skipped(test, "the engine is not installed here");
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "system-data"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    for (slot, log) in &started {
+        eprintln!("{test}: slot {slot}: {}", starts(log)[0]);
+    }
+    if started
+        .values()
+        .filter_map(|log| starts(log).first().copied())
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
+    {
+        skipped(test, "another engine played the wallpaper here");
+        return;
+    }
+
+    #[cfg(target_os = "macos")]
+    if engine_name == "WebKit" {
+        turns_green_on_every_display(test, &service);
+        eprintln!("{test}: the page turned green on every display");
+        return;
+    }
+
+    let battery = sucrose_sysinfo::read_power_sources()
+        .map(|sources| sucrose_sysinfo::battery_snapshot(&sources)["State"].clone())
+        .expect("the power sources read");
+    let slots = monitor_slots();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(60, 90));
+    let mut seen: BTreeMap<u16, Value> = BTreeMap::new();
+    let complete = |read: &Value| data_group_problems(read, &battery).is_empty();
+    loop {
+        for offset in 0..slots {
+            let port = port + u16::try_from(offset).expect("a few slots");
+            if seen.get(&port).is_some_and(complete) {
+                continue;
+            }
+            if let Some(read) = evaluate_in_page(&service, port, DATA_GROUPS_PROBE) {
+                seen.insert(port, read);
+            }
+        }
+        if seen.len() == slots && seen.values().all(complete) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{slots} page(s) had to hold all nine groups: {:?}: {}",
+            seen.iter()
+                .map(|(port, read)| (port, data_group_problems(read, &battery)))
+                .collect::<Vec<_>>(),
+            renderer_logs(&service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    for (port, read) in &seen {
+        eprintln!("{test}: developer port {port}: {read}");
+    }
+    let logs = renderer_logs(&service);
+    assert!(
+        logs.lines().any(|line| line.contains("data wanted")
+            && DATA_GROUPS
+                .iter()
+                .all(|(name, _)| line.contains(name.trim_start_matches("System")))),
+        "the renderer asked the service for the nine groups: {logs}"
+    );
+
+    if engine_name == "Cef" {
+        #[cfg(target_os = "macos")]
+        measure_the_service(service.pid());
+        // Without the wallpaper no page wants a group, and the hub lets every one go.
+        let stopped = |log: &str| log.matches("data hub stopped").count();
+        let before = stopped(&service_log(&service));
+        portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
+        wait_for_service_log(&service, "the data hub stopping", |log| stopped(log) > before);
+    }
+}
+
+/// All nine system groups reach a page on CEF (WAPI-03).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; the macOS legs of CI run it"]
+fn every_data_group_reaches_a_web_theme_on_cef() {
+    every_data_group_reaches_a_web_theme(
+        "every_data_group_reaches_a_web_theme_on_cef",
+        "data-groups-cef",
+        "CefSharpLive",
+        "Cef",
+        9380,
+    );
+}
+
+/// All nine system groups reach a page on the OS web view: WebView2, and WKWebView on macOS (WAPI-03).
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; the macOS legs of CI run it"]
+fn every_data_group_reaches_a_web_theme_on_the_os_web_view() {
+    every_data_group_reaches_a_web_theme(
+        "every_data_group_reaches_a_web_theme_on_the_os_web_view",
+        "data-groups-os-web-view",
+        "WebViewLive",
+        OS_WEB_VIEW_ENGINE,
+        9390,
+    );
+}
+
+/// A group is told by its keys: what a page hands out is compared with the legacy list, order included, so a key that is
+/// missing, moved or new shows, and so does a State that is not a boolean.
+#[test]
+fn a_data_group_that_differs_is_told_by_its_keys() {
+    let keys = ["Name", "State", "Version"];
+    let read = |keys: &[&str], state: Value| json!({ "keys": keys, "State": state });
+
+    assert_eq!(group_problem("SystemBios", &read(&keys, json!(true)), &keys), None);
+    assert_eq!(group_problem("SystemBios", &read(&keys, json!(false)), &keys), None);
+    for (what, handed_out) in [
+        ("a missing key", read(&["Name", "State"], json!(true))),
+        ("a moved key", read(&["State", "Name", "Version"], json!(true))),
+        ("a new key", read(&["Name", "State", "Version", "Extra"], json!(true))),
+        ("a State that is text", read(&keys, json!("true"))),
+        ("no State", json!({ "keys": keys })),
+        ("nothing", Value::Null),
+    ] {
+        let problem = group_problem("SystemBios", &handed_out, &keys).unwrap_or_else(|| panic!("{what} passes"));
+        assert!(problem.contains("SystemBios"), "{what}: {problem}");
+        assert!(problem.contains("keys"), "{what}: {problem}");
+        for key in handed_out["keys"].as_array().into_iter().flatten() {
+            let key = key.as_str().expect("a key is text");
+            assert!(problem.contains(key), "{what}: {problem} does not name {key}");
+        }
+    }
 }
 
 /// The page of the `system-data` fixture receives the Graphic, Network, Storage and Battery groups on `engine_name` (WAPI-03):
 /// the renderer asks for the four groups and the page holds each group in `window.__data`, which is read through the
-/// developer port of every renderer (`port` plus its slot). Storage and Graphic have State true, Network has State true and the
-/// Battery State is what this machine's own power reading gives. It plays a real wallpaper on the desktop and needs Bun on
-/// the PATH, so it runs on purpose and skips where the engine or Bun is missing.
+/// developer port of every renderer (`port` plus its slot). Storage and Network have State true, Graphic too where the
+/// image's driver reports a load ([`gpu_load_is_excused`]), and the Battery State is what this machine's own power reading
+/// gives. It plays a real wallpaper on the desktop and on Windows needs Bun on the PATH, so it runs on purpose and skips
+/// where the engine or Bun is missing.
 #[allow(clippy::print_stderr)]
 fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &str, engine_name: &str, port: u16) {
-    if !service_runs(test) || !needs(test, Need::Network) {
-        return;
-    }
-    if std::process::Command::new("bun").arg("--version").output().is_err() {
+    if cfg!(windows) && std::process::Command::new("bun").arg("--version").output().is_err() {
         skipped(test, "Bun is not on the PATH");
         return;
     }
@@ -5735,7 +6162,8 @@ fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &s
     for (port, data) in &seen {
         eprintln!("{test}: developer port {port}: {data}");
         assert_eq!(
-            data["SystemGraphic"]["State"], true,
+            data["SystemGraphic"]["State"],
+            !gpu_load_is_excused(),
             "Graphic State on port {port}: {data}"
         );
         assert_eq!(
@@ -5761,6 +6189,10 @@ fn system_data_reaches_a_web_theme(test: &str, scratch: &str, engine_setting: &s
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 64 runs it"]
 fn system_data_reaches_a_web_theme_on_cef() {
+    const NAME: &str = "system_data_reaches_a_web_theme_on_cef";
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
+        return;
+    }
     system_data_reaches_a_web_theme(
         "system_data_reaches_a_web_theme_on_cef",
         "system-data-cef",
@@ -5774,6 +6206,10 @@ fn system_data_reaches_a_web_theme_on_cef() {
 #[test]
 #[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; plan 64 runs it"]
 fn system_data_reaches_a_web_theme_on_webview2() {
+    const NAME: &str = "system_data_reaches_a_web_theme_on_webview2";
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("WKWebView has no developer port, 06-CONTEXT D-22")) {
+        return;
+    }
     system_data_reaches_a_web_theme(
         "system_data_reaches_a_web_theme_on_webview2",
         "system-data-webview2",

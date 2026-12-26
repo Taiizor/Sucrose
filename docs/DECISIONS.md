@@ -676,3 +676,27 @@ When you make or change a decision, add an entry here in the same change.
   - The 50 ms timer of a process with a window came as late uncovered as covered. Longest gap in ms (wakes a second): uncovered 272, 196 and 193 (7.1, 8.8, 10.1); covered without the activity 197, 196 and 197 (8.1, 9.6, 10.1); covered with it 195, 197 and 198 (7.9, 9.6, 10.3). A plain 50 ms sleep at the start of the process, before AppKit, was as late (200, 189 and 186 ms), and the kernel reported no marks and "App Nap active 0" in every phase. So the reason given above, a gap above 100 ms while covered, holds uncovered too: it is no effect of the cover, and these images cannot say whether the activity does anything.
   - The maintainer decided on 2026-12-26 that the call stays until the real-Mac session measures it (06-REAL-MAC RM-91), and is removed then if it changes nothing.
   - What the service showed beside the probe: a covered page rests almost completely, not completely. In 18 whole seconds under the cover CEF drew 35, 18 and 26 frames and WKWebView 48, 20 and 21 (uncovered, in 3 s: 143, 68, 73 and 160, 87, 91), their 50 ms timers ran 34, 15, 20 and 32, 31, 32 times, and each page saw `hidden` once and `visible` once after it. mpv, libVLC and the built-in player kept their clocks' time over the cover, so nothing has to bring them back.
+
+## D-088: System data on macOS: sources and what differs from Windows
+- Status: Accepted (2026-12-27, plan 06-57), from 06-CONTEXT D-17 and D-64 (1) and (9). Rated reversible: no settings key and no protocol field; a stored network adapter is found by its BSD name whatever the rest of the label says.
+- Decision: every group a page can ask for is read on macOS from the system's own calls in `sucrose-sysinfo` (D-039), with the legacy keys, key order and value kinds, and no reader runs while no page or rule wants it (D-008). What macOS words or lacks differently is reported as it is, never made up (D-002):
+
+  | Group | Source on macOS | What macOS lacks | What it reports instead |
+  |---|---|---|---|
+  | Date | `clock_gettime`, `localtime_r` | nothing | the same keys |
+  | Memory | `hw.memsize`, `host_statistics64`, the kernel's page size, `vm.swapusage` | a commit limit | used = internal - purgeable + wired + compressed pages; virtual = the memory plus the swap file that exists now |
+  | Processor | `machdep.cpu.brand_string`, `hw.physicalcpu`, `hw.logicalcpu`, the ticks of `host_processor_info` | the Windows counter | the legacy counter type, number and core names |
+  | Graphic | the Metal device's name, `PerformanceStatistics` of its `IOAccelerator` | a figure of the 3D engines alone; some drivers report none | the load of the whole device; `State` false without one; `Manufacturer` Apple |
+  | Network | `SCNetworkInterface`, the primary interface of `SCDynamicStore`, `IFMIB_IFDATA`, a datagram ICMP socket | the counter instances of Windows; the status of an ICMP error | interfaces as `Wi-Fi (en0)`; an echo answered by an error times out and takes the TCP connect |
+  | Storage | `getfsstat`, Foundation's volume values, `IOBlockStorageDriver` | rates per volume; compression and quota flags | rates per disk and `_Total` alone for the volumes; the flags false |
+  | Battery | IOKit's power sources, Low Power Mode | design voltage, chemistry, full lifetime | 0, 2 (unknown) and -1 |
+  | Bios | `IOPlatformExpertDevice`, `IODeviceTree:/chosen` or `/rom` | a release date on Apple silicon; a language | empty texts |
+  | Motherboard | `IOPlatformExpertDevice`, `hw.model` | a board version on Apple silicon | `Product` is the model identifier; an empty version |
+
+  The analytic post (only after the person agreed, D-062) takes the same four device fields as on Windows: the interface labels, the processor's brand string, its physical cores and the adapter names of `sucrose-platform`.
+- Why:
+  - **Direct calls, not the `sysinfo` crate:** its disk, network and process filters do not match the legacy payload (it leaves network volumes out, for one), and each group needs the legacy figures and keys anyway.
+  - **`IFMIB_IFDATA` for the counters:** for a program that is not Apple's, XNU cuts the counters of the `NET_RT_IFLIST2` list to 32 bits and rounds them to 1 KiB; the interface's own table gives the 64-bit figures (06-PROBE.md, `d_counters`).
+  - **The BSD name in the stored adapter:** macOS translates the display name, and the settings are compared as whole texts; with the BSD name in the label another display language keeps the choice.
+  - **The serial number (06-CONTEXT D-17):** `SystemBios` carries it as on Windows, so any web theme that asks can read it. The maintainer chose parity with the legacy fields. It goes to that page and nowhere else: no log and no telemetry.
+- Consequences: the macOS figures are the Mac's own and can differ from what Windows shows on comparable hardware. One new package, `objc2-system-configuration` 0.3.2 (the objc2 family already in use). What real adapters, a sleep between two readings and counters above 4 GB do is seen on a real Mac only.

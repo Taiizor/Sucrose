@@ -961,12 +961,14 @@ jobs:
             exit 1
           fi
           echo "macos service tests (Round C): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
-      # The service tests of apps/sucrose that waited for the system data of macOS (Round D), each by its exact name, with
-      # the checks of the step above. They need no grant of a permission. Two play on the legs with the full engine set only:
-      # the Heavy resume on mpv and the Heavy pause on the OS web view. They are in these two files and in no other.
+      # The service tests of apps/sucrose that waited for the system data of macOS (Round D), and those that read every data
+      # group in a page on CEF and on WKWebView (the CEF one also measures the service meanwhile: the line "macos system
+      # measurement service ..."), each by its exact name, with the checks of the step above. They need no grant of a
+      # permission. Three play on the legs with the full engine set only: the Heavy resume on mpv, the Heavy pause on the OS
+      # web view and the four-group page on CEF. They are in these two files and in no other.
       - name: macOS service tests on system data (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 30
+        timeout-minutes: 40
         shell: bash
         env:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
@@ -989,10 +991,14 @@ jobs:
             a_ping_threshold_pauses_the_wallpaper
             an_upload_threshold_pauses_the_wallpaper
             a_download_threshold_pauses_the_wallpaper
+            # The nine system groups in a page of both web engines
+            every_data_group_reaches_a_web_theme_on_cef
+            every_data_group_reaches_a_web_theme_on_the_os_web_view
           )
           full_only=(
             a_heavy_resume_on_mpv_keeps_the_held_frame_until_the_first_frame
             a_heavy_pause_suspends_a_web_theme_on_webview2
+            system_data_reaches_a_web_theme_on_cef
           )
           if [ "${{ matrix.engine_tests }}" = full ]; then
             tests+=("${full_only[@]}")
