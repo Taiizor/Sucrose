@@ -13,6 +13,11 @@ name: macOS probe
 # The tap that nobody was asked for is the last check, because macOS's question can stay on the screen. It also lists the
 # programs that play sound and tries the now playing reader: mediaremote-adapter v0.9.1, downloaded from
 # codeload.github.com, checked against a pinned SHA256 before it is opened and compiled on the runner.
+# Its part of 06-53 asks what a program gets of the mouse and the keyboard before and after a permission, what
+# Accessibility says about desktop focus, what a web view behind the desktop and a CEF page get for input and for the
+# microphone, camera and screen, where the addresses of System Settings lead and which language a bundle is shown in.
+# Its events are posted and its windows moved on the runner only, its pages are its own files, it downloads CEF as
+# round_c did, and its permission rows stay until the runner is thrown away.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json, round-c.jsonl and
 # round-d.jsonl.
 # `probe`, `round_b` and `round_c` no longer run: their verdicts are written down in 06-PROBE.md.
