@@ -269,11 +269,13 @@ fn netstat_counters(bsd: &str) -> (u64, u64) {
 }
 
 /// The interface of the default route is listed first under its BSD name, and the 64-bit counters read for it are those
-/// `netstat -ibn` shows, within 5 %. Only the names of the
-/// interfaces and byte counts are written.
+/// `netstat -ibn` shows, within 5 %. While no adapter is chosen that interface is the one measured. Only the names of
+/// the interfaces, byte counts and a time are written.
 #[test]
 fn the_interfaces_of_this_mac_are_listed_and_counted() {
+    let started = Instant::now();
     let listed = adapters().expect("the interfaces are listed");
+    let list_ms = started.elapsed().as_secs_f64() * 1000.0;
     let names: Vec<&str> = listed
         .iter()
         .map(|label| {
@@ -292,7 +294,9 @@ fn the_interfaces_of_this_mac_are_listed_and_counted() {
         "the default route's interface is not first"
     );
     // The names of macOS are no secret of the computer; they show whether a label holds its BSD name once.
-    report(format_args!("macos system: network labels={listed:?}"));
+    report(format_args!(
+        "macos system: network labels={listed:?} list_ms={list_ms:.1}"
+    ));
     for (label, bsd) in listed.iter().zip(&names) {
         assert!(
             label.matches(&format!("({bsd})")).count() <= 1,
@@ -303,6 +307,15 @@ fn the_interfaces_of_this_mac_are_listed_and_counted() {
         first.ends_with(&format!(" ({primary})")),
         "macOS gave no name for the first interface: {first:?}"
     );
+
+    for stored in ["", "No such adapter (en99)"] {
+        let sampler = ThroughputSampler::new(stored).expect("the sampler opens");
+        assert_eq!(
+            sampler.adapter(),
+            Some(first.as_str()),
+            "measured for the stored {stored:?}"
+        );
+    }
 
     let before = adapter_counters(first).expect("the counters of the first interface read");
     let netstat = netstat_counters(&primary);

@@ -65,12 +65,13 @@ pub fn graphic_targets(adapters: &[sucrose_platform::GpuAdapter]) -> Vec<Graphic
 /// The stored form of a load that was not read.
 const NO_LOAD: u32 = u32::MAX;
 
-/// What the Network rule measures: the adapter whose throughput counters are read (empty when the machine has none) and
+/// What the Network rule measures: the adapter whose throughput counters are read (`None` when the machine has none) and
 /// the host that is pinged, which is set only while the ping threshold is above 0 (a ping threshold of 0 sends nothing).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NetworkTarget {
-    /// The network adapter in the form of the counter instance names.
-    pub adapter: String,
+    /// The network adapter in the form of the counter instance names; the stored one, an empty one included, where the
+    /// sampler finds the adapter itself ([`sucrose_sysinfo::SAMPLER_FINDS_ADAPTER`]).
+    pub adapter: Option<String>,
     /// The legacy host key to ping, `None` when the ping sub-check is off.
     pub ping_host: Option<String>,
 }
@@ -513,7 +514,7 @@ impl RealLoads {
 /// The real network source: the throughput counters of the adapter and the pinger exist only for what the rule needs, are
 /// opened on the worker's thread and go with the worker.
 struct RealNetwork {
-    adapter: String,
+    adapter: Option<String>,
     throughput: Slot<ThroughputSampler>,
     pinger: Option<Pinger>,
 }
@@ -537,19 +538,19 @@ impl RealNetwork {
     /// The bytes per second sent and received; `None` while the counters are being primed, 0 and 0 for an adapter that
     /// cannot be read (it then never triggers and always recovers).
     fn bytes(&mut self) -> Option<(f64, f64)> {
-        if self.adapter.is_empty() {
+        let Some(adapter) = self.adapter.as_deref() else {
             return Some((0.0, 0.0));
-        }
+        };
         let slot = &mut self.throughput;
         if slot.may_open() {
-            match ThroughputSampler::new(&self.adapter) {
+            match ThroughputSampler::new(adapter) {
                 Ok(sampler) => {
                     slot.sampler = Some(sampler);
                     slot.failed = None;
                     slot.fresh = true;
                 }
                 Err(error) => {
-                    tracing::warn!(%error, adapter = %self.adapter, "the network throughput cannot be read, the Network rule sees no traffic");
+                    tracing::warn!(%error, %adapter, "the network throughput cannot be read, the Network rule sees no traffic");
                     slot.failed = Some(Instant::now());
                 }
             }
@@ -564,7 +565,7 @@ impl RealNetwork {
             Ok((sent, received)) => Some((f64::from(sent), f64::from(received))),
             Err(error) => {
                 // The query is opened again after the pause.
-                tracing::warn!(%error, adapter = %self.adapter, "the network throughput could not be read");
+                tracing::warn!(%error, %adapter, "the network throughput could not be read");
                 slot.sampler = None;
                 slot.failed = Some(Instant::now());
                 Some((0.0, 0.0))
@@ -1302,7 +1303,7 @@ mod tests {
         SignalWorker::spawn(
             Wants {
                 network: Some(NetworkTarget {
-                    adapter: "Ethernet".to_owned(),
+                    adapter: Some("Ethernet".to_owned()),
                     ping_host: Some("Bing".to_owned()),
                 }),
                 ..Wants::default()

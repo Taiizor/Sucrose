@@ -34,9 +34,9 @@ pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_ad
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
 pub use memory::{memory_snapshot, memory_unavailable};
 pub use network::{
-    HOSTS, NetworkReading, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger, ThroughputSampler,
-    adapters, fallback, host_address, network_snapshot, network_unavailable, resolve_network_adapter, split_multi_sz,
-    status_name,
+    HOSTS, NetworkReading, PING_EVERY, PING_TIMEOUT_MS, PingBackend, PingReading, PingSend, Pinger,
+    SAMPLER_FINDS_ADAPTER, ThroughputSampler, adapters, fallback, host_address, network_snapshot, network_unavailable,
+    resolve_network_adapter, split_multi_sz, status_name,
 };
 #[cfg(target_os = "macos")]
 pub use network::{IcmpBackend, adapter_counters};

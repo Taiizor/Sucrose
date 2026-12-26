@@ -1,18 +1,29 @@
 //! The Network group on macOS: the interfaces under the names macOS gives them, their 64-bit byte counters and an ICMP
 //! echo that needs no permission. What is decided here is pure and tested on every OS; the calls are in `reader`.
 
-use std::time::Instant;
+use std::{
+    cmp::Reverse,
+    sync::{
+        Mutex, PoisonError,
+        mpsc::{self, RecvTimeoutError, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use super::PAYLOAD;
 
 #[cfg(target_os = "macos")]
 pub use reader::IcmpBackend;
 #[cfg(target_os = "macos")]
-pub(super) use reader::{Sampler, counters_of, interfaces};
+pub(super) use reader::{Sampler, counters_of, listed};
 
 /// The shortest time a rate is measured over, in seconds, as for the disks: over less, one packet burst that ends in
 /// between looks like gigabytes a second.
 const SHORTEST_RATE: f64 = 0.1;
+
+/// How often the adapter to measure is looked for again while it is not one the person chose.
+const LOOK_EVERY: Duration = Duration::from_secs(10);
 
 /// A network interface macOS has a configuration for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,8 +32,8 @@ pub(super) struct Interface {
     pub(super) bsd: String,
     /// The name macOS shows for it, in the language of this process (`Wi-Fi`); `None` where it has none.
     pub(super) display: Option<String>,
-    /// It carries the default route.
-    pub(super) primary: bool,
+    /// What it has sent and received since its counters started.
+    pub(super) bytes: u64,
 }
 
 /// What an interface has sent and received since its counters started, in bytes.
@@ -58,9 +69,25 @@ fn without_bsd<'a>(shown: &'a str, bsd: &str) -> Option<&'a str> {
     inside.strip_suffix(['(', '（']).map(str::trim_end)
 }
 
-/// The labels of `interfaces`, the one of the default route first and the others in the order macOS lists them.
-pub(super) fn labels(mut interfaces: Vec<Interface>) -> Vec<String> {
-    interfaces.sort_by_key(|interface| !interface.primary);
+/// The labels of `interfaces`, the one that is measured while none is chosen first and the others in the order macOS lists
+/// them. `routes` are the BSD names of the interfaces that carry the default routes, IPv4 before IPv6, and the first of
+/// them that is listed comes first: with IPv6 only it is the one of the IPv6 route. A VPN that takes the default route has
+/// a tunnel (`utun4`), which macOS never lists; the data still goes through the interface below it, so where no route is
+/// listed the one with the most traffic since its counters started comes first, and before any traffic the built-in `en0`.
+/// The order of macOS alone would put an Ethernet port without a cable before the Wi-Fi in use.
+pub(super) fn labels(mut interfaces: Vec<Interface>, routes: &[String]) -> Vec<String> {
+    let first = routes
+        .iter()
+        .find_map(|route| interfaces.iter().position(|interface| interface.bsd == *route))
+        .or_else(|| {
+            let ranked = interfaces.iter().enumerate();
+            ranked
+                .min_by_key(|(_, interface)| (Reverse(interface.bytes), interface.bsd != "en0"))
+                .map(|(at, _)| at)
+        });
+    if let Some(first) = first {
+        interfaces[..=first].rotate_right(1);
+    }
     interfaces.iter().map(Interface::label).collect()
 }
 
@@ -76,6 +103,104 @@ pub(super) fn bsd_of(stored: &str) -> &str {
 pub(super) fn by_bsd(stored: &str, adapters: &[String]) -> Option<String> {
     let wanted = bsd_of(stored);
     adapters.iter().find(|adapter| bsd_of(adapter) == wanted).cloned()
+}
+
+/// The adapter that is measured for `stored` and whether its name has to be saved: the stored one under its label of
+/// today, saved when that label is another, else the first of the list, which is never saved. The legacy app saved it, on
+/// Windows this one does too; here the first is the one of the default route now, and a saved one would stay the choice
+/// when the Mac leaves that network.
+pub(super) fn resolve(stored: &str, adapters: &[String]) -> Option<(String, bool)> {
+    match by_bsd(stored, adapters) {
+        Some(label) => {
+            let renamed = label != stored;
+            Some((label, renamed))
+        }
+        None => adapters.first().map(|first| (first.clone(), false)),
+    }
+}
+
+/// The adapter that is measured for a stored name. A chosen one is kept while it is there; without a choice, or while the
+/// chosen one is away, it is the first of the list, looked for again every [`LOOK_EVERY`]: the default route moves with a
+/// cable, a Wi-Fi and a VPN.
+#[derive(Debug, Default)]
+pub(super) struct Followed {
+    stored: String,
+    adapter: Option<String>,
+    looked: Option<Instant>,
+}
+
+impl Followed {
+    pub(super) fn new(stored: &str) -> Self {
+        Self {
+            stored: stored.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// The label of the adapter that is measured now; `None` until one was found.
+    pub(super) fn adapter(&self) -> Option<&str> {
+        self.adapter.as_deref()
+    }
+
+    /// Looks for the adapter again when it is time to at `now`. `list` gives the adapters, or `None` to keep what is.
+    pub(super) fn look(&mut self, now: Instant, list: impl FnOnce(&Self) -> Option<Vec<String>>) {
+        let chosen = self
+            .adapter()
+            .is_some_and(|adapter| bsd_of(adapter) == bsd_of(&self.stored));
+        let due = self
+            .looked
+            .is_none_or(|at| now.saturating_duration_since(at) >= LOOK_EVERY);
+        if chosen || !due {
+            return;
+        }
+        self.looked = Some(now);
+        if let Some(adapters) = list(self) {
+            self.adapter = resolve(&self.stored, &adapters).map(|(adapter, _)| adapter);
+        }
+    }
+
+    /// The interface of the adapter is gone: the next look finds another, or the same when it is back.
+    pub(super) fn gone(&mut self) {
+        self.adapter = None;
+    }
+}
+
+/// Runs a read that can take minutes on a thread of its own, one at a time, so that who asks waits a limited time.
+pub(super) struct OneRead<T>(Mutex<Option<mpsc::Receiver<T>>>);
+
+impl<T: Send + 'static> OneRead<T> {
+    pub(super) const fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    /// What `read` gives, `None` when it takes longer than `limit`. While a read that was given up on still runs, the
+    /// answer is `None` at once and no other starts; its result is old by then and is dropped.
+    pub(super) fn ask(&self, limit: Duration, read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let mut given_up = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(earlier) = given_up.take()
+            && matches!(earlier.try_recv(), Err(TryRecvError::Empty))
+        {
+            *given_up = Some(earlier);
+            return None;
+        }
+        let (answer, answered) = mpsc::channel();
+        let started = thread::Builder::new().name("network-list".to_owned()).spawn(move || {
+            // Nobody listens any more when the read was given up on and another took its place.
+            let _ = answer.send(read());
+        });
+        if let Err(error) = started {
+            tracing::warn!(%error, "the thread that lists the network interfaces could not start");
+            return None;
+        }
+        match answered.recv_timeout(limit) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout) => {
+                *given_up = Some(answered);
+                None
+            }
+            Err(RecvTimeoutError::Disconnected) => None,
+        }
+    }
 }
 
 /// The bytes per second sent and received between two readings; 0 for a counter that started again, and for a time too
@@ -210,19 +335,30 @@ mod reader {
     use objc2_core_foundation::{CFDictionary, CFString, CFType};
     use objc2_system_configuration::{SCDynamicStore, SCNetworkInterface};
 
-    use super::{Baseline, Counters, Interface, Reply, bsd_of, reply, request};
+    use super::{Baseline, Counters, Followed, Interface, OneRead, Reply, bsd_of, labels, reply, request};
     use crate::{
-        SysInfoError, mac_sysctl,
+        mac_sysctl,
         network::{DEFAULT_TTL, PingBackend, PingSend, STATUS_SUCCESS, STATUS_TIMED_OUT, STATUS_UNKNOWN, lookup},
     };
 
-    /// The key of the dynamic store that says which interface carries the IPv4 default route.
-    const IPV4_STATE: &str = "State:/Network/Global/IPv4";
+    /// The keys of the dynamic store that say which interfaces carry the default routes.
+    const ROUTES: [&str; 2] = ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"];
 
-    /// The BSD name of the interface of the default route; `None` without a network.
-    fn primary() -> Option<String> {
+    /// How long the list of the interfaces is waited for. The first `SCNetworkInterfaceCopyAll` of a process waits until
+    /// macOS has named every interface after a start, for up to four minutes (`__wait_for_IOKit_to_quiesce` in configd's
+    /// SCNetworkInterface.c), and the service asks for the list on its main loop.
+    const LIST_LIMIT: Duration = Duration::from_secs(2);
+
+    /// The BSD names of the interfaces that carry the default routes, IPv4 before IPv6; none without a network.
+    fn routes() -> Vec<String> {
+        // The text goes through Foundation, and the threads that ask have no pool of their own.
+        autoreleasepool(|_| ROUTES.into_iter().filter_map(primary).collect())
+    }
+
+    /// The BSD name of the interface the dynamic store names as the primary one under `key`.
+    fn primary(key: &str) -> Option<String> {
         // No session of our own: the store takes none for a single read (`SCDynamicStoreCopyValue` with NULL).
-        let value = SCDynamicStore::value(None, &CFString::from_str(IPV4_STATE))?;
+        let value = SCDynamicStore::value(None, &CFString::from_str(key))?;
         let state = value.downcast::<CFDictionary>().ok()?;
         // SAFETY: a dictionary of the dynamic store has CFString keys and CoreFoundation values; the type of the value
         // is checked before it is used.
@@ -233,20 +369,29 @@ mod reader {
             .map(ToString::to_string)
     }
 
-    /// The interfaces macOS has a configuration for: the hardware ones, without the loopback and the tunnels. Their
-    /// addresses are never asked for.
-    pub(in crate::network) fn interfaces() -> Vec<Interface> {
-        // The names are looked up through Foundation, and the threads that ask have no pool of their own.
+    /// The labels of the interfaces, the one that is measured while none is chosen first; `None` when macOS has no answer
+    /// within [`LIST_LIMIT`].
+    pub(in crate::network) fn listed() -> Option<Vec<String>> {
+        static LIST: OneRead<Vec<String>> = OneRead::new();
+        LIST.ask(LIST_LIMIT, || labels(interfaces(), &routes()))
+    }
+
+    /// The interfaces macOS has a configuration for: the hardware ones, without the loopback and the tunnels. A modem and
+    /// a serial device are in Apple's list too, under the name of their port, which is no interface of the kernel: they
+    /// have no index and are left out. The addresses of the interfaces are never asked for.
+    fn interfaces() -> Vec<Interface> {
+        // The names are looked up through Foundation, and the thread that asks has no pool of its own.
         autoreleasepool(|_| {
-            let primary = primary();
             let all = SCNetworkInterface::all();
             // SAFETY: `SCNetworkInterfaceCopyAll` answers with an array of `SCNetworkInterface` objects only.
             let all = unsafe { all.cast_unchecked::<SCNetworkInterface>() };
             all.iter()
                 .filter_map(|interface| {
                     let bsd = interface.bsd_name()?.to_string();
+                    let name = CString::new(bsd.as_str()).ok()?;
+                    let counted = counters(index_of(&name)?, &name);
                     Some(Interface {
-                        primary: primary.as_deref() == Some(bsd.as_str()),
+                        bytes: counted.map_or(0, |counted| counted.sent.saturating_add(counted.received)),
                         display: interface
                             .localized_display_name()
                             .map(|name| name.to_string())
@@ -263,6 +408,11 @@ mod reader {
         // SAFETY: `name` is NUL-terminated.
         let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
         (index != 0).then_some(index)
+    }
+
+    /// The index of the interface of the adapter name `adapter`; `None` when there is none.
+    fn index_of_adapter(adapter: &str) -> Option<u32> {
+        index_of(&CString::new(bsd_of(adapter)).ok()?)
     }
 
     /// The 64-bit counters of the interface at `index`, when its name still is `name`. They come from the interface's
@@ -297,43 +447,73 @@ mod reader {
         counters(index_of(&name)?, &name).map(|counters| (counters.sent, counters.received))
     }
 
-    /// Reads the throughput of one interface, found by its BSD name.
+    /// Reads the throughput of the interface a stored adapter name stands for, found by its BSD name.
     pub(in crate::network) struct Sampler {
-        name: CString,
+        followed: Followed,
+        /// The BSD name of the interface that is read.
+        name: Option<CString>,
         index: u32,
         baseline: Baseline,
     }
 
     impl Sampler {
-        /// Finds the interface of the label `adapter` and takes the first reading, which the first rates start from.
-        pub(in crate::network) fn open(adapter: &str) -> Result<Self, SysInfoError> {
-            let unknown = || SysInfoError::Os {
-                call: "if_nametoindex",
-                message: "no interface of that name".to_owned(),
-            };
-            let name = CString::new(bsd_of(adapter)).map_err(|_| unknown())?;
-            let index = index_of(&name).ok_or_else(unknown)?;
+        /// Finds the interface for the stored adapter name `stored` and takes the first reading, which the first rates
+        /// start from. An interface that is not found yet is looked for again by the readings.
+        pub(in crate::network) fn open(stored: &str) -> Self {
             let mut sampler = Self {
-                name,
-                index,
+                followed: Followed::new(stored),
+                name: None,
+                index: 0,
                 baseline: Baseline::default(),
             };
             sampler.read();
-            Ok(sampler)
+            sampler
         }
 
-        /// The bytes per second sent and received since the reading before; 0 and 0 for an interface that is gone. An
-        /// interface that came back may have another index, so the name is looked up again.
+        /// The label of the adapter that is read now; `None` while there is none.
+        pub(in crate::network) fn adapter(&self) -> Option<&str> {
+            self.followed.adapter()
+        }
+
+        /// The bytes per second sent and received since the reading before; 0 and 0 for an interface that is gone and for
+        /// one that was not read before. An interface that came back may have another index, so the name is looked up
+        /// again.
         pub(in crate::network) fn read(&mut self) -> (f32, f32) {
-            let mut read = counters(self.index, &self.name);
-            if read.is_none()
-                && let Some(index) = index_of(&self.name)
-            {
-                self.index = index;
-                read = counters(index, &self.name);
+            self.follow();
+            let read = self.name.as_deref().and_then(|name| {
+                counters(self.index, name)
+                    .map(|counters| (self.index, counters))
+                    .or_else(|| {
+                        let index = index_of(name)?;
+                        counters(index, name).map(|counters| (index, counters))
+                    })
+            });
+            match read {
+                Some((index, _)) => self.index = index,
+                None => self.followed.gone(),
             }
-            self.baseline
-                .next(read.map(|counters| (self.index, counters)), Instant::now())
+            self.baseline.next(read, Instant::now())
+        }
+
+        /// Keeps the interface that is read in step with the default route while no chosen one is there.
+        fn follow(&mut self) {
+            self.followed.look(Instant::now(), |followed| {
+                // The list costs a walk over the devices of the Mac; the default route is one question.
+                let stays = index_of_adapter(&followed.stored).is_none()
+                    && followed
+                        .adapter()
+                        .is_some_and(|adapter| routes().first().is_some_and(|route| route == bsd_of(adapter)));
+                if stays { None } else { listed() }
+            });
+            let name = self
+                .followed
+                .adapter()
+                .and_then(|adapter| CString::new(bsd_of(adapter)).ok());
+            if name != self.name {
+                tracing::debug!(adapter = ?self.followed.adapter(), "network adapter measured");
+                self.name = name;
+                self.index = 0;
+            }
         }
     }
 
@@ -459,21 +639,27 @@ mod reader {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{Baseline, Counters, Interface, Reply, bsd_of, by_bsd, labels, rates, reply, request};
-    use crate::resolve_network_adapter;
+    use super::{
+        Baseline, Counters, Followed, Interface, LOOK_EVERY, OneRead, Reply, bsd_of, by_bsd, labels, rates, reply,
+        request, resolve,
+    };
 
-    fn interface(bsd: &str, display: Option<&str>, primary: bool) -> Interface {
+    fn interface(bsd: &str, display: Option<&str>, bytes: u64) -> Interface {
         Interface {
             bsd: bsd.to_owned(),
             display: display.map(str::to_owned),
-            primary,
+            bytes,
         }
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
     }
 
     #[test]
     fn an_interface_is_named_by_macos_and_its_bsd_name() {
-        assert_eq!(interface("en0", Some("Wi-Fi"), false).label(), "Wi-Fi (en0)");
-        assert_eq!(interface("en0", None, false).label(), "en0");
+        assert_eq!(interface("en0", Some("Wi-Fi"), 0).label(), "Wi-Fi (en0)");
+        assert_eq!(interface("en0", None, 0).label(), "en0");
         for (display, wanted) in [
             // What macOS calls an Ethernet port without a slot or a product name.
             ("Ethernet Adapter (en4)", "Ethernet Adapter (en4)"),
@@ -483,20 +669,119 @@ mod tests {
             ("Adapter (en40)", "Adapter (en40) (en4)"),
             ("(en4)", "en4"),
         ] {
-            let label = interface("en4", Some(display), false).label();
+            let label = interface("en4", Some(display), 0).label();
             assert_eq!(label, wanted, "{display}");
             assert_eq!(bsd_of(&label), "en4", "{display}");
         }
     }
 
+    /// The labels of a Mac that lists an Ethernet port, a USB adapter, the Wi-Fi and the Thunderbolt bridge in this order,
+    /// with the bytes each has carried and the interfaces of the default routes.
+    fn listed(bytes: [u64; 4], routes: &[&str]) -> Vec<String> {
+        let [port, usb, wifi, bridge] = bytes;
+        let interfaces = vec![
+            interface("en3", Some("Ethernet Adapter (en3)"), port),
+            interface("en5", Some("USB LAN"), usb),
+            interface("en0", Some("Wi-Fi"), wifi),
+            interface("bridge0", Some("Thunderbolt Bridge"), bridge),
+        ];
+        labels(interfaces, &names(routes))
+    }
+
+    const WIFI_FIRST: [&str; 4] = [
+        "Wi-Fi (en0)",
+        "Ethernet Adapter (en3)",
+        "USB LAN (en5)",
+        "Thunderbolt Bridge (bridge0)",
+    ];
+    const USB_FIRST: [&str; 4] = [
+        "USB LAN (en5)",
+        "Ethernet Adapter (en3)",
+        "Wi-Fi (en0)",
+        "Thunderbolt Bridge (bridge0)",
+    ];
+
     #[test]
     fn the_interface_of_the_default_route_comes_first() {
-        let listed = labels(vec![
-            interface("en5", Some("USB LAN"), false),
-            interface("en0", Some("Wi-Fi"), true),
-            interface("bridge0", Some("Thunderbolt Bridge"), false),
-        ]);
-        assert_eq!(listed, ["Wi-Fi (en0)", "USB LAN (en5)", "Thunderbolt Bridge (bridge0)"]);
+        assert_eq!(
+            listed([0, 900, 10, 0], &["en0", "en5"]),
+            WIFI_FIRST,
+            "the IPv4 route wins over more traffic and over the IPv6 route"
+        );
+        assert_eq!(
+            listed([0, 900, 10, 0], &["utun4", "en0"]),
+            WIFI_FIRST,
+            "a tunnel is not listed: the IPv6 route decides"
+        );
+    }
+
+    #[test]
+    fn without_a_listed_route_the_interface_with_the_traffic_comes_first() {
+        assert_eq!(listed([0, 900, 10, 0], &["utun4"]), USB_FIRST, "under a VPN");
+        assert_eq!(listed([0, 900, 10, 0], &[]), USB_FIRST, "without a network");
+        assert_eq!(listed([0; 4], &[]), WIFI_FIRST, "before any traffic the built-in en0");
+        assert!(labels(Vec::new(), &names(&["en0"])).is_empty());
+    }
+
+    #[test]
+    fn the_default_route_is_followed_until_an_adapter_is_chosen() {
+        let start = Instant::now();
+        let at = |looks: u32| start + LOOK_EVERY * looks;
+        let mut followed = Followed::new("");
+        followed.look(at(0), |_| None);
+        assert_eq!(followed.adapter(), None, "macOS has no answer yet");
+        followed.look(at(0) + LOOK_EVERY / 2, |_| panic!("too soon to look again"));
+        followed.look(at(1), |_| Some(listed([0; 4], &[])));
+        assert_eq!(followed.adapter(), Some("Wi-Fi (en0)"));
+        followed.look(at(2), |_| Some(listed([0; 4], &["en5"])));
+        assert_eq!(followed.adapter(), Some("USB LAN (en5)"), "the route moved");
+        followed.look(at(3), |_| None);
+        assert_eq!(followed.adapter(), Some("USB LAN (en5)"), "no answer keeps what is");
+    }
+
+    #[test]
+    fn a_chosen_adapter_is_kept_and_comes_back_after_it_was_away() {
+        let start = Instant::now();
+        let at = |looks: u32| start + LOOK_EVERY * looks;
+        let all = || Some(listed([0; 4], &["en0"]));
+        let mut followed = Followed::new("LAN USB (en5)");
+        followed.look(at(0), |_| all());
+        assert_eq!(followed.adapter(), Some("USB LAN (en5)"), "not the one of the route");
+        followed.look(at(5), |_| panic!("the chosen one is there"));
+
+        followed.gone();
+        assert_eq!(followed.adapter(), None);
+        followed.look(at(6), |_| Some(names(&["Wi-Fi (en0)"])));
+        assert_eq!(followed.adapter(), Some("Wi-Fi (en0)"), "the route's while it is away");
+        followed.look(at(7), |_| all());
+        assert_eq!(followed.adapter(), Some("USB LAN (en5)"), "it is back");
+    }
+
+    #[test]
+    fn a_read_without_an_end_is_waited_for_once_and_never_doubled() {
+        let (finish, finished) = std::sync::mpsc::channel::<()>();
+        let list: OneRead<u32> = OneRead::new();
+        let (short, long) = (Duration::from_millis(20), Duration::from_secs(60));
+        assert_eq!(list.ask(long, || 1), Some(1));
+        let (ended, end) = std::sync::mpsc::channel::<()>();
+        let slow = move || {
+            let _ = finished.recv();
+            drop(ended);
+            2
+        };
+        assert_eq!(list.ask(short, slow), None, "it takes longer than the limit");
+        let asked = Instant::now();
+        assert_eq!(list.ask(long, || panic!("a second read started")), None);
+        assert!(asked.elapsed() < long, "the second question did not wait");
+
+        drop(finish);
+        let _ = end.recv();
+        // The answer of the slow read reaches the channel just after its end.
+        let answer = (0..500).find_map(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            list.ask(long, || 3)
+        });
+        assert_eq!(answer, Some(3), "the late answer is dropped and a new read made");
     }
 
     #[test]
@@ -513,11 +798,20 @@ mod tests {
         assert_eq!(bsd_of("en0"), "en0");
         assert_eq!(by_bsd("x (en9)", &adapters), None);
         assert_eq!(by_bsd("", &adapters), None);
-        assert_eq!(
-            resolve_network_adapter("x (en9)", &adapters),
-            Some(("Wi-Fi (en0)".to_owned(), true)),
-            "an interface that vanished falls back to the first, which is saved"
-        );
+        for (stored, adapter, saved, why) in [
+            ("Wi-Fi (en0)", "Wi-Fi (en0)", false, "the label of today is stored"),
+            ("WLAN (en0)", "Wi-Fi (en0)", true, "the label of today takes its place"),
+            ("x (en9)", "Wi-Fi (en0)", false, "the first stands in, the choice stays"),
+            (
+                "",
+                "Wi-Fi (en0)",
+                false,
+                "without a choice the first is followed, never saved",
+            ),
+        ] {
+            assert_eq!(resolve(stored, &adapters), Some((adapter.to_owned(), saved)), "{why}");
+        }
+        assert_eq!(resolve("", &[]), None);
     }
 
     #[test]

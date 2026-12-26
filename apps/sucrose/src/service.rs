@@ -2186,10 +2186,17 @@ fn sync_graphic_adapter(
     fleet.graphic_target = Some(target);
 }
 
+/// What lists the adapters for [`sync_network_adapter`] on this OS.
+const RULE_ADAPTERS: Option<&dyn Fn() -> Vec<String>> = if sucrose_sysinfo::SAMPLER_FINDS_ADAPTER {
+    None
+} else {
+    Some(&network_adapters)
+};
+
 /// The adapter names of the machine's network interface counters; a machine whose counters cannot be listed has none.
 fn network_adapters() -> Vec<String> {
     sucrose_sysinfo::adapters().unwrap_or_else(|error| {
-        tracing::warn!(%error, "the network adapters cannot be listed, the Network rule sees no traffic");
+        tracing::warn!(%error, "the network adapters cannot be listed");
         Vec::new()
     })
 }
@@ -2197,7 +2204,8 @@ fn network_adapters() -> Vec<String> {
 /// The answer to a [`PortalRequest::GetAdapters`]: the graphics and network adapters of the machine and the ones the rules
 /// measure. A selection the settings did not hold (empty, or an adapter the machine no longer has) is the first adapter,
 /// which is saved before the answer, so the Portal learns it as a [`PortalEvent::Changed`] ahead of the lists (the legacy
-/// auto-fill). The software renderer is left out of the graphics list.
+/// auto-fill); on macOS the first network adapter is the one of the default route now, and it is shown but not saved. The
+/// software renderer is left out of the graphics list.
 fn adapters_events(
     host: &mut SettingsHost,
     platform: &dyn sucrose_platform::Platform,
@@ -2255,7 +2263,10 @@ type NetworkKey = (String, String, bool);
 /// stored adapter and host, and while the Network rule is armed the adapter it measures is resolved: the stored one when
 /// the machine lists it, else the first, which is saved (the legacy auto-fill) and announced to the Portal. The host is
 /// pinged only while the ping threshold is above 0. `resolved_for` is what the last resolution was made for, so the adapter
-/// list is read only when a setting or the rule changes, never on every event. `adapters` lists the machine's interfaces.
+/// list is read only when a setting or the rule changes, never on every event. `adapters` lists the machine's interfaces;
+/// it is `None` where the sampler finds the adapter of a stored name itself
+/// ([`sucrose_sysinfo::SAMPLER_FINDS_ADAPTER`]): the stored name is then handed on as it is, nothing is saved, and the main
+/// loop never waits for a list.
 fn sync_network_adapter(
     resolved_for: &mut Option<NetworkKey>,
     fleet: &mut Fleet,
@@ -2263,7 +2274,7 @@ fn sync_network_adapter(
     data: &DataSettings,
     portals: &mut PortalRegistry,
     quitting: bool,
-    adapters: &dyn Fn() -> Vec<String>,
+    adapters: Option<&dyn Fn() -> Vec<String>>,
 ) {
     let (stored, ping_type, pinging) = {
         let backgroundog = &host.settings().backgroundog;
@@ -2289,8 +2300,15 @@ fn sync_network_adapter(
         return;
     }
     *resolved_for = Some(key);
-    let mut adapter = stored.clone();
-    match sucrose_sysinfo::resolve_network_adapter(&stored, &adapters()) {
+    let ping_host = pinging.then(|| ping_type.clone());
+    let Some(adapters) = adapters else {
+        fleet.network_target = Some(NetworkTarget {
+            adapter: Some(stored),
+            ping_host,
+        });
+        return;
+    };
+    let adapter = match sucrose_sysinfo::resolve_network_adapter(&stored, &adapters()) {
         Some((chosen, replaced)) => {
             if replaced {
                 tracing::info!(adapter = %chosen, previous = %stored, "network adapter chosen");
@@ -2307,17 +2325,14 @@ fn sync_network_adapter(
                     }
                 }
             }
-            adapter = chosen;
+            Some(chosen)
         }
         None => {
             tracing::warn!("no network adapter to measure: the Network rule sees no traffic");
-            adapter.clear();
+            None
         }
-    }
-    fleet.network_target = Some(NetworkTarget {
-        adapter,
-        ping_host: pinging.then_some(ping_type),
-    });
+    };
+    fleet.network_target = Some(NetworkTarget { adapter, ping_host });
 }
 
 /// The loop timer of Close Applications (1 and 2 belong to the topology debounce, 3 to the performance governor, 4 to the
@@ -3236,7 +3251,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
         &data_settings,
         &mut portals,
         false,
-        &network_adapters,
+        RULE_ADAPTERS,
     );
     inputs.sync(&mut fleet, false, platform.as_ref(), &timers, &loop_signals);
     // The renderers above started with the saved volume; the rules that are on silence them from here on.
@@ -5700,7 +5715,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
             &data_settings,
             &mut portals,
             quitting,
-            &network_adapters,
+            RULE_ADAPTERS,
         );
         inputs.sync(&mut fleet, quitting, platform.as_ref(), &timers, &loop_signals);
         // Stay Awake follows the setting, the wallpapers that play and the rules after every event, so a setting change, a
@@ -17559,22 +17574,29 @@ mod tests {
         let (mut host, _) = SettingsHost::open(&dir, None);
 
         // Nothing stored: both first adapters are chosen and saved, and the Portal hears of the saves before the lists.
+        // macOS shows the network adapter it follows and saves none.
+        let followed = sucrose_sysinfo::SAMPLER_FINDS_ADAPTER;
         let events = adapters_events(&mut host, &platform, &list);
-        assert_eq!(
-            events,
-            vec![
-                PortalEvent::Changed(SettingChange::GraphicAdapter("Real GPU".to_owned())),
-                PortalEvent::Changed(SettingChange::NetworkAdapter("Ethernet".to_owned())),
-                PortalEvent::Adapters {
-                    graphics: vec!["Real GPU".to_owned()],
-                    network: list(),
-                    graphic_selected: "Real GPU".to_owned(),
-                    network_selected: "Ethernet".to_owned(),
-                },
-            ]
-        );
+        let mut wanted = vec![PortalEvent::Changed(SettingChange::GraphicAdapter(
+            "Real GPU".to_owned(),
+        ))];
+        if !followed {
+            wanted.push(PortalEvent::Changed(SettingChange::NetworkAdapter(
+                "Ethernet".to_owned(),
+            )));
+        }
+        wanted.push(PortalEvent::Adapters {
+            graphics: vec!["Real GPU".to_owned()],
+            network: list(),
+            graphic_selected: "Real GPU".to_owned(),
+            network_selected: "Ethernet".to_owned(),
+        });
+        assert_eq!(events, wanted);
         assert_eq!(host.settings().backgroundog.graphic_adapter, "Real GPU");
-        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+        assert_eq!(
+            host.settings().backgroundog.network_adapter,
+            if followed { "" } else { "Ethernet" }
+        );
 
         // A stored selection the machine has is kept and nothing is saved.
         host.apply(SettingChange::NetworkAdapter("Wi-Fi".to_owned()))
@@ -17609,7 +17631,7 @@ mod tests {
         let mut portals = PortalRegistry::default();
         let mut resolved = None;
         let mut sync = |fleet: &mut Fleet, host: &mut SettingsHost, quitting: bool| {
-            sync_network_adapter(&mut resolved, fleet, host, &data, &mut portals, quitting, &list);
+            sync_network_adapter(&mut resolved, fleet, host, &data, &mut portals, quitting, Some(&list));
         };
 
         // Not armed: nothing is resolved and nothing is saved.
@@ -17627,18 +17649,27 @@ mod tests {
         assert_eq!(
             fleet.network_target,
             Some(NetworkTarget {
-                adapter: "Ethernet".to_owned(),
+                adapter: Some("Ethernet".to_owned()),
                 ping_host: Some(host.settings().backgroundog.ping_type.clone()),
             })
         );
-        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+        // macOS never saves the first one (and never lists here, see the next test).
+        let saved = if sucrose_sysinfo::SAMPLER_FINDS_ADAPTER {
+            ["", "Unplugged"]
+        } else {
+            ["Ethernet", "Ethernet"]
+        };
+        assert_eq!(host.settings().backgroundog.network_adapter, saved[0]);
 
         // A stored adapter the machine lists is kept.
         host.apply(SettingChange::NetworkAdapter("Wi-Fi".to_owned()))
             .expect("a valid adapter name");
         sync(&mut fleet, &mut host, false);
         assert_eq!(
-            fleet.network_target.as_ref().map(|target| target.adapter.as_str()),
+            fleet
+                .network_target
+                .as_ref()
+                .and_then(|target| target.adapter.as_deref()),
             Some("Wi-Fi")
         );
         assert_eq!(host.settings().backgroundog.network_adapter, "Wi-Fi");
@@ -17647,7 +17678,14 @@ mod tests {
         host.apply(SettingChange::NetworkAdapter("Unplugged".to_owned()))
             .expect("a valid adapter name");
         sync(&mut fleet, &mut host, false);
-        assert_eq!(host.settings().backgroundog.network_adapter, "Ethernet");
+        assert_eq!(host.settings().backgroundog.network_adapter, saved[1]);
+        assert_eq!(
+            fleet
+                .network_target
+                .as_ref()
+                .and_then(|target| target.adapter.as_deref()),
+            Some("Ethernet")
+        );
 
         // A ping threshold of 0 pings nothing, and the target follows the setting at once.
         host.apply(SettingChange::PingValue(0)).expect("a valid ping value");
@@ -17664,6 +17702,36 @@ mod tests {
     }
 
     #[test]
+    fn a_sampler_that_finds_the_adapter_gets_the_stored_name_and_nothing_is_saved() {
+        let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
+        let dir = std::env::temp_dir().join(format!("sucrose-service-{}-network-follow", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut host, _) = SettingsHost::open(&dir, None);
+        let data = DataSettings::default();
+        let mut portals = PortalRegistry::default();
+        let mut resolved = None;
+        fleet.governor = Some(Governor::new(RuleSet::from_settings(&Backgroundog {
+            network_performance: PerformanceType::Pause,
+            ..all_resume()
+        })));
+
+        for stored in ["", "Wi-Fi (en0)", "Unplugged (en7)"] {
+            host.apply(SettingChange::NetworkAdapter(stored.to_owned()))
+                .expect("a valid adapter name");
+            sync_network_adapter(&mut resolved, &mut fleet, &mut host, &data, &mut portals, false, None);
+            assert_eq!(
+                fleet.network_target,
+                Some(NetworkTarget {
+                    adapter: Some(stored.to_owned()),
+                    ping_host: Some(host.settings().backgroundog.ping_type.clone()),
+                })
+            );
+            assert_eq!(host.settings().backgroundog.network_adapter, stored);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_signal_worker_reads_the_network_only_while_its_rule_is_armed_and_an_adapter_is_resolved() {
         let (mut fleet, _renderers, _logs) = recording_fleet(&[monitor_at("D1", true, [0, 0, 1920, 1080])]);
         let network = Backgroundog {
@@ -17675,7 +17743,7 @@ mod tests {
         assert!(fleet.signal_worker.is_none(), "no adapter resolved, nothing to read");
 
         let target = NetworkTarget {
-            adapter: "Ethernet".to_owned(),
+            adapter: Some("Ethernet".to_owned()),
             ping_host: None,
         };
         fleet.network_target = Some(target.clone());

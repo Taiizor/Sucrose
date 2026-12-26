@@ -487,7 +487,8 @@ impl<T> Held<T> {
 struct NetworkState {
     /// The stored adapter and ping host this was made for: another pair makes a new state.
     made_for: (String, String),
-    /// The effective adapter name: the stored one when the machine lists it, else the first listed one.
+    /// The effective adapter name: the stored one when the machine lists it, else the first listed one. A sampler that
+    /// finds the adapter itself ([`sucrose_sysinfo::SAMPLER_FINDS_ADAPTER`]) says the name instead.
     adapter: String,
     /// Whether the machine lists the adapter.
     found: bool,
@@ -713,17 +714,23 @@ impl SystemState {
     /// The Network group: the adapter list is read, the throughput counters of the selected adapter are opened and the ping
     /// starts at the first reading, and all of it is kept until the group is released. The adapter is the stored one when the
     /// machine lists it, else the first (the Network rule saves that choice, the group only follows it); a changed setting
-    /// makes a new state. Nothing is sampled and no packet is sent while no page wants the group (D-24, T-04-138).
+    /// makes a new state. Where the sampler finds the adapter itself it gets the stored name and no list is read: it follows
+    /// the default route while none is chosen. Nothing is sampled and no packet is sent while no page wants the group (D-24,
+    /// T-04-138).
     fn network(&mut self) -> Option<Value> {
         let stored = self.settings.network();
         if matches!(&self.network, Held::Ready(state) if state.made_for != stored) {
             self.network = Held::Empty;
         }
         if self.network.may_try() {
-            match sucrose_sysinfo::adapters() {
-                Ok(list) => {
-                    let (adapter, found) = sucrose_sysinfo::resolve_network_adapter(&stored.0, &list)
-                        .map_or_else(|| (stored.0.clone(), false), |(name, _)| (name, true));
+            let resolved = if sucrose_sysinfo::SAMPLER_FINDS_ADAPTER {
+                Ok(Some((stored.0.clone(), false)))
+            } else {
+                sucrose_sysinfo::adapters().map(|list| sucrose_sysinfo::resolve_network_adapter(&stored.0, &list))
+            };
+            match resolved {
+                Ok(resolved) => {
+                    let (adapter, found) = resolved.map_or_else(|| (stored.0.clone(), false), |(name, _)| (name, true));
                     let throughput = found
                         .then(|| ThroughputSampler::new(&adapter))
                         .and_then(|opened| opened.inspect_err(|error| self.failed(DataGroup::Network, error)).ok());
@@ -757,9 +764,11 @@ impl SystemState {
             .and_then(|sampler| sampler.read().ok())
             .unwrap_or((0.0, 0.0));
         let ping = state.pinger.as_ref().and_then(Pinger::latest);
+        // A sampler without an adapter has not found one yet.
+        let measured = state.throughput.as_ref().map(ThroughputSampler::adapter);
         Some(sucrose_sysinfo::network_snapshot(&NetworkReading {
-            adapter: state.adapter.clone(),
-            found: state.found,
+            adapter: measured.flatten().unwrap_or(&state.adapter).to_owned(),
+            found: state.found && measured != Some(None),
             upload,
             download,
             online: ping.as_ref().is_some_and(|reading| reading.online),
@@ -1319,7 +1328,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_network_group_has_the_legacy_keys_and_its_counters_and_pinger_go_with_the_group() {
         let mut state = SystemState::new();

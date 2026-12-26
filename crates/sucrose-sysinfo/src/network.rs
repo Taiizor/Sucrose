@@ -35,20 +35,29 @@ pub fn host_address(key: &str) -> Option<&'static str> {
     HOSTS.iter().find(|(name, _)| *name == key).map(|(_, address)| *address)
 }
 
+/// The [`ThroughputSampler`] of this OS takes the stored adapter name as it is, an empty one included: it finds the
+/// interface itself and, while none is chosen or the chosen one is away, follows the default route from one interface to
+/// the next. Elsewhere it takes a name [`adapters`] lists and stays with it.
+pub const SAMPLER_FINDS_ADAPTER: bool = cfg!(target_os = "macos");
+
 /// The adapter that is measured: the stored one when the machine lists it, else the first listed one (the legacy
 /// auto-fill). The flag is true when the stored name was empty or unknown, so the choice has to be saved. `None` when the machine
-/// lists no adapter. On macOS a stored name is also found by its BSD name under the label of today (macOS translates the
-/// rest of a label), and that label is saved.
+/// lists no adapter. On macOS a stored name is found by its BSD name under the label of today (macOS translates the
+/// rest of a label), and that label is saved when it is another; the first one is not saved there
+/// ([`SAMPLER_FINDS_ADAPTER`]).
 #[must_use]
 pub fn resolve_network_adapter(stored: &str, adapters: &[String]) -> Option<(String, bool)> {
-    if adapters.iter().any(|adapter| adapter == stored) {
-        return Some((stored.to_owned(), false));
-    }
     #[cfg(target_os = "macos")]
-    if let Some(label) = mac::by_bsd(stored, adapters) {
-        return Some((label, true));
+    {
+        mac::resolve(stored, adapters)
     }
-    adapters.first().map(|first| (first.clone(), true))
+    #[cfg(not(target_os = "macos"))]
+    {
+        if adapters.iter().any(|adapter| adapter == stored) {
+            return Some((stored.to_owned(), false));
+        }
+        adapters.first().map(|first| (first.clone(), true))
+    }
 }
 
 /// The name .NET prints for an `IPStatus` value; an undefined value prints its number.
@@ -518,7 +527,8 @@ pub use mac::IcmpBackend;
 /// BSD name (`Wi-Fi (en0)`), the one of the default route first.
 ///
 /// # Errors
-/// [`SysInfoError::Os`] when PDH refuses; [`SysInfoError::Unsupported`] on an OS without the counters.
+/// [`SysInfoError::Os`] when PDH refuses, and when macOS does not list its interfaces within two seconds, as right after
+/// its start; [`SysInfoError::Unsupported`] on an OS without the counters.
 pub fn adapters() -> Result<Vec<String>, SysInfoError> {
     #[cfg(windows)]
     {
@@ -614,7 +624,10 @@ pub fn adapters() -> Result<Vec<String>, SysInfoError> {
     }
     #[cfg(target_os = "macos")]
     {
-        Ok(mac::labels(mac::interfaces()))
+        mac::listed().ok_or_else(|| SysInfoError::Os {
+            call: "SCNetworkInterfaceCopyAll",
+            message: "macOS is still naming its interfaces".to_owned(),
+        })
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -644,6 +657,7 @@ fn instance_is_plain(name: &str) -> bool {
 /// Received/sec` counters). It exists only while a rule or a page needs it and closes its query when dropped.
 #[cfg(windows)]
 pub struct ThroughputSampler {
+    adapter: String,
     query: crate::processor::pdh::Query,
     sent: crate::processor::pdh::Counter,
     received: crate::processor::pdh::Counter,
@@ -667,7 +681,18 @@ impl ThroughputSampler {
         let sent = query.add(&format!(r"\Network Interface({adapter})\Bytes Sent/sec"))?;
         let received = query.add(&format!(r"\Network Interface({adapter})\Bytes Received/sec"))?;
         query.collect()?;
-        Ok(Self { query, sent, received })
+        Ok(Self {
+            adapter: adapter.to_owned(),
+            query,
+            sent,
+            received,
+        })
+    }
+
+    /// The adapter that is measured now.
+    #[must_use]
+    pub fn adapter(&self) -> Option<&str> {
+        Some(&self.adapter)
     }
 
     /// The bytes per second sent and received between the last two readings; a counter PDH has no value for reads 0.
@@ -689,12 +714,20 @@ pub struct ThroughputSampler(mac::Sampler);
 
 #[cfg(target_os = "macos")]
 impl ThroughputSampler {
-    /// Finds the interface of `adapter` (a name from [`adapters`]) by its BSD name and takes the first reading.
+    /// Takes the first reading of the interface the stored name `adapter` stands for, found by its BSD name. While
+    /// `adapter` is empty or its interface is away, the interface of the default route is measured and followed
+    /// ([`SAMPLER_FINDS_ADAPTER`]).
     ///
     /// # Errors
-    /// [`SysInfoError::Os`] when there is no interface of that name.
+    /// None on macOS: an interface that is not there yet is looked for again by the readings.
     pub fn new(adapter: &str) -> Result<Self, SysInfoError> {
-        mac::Sampler::open(adapter).map(Self)
+        Ok(Self(mac::Sampler::open(adapter)))
+    }
+
+    /// The adapter that is measured now, under its label of today; `None` while there is none.
+    #[must_use]
+    pub fn adapter(&self) -> Option<&str> {
+        self.0.adapter()
     }
 
     /// The bytes per second sent and received since the reading before; 0 for an interface that is gone and for a counter
@@ -720,6 +753,12 @@ impl ThroughputSampler {
     pub fn new(adapter: &str) -> Result<Self, SysInfoError> {
         let _ = (adapter, instance_is_plain(adapter));
         Err(SysInfoError::Unsupported("the network interface counters"))
+    }
+
+    /// The adapter that is measured now.
+    #[must_use]
+    pub fn adapter(&self) -> Option<&str> {
+        None
     }
 
     /// The bytes per second sent and received.
@@ -875,14 +914,16 @@ mod tests {
     #[test]
     fn the_adapter_is_the_stored_one_when_listed_else_the_first_and_the_choice_is_flagged() {
         let list = names(&["Ethernet", "Wi-Fi"]);
+        // macOS follows the first one instead of saving it.
+        let saved = !super::SAMPLER_FINDS_ADAPTER;
         assert_eq!(
             resolve_network_adapter("Wi-Fi", &list),
             Some(("Wi-Fi".to_owned(), false))
         );
-        assert_eq!(resolve_network_adapter("", &list), Some(("Ethernet".to_owned(), true)));
+        assert_eq!(resolve_network_adapter("", &list), Some(("Ethernet".to_owned(), saved)));
         assert_eq!(
             resolve_network_adapter("Unplugged", &list),
-            Some(("Ethernet".to_owned(), true))
+            Some(("Ethernet".to_owned(), saved))
         );
         assert_eq!(
             resolve_network_adapter("Wi-Fi", &[]),
