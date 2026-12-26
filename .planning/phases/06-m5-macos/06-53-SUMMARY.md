@@ -117,6 +117,8 @@ A push of these commits starts **macOS probe** and **Rust** (its filter holds `x
 - `round-c-cef media <side bundle> <page> [made-up]`, profile `cef-cache-media`; `$RUNNER_TEMP/round-d-cef.sh` with `SIDE`, `HELPER_APP`, `write_plist`, `lay_out_helper`, `end_helpers`.
 - `check` of round-d.sh now also exports `ROUND_C_PARTIAL`.
 - Steps: "Compile the input program", "Make ProbeI.app", "Check: the mouse without a permission", "Check: the keys around a grant", "Check: desktop focus around a grant", "Check: a page behind the desktop", "Check: what a page can capture", "Check: the panes of System Settings", "Check: the languages of a bundle", "Download CEF and build its wrapper", "Compile the CEF program", "Lay out the CEF side bundle", "Check: a CEF page asks for a device". The place for 06-54's steps is still the comment before the last check.
+- Added by the review: helper `up <label> <key>` in round-d.sh (waits until a check in the background has written that fact); `front` per second in `mouse` and `keys`; `privacy_page_only` in `pane`; the words `dragmove` and `drag` in `trusted`, where `mousemove` is now a move without a button.
+- **For 06-66:** WebKit fills `buttons` of a mouse event from the real mouse (`[NSEvent pressedMouseButtons]`), not from the event handed to the view. Its drag test expects `buttons` 1 while no real button is down: the page sees `buttons` 0 there, and `which` 1 from the event itself.
 - Files of the artifact: `compile-round-d-input.log`, `devices.log`, `desktop-before-click.png`, `desktop-after-click.png`, `pane-<name>.png` (and `pane-start.png`).
 
 ## Where 06-54 reads each verdict
@@ -124,14 +126,14 @@ A push of these commits starts **macOS probe** and **Rust** (its filter holds `x
 | Key | Objects in round-d.jsonl, lines in facts.log |
 |---|---|
 | d_mouse_free, d_mouse_where | check `mouse`: `moved`, `down`, `wheel`; `where` (desktop, window, dock, menubar, outside) |
-| d_keys_live | first `keys` object: `rows` (`first` and `fresh` per second) beside the fact "keys: the Input Monitoring row was written at <epoch>"; `first_tap_made` |
+| d_keys_live | first `keys` object: `rows` (`first` and `fresh` per second) beside the facts "keys: the Input Monitoring row is written from <epoch> on" and "keys: tccd answers again, with the row, at <epoch>"; `front`; `first_tap_made` |
 | d_keys_newproc | second `keys` object: `first_total` |
 | d_focus_desktop, d_focus_window, d_focus_live | first `focus` object: `rows` beside the "focus: ..." facts with their epochs |
-| d_wk_input | the two `page` objects: `trusted` (also `page`, `context_menus_begun`, `has_focus`) |
+| d_wk_input | the two `page` objects: `trusted`, where `mousemove` is a move and `dragmove` with `drag` a drag (also `page`, `context_menus_begun`, `has_focus`) |
 | d_wk_screen | `capture off`: `page_types.getDisplayMedia` and `.frameGetDisplayMedia`; `screen_switch` |
-| d_wk_media | `capture` objects: `page_audio`, `page_video`, under the two marks; `media_responds` must be true |
+| d_wk_media | `capture` objects: `page_audio`, `page_video`, under the two marks, where "no device (<name>)" is a missing device; `media_responds` must be true |
 | d_cef_media | `media` objects: `audio`, `video`, `desktop`, `display`, each with `bits`, `answer`, `page` |
-| d_panes | `pane` objects: `title` beside the one of `pane start`; the pictures |
+| d_panes | `pane` objects: `title` beside the one of `pane start`; `privacy_page_only` true means that the list did not open; the pictures |
 | d_reveal | fact "reveal desktop: ..."; the `list Finder` windows before and after in the `post` object |
 | d_lproj | `languages` objects: `preferred_localizations`, `further_names` |
 
@@ -156,6 +158,16 @@ A push of these commits starts **macOS probe** and **Rust** (its filter holds `x
 - The workflow's header comment now describes this plan's part of round_d (`8f40a227`).
 
 **Total deviations:** 4 auto-fixed, 1 comment update. No file outside the plan's three.
+
+## Post-execution review
+
+Ten findings, all applied, one of them differently. The programs were type-checked and the steps, words and page scripts run on Linux against stand-ins, before and after. Nothing has run on a Mac.
+
+- `0f61724f`: "rightclick here" lacked a coordinate, so no click, drag or wheel was ever posted; the desktop now comes first, with the Finder in front.
+- `8b5bda53`: `buttons` is 0 for events handed to the view, so a drag never counted, and a press looked like a hover and a move. The review's hover rule still counted the `mouseover` that WebKit sends before the `mousedown`; hover counts only at a move without a button.
+- `96b1ea13`: WebKit names a missing device OverconstrainedError. `f4065e17`: the keys start when the tap exists and with the Finder in front.
+- `236c472f`: up to 8 s more for a pane, also for one that first shows Privacy & Security.
+- `f6b66811`: 60 s instead of 40, because `grant` now waits for tccd (06-52). `7f987f26`: a step no longer ends red when there is no question to end.
 
 ## Next: what is not proven yet, and what will prove it
 
