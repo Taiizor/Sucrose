@@ -2037,7 +2037,7 @@ jobs:
           rows
       - name: "Check: desktop focus around a grant"
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 6
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-d.sh"
@@ -2072,9 +2072,9 @@ jobs:
           # Command W closes the Finder window.
           check round-d-input post 15 key 13 command wait 500 key 13 command
           # The first process above read the desktop only while it had no permission. One trusted process now reads
-          # through five states; the facts carry the time of each, the rows of the check theirs.
+          # through seven states; the facts carry the time of each, the rows of the check theirs.
           mark "focus: a new process of ProbeI, after the row: the desktop, a Finder window, TextEdit"
-          check_app ProbeI focus 80 45 --watch 70 &
+          check_app ProbeI focus 95 58 --watch 85 &
           background=$!
           up ProbeI-focus-3 rows
           sleep 2
@@ -2087,6 +2087,13 @@ jobs:
           fact "focus states: the desktop clicked beside the Finder window at $(date +%s)"
           check round-d-input post 15 list Finder beside Finder
           sleep 4
+          fact "focus states: the desktop clicked beside the Finder window a second time at $(date +%s)"
+          check round-d-input post 15 list Finder beside Finder
+          sleep 5
+          # From the empty place the cursor stands at after the click, up and to the right, away from the Dock.
+          fact "focus states: a rubber band drawn on the desktop beside the Finder window at $(date +%s)"
+          check round-d-input post 15 list Finder drag here here here+60 here-40
+          sleep 5
           fact "focus states: the Finder window in front again at $(date +%s)"
           limited 10 open "$RUNNER_TEMP/finder-probe"
           sleep 5

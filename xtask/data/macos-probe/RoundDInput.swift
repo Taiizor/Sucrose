@@ -11,9 +11,11 @@
 //     round-d-input post <words>       posts events: move x y, click x y, rightclick x y, drag x y x y,
 //                                      wheel lines|pixels n, key code [shift|option|command|control], wait ms,
 //                                      window <owner>, beside <owner>, list <owner>. A coordinate is a number of points
-//                                      from the top left of the main display, "mid", "end" (with +n or -n) or "here"
+//                                      from the top left of the main display, "mid", "end" or "here", the last three
+//                                      also with +n or -n
 //     round-d-input keys <seconds>     what listen-only event taps receive, before and after the permission
-//     round-d-input focus <seconds>    what Accessibility says about the Finder's focused window and element
+//     round-d-input focus <seconds>    what Accessibility says about the Finder's focused window and element, its desktop and
+//                                      the whole system's focus, and which notifications the Finder sends
 //     round-d-input page plain|key     what a web view behind the desktop gets from events handed to it
 //     round-d-input capture on|off     what a page may capture, with WebKit's screen capture switch left on or set off
 //     round-d-input languages          which localization of the bundle macOS picks
@@ -325,12 +327,9 @@ func cursor() -> CGPoint {
     CGEvent(source: nil)?.location ?? CGPoint(x: -1, y: -1)
 }
 
-// One coordinate word: a number, "mid" or "end" with an optional +n or -n, or "here".
+// One coordinate word: a number, or "mid", "end" or "here" with an optional +n or -n.
 func coordinate(_ word: String, length: CGFloat, here: CGFloat) -> CGFloat? {
-    if word == "here" {
-        return here
-    }
-    for (prefix, base) in [("mid", length / 2), ("end", length)] where word.hasPrefix(prefix) {
+    for (prefix, base) in [("mid", length / 2), ("end", length), ("here", here)] where word.hasPrefix(prefix) {
         let rest = word.dropFirst(prefix.count)
         if rest.isEmpty {
             return base
@@ -733,15 +732,19 @@ func attribute(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) 
     return (error, value)
 }
 
-// Role and subrole of what an application's attribute names, with the AXError of each call. No title is read.
-func focusedFacts(_ application: AXUIElement, _ name: String) -> JSON {
-    let (error, value) = attribute(application, name)
-    var facts: JSON = ["error": Int(error.rawValue)]
-    guard error == .success, let found = value, CFGetTypeID(found) == AXUIElementGetTypeID() else {
-        return facts
+// An attribute's value as an element, with the messaging timeout of this check; nil when it is none.
+func asElement(_ value: CFTypeRef?) -> AXUIElement? {
+    guard let found = value, CFGetTypeID(found) == AXUIElementGetTypeID() else {
+        return nil
     }
     let element = found as! AXUIElement
     AXUIElementSetMessagingTimeout(element, 1)
+    return element
+}
+
+// Role and subrole of an element, with the AXError where macOS gives none. No title is read.
+func roleFacts(_ element: AXUIElement) -> JSON {
+    var facts: JSON = [:]
     for (key, part) in [("role", "AXRole"), ("subrole", "AXSubrole")] {
         let (partError, partValue) = attribute(element, part)
         facts[key] = (partValue as? String) ?? "error \(partError.rawValue)"
@@ -749,11 +752,198 @@ func focusedFacts(_ application: AXUIElement, _ name: String) -> JSON {
     return facts
 }
 
+// What an attribute names: the AXError of the call, role and subrole, and the element itself.
+func focusedFacts(_ element: AXUIElement, _ name: String) -> (JSON, AXUIElement?) {
+    let (error, value) = attribute(element, name)
+    var facts: JSON = ["error": Int(error.rawValue)]
+    guard error == .success, let found = asElement(value) else {
+        return (facts, nil)
+    }
+    for (key, fact) in roleFacts(found) {
+        facts[key] = fact
+    }
+    return (facts, found)
+}
+
+// The yes or no of an attribute, or the AXError.
+func flag(_ element: AXUIElement, _ name: String) -> Any {
+    let (error, value) = attribute(element, name)
+    if error == .success, let answer = value as? Bool {
+        return answer
+    }
+    return "error \(error.rawValue)"
+}
+
+// The last element below the application on the way up from this one, in at most 12 steps, and the AXError that ended the
+// way before the application was reached.
+func topmost(_ element: AXUIElement) -> (AXUIElement, AXError) {
+    var top = element
+    for _ in 0..<12 {
+        let (error, value) = attribute(top, "AXParent")
+        guard error == .success, let parent = asElement(value) else {
+            return (top, error)
+        }
+        if (attribute(parent, "AXRole").1 as? String) == "AXApplication" {
+            return (top, .success)
+        }
+        top = parent
+    }
+    return (top, .failure)
+}
+
+// The desktop of the Finder: the child of the application with the role AXScrollArea. With no window open it is the
+// Finder's focused window as well.
+func desktopOf(_ application: AXUIElement) -> (JSON, AXUIElement?) {
+    let (error, value) = attribute(application, "AXChildren")
+    var facts: JSON = ["error": Int(error.rawValue)]
+    var roles: [String] = []
+    var desktop: AXUIElement?
+    for child in (value as? [AnyObject]) ?? [] {
+        guard roles.count < 12, let element = asElement(child) else {
+            break
+        }
+        let (roleError, role) = attribute(element, "AXRole")
+        roles.append((role as? String) ?? "error \(roleError.rawValue)")
+        if roles.last == "AXScrollArea" {
+            desktop = element
+            break
+        }
+    }
+    facts["children"] = roles
+    guard let found = desktop else {
+        return (facts, nil)
+    }
+    for (key, fact) in roleFacts(found) {
+        facts[key] = fact
+    }
+    facts["focused"] = flag(found, "AXFocused")
+    let (childError, childValue) = attribute(found, "AXChildren")
+    var first: JSON = ["error": Int(childError.rawValue)]
+    if let child = asElement((childValue as? [AnyObject])?.first) {
+        for (key, fact) in roleFacts(child) {
+            first[key] = fact
+        }
+        first["focused"] = flag(child, "AXFocused")
+    }
+    facts["first_child"] = first
+    return (facts, found)
+}
+
+// Which of the two an element is.
+func which(_ element: AXUIElement, window: AXUIElement?, desktop: AXUIElement?) -> String {
+    if let desktop = desktop, CFEqual(element, desktop) {
+        return "desktop"
+    }
+    if let window = window, CFEqual(element, window) {
+        return "window"
+    }
+    return "neither"
+}
+
+// What the whole system calls focused: whether that program is the Finder, and what the element stands in.
+func systemFacts(finder: pid_t) -> JSON {
+    let system = AXUIElementCreateSystemWide()
+    // On this element the timeout is that of every call of the process.
+    AXUIElementSetMessagingTimeout(system, 1)
+    let (applicationFacts, program) = focusedFacts(system, "AXFocusedApplication")
+    var application = applicationFacts
+    if let running = program {
+        var owner: pid_t = 0
+        let error = AXUIElementGetPid(running, &owner)
+        if error == .success {
+            application["finder"] = (owner == finder)
+        } else {
+            application["finder"] = "error \(error.rawValue)"
+        }
+    }
+    let (elementFacts, focused) = focusedFacts(system, "AXFocusedUIElement")
+    var element = elementFacts
+    if let found = focused {
+        let (top, error) = topmost(found)
+        element["topmost"] = roleFacts(top)
+        element["topmost_error"] = Int(error.rawValue)
+    }
+    return ["application": application, "element": element]
+}
+
+// The Finder's notifications of a moved focus, in the order they came. Used on the main thread only.
+final class FocusLog {
+    var second = 0
+    var events: [JSON] = []
+}
+
+// A function without captures, as the C callback has to be.
+func focusCallback(
+    observer: AXObserver, element: AXUIElement, notification: CFString, context: UnsafeMutableRawPointer?
+) {
+    guard let context = context else {
+        return
+    }
+    let log = Unmanaged<FocusLog>.fromOpaque(context).takeUnretainedValue()
+    if log.events.count >= 150 {
+        return
+    }
+    let came = epoch()
+    AXUIElementSetMessagingTimeout(element, 1)
+    var event = roleFacts(element)
+    event["name"] = notification as String
+    event["second"] = log.second
+    event["epoch"] = came
+    log.events.append(event)
+}
+
+// One observer on the Finder's application element. macOS refuses the notifications without the permission, so those it
+// refused are asked for again in the next second.
+final class FocusWatch {
+    let log = FocusLog()
+    private(set) var facts: JSON = [:]
+    private var observer: AXObserver?
+    private var refused = ["AXFocusedUIElementChanged", "AXFocusedWindowChanged", "AXMainWindowChanged"]
+
+    func listen(_ application: AXUIElement, finder: pid_t) {
+        if observer == nil {
+            var made: AXObserver?
+            let error = AXObserverCreate(finder, focusCallback, &made)
+            facts["create_error"] = Int(error.rawValue)
+            guard error == .success, let created = made else {
+                return
+            }
+            CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+            observer = created
+        }
+        guard let observer = observer else {
+            return
+        }
+        var left: [String] = []
+        for name in refused {
+            // The log outlives the observer: stop() comes before the end of the object that holds both.
+            let context = Unmanaged.passUnretained(log).toOpaque()
+            let error = AXObserverAddNotification(observer, application, name as CFString, context)
+            facts[name] = ["error": Int(error.rawValue), "second": log.second]
+            if error != .success {
+                left.append(name)
+            }
+        }
+        refused = left
+    }
+
+    func stop() {
+        if let observer = observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+        observer = nil
+    }
+}
+
 @MainActor
 func checkFocus(_ report: Report, seconds: Int) {
     report.set("trusted_before", AXIsProcessTrusted())
+    let watch = FocusWatch()
+    let end = Date(timeIntervalSinceNow: Double(seconds) + 5)
     var rows: [JSON] = []
     for second in 1...max(seconds, 1) {
+        let began = Date()
+        watch.log.second = second
         var row: JSON = [
             "second": second, "epoch": epoch(), "trusted": AXIsProcessTrusted(),
             "front": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none",
@@ -761,15 +951,67 @@ func checkFocus(_ report: Report, seconds: Int) {
         if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
             let application = AXUIElementCreateApplication(finder.processIdentifier)
             AXUIElementSetMessagingTimeout(application, 1)
-            row["window"] = focusedFacts(application, "AXFocusedWindow")
-            row["element"] = focusedFacts(application, "AXFocusedUIElement")
+            let (windowFacts, windowElement) = focusedFacts(application, "AXFocusedWindow")
+            let (elementFacts, focused) = focusedFacts(application, "AXFocusedUIElement")
+            var window = windowFacts
+            var element = elementFacts
+            // Role and subrole stay the window's after a click on the desktop beside it (run 51997365085), so everything else
+            // that could tell the two apart. A Finder that does not answer costs a second a call: such a row ends early.
+            func late() -> Bool {
+                Date().timeIntervalSince(began) > 2
+            }
+            if !late() {
+                watch.listen(application, finder: finder.processIdentifier)
+            }
+            if !late() {
+                row["main_window"] = focusedFacts(application, "AXMainWindow").0
+                row["frontmost"] = flag(application, "AXFrontmost")
+            }
+            var desktopElement: AXUIElement?
+            if !late() {
+                let (desktopFacts, found) = desktopOf(application)
+                row["desktop"] = desktopFacts
+                desktopElement = found
+            }
+            if !late(), let found = windowElement {
+                window["main"] = flag(found, "AXMain")
+                window["focused"] = flag(found, "AXFocused")
+            }
+            if !late(), let found = focused {
+                element["focused"] = flag(found, "AXFocused")
+                let (holderError, holder) = attribute(found, "AXWindow")
+                if let holding = asElement(holder) {
+                    element["window_is"] = which(holding, window: windowElement, desktop: desktopElement)
+                } else {
+                    element["window_is"] = "error \(holderError.rawValue)"
+                }
+                let (top, topError) = topmost(found)
+                element["topmost"] = roleFacts(top)
+                element["topmost_error"] = Int(topError.rawValue)
+                element["topmost_is"] = which(top, window: windowElement, desktop: desktopElement)
+            }
+            if !late() {
+                row["system"] = systemFacts(finder: finder.processIdentifier)
+            }
+            row["ended_early"] = late()
+            row["window"] = window
+            row["element"] = element
         } else {
             row["finder"] = "not running"
         }
+        row["read_ms"] = Int(Date().timeIntervalSince(began) * 1000)
         rows.append(row)
         report.set("rows", rows)
-        pump(1)
+        report.set("observer", watch.facts)
+        report.set("notifications", watch.log.events)
+        // A row lasts a second with its reading, so that the rows stay beside the states of the job.
+        pump(max(0.2, 1 - Date().timeIntervalSince(began)))
+        if Date() > end {
+            break
+        }
     }
+    watch.stop()
+    report.set("notifications", watch.log.events)
 }
 
 // MARK: - Web views behind the desktop
