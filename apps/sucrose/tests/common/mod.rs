@@ -993,6 +993,34 @@ pub fn write_video_theme(service: &TestService, name: &str, from: &Path) {
     .expect("the theme info can be written");
 }
 
+/// Writes a WAV file of `seconds` of a 440 Hz tone at a gain of 0.05 (16 bit, mono, 44.1 kHz): the sound of another
+/// program for a test that plays it.
+pub fn write_tone_wav(path: &Path, seconds: u32) {
+    const RATE: u32 = 44_100;
+    let samples = RATE * seconds;
+    let data = samples * 2;
+    let mut wav = Vec::new();
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16_u32.to_le_bytes());
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1_u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&(RATE * 2).to_le_bytes()); // bytes a second
+    wav.extend_from_slice(&2_u16.to_le_bytes()); // bytes a sample
+    wav.extend_from_slice(&16_u16.to_le_bytes()); // bits a sample
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data.to_le_bytes());
+    for n in 0..samples {
+        let angle = std::f64::consts::TAU * 440.0 * f64::from(n) / f64::from(RATE);
+        #[allow(clippy::cast_possible_truncation, reason = "a twentieth of full scale fits")]
+        let sample = (angle.sin() * 0.05 * f64::from(i16::MAX)) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    fs::write(path, wav).expect("the tone file is written");
+}
+
 /// The test app of the Application tests (`cargo build -p sucrose-platform --example app_wallpaper`): the debug build, else the
 /// release build of the workspace's `target` folder.
 pub fn app_wallpaper_exe() -> Option<PathBuf> {

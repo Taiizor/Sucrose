@@ -1035,6 +1035,70 @@ jobs:
             exit 1
           fi
           echo "macos service tests (Round D, system data): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
+      # "Play sound only when all applications are silent" on a Mac (06-59): the wallpaper's own sound does not silence it
+      # on CEF, WKWebView, mpv, libVLC and the built-in player (a short leg: the first three), another program's sound
+      # does, and the volume comes back; and the rule against a second Sucrose service. Both tests are in these files and
+      # in no other step, run by their exact names with the checks of the step above. They need no grant of a permission.
+      # An image without a default output device plays nothing: the audio daemon is started again once, and a leg that
+      # still names none is run again by hand.
+      - name: macOS audio tests (Round D)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 25
+        shell: bash
+        env:
+          SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
+          SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
+          SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
+        run: |
+          caffeinate -u -t 2 || true
+          devices=$(system_profiler SPAudioDataType)
+          printf '%s\n' "$devices"
+          if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then
+            sudo killall coreaudiod || true
+            sleep 5
+            devices=$(system_profiler SPAudioDataType)
+            printf '%s\n' "$devices"
+            if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then
+              echo "::error::macos audio: no output device on this image"
+              exit 1
+            fi
+          fi
+          tests=(
+            # The wallpaper's own sound on every engine that plays sound, and afplay as another program
+            own_sound_never_silences_the_wallpaper_and_another_program_does
+            # A second Sucrose service with a tone is another program to the first
+            the_silent_rule_mutes_while_another_application_plays
+          )
+          test -d target/macos-app || mkdir target/macos-app
+          log=target/macos-app/service-tests-audio.log
+          # What the service logs of this step are newer than: the steps before have left logs of their own.
+          begun=target/macos-app/audio.start
+          touch "$begun"
+          cargo test --workspace --no-fail-fast --test portal --test engines -- --ignored --exact --test-threads=1 --nocapture "${tests[@]}" 2>&1 | tee "$log"
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
+          if [ "$passed" -ne "${#tests[@]}" ]; then
+            echo "::error::macos audio tests (Round D): $passed passed, not ${#tests[@]}: a name ran nothing or a test failed"
+            exit 1
+          fi
+          if grep -F ': skipped' "$log"; then
+            echo "::error::macos audio tests (Round D): a test skipped itself"
+            exit 1
+          fi
+          # As in the step above: a renderer that crashed and was started again shows in the service's log only.
+          logs=$(find target/tmp/portal -name 'Service.*' -newer "$begun" || true)
+          if [ -z "$logs" ]; then
+            echo "::error::macos audio tests (Round D): no service log to look for a crashed renderer in"
+            exit 1
+          fi
+          crashed=$(find target/tmp/portal -name 'Service.*' -newer "$begun" \
+            -exec grep -HF -e 'class=Crashed(' -e 'status=signal: ' {} + || true)
+          if [ -n "$crashed" ]; then
+            printf '%s\n' "$crashed"
+            echo "::error::macos audio tests (Round D): a renderer crashed"
+            exit 1
+          fi
+          echo "macos audio tests (Round D): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
       # The screenshots and the app's own logs, a folder per test, are in target/macos-app already. The logs of the service
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop

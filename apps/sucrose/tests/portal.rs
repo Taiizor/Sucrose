@@ -6782,15 +6782,15 @@ fn a_volume_change_reaches_the_running_wallpaper() {
 
 /// The silent rule mutes while another application plays (PLAY-04): a second service plays the `tone` theme (a process tree of
 /// its own); the first one has VolumeSilent on with a sensitivity of 1 and plays `tone-props`. It logs `sound rules muted=true
-/// reason=silent`, and once the second service is stopped it logs `muted=false` within 5 s. Another application's sound on
-/// the desktop can keep the first one muted: the run says so instead of failing on it. It plays two quiet tones on the
-/// desktop, so it runs on purpose.
+/// reason=silent`, and once the second service is stopped it logs `muted=false` within 5 s (15 s on macOS). Another
+/// application's sound on a person's desktop can keep the first one muted: the run says so instead of failing on it. A
+/// hosted Mac has no such sound, so there it fails. It plays two quiet tones on the desktop, so it runs on purpose.
 #[test]
 #[ignore = "plays two quiet tones from scratch data folders; plan 68 runs it"]
 #[allow(clippy::print_stderr)]
 fn the_silent_rule_mutes_while_another_application_plays() {
     const NAME: &str = "the_silent_rule_mutes_while_another_application_plays";
-    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
         return;
     }
     if !sucrose_platform::current().capabilities().other_audio_detection {
@@ -6892,10 +6892,11 @@ fn the_silent_rule_mutes_while_another_application_plays() {
     };
     eprintln!("{NAME}: {muted_line}");
 
-    // The second service ends: its sound stops and the first one's volume returns within a few scans.
+    // The second service ends: its sound stops and the first one's volume returns within a few scans. A Mac has no job
+    // that ends the renderer with its service: the renderer and CEF's helpers end once they see the service gone.
     drop(second_portal);
     drop(second);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(5, 15));
     let back_line = loop {
         let log = service_log(&first);
         let last = log
@@ -6907,14 +6908,235 @@ fn the_silent_rule_mutes_while_another_application_plays() {
             break line;
         }
         if std::time::Instant::now() >= deadline {
-            eprintln!(
-                "{NAME}: not unmuted within 5 s: another application's sound on this desktop may keep it muted: {log}"
-            );
-            return;
+            // Nothing else plays on a hosted Mac, so there this is a failure.
+            #[cfg(target_os = "macos")]
+            {
+                say_sounds(first.pid());
+                panic!("{NAME}: not unmuted within 15 s of the second service's end: {log}");
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                eprintln!(
+                    "{NAME}: not unmuted within 5 s: another application's sound on this desktop may keep it muted: {log}"
+                );
+                return;
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
     };
     eprintln!("{NAME}: {back_line}");
+}
+
+/// What Core Audio says about every process with running output beside the service `service`, and which of the three
+/// rules for Sucrose's own sound holds for it. No bundle id is printed (another program is never named).
+#[cfg(target_os = "macos")]
+#[allow(clippy::print_stderr)]
+fn say_sounds(service: u32) {
+    use sucrose_platform::audio::{ALERT_SOUNDS, PLAYS_FOR_AN_APP};
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let mut system = System::new().expect("the process list can be read");
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let pairs: Vec<(u32, u32)> = system
+        .processes()
+        .values()
+        .map(|process| (process.pid().as_u32(), process.parent().map_or(0, Pid::as_u32)))
+        .collect();
+    let tree = sucrose_platform::audio::descendants(service, &pairs);
+    let own = sucrose_platform::own_sound_processes(service);
+    let sounds = match sucrose_platform::sounds() {
+        Ok(sounds) => sounds,
+        Err(error) => {
+            eprintln!("macos audio: the processes with sound cannot be read: {error}");
+            return;
+        }
+    };
+    eprintln!(
+        "macos audio: service pid={service}, {} processes with a Core Audio object",
+        sounds.len()
+    );
+    for sound in sounds.iter().filter(|sound| sound.running) {
+        let in_tree = tree.contains(&sound.process);
+        let holder_in_tree = sound.responsible.is_some_and(|holder| tree.contains(&holder));
+        let is_own = own.contains(&sound.process);
+        eprintln!(
+            "macos audio: running pid={} parent={} responsible={:?} webkit={} alert={} rule1_tree={in_tree} \
+             rule2_responsible={holder_in_tree} rule3_webkit={} own={is_own}",
+            sound.process,
+            sound.parent,
+            sound.responsible,
+            PLAYS_FOR_AN_APP.iter().any(|start| sound.bundle.starts_with(start)),
+            sound.bundle == ALERT_SOUNDS,
+            is_own && !in_tree && !holder_in_tree,
+        );
+    }
+}
+
+/// How many processes with running output are the service's own.
+#[cfg(target_os = "macos")]
+fn own_running(service: u32) -> usize {
+    let own = sucrose_platform::own_sound_processes(service);
+    sucrose_platform::sounds().map_or(0, |sounds| {
+        sounds
+            .iter()
+            .filter(|sound| sound.running && own.contains(&sound.process))
+            .count()
+    })
+}
+
+/// Waits up to `limit` until `done` answers and says how long it took; the panic names `what` and shows the sounds and
+/// the log of the service.
+#[cfg(target_os = "macos")]
+fn wait_for_sound(
+    service: &TestService,
+    what: &str,
+    limit: std::time::Duration,
+    mut done: impl FnMut() -> bool,
+) -> std::time::Duration {
+    let started = std::time::Instant::now();
+    while !done() {
+        if started.elapsed() >= limit {
+            say_sounds(service.pid());
+            panic!("{what} not within {limit:?}: {}", service_log(service));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    started.elapsed()
+}
+
+/// A program this test started, ended when it drops.
+#[cfg(target_os = "macos")]
+struct Ended(std::process::Child);
+
+#[cfg(target_os = "macos")]
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Sucrose's own sound never silences the wallpaper, whichever engine plays it, and another program's does (06-CONTEXT
+/// D-09). With VolumeSilent on and a sensitivity of 1, a theme with sound plays on CEF, WKWebView, mpv, libVLC and the
+/// built-in player, one after the other (the first three with `SUCROSE_ENGINE_TESTS=short`). For each the wallpaper's
+/// own output runs and five scans pass without a mute; `afplay`, started by this test and no child of the service,
+/// mutes it within 5 s, and its end gives the volume back within 5 s. It plays quiet tones, so it runs on purpose.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "plays quiet tones from scratch data folders; rust.yml runs it on the macOS legs"]
+#[allow(clippy::print_stderr)]
+fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+
+    use common::{h264_video_file, write_tone_wav, write_video_theme};
+    use sucrose_platform::audio::ALERT_SOUNDS;
+
+    const NAME: &str = "own_sound_never_silences_the_wallpaper_and_another_program_does";
+    // The name in the line, the settings key and engine, the engine of the renderer's log.
+    const ENGINES: [(&str, &str, &str, &str); 5] = [
+        ("cef", "Web", "CefSharpLive", "Cef"),
+        ("webkit", "Web", "WebViewLive", "WebKit"),
+        ("mpv", "Video", "MpvPlayerLive", "Mpv"),
+        ("libvlc", "Video", "VlcPlayerLive", "Vlc"),
+        ("avfoundation", "Video", "NebulaLive", "AVFoundation"),
+    ];
+    let short = std::env::var("SUCROSE_ENGINE_TESTS").is_ok_and(|value| value == "short");
+    let engines = &ENGINES[..if short { 3 } else { ENGINES.len() }];
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) || !needs(NAME, Need::Libmpv) {
+        return;
+    }
+    if !short && !needs(NAME, Need::Vlc) {
+        return;
+    }
+    let video = h264_video_file().expect("SUCROSE_TEST_H264_VIDEO names the H.264 tone video of MakeVideo.swift");
+
+    for &(engine, kind, setting, log_name) in engines {
+        // Nothing has sound before the service starts: what the service before this one played has ended (a killed
+        // service's renderer takes a moment to follow), and the image plays nothing of its own.
+        let quiet = Instant::now() + Duration::from_secs(15);
+        while sucrose_platform::sounds()
+            .is_ok_and(|sounds| sounds.iter().any(|sound| sound.running && sound.bundle != ALERT_SOUNDS))
+        {
+            if Instant::now() >= quiet {
+                say_sounds(std::process::id());
+                panic!("{NAME}: something has sound before the {engine} wallpaper starts");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        let settings = json!({
+            "Engine": { kind: setting, "WallpaperLoop": true, "VolumeSilent": true, "VolumeSilentSensitivity": 1 }
+        });
+        let scratch = format!("own-sound-{engine}");
+        let (_draws, service) = if engine == "libvlc" {
+            let (draws, service) = start_for_libvlc(&scratch, &settings);
+            (Some(draws), service)
+        } else {
+            (None, TestService::start(&scratch, &settings))
+        };
+        let theme = if kind == "Web" {
+            copy_web_fixture(&service, "tone-props");
+            "tone-props"
+        } else {
+            write_video_theme(&service, "tone-h264", &video);
+            "tone-h264"
+        };
+        let (mut portal, _) = PortalClient::hello(&service, None);
+        wait_for_engines(&portal);
+        assert_eq!(use_theme(&mut portal, theme), UseOutcome::Applied, "{engine}");
+        for log in wait_for_engine_starts_on_every_slot(&service, 1).values() {
+            let line = starts(log)[0];
+            assert!(
+                line.contains(&format!("engine=\"{log_name}\"")),
+                "{engine} plays: {line}"
+            );
+        }
+
+        // Without sound of its own, a rule that stays quiet would prove nothing. A web engine's first start on a slow
+        // image takes long.
+        let pid = service.pid();
+        let own_after = wait_for_sound(&service, "the wallpaper's own sound", Duration::from_secs(30), || {
+            own_running(pid) > 0
+        });
+        // Five scans of one second.
+        std::thread::sleep(Duration::from_millis(5_500));
+        let log = service_log(&service);
+        let own = own_running(pid);
+        eprintln!(
+            "macos audio: {engine} own sound after {} ms, {own} own processes with output after five scans",
+            own_after.as_millis()
+        );
+        if log.contains("sound rules muted=true") || log.contains("the audio sessions cannot be read") || own == 0 {
+            say_sounds(pid);
+            panic!("{NAME}: {engine}: the wallpaper's own sound ended, silenced it or could not be told: {log}");
+        }
+
+        let tone = service.dir.join("other.wav");
+        write_tone_wav(&tone, 60);
+        let other = Ended(
+            Command::new("/usr/bin/afplay")
+                .arg(&tone)
+                .spawn()
+                .expect("afplay starts"),
+        );
+        let muted_after = wait_for_sound(&service, "the mute for another program", Duration::from_secs(5), || {
+            service_log(&service).contains("sound rules muted=true reason=silent")
+        });
+        drop(other);
+        let back_after = wait_for_sound(&service, "the volume after its end", Duration::from_secs(5), || {
+            service_log(&service).contains("sound rules muted=false")
+        });
+        eprintln!(
+            "macos audio: {engine} muted after {} ms, back after {} ms",
+            muted_after.as_millis(),
+            back_after.as_millis()
+        );
+        eprintln!("macos audio: silent rule {engine} own=quiet other=muted back=yes");
+        drop(portal);
+    }
 }
 
 /// A Bun script that evaluates one expression in the generated page behind a developer port (CDP `Runtime.evaluate`,
