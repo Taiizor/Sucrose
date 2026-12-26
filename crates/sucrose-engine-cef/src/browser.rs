@@ -369,7 +369,7 @@ pub enum CloseStep {
 /// How far the close of a [`CefHost`] has come.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CloseProgress {
-    /// How many DevTools windows of the page are open.
+    /// How many DevTools windows of the page and of its popups are open.
     pub devtools: usize,
     /// CEF was asked to close the browser.
     pub asked: bool,
@@ -532,8 +532,8 @@ mod imp {
     use std::{
         cell::{Cell, RefCell},
         sync::{
-            Arc, Mutex, PoisonError,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex, MutexGuard, PoisonError,
+            atomic::{AtomicBool, Ordering},
         },
         thread::{self, ThreadId},
         time::Instant,
@@ -565,7 +565,7 @@ mod imp {
         closing: AtomicBool,
         /// `DoClose` came while closing: CEF waits for Sucrose to destroy the browser window.
         ready_to_close: AtomicBool,
-        /// The DevTools windows of the page.
+        /// The DevTools windows of the page and of its popups.
         devtools: Arc<DevToolsWindows>,
         on_loaded: LoadedCallback,
         page_calls: PageCallsCallback,
@@ -690,14 +690,46 @@ mod imp {
         }
     }
 
-    /// How many DevTools windows of the page are open: DevTools that inspect DevTools count too. `HasDevTools` cannot tell:
-    /// CEF forgets the window in `CloseDevTools`, which only asks it to close (`CefDevToolsWindowRunner::CloseDevTools`).
+    /// The DevTools windows that are open: those of the page, of the popups it opened and of DevTools themselves.
+    ///
+    /// CEF's own calls do not reach them all. `CloseDevTools` closes the one window that inspects the browser it is called
+    /// for, and `HasDevTools` cannot tell whether that window is gone: CEF forgets it in `CloseDevTools`, which only asks
+    /// it to close (`CefDevToolsWindowRunner::CloseDevTools`).
     #[derive(Default)]
-    struct DevToolsWindows(AtomicUsize);
+    struct DevToolsWindows(Mutex<Vec<Browser>>);
 
     impl DevToolsWindows {
+        fn list(&self) -> MutexGuard<'_, Vec<Browser>> {
+            self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         fn open(&self) -> usize {
-            self.0.load(Ordering::SeqCst)
+            self.list().len()
+        }
+
+        /// Asks every window to close, the way `CloseDevTools` asks the one it knows.
+        fn close(&self) {
+            // Not under the lock: CEF may call the handler from inside the call.
+            let open = self.list().clone();
+            for host in open.iter().filter_map(ImplBrowser::host) {
+                host.close_browser(0);
+            }
+        }
+
+        /// Takes the window with the browser `id` off the list, because it is gone.
+        fn remove(&self, id: i32) {
+            let mut open = self.list();
+            let at = open.iter().position(|browser| browser.identifier() == id);
+            let gone = at.map(|at| open.remove(at));
+            // The reference goes after the lock: it may be the last one, which ends the handler that holds this list.
+            drop(open);
+            drop(gone);
+        }
+
+        /// Lets go of the windows that are still open.
+        fn forget(&self) {
+            let left = std::mem::take(&mut *self.list());
+            drop(left);
         }
     }
 
@@ -707,14 +739,16 @@ mod imp {
         }
 
         impl LifeSpanHandler {
-            fn on_after_created(&self, _browser: Option<&mut Browser>) {
-                let windows = self.windows.0.fetch_add(1, Ordering::SeqCst) + 1;
-                tracing::info!(windows, "DevTools window opened");
+            fn on_after_created(&self, browser: Option<&mut Browser>) {
+                let Some(browser) = browser else { return };
+                self.windows.list().push(browser.clone());
+                tracing::info!(windows = self.windows.open(), "DevTools window opened");
             }
 
             // The page of the window is gone, and with it everything of the window that uses Chromium's services.
-            fn on_before_close(&self, _browser: Option<&mut Browser>) {
-                self.windows.0.fetch_sub(1, Ordering::SeqCst);
+            fn on_before_close(&self, browser: Option<&mut Browser>) {
+                let Some(browser) = browser else { return };
+                self.windows.remove(browser.identifier());
             }
         }
     }
@@ -1605,9 +1639,7 @@ mod imp {
             let devtools = shared.devtools.open();
             if devtools > 0 {
                 tracing::info!(windows = devtools, "DevTools is open and closes before the CEF browser");
-                if let Some(host) = browser.host() {
-                    window::pooled(|| host.close_dev_tools());
-                }
+                window::pooled(|| shared.devtools.close());
             }
             let mut asked = false;
             let mut torn_down = false;
@@ -1659,6 +1691,7 @@ mod imp {
                 }
             }
             // Every CEF reference goes before shutdown.
+            shared.devtools.forget();
             drop(browser);
             cef::shutdown();
             // The profile folder is free for the next instance only once CEF no longer writes to it.
@@ -1715,22 +1748,102 @@ mod imp {
             assert!(shared.closed.load(Ordering::SeqCst));
         }
 
-        // Called through the handler's C function table, as CEF calls it; no CEF code runs.
-        #[test]
-        fn a_devtools_window_counts_until_its_page_is_gone() {
-            let windows = Arc::<DevToolsWindows>::default();
-            let client = DevToolsClient::new(DevToolsSpan::new(Arc::clone(&windows)));
-            let handler = client.life_span_handler().expect("the DevTools window is watched");
+        /// Browsers made as CEF makes them, counted objects with a table of functions; no CEF code runs. Not on 32-bit
+        /// Windows, whose bindings have another calling convention: the handlers are the same code there.
+        #[cfg(not(all(windows, target_arch = "x86")))]
+        mod browsers {
+            use cef::{
+                rc::{ConvertReturnValue as _, RcImpl},
+                sys::{_cef_browser_host_t, _cef_browser_t},
+            };
 
-            handler.on_after_created(None);
-            assert_eq!(windows.open(), 1);
+            use super::*;
+
+            /// How the hosts of the browsers were asked to close: the id of each and whether it was forced.
+            pub(super) type Asked = Arc<Mutex<Vec<(i32, i32)>>>;
+
+            #[derive(Clone)]
+            struct Made {
+                id: i32,
+                asked: Asked,
+            }
+
+            unsafe extern "C" fn identifier(browser: *mut _cef_browser_t) -> ::std::os::raw::c_int {
+                RcImpl::<_cef_browser_t, Made>::get(browser).interface.id
+            }
+
+            unsafe extern "C" fn host(browser: *mut _cef_browser_t) -> *mut _cef_browser_host_t {
+                let made = RcImpl::<_cef_browser_t, Made>::get(browser).interface.clone();
+                // SAFETY: a table of optional function pointers and a size, for all of which zero is a value.
+                let mut table: _cef_browser_host_t = unsafe { std::mem::zeroed() };
+                table.close_browser = Some(close_browser);
+                // The caller owns its one reference.
+                RcImpl::new(table, made).cast()
+            }
+
+            unsafe extern "C" fn close_browser(host: *mut _cef_browser_host_t, force: ::std::os::raw::c_int) {
+                let made = &RcImpl::<_cef_browser_host_t, Made>::get(host).interface;
+                made.asked
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((made.id, force));
+            }
+
+            /// The browser `id`, whose host notes in `asked` that it was asked to close.
+            pub(super) fn made(id: i32, asked: &Asked) -> Browser {
+                // SAFETY: a table of optional function pointers and a size, for all of which zero is a value.
+                let mut table: _cef_browser_t = unsafe { std::mem::zeroed() };
+                table.get_identifier = Some(identifier);
+                table.get_host = Some(host);
+                let asked = Arc::clone(asked);
+                // The wrapper owns the one reference.
+                RcImpl::new(table, Made { id, asked })
+                    .cast::<_cef_browser_t>()
+                    .wrap_result()
+            }
+        }
+
+        // Called through the handler's C function table, as CEF calls it.
+        #[cfg(not(all(windows, target_arch = "x86")))]
+        #[test]
+        fn every_open_devtools_window_is_asked_to_close_and_let_go() {
+            let asked = browsers::Asked::default();
+            let windows = Arc::<DevToolsWindows>::default();
+            // One client for each window, as `show_devtools` makes them: DevTools of the page and DevTools of a popup.
+            let handler = || {
+                DevToolsClient::new(DevToolsSpan::new(Arc::clone(&windows)))
+                    .life_span_handler()
+                    .expect("the DevTools window is watched")
+            };
+            let (page, popup) = (handler(), handler());
+            let [mut first, mut second, mut third] = [1, 2, 3].map(|id| browsers::made(id, &asked));
+            page.on_after_created(Some(&mut first));
+            popup.on_after_created(Some(&mut second));
             // DevTools on DevTools: CEF hands the new window the client of the one it inspects.
-            handler.on_after_created(None);
-            assert_eq!(windows.open(), 2);
-            assert_eq!(handler.do_close(None), 0, "a window of its own closes as CEF does it");
-            handler.on_before_close(None);
-            handler.on_before_close(None);
+            popup.on_after_created(Some(&mut third));
+            assert_eq!(windows.open(), 3);
+            assert_eq!(popup.do_close(None), 0, "a window of its own closes as CEF does it");
+
+            page.on_before_close(Some(&mut first));
+            assert_eq!(windows.open(), 2, "somebody closed the first one");
+            windows.close();
+            assert_eq!(
+                *asked.lock().unwrap_or_else(PoisonError::into_inner),
+                [(2, 0), (3, 0)],
+                "both that are open are asked, and their pages may still be left in order"
+            );
+            assert_eq!(windows.open(), 2, "a window counts until its page is gone");
+
+            popup.on_before_close(Some(&mut second));
+            assert_eq!(windows.open(), 1);
+            windows.forget();
             assert_eq!(windows.open(), 0);
+            drop((first, second, third));
+            assert_eq!(
+                Arc::strong_count(&asked),
+                1,
+                "no reference to a browser is left when CEF shuts down"
+            );
         }
 
         #[test]
