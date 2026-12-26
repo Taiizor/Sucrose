@@ -920,12 +920,44 @@ mod tests {
         for os in ["windows", "linux"] {
             assert_eq!(rule_hint_key(RuleCondition::BatterySaver, os), None, "{os}");
         }
-        // No other rule has a line of its own yet.
+        // Besides this row, only those of the two rules that follow lists and Screen Sharing have a line.
+        let lined = [
+            RuleCondition::BatterySaver,
+            RuleCondition::Remote,
+            RuleCondition::Virtual,
+        ];
         for rule in RULES {
-            if rule != RuleCondition::BatterySaver {
-                assert_eq!(rule_hint_key(rule, "macos"), None, "{rule:?}");
+            assert_eq!(
+                rule_hint_key(rule, "macos").is_some(),
+                lined.contains(&rule),
+                "{rule:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_remote_and_virtual_rows_say_what_they_cover_on_macos_only() {
+        for (rule, text) in [
+            (
+                RuleCondition::Remote,
+                "On macOS this also covers remote tools such as AnyDesk, TeamViewer, RustDesk and VNC viewers, and \
+                 macOS Screen Sharing.",
+            ),
+            (
+                RuleCondition::Virtual,
+                "On macOS this also covers virtual machine apps such as Parallels, VMware Fusion, UTM and VirtualBox.",
+            ),
+        ] {
+            let key = rule_hint_key(rule, "macos").expect("the row has its line");
+            assert_eq!(&*tr(key), text);
+            for os in ["windows", "linux"] {
+                assert_eq!(rule_hint_key(rule, os), None, "{os}");
             }
         }
+        assert_eq!(
+            rule_hint_key(RuleCondition::BatterySaver, "macos"),
+            Some("Portal.PerformanceSettingPage.LowPowerHint")
+        );
     }
 
     #[test]

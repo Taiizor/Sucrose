@@ -1685,6 +1685,39 @@ mod tests {
     }
 
     #[test]
+    fn an_awaited_translation_is_told_from_any_other_problem() {
+        let awaited = ["Portal.Example.New", "Setup.Example."];
+        let missing = "is missing (a Rust-only language file has every key of the English file)";
+        // A translation file of the Portal or of the setup lacking a listed key, whole or by prefix, is awaited.
+        for line in [
+            format!("sucrose.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.zh.yml: Portal.Example.New {missing}"),
+            format!("setup.zh.yml: Setup.Example.Notice {missing}"),
+            format!("setup.de.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(is_awaiting_translation(&line, &awaited), "{line}");
+        }
+        // Another file, another key, another message, a language that is not one, or a line without a file part is not.
+        for line in [
+            format!("service.ar.yml: Portal.Example.New {missing}"),
+            format!("legacy.ar.yml: Portal.Example.New {missing}"),
+            format!("sucrose.en.yml: Portal.Example.New {missing}"),
+            format!("setup.en.yml: Setup.Example.Notice {missing}"),
+            format!("sucrose.ar.yml: Portal.LibraryPage.TryAgain {missing}"),
+            "sucrose.ar.yml: Portal.Example.New has an empty text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New is the English text".to_owned(),
+            "sucrose.ar.yml: Portal.Example.New lacks the placeholder {0}".to_owned(),
+            format!("sucrose.arx.yml: Portal.Example.New {missing}"),
+            format!("sucrose.a.yml: Portal.Example.New {missing}"),
+            format!("sucrose.ar.yaml: Portal.Example.New {missing}"),
+            format!("Portal.Example.New {missing}"),
+            format!("apps/sucrose-portal/translation-review.yml: Portal.Example.New {missing}"),
+        ] {
+            assert!(!is_awaiting_translation(&line, &awaited), "{line}");
+        }
+    }
+
+    #[test]
     fn the_committed_locale_files_have_no_problem() {
         let root = workspace_root();
         for target in TARGETS {
