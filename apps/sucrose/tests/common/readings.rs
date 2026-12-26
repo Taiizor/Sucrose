@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeSet,
+    iter,
     panic::{AssertUnwindSafe, catch_unwind},
     time::Duration,
 };
@@ -286,9 +287,14 @@ pub fn native_fullscreen_sticks(arch: &str, version: &str) -> bool {
     arch == "x86_64" && version.trim().split('.').next() == Some("26")
 }
 
-/// Whether the program at `path` may be ended to leave its full-screen Space: not one that macOS itself needs to show the
-/// desktop. The Dock is restarted on its own.
-pub fn may_be_ended_for_the_desktop(path: &str) -> bool {
+/// Whether the program `pid`, which the Dock calls `name`, may be ended to leave its full-screen Space, by `running`, every
+/// process as (id, parent, the path of its program).
+///
+/// The Dock's number is one it saved, and its program may be gone. The ids come round within a job (in run 51877372415 a
+/// fixture had 71202, and a renderer that started 55 minutes later 71024), so any other program can have it now: the file
+/// name of the program has to be `name`. Never ended are the test `own`, what started it (cargo, the runner's agent), what
+/// it started, and what macOS itself needs to show the desktop. The Dock is restarted on its own.
+pub fn may_be_ended_for_the_desktop(name: &str, pid: u32, own: u32, running: &[(u32, u32, String)]) -> bool {
     const DESKTOP: [&str; 7] = [
         "ControlCenter",
         "Dock",
@@ -298,5 +304,16 @@ pub fn may_be_ended_for_the_desktop(path: &str) -> bool {
         "WindowServer",
         "loginwindow",
     ];
-    !DESKTOP.contains(&path.rsplit('/').next().unwrap_or(path))
+    let known = |pid: u32| running.iter().find(|(id, ..)| *id == pid);
+    let Some((_, _, path)) = known(pid) else {
+        return false;
+    };
+    let program = path.rsplit('/').next().unwrap_or(path);
+    // Whether `from` is `to` or was started by it, however many programs lie between them.
+    let comes_from = |from: u32, to: u32| {
+        iter::successors(Some(from), |pid| known(*pid).map(|(_, parent, _)| *parent))
+            .take(64)
+            .any(|pid| pid == to)
+    };
+    program == name && !DESKTOP.contains(&program) && !comes_from(own, pid) && !comes_from(pid, own)
 }

@@ -42,7 +42,7 @@ use sucrose_platform::{
 pub use super::readings::{STEP_MS, STEPS};
 use super::readings::{
     launch_services_entries, may_be_ended_for_the_desktop, no_portal_is_connected, nothing_started,
-    programs_of_the_space_shown, step_of,
+    programs_of_the_space_shown, run_each, step_of,
 };
 
 /// The bound of every wait for a log line; a run that works goes on as soon as the line is there. Wide, because a hosted
@@ -342,12 +342,32 @@ const DESKTOP_BACK_LIMIT: Duration = Duration::from_secs(20);
 /// only one above the wallpaper was the Dock's, as on a full-screen Space without a window. The fixture's own window, which
 /// that image left halfway into full screen, is the likely source and no longer shown there
 /// ([`native_fullscreen_sticks`](super::readings::native_fullscreen_sticks)), but that is not proven: every time is a
-/// warning of the job with what the Dock and the window server say about it. The test goes on either way.
+/// warning of the job with what the Dock and the window server say about it. The test goes on either way, also when the
+/// fixture or a tool of macOS does not answer.
 pub fn desktop_in_front(before: &str) {
     let set = |name: &str, value: &str| env::var(name).is_ok_and(|read| read == value);
     if !set(DESKTOP_CHECK, "1") || !set("CI", "true") {
         return;
     }
+    // A fixture that does not answer costs up to a minute, and every later test of this program would pay it again.
+    static NOT_CHECKED: AtomicBool = AtomicBool::new(false);
+    if NOT_CHECKED.load(Ordering::SeqCst) {
+        return;
+    }
+    run_each(
+        &[before],
+        |before| bring_the_desktop_back(before),
+        |before, said| {
+            NOT_CHECKED.store(true, Ordering::SeqCst);
+            desktop_warning(&format!(
+                "the desktop was not checked before {before}, nor is it before the later tests of this program: {said}"
+            ));
+        },
+    );
+}
+
+/// What [`desktop_in_front`] does. It panics when the fixture or a tool does not answer.
+fn bring_the_desktop_back(before: &str) {
     // What did not help once costs a minute, and every later test of this program would pay it again.
     static GIVEN_UP: AtomicBool = AtomicBool::new(false);
     let mut fixture = Fixture::start();
@@ -377,8 +397,7 @@ pub fn desktop_in_front(before: &str) {
     let running = process_table();
     let mut ended = Vec::new();
     for (name, pid) in &owners {
-        let program = running.iter().find(|(running, ..)| running == pid);
-        if program.is_some_and(|(_, _, path)| may_be_ended_for_the_desktop(path)) {
+        if may_be_ended_for_the_desktop(name, *pid, process::id(), &running) {
             send_signal(*pid, "-9");
             ended.push(format!("{name} [{pid}]"));
         }

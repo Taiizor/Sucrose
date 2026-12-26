@@ -510,6 +510,59 @@ fn a_full_screen_space_names_its_programs_and_a_desktop_names_none() {
 }
 
 #[test]
+fn only_the_program_the_dock_names_is_ended() {
+    const TEST: u32 = 900;
+    let running: Vec<(u32, u32, String)> = [
+        (0, 0, "kernel_task"),
+        (1, 0, "/sbin/launchd"),
+        (340, 1, "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"),
+        (341, 1, "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"),
+        (
+            342,
+            1,
+            "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+        ),
+        (
+            727,
+            1,
+            "/System/Library/CoreServices/Setup Assistant.app/Contents/MacOS/Setup Assistant",
+        ),
+        // The runner's agent, cargo, the test and what it started.
+        (500, 1, "/Users/runner/actions-runner/bin/Runner.Worker"),
+        (800, 500, "cargo"),
+        (TEST, 800, "/work/target/debug/deps/macos_engines-0123456789abcdef"),
+        (901, TEST, "/work/target/debug/examples/macos_fixture"),
+        (902, TEST, "/work/target/debug/sucrose"),
+        (903, 902, "/work/target/debug/sucrose"),
+        // The fixture of a test that was killed.
+        (650, 1, "/work/target/debug/examples/macos_fixture"),
+    ]
+    .map(|(pid, parent, path)| (pid, parent, path.to_owned()))
+    .to_vec();
+    let ended = |name: &str, pid: u32| may_be_ended_for_the_desktop(name, pid, TEST, &running);
+
+    assert!(ended("Setup Assistant", 727));
+    assert!(ended("macos_fixture", 650));
+    for (name, pid) in [("Finder", 340), ("Dock", 341), ("loginwindow", 342)] {
+        assert!(!ended(name, pid), "the desktop needs {name}");
+    }
+    // The program is gone, and nothing or another one has its id now.
+    assert!(!ended("macos_fixture", 71_202));
+    assert!(!ended("macos_fixture", 727) && !ended("?", 727));
+    // The test, what it runs in and what it runs, also under their own names.
+    for (name, pid) in [
+        ("launchd", 1),
+        ("Runner.Worker", 500),
+        ("cargo", 800),
+        ("macos_engines-0123456789abcdef", TEST),
+        ("macos_fixture", 901),
+        ("sucrose", 903),
+    ] {
+        assert!(!ended(name, pid), "{name} belongs to the test");
+    }
+}
+
+#[test]
 fn native_fullscreen_is_left_out_on_one_image_only() {
     assert!(native_fullscreen_sticks("x86_64", "26.7.3"));
     assert!(native_fullscreen_sticks("x86_64", "26.0\n"));
@@ -522,18 +575,4 @@ fn native_fullscreen_is_left_out_on_one_image_only() {
     ] {
         assert!(!native_fullscreen_sticks(arch, version), "{arch} {version}");
     }
-}
-
-#[test]
-fn no_program_the_desktop_needs_is_ended() {
-    let core = "/System/Library/CoreServices";
-    for needed in [
-        format!("{core}/Dock.app/Contents/MacOS/Dock"),
-        format!("{core}/Finder.app/Contents/MacOS/Finder"),
-        format!("{core}/loginwindow.app/Contents/MacOS/loginwindow"),
-    ] {
-        assert!(!may_be_ended_for_the_desktop(&needed), "{needed}");
-    }
-    let assistant = format!("{core}/Setup Assistant.app/Contents/MacOS/Setup Assistant");
-    assert!(may_be_ended_for_the_desktop(&assistant));
 }
