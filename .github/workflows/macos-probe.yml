@@ -2514,6 +2514,9 @@ jobs:
           . "$RUNNER_TEMP/round-d.sh"
           forget kTCCServiceAudioCapture
           rows
+          # A question that an earlier step left on the screen would count as one of ProbeN's.
+          killall UserNotificationCenter
+          sleep 2
           mark "ProbeN, which never gets a row: preflight, then a tap nobody was asked for"
           check_app ProbeN preflight 15 1
           play "$RUNNER_TEMP/tone.wav"
