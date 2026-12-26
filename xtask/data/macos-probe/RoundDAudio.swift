@@ -2,7 +2,8 @@
 // 06-CONTEXT D-09, D-10, D-12, D-43 and D-62).
 //
 // It answers, on the GitHub-hosted macOS images, what a Core Audio process tap gives a program that is allowed, refused
-// or was never asked. It is not product code, it is not built by Cargo and it is not a flag of any Sucrose binary. Only
+// or was never asked, which programs macOS lists as playing sound, and it is the player that the now playing adapter
+// reads. It is not product code, it is not built by Cargo and it is not a flag of any Sucrose binary. Only
 // .github/workflows/macos-probe.yml compiles it (swiftc) and runs it: one process per check, each under a time limit,
 // as a plain program and as the throwaway apps ProbeD.app and ProbeN.app.
 //
@@ -12,6 +13,9 @@
 //     round-d-audio tap <seconds> [pid ...]       a tap of the whole Mac (with pids: of those processes), peak per second
 //     round-d-audio look <seconds>                preflight and a tap without a device once a second, then "tap 3"
 //     round-d-audio tone <file> <seconds> <gain>  a WAV file of 440 Hz
+//     round-d-audio processes                     the programs Core Audio lists, with who plays
+//     round-d-audio player webkit|avplayer|paused <file> <seconds>   plays a file and lists who plays
+//     round-d-audio nowplaying <seconds>          a player that publishes what it plays to macOS
 //
 // Options: "--out <stem>" for an app opened by macOS, which has neither a terminal nor the shell's variables: the process
 // id goes to <stem>.pid first, the facts so far to <stem>.partial, the object to <stem>.json and the notes to
@@ -25,11 +29,14 @@
 // functions Apple does not document (06-CONTEXT D-64 (2)) are looked up before use; a missing one is printed as
 // "missing".
 
+import AVFoundation
 import AppKit
 import CoreAudio
 import CoreGraphics
 import Darwin
 import Foundation
+import MediaPlayer
+import WebKit
 
 typealias JSON = [String: Any]
 
@@ -736,11 +743,273 @@ func writeTone(_ path: String, seconds: Double, gain: Double) throws -> Int {
     return data.count
 }
 
+// MARK: - Which programs play
+
+// Every process object Core Audio knows: pid, program, bundle id, whether its output runs, parent and responsible pid.
+func audioProcesses(_ report: Report) -> [JSON] {
+    var found: (OSStatus, [AudioObjectID]) = (0, [])
+    found = readObjects(systemObject, kAudioHardwarePropertyProcessObjectList)
+    if found.0 != noErr {
+        report.set("list_status", Int(found.0))
+    }
+    return found.1.map { object -> JSON in
+        var pid = pid_t(0)
+        let pidStatus = readInto(object, kAudioProcessPropertyPID, &pid)
+        var output: UInt32 = 0
+        let outputStatus = readInto(object, kAudioProcessPropertyIsRunningOutput, &output)
+        var entry: JSON = [
+            "pid": Int(pid),
+            "bundle": readString(object, kAudioProcessPropertyBundleID) ?? "none",
+            "running_output": Int(output),
+        ]
+        if pidStatus != noErr || outputStatus != noErr {
+            entry["status"] = [Int(pidStatus), Int(outputStatus)]
+        }
+        if pid > 0 {
+            entry["program"] = (programPath(pid).map { ($0 as NSString).lastPathComponent }) ?? "unknown"
+            entry["parent"] = parentOf(pid).map { Int($0) } ?? -1
+            entry["responsible"] = responsible(pid).map { Int($0) } ?? -1
+        }
+        return entry
+    }
+}
+
+func checkProcesses(_ report: Report) {
+    let start = DispatchTime.now().uptimeNanoseconds
+    var list: [JSON] = []
+    report.call("kAudioHardwarePropertyProcessObjectList") {
+        list = audioProcesses(report)
+        return noErr
+    }
+    report.set("read_ms", Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+    report.set("count", list.count)
+    report.set("running", list.filter { ($0["running_output"] as? Int) == 1 })
+    report.set("processes", list)
+    report.set("preflight", preflight())
+}
+
+// How a listed process stands to the player.
+func relation(_ entry: JSON, own: pid_t, holder: pid_t?) -> String {
+    let pid = pid_t((entry["pid"] as? Int) ?? 0)
+    if pid == own {
+        return "self"
+    }
+    if pid > 0 && descends(pid, from: own) {
+        return "child"
+    }
+    if let holder = holder, (entry["responsible"] as? Int) == Int(holder) {
+        return "responsible"
+    }
+    return "neither"
+}
+
+@MainActor
+func startWebPlayer(_ report: Report, file: String) -> (NSWindow, WKWebView)? {
+    let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("round-d-player-\(getpid())")
+    let page = folder.appendingPathComponent("page.html")
+    let html = """
+        <!doctype html><meta charset="utf-8"><title>Probe page</title>
+        <audio id="sound" src="sound.wav" autoplay loop></audio>
+        <script>document.getElementById("sound").play().catch(function (e) { document.title = "refused " + e.name; });</script>
+        """
+    do {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: file), to: folder.appendingPathComponent("sound.wav"))
+        try html.write(to: page, atomically: true, encoding: .utf8)
+    } catch {
+        report.set("page_error", error.localizedDescription)
+        return nil
+    }
+    let configuration = WKWebViewConfiguration()
+    configuration.mediaTypesRequiringUserActionForPlayback = []
+    let frame = NSRect(x: 0, y: 0, width: 320, height: 240)
+    let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+    window.ignoresMouseEvents = true
+    let web = WKWebView(frame: frame, configuration: configuration)
+    window.contentView = web
+    window.orderFrontRegardless()
+    _ = web.loadFileURL(page, allowingReadAccessTo: folder)
+    return (window, web)
+}
+
+// What the page's audio element says: whether it is paused, its position, and the page's title.
+@MainActor
+func pageState(_ web: WKWebView) -> String {
+    let answer = Box()
+    web.evaluateJavaScript(
+        "var a = document.getElementById('sound'); a ? document.title + ' paused=' + a.paused + ' at=' + a.currentTime.toFixed(1) : 'no element'"
+    ) { result, error in
+        answer.text = (result as? String) ?? "no answer: \(error?.localizedDescription ?? "nothing")"
+    }
+    let deadline = Date(timeIntervalSinceNow: 1)
+    while answer.text == nil && Date() < deadline {
+        pump(0.05)
+    }
+    return answer.text ?? "no answer in 1 s"
+}
+
+final class Box: @unchecked Sendable {
+    var text: String?
+}
+
+// Plays the file for the given seconds and lists, once a second, the processes whose output runs.
+@MainActor
+func checkPlayer(_ report: Report, kind: String, file: String, seconds: Int) {
+    let own = getpid()
+    let holder = responsible(own)
+    report.set("kind", kind)
+    report.set("own_pid", Int(own))
+    report.set("own_responsible", holder.map { Int($0) } ?? -1)
+    report.set("own_responsible_program", holder.flatMap { programPath($0) } ?? "unknown")
+    let before = Set(
+        audioProcesses(report).filter { ($0["running_output"] as? Int) == 1 }.compactMap { $0["pid"] as? Int })
+    report.set("running_before", before.sorted())
+
+    var web: (NSWindow, WKWebView)?
+    var player: AVPlayer?
+    if kind == "webkit" {
+        web = startWebPlayer(report, file: file)
+    } else {
+        let made = AVPlayer(url: URL(fileURLWithPath: file))
+        made.play()
+        player = made
+    }
+
+    // The pause comes after the list of second 2, so both seconds before it show what carries the sound.
+    let pausedAt = 2
+    var ticks: [JSON] = []
+    var carriers: [Int: JSON] = [:]
+    var gone: Int?
+    for second in 1...max(seconds, 1) {
+        pump(1.0)
+        let list = audioProcesses(report)
+        var running: [JSON] = []
+        var mine: Any = NSNull()
+        for var entry in list {
+            entry["relation"] = relation(entry, own: own, holder: holder)
+            let pid = (entry["pid"] as? Int) ?? 0
+            if pid == Int(own) {
+                mine = entry
+            }
+            if (entry["running_output"] as? Int) == 1 {
+                running.append(entry)
+                // While it pauses nothing new is a carrier: only what ran while the file played counts.
+                if !before.contains(pid) && !(kind == "paused" && second > pausedAt) {
+                    carriers[pid] = entry
+                }
+            }
+        }
+        var tick: JSON = ["s": second, "running": running, "own": mine]
+        if let web = web {
+            tick["page"] = pageState(web.1)
+        }
+        if let player = player {
+            tick["player_s"] = player.currentTime().seconds
+            tick["player_rate"] = Double(player.rate)
+        }
+        ticks.append(tick)
+        report.set("seconds", ticks)
+        report.set("carriers", carriers.keys.sorted().map { carriers[$0]! })
+        if kind == "paused" && second > pausedAt && gone == nil && !carriers.isEmpty
+            && !running.contains(where: { carriers[($0["pid"] as? Int) ?? 0] != nil })
+        {
+            gone = second - pausedAt
+        }
+        if kind == "paused" && second == pausedAt {
+            player?.pause()
+            report.set("paused_at_s", second)
+        }
+    }
+    if kind == "paused" {
+        if carriers.isEmpty {
+            report.set("flag_gone_after_pause_s", "nothing ran before the pause")
+        } else if let gone = gone {
+            report.set("flag_gone_after_pause_s", gone)
+        } else {
+            report.set("flag_gone_after_pause_s", "stays")
+        }
+    }
+    player?.pause()
+    web?.0.orderOut(nil)
+    try? FileManager.default.removeItem(
+        atPath: NSTemporaryDirectory() + "round-d-player-\(getpid())")
+}
+
+// MARK: - The player the now playing adapter reads
+
+// Made outside the main actor: MediaPlayer calls both handlers on threads of its own.
+func probeArtwork() -> MPMediaItemArtwork {
+    let size = NSSize(width: 64, height: 64)
+    let image = NSImage(size: size, flipped: false) { rect in
+        NSColor.systemOrange.setFill()
+        rect.fill()
+        return true
+    }
+    return MPMediaItemArtwork(boundsSize: size) { _ in image }
+}
+
+// AVPlayer belongs to the main actor, so a handler hands its call to the main queue.
+func answerCommands(_ player: AVPlayer) {
+    let commands = MPRemoteCommandCenter.shared()
+    _ = commands.playCommand.addTarget { _ in
+        DispatchQueue.main.async { player.play() }
+        return .success
+    }
+    _ = commands.pauseCommand.addTarget { _ in
+        DispatchQueue.main.async { player.pause() }
+        return .success
+    }
+}
+
+// An application that plays a tone and publishes it as the adapter's test client does (NowPlayingTest.m), without a
+// service identifier: the adapter leaves out what carries its test client's.
+@MainActor
+func checkNowPlaying(_ report: Report, seconds: Int) {
+    let tone = NSTemporaryDirectory() + "round-d-nowplaying-\(getpid()).wav"
+    defer { try? FileManager.default.removeItem(atPath: tone) }
+    do {
+        _ = try writeTone(tone, seconds: Double(seconds + 5), gain: 0.2)
+    } catch {
+        report.set("tone_error", error.localizedDescription)
+        return
+    }
+    let player = AVPlayer(url: URL(fileURLWithPath: tone))
+    answerCommands(player)
+    player.play()
+    let center = MPNowPlayingInfoCenter.default()
+    let info: [String: Any] = [
+        MPMediaItemPropertyTitle: "Probe",
+        MPMediaItemPropertyAlbumTitle: "Probe album",
+        MPMediaItemPropertyArtist: "Probe artist",
+        MPMediaItemPropertyPlaybackDuration: Double(seconds + 5),
+        MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
+        MPNowPlayingInfoPropertyCurrentPlaybackDate: Date(),
+        MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+        MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
+        MPMediaItemPropertyArtwork: probeArtwork(),
+    ]
+    center.playbackState = .playing
+    center.nowPlayingInfo = info
+    report.set("published", "Probe")
+    report.set("playback_state", Int(center.playbackState.rawValue))
+    pump(Double(seconds))
+    report.set("player_s", player.currentTime().seconds)
+    report.set("player_rate", Double(player.rate))
+    report.set("keys", (center.nowPlayingInfo ?? [:]).keys.sorted())
+    center.playbackState = .stopped
+    center.nowPlayingInfo = nil
+    player.pause()
+    pump(0.5)
+}
+
 // MARK: - Main
 
 func usage() -> Int32 {
     note("usage: round-d-audio devices|responsible|preflight <s>|tap <s> [pid ...]|look <s>|tone <file> <s> <gain>")
-    note("       [--watch <s>] [--out <stem>]")
+    note("       |processes|player webkit|avplayer|paused <file> <s>|nowplaying <s>  [--watch <s>] [--out <stem>]")
     return 2
 }
 
@@ -819,6 +1088,26 @@ func run(_ raw: [String]) -> Int32 {
         } catch {
             report.set("error", error.localizedDescription)
         }
+    case "processes":
+        supervise(report, watch: watch ?? 20, application: application) { checkProcesses(report) }
+    case "player":
+        guard rest.count == 3, ["webkit", "avplayer", "paused"].contains(rest[0]), let seconds = Int(rest[2]) else {
+            return usage()
+        }
+        if !application {
+            startApplication()
+        }
+        startWatchdog(report, seconds: watch ?? Double(seconds + 25))
+        checkPlayer(report, kind: rest[0], file: rest[1], seconds: seconds)
+    case "nowplaying":
+        guard let seconds = rest.first.flatMap({ Int($0) }) else {
+            return usage()
+        }
+        if !application {
+            startApplication()
+        }
+        startWatchdog(report, seconds: watch ?? Double(seconds + 20))
+        checkNowPlaying(report, seconds: seconds)
     default:
         return usage()
     }

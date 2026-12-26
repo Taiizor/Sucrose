@@ -10,7 +10,9 @@ name: macOS probe
 # Job `round_d` (plans 06-52 to 06-54): the facts Round D depends on. Its part of 06-52 asks what a Core Audio tap gives
 # a program that is allowed, refused, refused and then allowed, or never asked. Its steps write rows into the permission
 # databases of the throwaway runner and remove them again (06-CONTEXT D-62 and D-66); no program of the repository does.
-# The tap that nobody was asked for is the last check, because macOS's question can stay on the screen.
+# The tap that nobody was asked for is the last check, because macOS's question can stay on the screen. It also lists the
+# programs that play sound and tries the now playing reader: mediaremote-adapter v0.9.1, downloaded from
+# codeload.github.com, checked against a pinned SHA256 before it is opened and compiled on the runner.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json, round-c.jsonl and
 # round-d.jsonl.
 # `probe`, `round_b` and `round_c` no longer run: their verdicts are written down in 06-PROBE.md.
@@ -1498,6 +1500,8 @@ jobs:
           . "$RUNNER_TEMP/round-d.sh"
           forget kTCCServiceAudioCapture
           rows
+          mark "the list before anything plays and before any permission row is written"
+          check round-d-audio processes 30
           check round-d-audio devices 20
           if python3 -I "$RUNNER_TEMP/round-d.py" empty "$OUT/check-$LABEL"; then
             fact "no audio device: coreaudiod is started again, once"
@@ -1509,6 +1513,29 @@ jobs:
           check round-d-audio tone 30 "$RUNNER_TEMP/silence.wav" 120 0
           check round-d-audio responsible 30
           check_app ProbeD responsible 40
+      # No row has been written yet, so the list is shown to need none.
+      - name: "Check: the programs that play sound"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          mark "while afplay plays"
+          play "$RUNNER_TEMP/tone.wav"
+          sleep 3
+          check round-d-audio processes 30
+          hush
+          sleep 3
+          mark "right after the alert sound"
+          osascript -e beep
+          check round-d-audio processes 30
+          mark "players: each sounding process beside the player and its responsible program"
+          check round-d-audio player 40 avplayer "$RUNNER_TEMP/tone.wav" 8
+          check round-d-audio player 50 paused "$RUNNER_TEMP/tone.wav" 20
+          check round-d-audio player 40 webkit "$RUNNER_TEMP/tone.wav" 10
+          check_app ProbeD player 40 avplayer "$RUNNER_TEMP/tone.wav" 8
+          check_app ProbeD player 40 webkit "$RUNNER_TEMP/tone.wav" 10
+          rows
       - name: "Check: the preflight answer before and after a row"
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -1708,6 +1735,170 @@ jobs:
           rows
           hush
           forget kTCCServiceAudioCapture
+      # The private reader of now playing, pinned by commit and SHA256 and compiled here with clang alone
+      # (06-CONTEXT D-43 and D-64 (10)). Its player is a program of this probe, never the adapter's test client.
+      - name: "Check: the now playing adapter"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          . "$RUNNER_TEMP/round-d.sh"
+          folder="$RUNNER_TEMP/mra"
+          mkdir -p "$folder"
+          archive="$folder/mra.tar.gz"
+          pinned=bccf5d8b06592c55385f804e9a55b36d45feffdc801f7e4733f40a9e571d3e26
+          limited 90 curl --proto '=https' --tlsv1.2 -sSfL --retry 2 -A probe -o "$archive" \
+            https://codeload.github.com/ungive/mediaremote-adapter/tar.gz/ca788dc4375c50433e64c7891a8002eda2018a3d
+          got=$(shasum -a 256 "$archive" | cut -d ' ' -f 1)
+          if [ "$got" != "$pinned" ]; then
+            fact "media: the SHA256 of the archive is ${got:-missing}, not the pinned one: nothing is opened"
+            exit 0
+          fi
+          tar -xzf "$archive" -C "$folder"
+          source="$folder/mediaremote-adapter-ca788dc4375c50433e64c7891a8002eda2018a3d"
+          framework="$folder/MediaRemoteAdapter.framework"
+          client="$folder/MediaRemoteAdapterTestClient"
+          mkdir -p "$framework/Versions/A/Resources"
+          cd "$source"
+          clang -dynamiclib -fobjc-arc -fvisibility=default -arch arm64 -arch x86_64 -mmacosx-version-min=14.2 \
+            -Iinclude -Isrc src/adapter/commands.m src/adapter/env.m src/adapter/get.m src/adapter/globals.m \
+            src/adapter/keys.m src/adapter/now_playing.m src/adapter/repeat.m src/adapter/seek.m src/adapter/send.m \
+            src/adapter/shuffle.m src/adapter/speed.m src/adapter/stream.m src/adapter/test.m \
+            src/private/MediaRemote.m src/utility/Debounce.m src/utility/helpers.m \
+            -framework Foundation -framework AppKit -framework UniformTypeIdentifiers \
+            -install_name @rpath/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter \
+            -o "$framework/Versions/A/MediaRemoteAdapter" 2>&1 | tee "$OUT/compile-media-adapter.log"
+          cat > "$framework/Versions/A/Resources/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>com.vandenbe.MediaRemoteAdapter</string>
+            <key>CFBundleName</key><string>MediaRemoteAdapter</string>
+            <key>CFBundleExecutable</key><string>MediaRemoteAdapter</string>
+            <key>CFBundlePackageType</key><string>FMWK</string>
+            <key>CFBundleVersion</key><string>0.9.1</string>
+            <key>CFBundleShortVersionString</key><string>0.9.1</string>
+          </dict></plist>
+          PLIST
+          ln -s A "$framework/Versions/Current"
+          ln -s Versions/Current/MediaRemoteAdapter "$framework/MediaRemoteAdapter"
+          ln -s Versions/Current/Resources "$framework/Resources"
+          codesign --force -s - "$framework"
+          clang -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min=14.2 -Isrc/test src/test/main.m \
+            src/test/NowPlayingTest.m -framework Foundation -framework MediaPlayer -o "$client" \
+            2>&1 | tee "$OUT/compile-media-client.log"
+          codesign --force -s - "$client"
+          if [ ! -s "$framework/Versions/A/MediaRemoteAdapter" ] || [ ! -x "$client" ]; then
+            fact "media: the adapter or its test client did not compile"
+          fi
+          cd "$OUT"
+          # media.py <file>: what the reader printed, with the artwork as its length, and one line of what it held.
+          cat > "$RUNNER_TEMP/media.py" <<'PY'
+          import json
+          import sys
+
+          merged, held, titles, lines, artwork = {}, {}, [], 0, 0
+          with open(sys.argv[1], encoding="utf-8", errors="replace") as handle:
+              for line in handle:
+                  try:
+                      value = json.loads(line)
+                  except ValueError:
+                      print(line.rstrip()[:2000])
+                      continue
+                  lines += 1
+                  payload = value.get("payload", value) if isinstance(value, dict) else None
+                  if isinstance(payload, dict):
+                      data = payload.get("artworkData")
+                      if isinstance(data, str):
+                          artwork = len(data)
+                          payload["artworkData"] = "<%d characters>" % len(data)
+                      if value.get("diff"):
+                          merged.update(payload)
+                      else:
+                          merged = dict(payload)
+                      if merged.get("title"):
+                          held = dict(merged)
+                          if merged["title"] not in titles:
+                              titles.append(merged["title"])
+                  print(json.dumps(value, sort_keys=True))
+          print("summary: lines=%d title=%s bundle=%s parent=%s playing=%s artwork=%d" % (
+              lines, "+".join(titles) or "empty", held.get("bundleIdentifier") or "none",
+              held.get("parentApplicationBundleIdentifier") or "none", held.get("playing"), artwork))
+          PY
+          script="$source/bin/mediaremote-adapter.pl"
+          unset PERL5LIB PERL5OPT
+          # said <label>: the output of one run into media-<label>.log, its last line as a fact.
+          said() {
+            python3 -I "$RUNNER_TEMP/media.py" "$RUNNER_TEMP/media-$1.raw" | tee -a "$OUT/media-$1.log"
+            fact "media $1: $(tail -n 1 "$OUT/media-$1.log")"
+          }
+          # once <label> <command...>: at most 15 s, with its exit code and its seconds.
+          once() {
+            local label=$1 start
+            shift
+            start=$(python3 -I -c 'import time; print(time.time())')
+            limited 15 "$@" > "$RUNNER_TEMP/media-$label.raw" 2> "$OUT/media-$label.log"
+            fact "media $label: exit $LIMITED_STATUS after $(python3 -I -c \
+              'import sys, time; print("%.1f" % (time.time() - float(sys.argv[1])))' "$start")s"
+            said "$label"
+          }
+          # stream_for <label>: the stream for 12 s, then SIGTERM, as the service will end it.
+          stream_for() {
+            local label=$1 pid status=0
+            /usr/bin/perl "$script" "$framework" stream --micros > "$RUNNER_TEMP/media-$label.raw" \
+              2> "$OUT/media-$label.log" &
+            pid=$!
+            sleep 12
+            if ! kill -TERM "$pid" 2>/dev/null; then
+              fact "media $label: the stream ended by itself"
+            fi
+            sleep 2
+            if kill -0 "$pid" 2>/dev/null; then
+              fact "media $label: the stream did not end on SIGTERM"
+              kill -9 "$pid"
+            fi
+            wait "$pid" || status=$?
+            fact "media $label: exit $status"
+            said "$label"
+          }
+          mark "media: test with no player of the probe"
+          once test /usr/bin/perl "$script" "$framework" "$client" test
+          mark "media: the player as a plain program from the shell"
+          check round-d-audio nowplaying 60 30 &
+          background=$!
+          sleep 6
+          once get-tool /usr/bin/perl "$script" "$framework" get --micros
+          stream_for stream-tool
+          wait "$background"
+          mark "media: the player in ProbeD.app"
+          check_app ProbeD nowplaying 60 30 &
+          background=$!
+          sleep 6
+          once get-app /usr/bin/perl "$script" "$framework" get --micros
+          stream_for stream-app
+          wait "$background"
+          mark "media: a page of ProbeD.app is the only player"
+          check_app ProbeD player 60 webkit "$RUNNER_TEMP/tone.wav" 30 &
+          background=$!
+          sleep 6
+          once get-page /usr/bin/perl "$script" "$framework" get --micros
+          stream_for stream-page
+          wait "$background"
+          mark "media: test without perl"
+          once test-without-perl /usr/local/no-such-folder/perl "$script" "$framework" "$client" test
+          mark "media: the stream after its parent shell was killed"
+          bash -c '/usr/bin/perl "$0" "$1" stream --micros > /dev/null 2>&1; true' "$script" "$framework" &
+          parent=$!
+          sleep 4
+          fact "media: processes before the parent is killed: $(pgrep -f mediaremote-adapter.pl | wc -l | tr -d ' ')"
+          kill -9 "$parent"
+          sleep 5
+          if pgrep -f mediaremote-adapter.pl > /dev/null; then
+            fact "media orphan: stays"
+            pkill -9 -f mediaremote-adapter.pl
+          else
+            fact "media orphan: ends"
+          fi
       # The steps of plans 06-53 and 06-54 go here, before the last check: a question that nobody answers can stay on
       # the screen and hold up Core Audio for as long as it stands.
       - name: "Check: the tap before anybody was asked"
