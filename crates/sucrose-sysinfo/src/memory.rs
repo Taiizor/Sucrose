@@ -135,7 +135,9 @@ fn read() -> Result<MemoryStatus, SysInfoError> {
     let failed = |call, message: String| SysInfoError::Os { call, message };
     let memsize = mac_sysctl::number(c"hw.memsize")
         .ok_or_else(|| failed("sysctlbyname", "hw.memsize gives no number".to_owned()))?;
-    // The counts are in the kernel's pages. Under Rosetta the pages of the process are four times smaller.
+    // The counts are in the kernel's pages. Under Rosetta the pages of the process are four times smaller, but this variable
+    // is the kernel's size there too: the system library fills it from the kernel's page shift in an Intel process as well
+    // (`mach_init_doit` in XNU's libsyscall/mach/mach_init.c), and Apple's vm_stat multiplies the same counts by it.
     // SAFETY: a variable of the system library that is set before the program runs and never written again.
     let page_size = unsafe { vm_kernel_page_size } as u64;
 

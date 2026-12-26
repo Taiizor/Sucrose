@@ -1310,12 +1310,12 @@ mod tests {
             assert_eq!(value["State"], true);
             assert!(!text.contains('\n'), "compact, as the legacy payload");
         }
-        // Only the State is compared: the group holds the volumes' serial numbers, which no message may print.
+        // Only the State is compared: the storage group holds the volumes' serial numbers, which no message may print.
         #[cfg(target_os = "macos")]
-        {
-            let text = sample(DataGroup::Storage).expect("the storage group reads");
+        for group in [DataGroup::Memory, DataGroup::Processor, DataGroup::Storage] {
+            let text = sample(group).unwrap_or_else(|| panic!("the group {group:?} reads"));
             let value: serde_json::Value = serde_json::from_str(&text).expect("JSON");
-            assert_eq!(value["State"], true);
+            assert_eq!(value["State"], true, "{group:?}");
         }
     }
 
