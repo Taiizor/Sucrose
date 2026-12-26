@@ -788,15 +788,18 @@ let inputPage = """
     var seen = [], counts = {}, hovered = false, dragged = false;
     var box = document.getElementById('box');
     function keep(e) {
-      var name = e.type + (e.isTrusted ? '' : ':untrusted');
+      // WebKit fills e.buttons from the real mouse, which nobody holds here; e.which comes from the event itself.
+      var drag = e.type === 'mousemove' && e.which === 1;
+      var name = (drag ? 'dragmove' : e.type) + (e.isTrusted ? '' : ':untrusted');
       counts[name] = (counts[name] || 0) + 1;
       var hover = box.matches(':hover');
-      if (hover) { hovered = true; }
-      if (e.isTrusted && e.type === 'mousemove' && (e.buttons & 1)) { dragged = true; }
+      // Only a move without a button proves hover: a press sets :hover by itself, before the mouseover it sends first.
+      if (hover && e.isTrusted && e.type === 'mousemove' && !drag) { hovered = true; }
+      if (e.isTrusted && drag) { dragged = true; }
       if (counts[name] > 4) { return; }
       seen.push({type: e.type, trusted: e.isTrusted, target: e.target.id || e.target.nodeName, buttons: e.buttons,
-        button: e.button, x: e.clientX, y: e.clientY, dx: e.deltaX, dy: e.deltaY, key: e.key, code: e.code,
-        hover: hover});
+        which: e.which, button: e.button, x: e.clientX, y: e.clientY, dx: e.deltaX, dy: e.deltaY, key: e.key,
+        code: e.code, hover: hover});
     }
     ['mouseover', 'mousemove', 'mousedown', 'mouseup', 'click', 'contextmenu', 'wheel', 'keydown', 'keyup']
       .forEach(function (name) { document.addEventListener(name, keep, {capture: true, passive: true}); });
@@ -957,7 +960,8 @@ final class MenuWatch: NSObject {
     }
 }
 
-// The words of the events that reached the page as trusted, with hover and drag.
+// The words of the events that reached the page as trusted, with hover and drag. "mousemove" is a move without a button,
+// "dragmove" one with the left button of its own event.
 func trustedWords(_ report: String) -> [String] {
     guard let data = report.data(using: .utf8), let facts = (try? JSONSerialization.jsonObject(with: data)) as? JSON
     else {
