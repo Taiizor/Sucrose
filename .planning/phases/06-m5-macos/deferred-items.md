@@ -169,6 +169,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 
 - mpv does not always end its file within the second a close waits on macOS
   status: open
+  **Again (06-51):** run 51911142716, macos-latest: twice again, in the same two renderer logs; none on macos-15-intel or macos-26-intel.
   **What:** run 51877372415 (06-48), macos-latest (debug build, software renderer): `mpv did not end the file before the close waited_ms=1000` twice, in the renderer log of the app test `the_app_says_why_a_webm_plays_with_mpv` and of the engine test of the built-in player's WebM, which plays with mpv. In the second the end came as a stop a second later; the first logs no end at its log level. No error line followed and the renderers ended as usual. Not seen on macos-15-intel or macos-26-intel. Whether it happens with a GPU is not known.
 
 - CEF may shut down while a window that a page opened itself is still open
@@ -176,12 +177,14 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** read from the code for plan 06-48, not seen. `CefHost::close` (`crates/sucrose-engine-cef/src/browser.rs`) closes the DevTools windows and the wallpaper browser and waits for them; it neither closes nor waits for a popup the page opened with `window.open`. A DevTools window that was still open at `CefShutdown` crashed the renderer there (fixed in `cd219aab` and `a74731e6`), so a popup may do the same.
 
 - A CEF renderer with DevTools open crashed inside `CefShutdown` on macOS, and the fix has not run on a Mac
-  status: open (push 6 of Round C shows it)
+  status: resolved (push 6 of Round C)
+  **Resolved:** run 51911142716 (06-51, commit 0591b7ca): "No crash report of Sucrose (macOS)" is green on the three macOS legs, the artifacts hold no `.ips` file, `open_devtools_reaches_the_web_renderer` is ok and no log has a `the end with DevTools open` line.
   **What:** one crash report on each macOS leg of run 51877372415 (06-48), with every test green. `cd219aab` and `a74731e6` close DevTools before the browser; `3277ec70` fails a macOS leg on any crash report of Sucrose.
 
 - `macos-26-intel` showed a black screen in two runs of Round C
   status: open (the cause is likely, not proven)
   **What:** runs 51847276534 and 51877372415 (first attempt). The image never finishes entering a native full screen and seems to keep an empty black Space; since `5ccd8037` the tests show no full-screen window there, and a test looks for the desktop before it starts (`c9636794`, `c9d8d27c`).
+  **Not seen in push 6:** neither run (51901469026, 51911142716) has a `macOS desktop` warning on any leg, and macos-26-intel ran 104 minutes in the second with its pictures. Two runs do not prove the cause; the item stays open.
 
 - macOS makes no preview for a Video theme created in the Portal
   status: open (no round is named for it)
@@ -194,3 +197,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - Edge cases of Round C that no test covers on macOS
   status: open
   **What:** listed under the proof table of 06-VALIDATION.md as "flagged: not covered": a wrongly named file for mpv, libVLC, CEF and WKWebView; a renderer killed while it writes its web store; no internet and its return; a pause before the first frame for mpv, libVLC and CEF.
+
+- The window server once handed out a black copy of a wallpaper window, and a Heavy pause stayed at Light
+  status: resolved in code (`0591b7ca`); not exercised on a Mac
+  **What:** run 51901469026 (06-51, push 6), macos-26-intel, the built-in player, in `every_engine_rests_and_resumes_in_both_pauses`. macOS now looks three times, 300 ms apart (D-044). No log of run 51911142716 shows a second look, so only the unit test holds the path; the cause of the empty copy is not known.
