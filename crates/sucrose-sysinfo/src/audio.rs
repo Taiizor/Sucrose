@@ -16,6 +16,9 @@ use serde_json::{Map, Value, json};
 
 use crate::{SysInfoError, visualizer::Bands};
 
+#[cfg(any(target_os = "macos", test))]
+mod rebuild;
+
 /// How the samples of a captured packet are laid out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -132,6 +135,13 @@ pub fn audio_unavailable() -> Value {
 #[must_use]
 pub fn audio_unavailable_with(media: &Map<String, Value>) -> Value {
     payload(None, Some(media))
+}
+
+/// The Audio group of a capture that hears nothing: 128 zeros per array, and the media keys as they are.
+#[must_use]
+pub fn audio_silent_with(media: &Map<String, Value>) -> Value {
+    let _ = media;
+    audio_unavailable()
 }
 
 /// A running loopback capture of the default render device: a worker thread that keeps the latest bands.
@@ -712,6 +722,31 @@ mod tests {
 
         assert!(text.contains("\"PlaybackRate\":0.0"), "{text}");
         assert!(text.contains("\"EndTime\":0.0"), "{text}");
+    }
+
+    #[test]
+    fn a_silent_capture_still_gives_the_media_keys() {
+        let mut media = Map::new();
+        media.insert("State".to_owned(), json!(true));
+        media.insert("Title".to_owned(), json!("Song"));
+        let nothing_plays = crate::media_unavailable();
+
+        for (media, state) in [(&media, true), (&nothing_plays, false)] {
+            let value = audio_silent_with(media);
+
+            assert_eq!(keys(&value), KEYS);
+            assert_eq!(value["State"], state);
+            for key in ["Data", "DataLeft", "DataRight"] {
+                let array = value[key].as_array().expect("an array");
+                assert_eq!(array.len(), BAND_COUNT, "{key}");
+                assert!(array.iter().all(|band| band.as_f64() == Some(0.0)), "{key}");
+            }
+            for (name, given) in media {
+                if !matches!(name.as_str(), "Data" | "DataLeft" | "DataRight" | "ThumbnailString") {
+                    assert_eq!(&value[name.as_str()], given, "{name}");
+                }
+            }
+        }
     }
 
     #[test]

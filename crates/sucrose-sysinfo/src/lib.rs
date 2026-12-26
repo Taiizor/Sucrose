@@ -28,7 +28,7 @@ mod wmi_info;
 
 use serde_json::Value;
 
-pub use audio::{AudioCapture, audio_unavailable, audio_unavailable_with};
+pub use audio::{AudioCapture, audio_silent_with, audio_unavailable, audio_unavailable_with};
 pub use date::date_snapshot;
 pub use graphic::{GraphicSampler, GraphicTarget, graphic_unavailable, resolve_adapter, vendor_name};
 pub use media::{MediaSession, THUMBNAIL_TEXT_MAX, media_unavailable};
