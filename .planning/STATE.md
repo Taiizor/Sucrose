@@ -945,7 +945,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-52: the round_d step limits add up to 44 of the job's 60 minutes, so 06-53 and 06-54 keep theirs within about 15
 - [Phase 06]: [06-53]: Round D input probe is one program bundled as ProbeI.app and ProbeE.app, so their permission rows never reach ProbeD.app
 - [Phase 06]: [06-53]: The step limits of round_d (89 min) exceed its job limit of 60; the limits only bound a hung step, the real time is expected far under 60
-- [Phase 06]: [06-54]: Round D probe verdict (runs 51989344290 and 51997365085): no stop M, S or T; a desktop click beside an open Finder window reads like the window, so the precise focus way of D-13 goes to the maintainer before 06-68
+- [Phase 06]: [06-54]: Round D probe verdict (runs 51989344290 and 51997365085): no stop M, S or T; the third look (run 52011350663) shows that the Finder names the desktop once it has the focus (after a drag on it, not after a short posted click), so the precise focus way of D-13 is offered (06-68)
 - [Phase 06]: [06-54]: d_focus_live=yes rests on the posted com.apple.accessibility.api (row alone: no); 06-69 Task 1 starts, a real Mac shows that the System Settings switch brings it
 - [Phase 06]: 06-55: on macOS MemoryUsed is internal minus purgeable plus wired plus compressed pages; the virtual figures add the swap file that exists now (D-64 (9))
 - [Phase 06]: 06-55: the macOS memory, date and processor readers and the eight freed service tests run first at push 2 (06-58); MAC-03 stays open until 06-75
