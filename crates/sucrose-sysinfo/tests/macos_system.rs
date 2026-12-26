@@ -395,6 +395,11 @@ fn the_processes_of_this_user_are_listed() {
         paths.iter().all(|path| path.starts_with('/')),
         "a listed program has no path"
     );
+    // It runs as root only.
+    assert!(
+        !paths.iter().any(|path| path == "/sbin/launchd"),
+        "a program of another user is listed"
+    );
     assert!(session.is_ok(), "the session question has no answer: {session:?}");
 }
 

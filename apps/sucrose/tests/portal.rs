@@ -4936,14 +4936,17 @@ fn a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper() {
     wait_for_engine_starts_on_every_slot(&service, 1);
     let acted = |log: &str| log.lines().filter(|line| line.contains("rule active")).count();
 
-    for (program, condition, matched) in [
+    for (round, (program, condition, matched)) in [
         ("UTM", RuleCondition::Virtual, "virtual app matched"),
         ("AnyDesk", RuleCondition::Remote, "remote tool matched"),
-    ] {
-        let before = acted(&service_log(&service));
+    ]
+    .into_iter()
+    .enumerate()
+    {
         std::thread::sleep(QUIET);
         let log = service_log(&service);
-        assert_eq!(acted(&log), before, "a rule acts without the program {program}: {log}");
+        // One line for each program before this one: a rule that acted since the start of the service shows here.
+        assert_eq!(acted(&log), round, "a rule acts without the program {program}: {log}");
 
         let mut running = NamedProgram::start(&programs.0, program);
         let started = std::time::Instant::now();

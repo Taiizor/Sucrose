@@ -47,8 +47,9 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 /// The name the module logs under.
 const MODULE: &str = "process watch";
 
-/// What the log names an incoming Screen Sharing session.
-const SCREEN_SHARING: &str = "Screen Sharing";
+/// What the log names an incoming Screen Sharing session. "Screen Sharing" alone is the list entry of Apple's viewer, with
+/// which this Mac looks at another one.
+const SCREEN_SHARING: &str = "incoming Screen Sharing session";
 
 /// The adapters of the platform as the graphics load needs them.
 pub fn graphic_targets(adapters: &[sucrose_platform::GpuAdapter]) -> Vec<GraphicTarget> {
@@ -596,7 +597,7 @@ impl RealNetwork {
 struct LastMatch(Option<&'static str>);
 
 impl LastMatch {
-    /// Records `now` and returns whether it is a new entry; only a list entry is ever passed in.
+    /// Records `now` and returns whether it is a new entry; only a list entry or [`SCREEN_SHARING`] is ever passed in.
     fn changed(&mut self, now: Option<&'static str>) -> bool {
         let changed = self.0 != now;
         self.0 = now;
@@ -954,11 +955,14 @@ mod tests {
             ..Wants::default()
         };
 
-        // A session and no matching name: a remote tool, named "Screen Sharing" once.
+        // A session and no matching name: a remote tool, named once and not as Apple's viewer.
         let (remote_tool, log, asked) = session_passes(remote_only(), &["finder"], 3, |_| Ok(true));
         assert!(remote_tool);
         assert_eq!(asked, 3);
-        assert_eq!(log.count("remote tool matched name=\"Screen Sharing\""), 1);
+        assert_eq!(
+            log.count("remote tool matched name=\"incoming Screen Sharing session\""),
+            1
+        );
 
         // No session and no matching name.
         let (remote_tool, _, _) = session_passes(remote_only(), &["finder"], 3, |_| Ok(false));
