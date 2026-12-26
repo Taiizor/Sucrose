@@ -1,8 +1,9 @@
 //! The payload of each system data group against the legacy shape (`Data.cs`, docs/legacy/services.md section 1.2): the
 //! same keys in the same order with the same kinds of value, so a page written against the C# payload reads the same
-//! names. The tests that read the machine run on Windows; other systems report the providers as unsupported.
+//! names. The tests that read the machine run on Windows, those of Memory and Processor on macOS as well; a system without
+//! a provider reports it as unsupported.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::{thread, time::Duration};
 
 use serde_json::Value;
@@ -81,7 +82,7 @@ const BATTERY_KEYS: [&str; 22] = [
     "EstimatedChargeRemaining",
 ];
 /// The fields of the legacy `CoreSensor` struct, in declaration order (Newtonsoft writes fields that way).
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const CORE_KEYS: [&str; 7] = ["Index", "IsMax", "IsMin", "Now", "Name", "TypeText", "Type"];
 
 fn keys(value: &Value) -> Vec<&str> {
@@ -295,7 +296,7 @@ fn the_memory_group_has_the_legacy_keys_and_gib_values() {
     assert!(value["VirtualMemoryAvailable"].as_f64().is_some());
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn the_second_processor_sample_has_the_legacy_keys_and_consistent_figures() {
     let mut sampler = ProcessorSampler::new().expect("the processor counters open");
@@ -331,7 +332,7 @@ fn the_second_processor_sample_has_the_legacy_keys_and_consistent_figures() {
     assert_eq!(value["State"], true);
     assert!(
         value["Name"].as_str().is_some_and(|name| !name.is_empty()),
-        "the WMI name"
+        "the processor's name"
     );
     assert!(value["Core"].as_u64().is_some_and(|cores| cores >= 1));
     assert!(value["Thread"].as_u64().is_some_and(|threads| threads >= 1));
@@ -402,7 +403,7 @@ fn a_graphic_sampler_can_be_created_twice_in_one_process() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_processor_sampler_can_be_created_twice_in_one_process() {
     for _ in 0..2 {
@@ -410,7 +411,7 @@ fn a_processor_sampler_can_be_created_twice_in_one_process() {
         thread::sleep(Duration::from_millis(300));
         let value = sampler.sample();
         assert_eq!(keys(&value), PROCESSOR_KEYS);
-        // The sampler is dropped here, which must release its PDH query.
+        // The sampler is dropped here, which must release what it holds (on Windows its PDH query).
     }
 }
 
@@ -454,7 +455,7 @@ fn other_systems_report_the_memory_as_unsupported() {
     ));
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 #[test]
 fn other_systems_report_the_processor_as_unsupported() {
     assert!(matches!(

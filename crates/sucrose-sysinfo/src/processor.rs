@@ -1,6 +1,8 @@
 //! The Processor group: the legacy `GetProcessorInfo` object. The static fields (name, core and thread counts) come from
-//! WMI once; the load of the whole processor and of each logical processor comes from the PDH counter
-//! `Processor\% Processor Time`, read once a second, with the running minimum and maximum the legacy code keeps.
+//! WMI once on Windows and from `sysctl` on macOS. The load of the whole processor and of each logical processor comes
+//! from the PDH counter `Processor\% Processor Time`, on macOS from the tick counters of `host_processor_info`, read once
+//! a second, with the running minimum and maximum the legacy code keeps. The legacy counter type and number and the names
+//! `Core #n` are the same on both.
 
 use serde_json::{Value, json};
 
@@ -15,7 +17,7 @@ const COUNTER_TYPE_TEXT: &str = "Timer100NsInverse";
 /// Keeps the figures between samples and writes the legacy object. The load values are fed in; where they come from is
 /// the sampler's business.
 #[derive(Debug, Clone)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct Tracker {
     info: ProcessorInfo,
     /// Whether the static fields were read, which is all the legacy `State` means.
@@ -33,7 +35,7 @@ pub(crate) struct Tracker {
     cores_min: f32,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Tracker {
     /// The legacy initial figures: nothing sampled, the minimums at 100.
     pub(crate) fn new(info: Option<ProcessorInfo>, count: usize) -> Self {
@@ -134,8 +136,15 @@ type Ticks = [u32; 4];
 /// all ticks between them. `None` when no counter moved.
 #[cfg(any(target_os = "macos", test))]
 fn load(before: &[Ticks], after: &[Ticks]) -> Option<f32> {
-    let _ = (before, after);
-    None
+    let (mut busy, mut all) = (0_u64, 0_u64);
+    for (before, after) in before.iter().zip(after) {
+        // The counters are 32 bits wide and start at 0 again, so each difference is taken by wrapping.
+        let [user, system, idle, nice] =
+            std::array::from_fn(|state| u64::from(after[state].wrapping_sub(before[state])));
+        busy += user + system + nice;
+        all += user + system + idle + nice;
+    }
+    (all > 0).then(|| (busy as f64 * 100.0 / all as f64) as f32)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -143,7 +152,17 @@ impl Tracker {
     /// Takes one sample from two readings of every core's ticks. A core without new ticks keeps its last load, and so
     /// does the whole processor when no core has any.
     pub(crate) fn record_ticks(&mut self, before: &[Ticks], after: &[Ticks]) {
-        let _ = (before, after);
+        let cores: Vec<(usize, f32)> = before
+            .iter()
+            .zip(after)
+            .enumerate()
+            .map(|(index, (before, after))| {
+                let core = load(std::slice::from_ref(before), std::slice::from_ref(after));
+                (index, core.unwrap_or_else(|| self.last_core(index)))
+            })
+            .collect();
+        let now = load(before, after).unwrap_or_else(|| self.now());
+        self.record(now, &cores);
     }
 }
 
@@ -396,13 +415,151 @@ impl ProcessorSampler {
     }
 }
 
+/// The ticks of every logical processor as they are now.
+#[cfg(target_os = "macos")]
+fn read_ticks() -> Result<Vec<Ticks>, SysInfoError> {
+    use mach2::{kern_return::KERN_SUCCESS, traps::mach_task_self};
+
+    /// The array `host_processor_info` gave this task, given back when dropped.
+    struct KernelArray {
+        address: libc::processor_info_array_t,
+        integers: libc::mach_msg_type_number_t,
+    }
+
+    impl Drop for KernelArray {
+        fn drop(&mut self) {
+            let size = self.integers as libc::vm_size_t * size_of::<libc::integer_t>();
+            // SAFETY: `address` is an allocation of `size` bytes that the kernel made in this task for this value, and
+            // nothing borrows it any more. A status is ignored: nothing can be done about a failing release.
+            let _ = unsafe { libc::vm_deallocate(mach_task_self(), self.address as libc::vm_address_t, size) };
+        }
+    }
+
+    let failed = |message: String| SysInfoError::Os {
+        call: "host_processor_info",
+        message,
+    };
+    let mut processors: libc::natural_t = 0;
+    let mut address: libc::processor_info_array_t = std::ptr::null_mut();
+    let mut integers: libc::mach_msg_type_number_t = 0;
+    // SAFETY: the host port of this task and three valid out pointers.
+    let status = unsafe {
+        libc::host_processor_info(
+            crate::mach_host(),
+            libc::PROCESSOR_CPU_LOAD_INFO,
+            &mut processors,
+            &mut address,
+            &mut integers,
+        )
+    };
+    if status != KERN_SUCCESS || address.is_null() {
+        return Err(failed(format!("kernel status {status}")));
+    }
+    // From here on the array is given back on every path.
+    let array = KernelArray { address, integers };
+    let needed = processors as usize * size_of::<Ticks>() / size_of::<u32>();
+    if processors == 0 || (array.integers as usize) < needed {
+        return Err(failed(format!(
+            "{} integers for {processors} processors",
+            array.integers
+        )));
+    }
+    // SAFETY: the kernel wrote `integers` integers at `address`, at least `needed` of them, and they stay until `array`
+    // is dropped, after the copy below. An unsigned tick counter has the size and alignment of `integer_t`.
+    let words = unsafe { std::slice::from_raw_parts(array.address.cast::<u32>(), needed) };
+    Ok(words.as_chunks().0.to_vec())
+}
+
+/// The name and the core and thread counts of this Mac's processor.
+#[cfg(target_os = "macos")]
+fn mac_info() -> Result<ProcessorInfo, SysInfoError> {
+    use crate::mac_sysctl;
+
+    let missing = |name| SysInfoError::Os {
+        call: "sysctlbyname",
+        message: format!("{name} gives no reading"),
+    };
+    Ok(ProcessorInfo {
+        name: mac_sysctl::text(c"machdep.cpu.brand_string").ok_or_else(|| missing("machdep.cpu.brand_string"))?,
+        cores: mac_sysctl::number(c"hw.physicalcpu").ok_or_else(|| missing("hw.physicalcpu"))?,
+        threads: mac_sysctl::number(c"hw.logicalcpu").ok_or_else(|| missing("hw.logicalcpu"))?,
+    })
+}
+
+/// Reads the processor load. It keeps the ticks of the last reading and the running figures, so it exists only while a
+/// page or a rule needs the processor (D-24).
+#[cfg(target_os = "macos")]
+pub struct ProcessorSampler {
+    ticks: Vec<Ticks>,
+    tracker: Tracker,
+    /// When the ticks were last read.
+    collected: std::time::Instant,
+    /// Why the static fields are missing, until a caller has taken it with [`ProcessorSampler::info_error`].
+    info_error: Option<SysInfoError>,
+}
+
+#[cfg(target_os = "macos")]
+impl ProcessorSampler {
+    /// The shortest time between two real samples.
+    const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+    /// Takes the first reading of the ticks and reads the static fields.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Os`] when the kernel gives no ticks. A `sysctl` that gives no static field is not an error here:
+    /// the group then carries `State` false, see [`ProcessorSampler::info_error`].
+    pub fn new() -> Result<Self, SysInfoError> {
+        let ticks = read_ticks()?;
+        let collected = std::time::Instant::now();
+        let (info, info_error) = match mac_info() {
+            Ok(info) => (Some(info), None),
+            Err(error) => (None, Some(error)),
+        };
+        let count = info
+            .as_ref()
+            .and_then(|info| usize::try_from(info.threads).ok())
+            .unwrap_or(ticks.len());
+        Ok(Self {
+            ticks,
+            tracker: Tracker::new(info, count),
+            collected,
+            info_error,
+        })
+    }
+
+    /// The reason the static fields could not be read, once; `None` when they were read or it was taken already.
+    pub fn info_error(&mut self) -> Option<SysInfoError> {
+        self.info_error.take()
+    }
+
+    /// The load of the whole processor at the last sample in percent, 0 before the first one. The Processor rule reads
+    /// this instead of the whole group.
+    #[must_use]
+    pub fn now(&self) -> f32 {
+        self.tracker.now()
+    }
+
+    /// Takes a sample and returns the group. Called again within a quarter of a second, or when the kernel gives no
+    /// ticks, it keeps the figures it has.
+    pub fn sample(&mut self) -> Value {
+        if self.collected.elapsed() >= Self::MIN_INTERVAL
+            && let Ok(ticks) = read_ticks()
+        {
+            self.collected = std::time::Instant::now();
+            self.tracker.record_ticks(&self.ticks, &ticks);
+            self.ticks = ticks;
+        }
+        self.tracker.payload()
+    }
+}
+
 /// Reads the processor load (not available on this OS).
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub struct ProcessorSampler {
     _private: (),
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 impl ProcessorSampler {
     /// Opens the counters.
     ///
@@ -490,6 +647,105 @@ mod tests {
         let one = [after[0], [110, 10, 80, 0]];
         tracker.record_ticks(&after, &one);
         assert_eq!(loads(&tracker), (Some(100.0), Some(60.0), Some(100.0)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_processor_of_this_mac_is_named_and_loaded() {
+        let sysctl = |name: &str| {
+            let output = std::process::Command::new("/usr/sbin/sysctl")
+                .args(["-n", name])
+                .output()
+                .expect("sysctl runs");
+            String::from_utf8(output.stdout)
+                .expect("sysctl prints text")
+                .trim_end()
+                .to_owned()
+        };
+        let number = |name: &str| sysctl(name).parse::<u64>().expect("sysctl prints a number");
+
+        let mut sampler = ProcessorSampler::new().expect("the ticks of this Mac read");
+        assert!(sampler.info_error().is_none(), "the static fields read");
+        std::thread::sleep(ProcessorSampler::MIN_INTERVAL * 2);
+        let value = sampler.sample();
+
+        let threads = number("hw.logicalcpu");
+        assert_eq!(value["State"], true);
+        assert_eq!(value["Name"], sysctl("machdep.cpu.brand_string"));
+        assert_eq!(value["Core"].as_u64(), Some(number("hw.physicalcpu")));
+        assert_eq!(value["Thread"].as_u64(), Some(threads));
+        assert_eq!(value["ProcessorCount"].as_u64(), Some(threads));
+        let cores = value["Cores"].as_array().expect("Cores is an array");
+        assert_eq!(cores.len() as u64, threads, "one entry per logical processor");
+        let loads = cores
+            .iter()
+            .map(|core| core["Now"].as_f64())
+            .chain([value["Now"].as_f64(), value["CoresNow"].as_f64()]);
+        for load in loads {
+            assert!(load.is_some_and(|load| (0.0..=100.0).contains(&load)), "{value}");
+        }
+        crate::report(format_args!(
+            "macos system: processor threads={threads} load={:.1} cores_now={:.1}",
+            sampler.now(),
+            value["CoresNow"].as_f64().unwrap_or(-1.0),
+        ));
+    }
+
+    /// The resident size is the whole process's, so the readings are counted in a process of their own, where no other
+    /// test's memory comes and goes: this test starts its own binary for itself alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reading_the_ticks_gives_every_buffer_back() {
+        const ALONE: &str = "SUCROSE_TEST_TICKS_ALONE";
+        const READINGS: u32 = 4000;
+
+        if std::env::var_os(ALONE).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([
+                    "--exact",
+                    "processor::tests::reading_the_ticks_gives_every_buffer_back",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary runs");
+            let said = String::from_utf8_lossy(&output.stderr);
+            crate::report(format_args!("{}", said.trim_end()));
+            assert!(output.status.success(), "the readings in their own process failed");
+            // A name that runs nothing ends well too.
+            assert!(said.contains("macos system: ticks "), "the readings ran: {said}");
+            return;
+        }
+
+        let resident = || -> u64 {
+            let output = std::process::Command::new("/bin/ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .expect("ps runs");
+            let text = String::from_utf8(output.stdout).expect("ps prints text");
+            text.trim().parse().unwrap_or_else(|_| panic!("ps prints KiB: {text}"))
+        };
+        let read = |times: u32| {
+            for _ in 0..times {
+                assert!(!read_ticks().expect("the ticks read").is_empty());
+            }
+        };
+
+        // What the first readings and the first `ps` cost once is in the first figure.
+        read(100);
+        resident();
+        let before = resident();
+        read(READINGS);
+        let after = resident();
+
+        crate::report(format_args!(
+            "macos system: ticks readings={READINGS} resident_before={before} KiB resident_after={after} KiB"
+        ));
+        assert!(
+            after.saturating_sub(before) < 8 * 1024,
+            "the resident size grew from {before} to {after} KiB; a buffer lost per reading would be 15 MiB or more"
+        );
     }
 
     #[test]

@@ -55,6 +55,17 @@ pub(crate) fn float(value: f32) -> Value {
     Value::from(if shortest.is_finite() { shortest } else { 0.0 })
 }
 
+/// The port of this Mac, asked for once: every call of `mach_host_self` adds a reference to it.
+#[cfg(target_os = "macos")]
+pub(crate) fn mach_host() -> libc::host_t {
+    static HOST: std::sync::LazyLock<libc::host_t> = std::sync::LazyLock::new(|| {
+        // SAFETY: no preconditions; it gives this task a send right to its host.
+        unsafe { mach2::mach_init::mach_host_self() }
+    });
+
+    *HOST
+}
+
 /// One line of a passing macOS test in the log of CI: straight to the handle of stderr, because the harness keeps what a
 /// passing test prints and the step "Test" runs without `--nocapture`.
 #[cfg(all(test, target_os = "macos"))]

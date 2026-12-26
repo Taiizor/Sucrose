@@ -36,6 +36,33 @@ pub(crate) fn number(name: &CStr) -> Option<u64> {
     }
 }
 
+/// The text named `name` (`machdep.cpu.brand_string`), up to its first NUL; `None` where the Mac has no such name.
+pub(crate) fn text(name: &CStr) -> Option<String> {
+    let mut length: libc::size_t = 0;
+    // SAFETY: `name` is NUL-terminated; a null buffer asks for the length of the value only.
+    let status = unsafe { libc::sysctlbyname(name.as_ptr(), ptr::null_mut(), &mut length, ptr::null_mut(), 0) };
+    if status != 0 || length == 0 {
+        return None;
+    }
+    let mut bytes = vec![0_u8; length];
+    // SAFETY: `bytes` has room for the `length` bytes the call is told of, and no new value is given.
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            bytes.as_mut_ptr().cast(),
+            &mut length,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    bytes.truncate(length);
+    let end = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+    Some(String::from_utf8_lossy(&bytes[..end]).into_owned())
+}
+
 /// The structure the MIB `mib` (`CTL_VM`, `VM_SWAPUSAGE`) names; `None` when the call fails or writes another size.
 ///
 /// # Safety

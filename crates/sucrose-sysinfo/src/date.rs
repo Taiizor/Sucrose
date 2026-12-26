@@ -1,6 +1,8 @@
 //! The Date group: the local time with the keys and value types of the legacy `Data.cs` `GetDateInfo`, which are those of
 //! the .NET `DateTime.Now` it was built from: whole numbers for the parts, `State` true, `Kind` and `DayOfWeek` as the
-//! text of their enum names (`$"{DateData.Kind}"`, `$"{DateData.DayOfWeek}"`).
+//! text of their enum names (`$"{DateData.Kind}"`, `$"{DateData.DayOfWeek}"`). Windows gives the time with
+//! `GetLocalTime`, macOS with `clock_gettime` and `localtime_r`, which follows a change of the clock or of the time zone
+//! by the next reading.
 
 use serde_json::{Value, json};
 
@@ -8,7 +10,7 @@ use crate::SysInfoError;
 
 /// The parts of a local time, as the OS gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct LocalTime {
     pub year: u16,
     pub month: u16,
@@ -25,16 +27,18 @@ pub(crate) struct LocalTime {
 /// nanoseconds of the `timespec` it was made from.
 #[cfg(any(target_os = "macos", test))]
 fn of_tm(parts: [i32; 7], nanoseconds: i64) -> LocalTime {
-    let _ = (parts, nanoseconds);
+    let [year, month, day_of_week, day, hour, minute, second] = parts;
+    let field = |value: i64| u16::try_from(value).unwrap_or(0);
     LocalTime {
-        year: 0,
-        month: 0,
-        day_of_week: 0,
-        day: 0,
-        hour: 0,
-        minute: 0,
-        second: 0,
-        millisecond: 0,
+        year: field(i64::from(year) + 1900),
+        month: field(i64::from(month) + 1),
+        day_of_week: field(day_of_week.into()),
+        day: field(day.into()),
+        hour: field(hour.into()),
+        minute: field(minute.into()),
+        // A leap second reads as the last one of its minute, which is all `DateTime` holds.
+        second: field(second.min(59).into()),
+        millisecond: field((nanoseconds / 1_000_000).clamp(0, 999)),
     }
 }
 
@@ -96,7 +100,33 @@ fn local_time() -> Result<LocalTime, SysInfoError> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn local_time() -> Result<LocalTime, SysInfoError> {
+    let failed = |call| SysInfoError::Os {
+        call,
+        message: std::io::Error::last_os_error().to_string(),
+    };
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: `now` is a valid out pointer.
+    if unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut now) } != 0 {
+        return Err(failed("clock_gettime"));
+    }
+    let mut parts = std::mem::MaybeUninit::<libc::tm>::zeroed();
+    // SAFETY: both pointers are valid; `localtime_r` writes the `tm` it is given and nothing else of ours.
+    if unsafe { libc::localtime_r(&now.tv_sec, parts.as_mut_ptr()) }.is_null() {
+        return Err(failed("localtime_r"));
+    }
+    // SAFETY: a `tm` holds integers and a pointer that may be null, so the zeroed memory the call wrote into is one.
+    let tm = unsafe { parts.assume_init() };
+    Ok(of_tm(
+        [
+            tm.tm_year, tm.tm_mon, tm.tm_wday, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec,
+        ],
+        now.tv_nsec,
+    ))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn local_time() -> Result<LocalTime, SysInfoError> {
     Err(SysInfoError::Unsupported("the local time"))
 }
@@ -104,7 +134,7 @@ fn local_time() -> Result<LocalTime, SysInfoError> {
 /// The Date group for the current local time.
 ///
 /// # Errors
-/// [`SysInfoError::Unsupported`] on an OS without a provider.
+/// [`SysInfoError::Os`] when the OS refuses the call, [`SysInfoError::Unsupported`] on an OS without a provider.
 pub fn date_snapshot() -> Result<Value, SysInfoError> {
     Ok(snapshot(&local_time()?))
 }
@@ -241,7 +271,15 @@ mod tests {
         // Both sides of a midnight name different days, each rightly.
         if tool_seconds >= seconds {
             assert_eq!((ours("Year"), ours("Month"), ours("Day")), (year, month, day), "{text}");
-            let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+            let names = [
+                "Sunday",
+                "Monday",
+                "Tuesday",
+                "Wednesday",
+                "Thursday",
+                "Friday",
+                "Saturday",
+            ];
             assert_eq!(value["DayOfWeek"], names[weekday as usize % 7], "{text}");
         }
     }
@@ -283,7 +321,7 @@ mod tests {
         assert_eq!(value["State"], true);
     }
 
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn other_systems_report_the_provider_as_unsupported() {
         assert!(matches!(date_snapshot(), Err(SysInfoError::Unsupported(_))));

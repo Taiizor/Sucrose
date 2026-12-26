@@ -4762,10 +4762,43 @@ fn rules_resume_except(except: &[(&str, serde_json::Value)]) -> serde_json::Valu
     section
 }
 
+/// One thread that computes and does nothing else until it is dropped, for a test that needs a processor load.
+struct BusyThread {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BusyThread {
+    fn start() -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let asked = std::sync::Arc::clone(&stop);
+        let thread = std::thread::spawn(move || {
+            while !asked.load(std::sync::atomic::Ordering::Relaxed) {
+                std::hint::spin_loop();
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for BusyThread {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            // The thread only loops: it has nothing to fail with.
+            let _ = thread.join();
+        }
+    }
+}
+
 /// A processor rule pauses the playing wallpaper (PERF-01, PERF-06, D-24): ProcessorPerformance Pause and ProcessorUsage 1
-/// (any machine is above it) with every other rule Resume; the worker reads `\Processor(_Total)\% Processor Time` once a
-/// second and the governor acts after 5 polls: the service log says `rule active` for Processor with Pause. It plays a
-/// real GIF wallpaper on the desktop from a scratch data folder, so it runs on purpose.
+/// (a machine in use is above it) with every other rule Resume; the worker reads the load of the whole processor
+/// (`\Processor(_Total)\% Processor Time` on Windows, the tick counters on macOS) once a second and the governor acts after
+/// 5 polls: the service log says `rule active` for Processor with Pause. It plays a real GIF wallpaper on the desktop from
+/// a scratch data folder, so it runs on purpose.
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder; plan 61 runs it"]
 #[allow(clippy::print_stderr)]
@@ -4796,6 +4829,9 @@ fn a_processor_rule_pauses_the_wallpaper() {
         );
     }
 
+    // The limit of 1 % is above an idle core only some of the time, and a hosted Mac has nothing else to do: there one
+    // thread of the test stays busy, a share of one core among three or four, until the test ends.
+    let _busy = cfg!(target_os = "macos").then(BusyThread::start);
     let log = wait_for_service_log(&service, "the processor rule becoming active", |log| {
         log.lines()
             .any(|line| line.contains("rule active") && line.contains("Processor") && line.contains("Pause"))

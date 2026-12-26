@@ -970,6 +970,7 @@ jobs:
           caffeinate -u -t 2 || true
           tests=(
             # The performance rules on the memory and the processor, with the built-in GIF renderer
+            a_processor_rule_pauses_the_wallpaper
             a_memory_rule_pauses_the_wallpaper
             a_rule_change_from_the_portal_takes_effect_at_once
             # The Heavy pause, which the Memory rule starts

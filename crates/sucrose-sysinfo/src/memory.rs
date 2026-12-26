@@ -126,20 +126,11 @@ fn read() -> Result<MemoryStatus, SysInfoError> {
 
 #[cfg(target_os = "macos")]
 fn read() -> Result<MemoryStatus, SysInfoError> {
-    use std::{
-        mem::{MaybeUninit, offset_of},
-        sync::LazyLock,
-    };
+    use std::mem::{MaybeUninit, offset_of};
 
-    use mach2::{kern_return::KERN_SUCCESS, mach_init::mach_host_self, vm_page_size::vm_kernel_page_size};
+    use mach2::{kern_return::KERN_SUCCESS, vm_page_size::vm_kernel_page_size};
 
-    use crate::mac_sysctl;
-
-    /// The port of this Mac, asked for once: every call of `mach_host_self` adds a reference to it.
-    static HOST: LazyLock<libc::host_t> = LazyLock::new(|| {
-        // SAFETY: no preconditions; it gives this task a send right to its host.
-        unsafe { mach_host_self() }
-    });
+    use crate::{mac_sysctl, mach_host};
 
     let failed = |call, message: String| SysInfoError::Os { call, message };
     let memsize = mac_sysctl::number(c"hw.memsize")
@@ -150,10 +141,16 @@ fn read() -> Result<MemoryStatus, SysInfoError> {
 
     let mut statistics = MaybeUninit::<libc::vm_statistics64>::zeroed();
     let mut count = libc::HOST_VM_INFO64_COUNT;
-    // SAFETY: HOST is this task's host port, `statistics` has room for the `count` integers the call is told of, and both
+    // SAFETY: `mach_host` is this task's host port, `statistics` has room for the `count` integers the call is told of, and both
     // out pointers are valid.
-    let status =
-        unsafe { libc::host_statistics64(*HOST, libc::HOST_VM_INFO64, statistics.as_mut_ptr().cast(), &mut count) };
+    let status = unsafe {
+        libc::host_statistics64(
+            mach_host(),
+            libc::HOST_VM_INFO64,
+            statistics.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
     if status != KERN_SUCCESS {
         return Err(failed("host_statistics64", format!("kernel status {status}")));
     }
