@@ -697,6 +697,7 @@ func checkKeys(_ report: Report, seconds: Int) {
             "second": second, "epoch": epoch(), "preflight": CGPreflightListenEventAccess(), "iohid": listenAccess(),
             "first": first.marked - marked, "first_other": first.other - other, "fresh_made": freshMade,
             "fresh": fresh.marked, "fresh_other": fresh.other,
+            "front": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none",
         ])
         fresh.close()
         freshTotal += fresh.marked

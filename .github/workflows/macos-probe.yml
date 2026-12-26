@@ -2005,28 +2005,31 @@ jobs:
         shell: bash
         run: |
           . "$RUNNER_TEMP/round-d.sh"
-          keys=()
+          # A click on the desktop first: with ProbeI in front its taps could hear the keys without the permission.
+          keys=(beside Finder wait 500)
           for cycle in 1 2 3 4 5 6 7; do
             # A letter, an arrow, shift with a digit and a dead key (option e on the U.S. layout).
             keys+=(key 0 wait 700 key 123 wait 700 key 18 shift wait 700 key 14 option wait 700)
           done
           mark "keys: taps in ProbeI before and after the Input Monitoring row"
-          check_app ProbeI keys 50 30 &
+          check_app ProbeI keys 55 35 &
           background=$!
-          sleep 3
-          check round-d-input post 40 "${keys[@]}" &
+          up ProbeI-keys first_tap_made
+          check round-d-input post 45 "${keys[@]}" &
           poster=$!
           sleep 7
+          fact "keys: the Input Monitoring row is written from $(date +%s) on"
           grant kTCCServiceListenEvent 2 dev.sucrose.ProbeI
-          fact "keys: the Input Monitoring row was written at $(date +%s)"
+          fact "keys: tccd answers again, with the row, at $(date +%s)"
           wait "$poster"
           wait "$background"
           killall UserNotificationCenter universalAccessAuthWarn
           mark "keys: a new process of ProbeI, after the row"
-          check_app ProbeI keys 25 5 &
+          check_app ProbeI keys 30 10 &
           background=$!
-          sleep 2
-          check round-d-input post 15 key 0 wait 500 key 123 wait 500 key 18 shift wait 500 key 14 option wait 500
+          up ProbeI-keys-2 first_tap_made
+          check round-d-input post 20 beside Finder wait 500 key 0 wait 500 key 123 wait 500 key 18 shift wait 500 \
+            key 14 option wait 500
           wait "$background"
           killall UserNotificationCenter universalAccessAuthWarn
           rows
