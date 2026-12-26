@@ -2199,7 +2199,8 @@ jobs:
           fi
 
           old=$(sudo systemsetup -gettimezone | sed -n 's/^Time Zone: //p')
-          fact "zone: the image's zone is ${old:-not said}, /etc/localtime is $(readlink /etc/localtime)"
+          link=$(readlink /etc/localtime)
+          fact "zone: the image's zone is ${old:-not said}, /etc/localtime is ${link:-not a link}"
           mark "zone: one process reads the local time while the zone changes to Asia/Tokyo"
           check round-d-system zone 50 20 &
           background=$!
@@ -2211,9 +2212,13 @@ jobs:
           done
           sleep 2
           sudo systemsetup -settimezone Asia/Tokyo
-          fact "zone: Asia/Tokyo set at $(date +%s), /etc/localtime is $(readlink /etc/localtime)"
+          changed=$(date +%s)
+          # systemsetup ends before the new link is there.
+          sleep 1
+          fact "zone: Asia/Tokyo set at $changed, /etc/localtime is $(readlink /etc/localtime)"
           wait "$background"
-          sudo systemsetup -settimezone "${old:-GMT}"
+          # The images stand on UTC, a name that systemsetup refuses, so the link itself is put back.
+          sudo ln -sf "${link:-/usr/share/zoneinfo/UTC}" /etc/localtime
           fact "zone: put back, /etc/localtime is $(readlink /etc/localtime)"
 
           mark "processor: name, counts and two samples of every core"
