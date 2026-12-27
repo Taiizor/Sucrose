@@ -239,7 +239,9 @@ impl SettingsPane {
     pub const fn url(self) -> &'static str {
         match self {
             Self::LoginItems => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
-            Self::SystemAudio => "",
+            Self::SystemAudio => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture"
+            }
         }
     }
 

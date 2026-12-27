@@ -97,54 +97,102 @@ impl AudioGate {
         Arc::new(move || look.store(true, Ordering::Release))
     }
 
+    /// What the Audio group may do now. The question is asked here, the first time a page listens and macOS has no
+    /// answer yet; this returns at once, and a later step takes the answer.
     pub fn step(&mut self) -> GateStep {
-        let _ = (
-            &self.source.state,
-            &self.source.request,
-            &self.answer,
-            self.asked,
-            self.answered,
-            self.state,
-        );
-        let _ = (NO_ANSWER, ALLOWED, REFUSED);
-        GateStep::Capture
+        let answer = self.answer.swap(NO_ANSWER, Ordering::AcqRel);
+        if answer != NO_ANSWER {
+            self.answered = true;
+            let state = if answer == ALLOWED {
+                PermissionState::Granted
+            } else {
+                PermissionState::Denied
+            };
+            self.state = Some(Some(state));
+            self.news = true;
+        }
+        if self.look.swap(false, Ordering::AcqRel) || self.state.is_none() {
+            let read = (self.source.state)();
+            // Once the person answered, "not asked" is macOS repeating what it told this process before the question.
+            if !(self.answered && read == Some(PermissionState::NotAsked)) {
+                self.state = Some(read);
+            }
+            self.news = true;
+        }
+        match self.state.flatten() {
+            // Without an answer from the OS the capture is built: a refusal is never guessed, and macOS asks by itself.
+            None | Some(PermissionState::Granted) => GateStep::Capture,
+            Some(PermissionState::Denied) => GateStep::Silent,
+            Some(PermissionState::NotAsked) => {
+                if !self.asked {
+                    self.asked = true;
+                    self.ask();
+                }
+                GateStep::Silent
+            }
+        }
     }
 
+    /// Asks the person. The answer is one stored value: on whatever thread or stack it comes, it takes no lock.
+    fn ask(&self) {
+        let answer = Arc::clone(&self.answer);
+        (self.source.request)(Box::new(move |granted| {
+            answer.store(if granted { ALLOWED } else { REFUSED }, Ordering::Release);
+        }));
+    }
+
+    /// The state, once after each look at it and after the person's answer, for whoever is told; `Some(None)` when the
+    /// OS gives no answer.
     pub fn news(&mut self) -> Option<Option<PermissionState>> {
-        let _ = self.news;
-        None
+        std::mem::take(&mut self.news).then(|| self.state.flatten())
     }
 }
 
 /// What holds now of the causes the Portal is told about. The service keeps one on its main thread.
 #[derive(Debug, Default)]
 pub struct PermissionBoard {
+    /// Whether a page of a running theme wants the Audio group.
     listening: bool,
     audio: Option<PermissionState>,
     told: bool,
 }
 
 impl PermissionBoard {
+    /// Whether a theme listens. When none does, the state is forgotten, so that an old refusal never shows for a
+    /// moment with the next theme; the sampler reads it again before that theme's first capture.
     pub fn set_listening(&mut self, listening: bool) {
         self.listening = listening;
+        if !listening {
+            self.audio = None;
+        }
     }
 
+    /// What the gate read; `None` when the OS gives no answer.
     pub fn set_audio(&mut self, state: Option<PermissionState>) {
         self.audio = state;
+        self.told = true;
     }
 
+    /// The causes that hold now.
     pub fn causes(&self) -> PermissionsView {
-        let _ = (self.listening, self.audio, PermissionCause::SystemAudioDenied);
-        PermissionsView::default()
+        let refused = self.listening && self.audio == Some(PermissionState::Denied);
+        PermissionsView {
+            causes: refused
+                .then_some(PermissionCause::SystemAudioDenied)
+                .into_iter()
+                .collect(),
+        }
     }
 
+    /// Whether a state was ever told in this process.
     pub fn told(&self) -> bool {
         self.told
     }
 
+    /// What the Portal is told: nothing before the first state, and nothing where the OS asks for no permission
+    /// (`asks` false); else the causes, also when there are none.
     pub fn view(&self, asks: bool) -> Option<PermissionsView> {
-        let _ = asks;
-        None
+        (asks && self.told()).then(|| self.causes())
     }
 }
 

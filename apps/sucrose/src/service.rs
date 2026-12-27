@@ -9511,8 +9511,15 @@ fn publish_permissions(
     last: &mut Option<PermissionsView>,
     view: Option<PermissionsView>,
 ) -> bool {
-    let _ = (portals, last, view);
-    false
+    let Some(view) = view else {
+        return false;
+    };
+    if last.as_ref() == Some(&view) {
+        return false;
+    }
+    portals.send(PortalEvent::Permissions(view.clone()));
+    *last = Some(view);
+    true
 }
 
 /// Tells the Portal the notices when they differ from what it was told last (SVC-05, D-31); `true` when they were sent. A Portal that

@@ -2,7 +2,8 @@
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the activity of a playing wallpaper, the GPUs, the language, addresses, known folders, device name and clock
 //! (shell.rs), the save panel, the thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon
-//! and start at login, and which processes have sound (audio.rs); the rest is still unsupported.rs.
+//! and start at login, which processes have sound (audio.rs), and what macOS says of a permission and its question
+//! (permission.rs); the rest is still unsupported.rs.
 
 mod activity;
 mod application;
@@ -17,6 +18,7 @@ mod hold;
 mod login_item;
 mod observers;
 mod os_wallpaper;
+mod permission;
 mod responsible;
 mod save_dialog;
 mod session;
@@ -36,8 +38,8 @@ use sucrose_core::guard::KnownFolders;
 
 use crate::{
     Capabilities, ForegroundWindow, GpuAdapter, GpuPreference, GpuPreferenceChange, IconsSetting, MonitorInfo,
-    OsWallpaper, PictureLayout, Platform, PlatformError, SessionSnapshot, SettingsPane, SpacePicture, Thumbnail,
-    icons_mac, known_mac,
+    OsWallpaper, Permission, PermissionState, PictureLayout, Platform, PlatformError, SessionSnapshot, SettingsPane,
+    SpacePicture, Thumbnail, icons_mac, known_mac,
 };
 
 pub use crate::unsupported::{AppProcess, RendererJob};
@@ -144,6 +146,18 @@ impl Platform for Current {
 
     fn open_settings_pane(&self, pane: SettingsPane) -> Result<(), PlatformError> {
         shell::open_settings_pane(pane)
+    }
+
+    fn has_permissions(&self) -> bool {
+        true
+    }
+
+    fn permission_state(&self, permission: Permission) -> Option<PermissionState> {
+        permission::state(permission)
+    }
+
+    fn request_permission(&self, permission: Permission, done: Box<dyn FnOnce(bool) + Send>) {
+        permission::request(permission, done);
     }
 
     fn known_folders(&self) -> KnownFolders {

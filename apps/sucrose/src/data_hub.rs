@@ -1,7 +1,8 @@
 //! The on-demand data hub (D-24, D-008): the service module that samples system data for web wallpapers. A renderer
 //! whose page needs data says which groups (`DataWanted`); the hub exists only while at least one running renderer
 //! wants a group, samples only the wanted groups (one collector per group, whoever else wants it), and ends when the
-//! last such renderer does. It never reads the performance-counter setting: web data no longer follows it.
+//! last such renderer does. It never reads the performance-counter setting: web data no longer follows it. The capture
+//! of the Audio group runs only while the person allows it (`permissions.rs`).
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -840,8 +841,26 @@ impl SystemState {
     }
 
     /// The Audio group: the loopback capture is opened by the first reading and kept until the group is released (D-24). A
-    /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`].
+    /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`]. While the person
+    /// refuses the capture or has not answered (D-10) there is none, and the page gets silence.
     fn audio(&mut self) -> Option<Value> {
+        // Asked before anything of the capture: no tap is built while it is refused or the question is open.
+        let step = self.gate.step();
+        if let Some(state) = self.gate.news() {
+            (self.tell)(state);
+        }
+        // What is playing needs no permission, so the media session is followed whatever becomes of the capture.
+        let media = self.media_fields();
+        if step == GateStep::Silent {
+            if matches!(self.audio, Held::Ready(_)) {
+                tracing::info!("audio capture stopped, the sound is not allowed");
+            }
+            // Empty, not failed: an allowed capture starts at the next reading.
+            self.audio = Held::Empty;
+            return Some(sucrose_sysinfo::audio_silent_with(
+                &media.unwrap_or_else(sucrose_sysinfo::media_unavailable),
+            ));
+        }
         if self.audio.may_try() {
             match (self.start_capture)() {
                 Ok(capture) => {
@@ -858,7 +877,6 @@ impl SystemState {
                 }
             }
         }
-        let media = self.media_fields();
         Some(match (&self.audio, media) {
             (Held::Ready(capture), Some(media)) => capture.snapshot_with(&media),
             (Held::Ready(capture), None) => capture.snapshot(),
@@ -921,6 +939,8 @@ impl SystemState {
                     tracing::info!("media session released");
                 }
                 self.media = Held::Empty;
+                // The permission is read again before the next capture, and told again to who forgot it.
+                self.gate.look_again();
             }
             DataGroup::Bios => self.bios = Held::Empty,
             DataGroup::Motherboard => self.motherboard = Held::Empty,
