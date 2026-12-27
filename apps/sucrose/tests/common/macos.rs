@@ -164,6 +164,45 @@ pub fn screenshot_problem(who: &str, display: u32, path: &Path) -> Option<String
     (!status.success() || bytes == 0).then(|| format!("screencapture ended with {status} and {bytes} bytes"))
 }
 
+/// The pixels of `path` within the shares `[left, top, right, bottom]` of the picture.
+pub fn region(path: &Path, [left, top, right, bottom]: [f64; 4]) -> Result<Vec<[u8; 3]>, String> {
+    let picture = image::open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?
+        .to_rgb8();
+    let (width, height) = picture.dimensions();
+    let at = |share: f64, size: u32| (share * f64::from(size)) as u32;
+    let mut pixels = Vec::new();
+    for y in at(top, height)..at(bottom, height) {
+        for x in at(left, width)..at(right, width) {
+            pixels.push(picture.get_pixel(x, y).0);
+        }
+    }
+    Ok(pixels)
+}
+
+/// Whether two colours differ by more than `by` in a channel.
+pub fn differs(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
+    a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > by)
+}
+
+/// The share of the pixels of `area` that differ between the captures `a` and `b`.
+pub fn changed_share(a: &Path, b: &Path, area: [f64; 4]) -> Result<f64, String> {
+    let (first, second) = (region(a, area)?, region(b, area)?);
+    if first.len() != second.len() || first.is_empty() {
+        return Err(format!("{} and {} pixels to compare", first.len(), second.len()));
+    }
+    let changed = first.iter().zip(&second).filter(|(a, b)| differs(**a, **b, 8)).count();
+    Ok(changed as f64 / first.len() as f64)
+}
+
+/// The middle 60 % of the width and height of a display, where neither the menu bar nor the Dock is.
+pub const MIDDLE: [f64; 4] = [0.2, 0.2, 0.8, 0.8];
+
+/// The share of changed pixels in the [`MIDDLE`] of two captures.
+pub fn picture_change(a: &Path, b: &Path) -> Result<f64, String> {
+    changed_share(a, b, MIDDLE)
+}
+
 /// Whether the image can make a virtual display.
 pub fn virtual_displays() -> bool {
     env::var_os(VIRTUAL_DISPLAY).is_some_and(|value| value == "1")

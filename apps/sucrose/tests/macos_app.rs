@@ -40,8 +40,8 @@ use common::{
     log_instant, log_span,
     macos::{
         APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, connected_renderer,
-        crashes, evidence_dir, free_developer_port, launch_services, page_value, process_table, program_name,
-        refuse_outside_ci, run_tool, send_signal, wait_seen,
+        crashes, evidence_dir, free_developer_port, launch_services, page_value, picture_change, process_table,
+        program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
     readings::names_a_portal_that_left,
     write_tone_wav,
@@ -1783,7 +1783,7 @@ fn question_windows() -> Vec<(String, WindowEntry)> {
 }
 
 /// Asks the running service to open the Portal on `page`, as a launcher does, and asks again for up to 10 s while the
-/// answer names a Portal that has left.
+/// answer names a Portal that has left. A Portal that is open is told the page with the grant that follows the answer.
 fn open_portal_page(app: &mut AppUnderTest, page: PortalPage) {
     let asked = wait_seen("Portal for the page", 10, || {
         let endpoint = service_endpoint_for(None).map_err(|error| error.to_string())?.name;
@@ -1791,7 +1791,12 @@ fn open_portal_page(app: &mut AppUnderTest, page: PortalPage) {
         thread::spawn(move || {
             let reply = connect(&endpoint).and_then(|mut connection| {
                 connection.send(&ToService::Launch(Launch::OpenPortal { page: Some(page) }))?;
-                connection.recv::<LaunchReply>()
+                let reply = connection.recv::<LaunchReply>()?;
+                // The service drops the page of the request for a Portal that is open: only the grant brings it there.
+                if matches!(reply, LaunchReply::PortalRunning { .. }) {
+                    connection.send(&ToService::Launch(Launch::ForegroundGranted { page: Some(page) }))?;
+                }
+                Ok(reply)
             });
             let _ = sender.send(reply.map_err(|error| error.to_string()));
         });
@@ -1841,6 +1846,18 @@ fn picture_the_portal(app: &mut AppUnderTest, library: &str, general: Option<&st
             None => app.fail("the Portal's window is gone from the General page"),
         }
         app.screenshot(general);
+        // A Portal that stayed where it was gives the Library twice, and nothing but the pictures tells.
+        if let Some(folder) = app.evidence.clone() {
+            match picture_change(&folder.join(library), &folder.join(general)) {
+                Ok(changed) => {
+                    println!("macos app: from the Library to the General page {changed:.3} of the middle changed");
+                    app.check(changed >= 0.02, || {
+                        format!("{general} shows the page of {library}: {changed:.4} changed")
+                    });
+                }
+                Err(problem) => app.fail(format!("the two pictures of the Portal: {problem}")),
+            }
+        }
     }
     app.end_portal();
 }

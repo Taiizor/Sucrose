@@ -44,15 +44,15 @@ use common::{
     ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     log_instant, log_span,
     macos::{
-        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, Program, ProgramCopy, QUADRANTS,
-        STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
-        connected_renderer, crash_reports, crashes, displays_rest, drawn_by, end_problem, evidence_dir,
-        free_developer_port, helpers_of, last_run, main_display, needle_apng, needle_gif, needle_page, needle_theme,
-        new_webkit_processes, ordered, page_value, pid_of, process_table, program_name, quadrant_blocks,
-        remove_display, require_web_content, run_tool, screenshot_problem, sees_steps, send_signal, step_now,
-        step_seen, steps_few_frames_video, steps_video, steps_webm, stop_service, virtual_displays, wait_seen,
-        webkit_processes, webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme,
-        write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, MIDDLE, Program, ProgramCopy,
+        QUADRANTS, STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
+        changed_share, connected_renderer, crash_reports, crashes, differs, displays_rest, drawn_by, end_problem,
+        evidence_dir, free_developer_port, helpers_of, last_run, main_display, needle_apng, needle_gif, needle_page,
+        needle_theme, new_webkit_processes, ordered, page_value, picture_change, pid_of, process_table, program_name,
+        quadrant_blocks, region, remove_display, require_web_content, run_tool, screenshot_problem, sees_steps,
+        send_signal, step_now, step_seen, steps_few_frames_video, steps_video, steps_webm, stop_service,
+        virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration, write_needle_gif_theme,
+        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -979,45 +979,6 @@ fn sees_it_move(display: &FixtureDisplay, tolerance: u8, path: &Path) {
         "macos engines: the moving block was seen in its colours {seen:?} times in {captures} captures, {} ms",
         since.elapsed().as_millis()
     );
-}
-
-/// The pixels of `path` within the shares `[left, top, right, bottom]` of the picture.
-fn region(path: &Path, [left, top, right, bottom]: [f64; 4]) -> Result<Vec<[u8; 3]>, String> {
-    let picture = image::open(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?
-        .to_rgb8();
-    let (width, height) = picture.dimensions();
-    let at = |share: f64, size: u32| (share * f64::from(size)) as u32;
-    let mut pixels = Vec::new();
-    for y in at(top, height)..at(bottom, height) {
-        for x in at(left, width)..at(right, width) {
-            pixels.push(picture.get_pixel(x, y).0);
-        }
-    }
-    Ok(pixels)
-}
-
-/// Whether two colours differ by more than `by` in a channel.
-fn differs(a: [u8; 3], b: [u8; 3], by: u8) -> bool {
-    a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > by)
-}
-
-/// The share of the pixels of `area` that differ between the captures `a` and `b`.
-fn changed_share(a: &Path, b: &Path, area: [f64; 4]) -> Result<f64, String> {
-    let (first, second) = (region(a, area)?, region(b, area)?);
-    if first.len() != second.len() || first.is_empty() {
-        return Err(format!("{} and {} pixels to compare", first.len(), second.len()));
-    }
-    let changed = first.iter().zip(&second).filter(|(a, b)| differs(**a, **b, 8)).count();
-    Ok(changed as f64 / first.len() as f64)
-}
-
-/// The middle 60 % of the width and height of a display, where neither the menu bar nor the Dock is.
-const MIDDLE: [f64; 4] = [0.2, 0.2, 0.8, 0.8];
-
-/// The share of changed pixels in the [`MIDDLE`] of two captures.
-fn picture_change(a: &Path, b: &Path) -> Result<f64, String> {
-    changed_share(a, b, MIDDLE)
 }
 
 /// How much of the [`MIDDLE`] of the capture `path` is one colour (within 40 in each channel, which takes the gradient
