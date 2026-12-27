@@ -6980,6 +6980,16 @@ fn own_running(service: u32) -> usize {
     })
 }
 
+/// The volume a renderer's log names last in a line `volume changed volume=<n>`; `None` without one.
+#[cfg(target_os = "macos")]
+fn last_volume(log: &str) -> Option<&str> {
+    let (_, volume) = log
+        .lines()
+        .rev()
+        .find_map(|line| line.split_once("volume changed volume="))?;
+    volume.split_whitespace().next()
+}
+
 /// Waits up to `limit` until `done` answers and says how long it took; the panic names `what` and shows the sounds and
 /// the log of the service.
 #[cfg(target_os = "macos")]
@@ -7016,7 +7026,8 @@ impl Drop for Ended {
 /// D-09). With VolumeSilent on and a sensitivity of 1, a theme with sound plays on CEF, WKWebView, mpv, libVLC and the
 /// built-in player, one after the other (the first three with `SUCROSE_ENGINE_TESTS=short`). For each the wallpaper's
 /// own output runs and five scans pass without a mute; `afplay`, started by this test and no child of the service,
-/// mutes it within 5 s, and its end gives the volume back within 5 s. It plays quiet tones, so it runs on purpose.
+/// mutes it within 5 s of its first sound, and its end gives the volume back within 5 s. mpv's renderer also says that it
+/// went to volume 0 and back. It plays quiet tones, so it runs on purpose.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "plays quiet tones from scratch data folders; rust.yml runs it on the macOS legs"]
@@ -7051,21 +7062,27 @@ fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
 
     for &(engine, kind, setting, log_name) in engines {
         // Nothing has sound before the service starts: what the service before this one played has ended (a killed
-        // service's renderer takes a moment to follow), and the image plays nothing of its own.
+        // service's renderer takes a moment to follow), and the image plays nothing of its own. A read that fails says
+        // nothing, so it is asked again.
         let quiet = Instant::now() + Duration::from_secs(15);
-        while sucrose_platform::sounds()
-            .is_ok_and(|sounds| sounds.iter().any(|sound| sound.running && sound.bundle != ALERT_SOUNDS))
-        {
+        while !sucrose_platform::sounds().is_ok_and(|sounds| {
+            sounds
+                .iter()
+                .all(|sound| !sound.running || sound.bundle == ALERT_SOUNDS)
+        }) {
             if Instant::now() >= quiet {
                 say_sounds(std::process::id());
-                panic!("{NAME}: something has sound before the {engine} wallpaper starts");
+                panic!("{NAME}: something has sound before the {engine} wallpaper starts, or nothing tells");
             }
             std::thread::sleep(Duration::from_millis(100));
         }
 
         // No performance rule acts: a pause on a loaded image would end the wallpaper's sound.
         let settings = json!({
-            "Engine": { kind: setting, "WallpaperLoop": true, "VolumeSilent": true, "VolumeSilentSensitivity": 1 },
+            "Engine": {
+                kind: setting, "WallpaperLoop": true, "WallpaperVolume": 100, "VolumeSilent": true,
+                "VolumeSilentSensitivity": 1
+            },
             "Backgroundog": common::rules_resume_except(&[]),
         });
         let scratch = format!("own-sound-{engine}");
@@ -7099,17 +7116,35 @@ fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
         let own_after = wait_for_sound(&service, "the wallpaper's own sound", Duration::from_secs(30), || {
             own_running(pid) > 0
         });
-        // Five scans of one second.
-        std::thread::sleep(Duration::from_millis(5_500));
-        let log = service_log(&service);
-        let own = own_running(pid);
+        let heard_from = service_log(&service).len();
+        // Five scans: one second between two of them, and up to 0.4 s for the reading itself on the Intel images.
+        std::thread::sleep(Duration::from_secs(8));
+        // The output can close for a moment where the clip starts again.
+        let mut own = 0;
+        wait_for_sound(
+            &service,
+            "the wallpaper's own sound after the scans",
+            Duration::from_secs(5),
+            || {
+                own = own_running(pid);
+                own > 0
+            },
+        );
         eprintln!(
             "macos audio: {engine} own sound after {} ms, {own} own processes with output after five scans",
             own_after.as_millis()
         );
-        if log.contains("sound rules muted=true") || log.contains("the audio sessions cannot be read") || own == 0 {
+        let log = service_log(&service);
+        // A slow reading while the service started says nothing about these scans. One that never works again is found
+        // below: afplay is not heard then.
+        const UNREAD: &str = "the audio sessions cannot be read";
+        let scans = log.get(heard_from..).unwrap_or(&log);
+        if log.contains("sound rules muted=true") || scans.contains(UNREAD) {
             say_sounds(pid);
-            panic!("{NAME}: {engine}: the wallpaper's own sound ended, silenced it or could not be told: {log}");
+            panic!("{NAME}: {engine}: the wallpaper's own sound silenced it or could not be told: {log}");
+        }
+        if log.contains(UNREAD) {
+            eprintln!("macos audio: {engine} a reading failed before the wallpaper had sound");
         }
 
         let tone = service.dir.join("other.wav");
@@ -7120,15 +7155,41 @@ fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
                 .spawn()
                 .expect("afplay starts"),
         );
+        // The 5 s are the rule's: a player's own start can take seconds on an image that draws in software.
+        let player = other.0.id();
+        let sounds_after = wait_for_sound(&service, "the output of afplay", Duration::from_secs(20), || {
+            sucrose_platform::sounds()
+                .is_ok_and(|sounds| sounds.iter().any(|sound| sound.process == player && sound.running))
+        });
         let muted_after = wait_for_sound(&service, "the mute for another program", Duration::from_secs(5), || {
             service_log(&service).contains("sound rules muted=true reason=silent")
         });
+        // The line above is what the service decided; mpv's renderer says that it followed. The audio controller of the
+        // other engines writes no such line on a Mac: the volume tests read their peaks.
+        let renderers_at = |volume: &str| {
+            let logs = renderer_logs_by_slot(&service);
+            !logs.is_empty() && logs.values().all(|log| last_volume(log) == Some(volume))
+        };
+        if engine == "mpv" {
+            wait_for_sound(&service, "volume 0 in mpv's renderer", Duration::from_secs(20), || {
+                renderers_at("0")
+            });
+        }
         drop(other);
         let back_after = wait_for_sound(&service, "the volume after its end", Duration::from_secs(5), || {
             service_log(&service).contains("sound rules muted=false")
         });
+        if engine == "mpv" {
+            wait_for_sound(
+                &service,
+                "volume 100 in mpv's renderer",
+                Duration::from_secs(20),
+                || renderers_at("100"),
+            );
+        }
         eprintln!(
-            "macos audio: {engine} muted after {} ms, back after {} ms",
+            "macos audio: {engine} afplay heard after {} ms, muted after {} ms, back after {} ms",
+            sounds_after.as_millis(),
             muted_after.as_millis(),
             back_after.as_millis()
         );
