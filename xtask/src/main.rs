@@ -16,6 +16,7 @@ mod lockscreen;
 mod lockscreen_spike;
 mod measure;
 mod media;
+mod media_adapter;
 mod mirror_libmpv;
 mod package;
 mod pe_imports;

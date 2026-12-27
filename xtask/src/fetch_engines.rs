@@ -3560,6 +3560,118 @@ license = "GPL-3.0-or-later"
         parse_manifest(&row).expect("a macos row").remove(0)
     }
 
+    /// The commit mediaremote-adapter v0.9.1 is pinned by (06-CONTEXT D-43).
+    const READER_COMMIT: &str = "ca788dc4375c50433e64c7891a8002eda2018a3d";
+
+    /// The manifest with `from` replaced once inside the row of the now playing reader.
+    fn reader_row_with(from: &str, to: &str) -> String {
+        let at = MANIFEST
+            .find("name = \"mediaremote-adapter\"")
+            .expect("the reader is pinned");
+        let (head, tail) = MANIFEST.split_at(at);
+        assert!(tail.contains(from), "the row has {from}");
+        format!("{head}{}", tail.replacen(from, to, 1))
+    }
+
+    #[test]
+    fn the_media_reader_is_pinned_by_commit_and_hash() {
+        let all = parse_manifest(MANIFEST).expect("manifest parses");
+        let rows: Vec<&Pin> = all.iter().filter(|p| p.name == "mediaremote-adapter").collect();
+        let [pin] = rows[..] else {
+            panic!("one row for the reader, not {}", rows.len())
+        };
+        assert_eq!((pin.os(), pin.arch.as_str()), ("macos", "universal"));
+        assert_eq!(
+            pin.url,
+            format!("https://codeload.github.com/ungive/mediaremote-adapter/tar.gz/{READER_COMMIT}")
+        );
+        assert_eq!(
+            pin.sha256,
+            "bccf5d8b06592c55385f804e9a55b36d45feffdc801f7e4733f40a9e571d3e26"
+        );
+        assert_eq!(pin.size, 39_560);
+        assert_eq!(pin.layout.as_deref(), Some("source"));
+        assert_eq!(text(&pin.upstream_repo), "ungive/mediaremote-adapter");
+        assert_eq!(text(&pin.upstream_tag), "v0.9.1");
+        assert_eq!(text(&pin.upstream_commit), READER_COMMIT);
+        assert_eq!(pin.license, "BSD-3-Clause");
+
+        for (from, to, refusal) in [
+            ("\nupstream_commit = ", "\nx_upstream_commit = ", "upstream_commit"),
+            ("\nupstream_tag = ", "\nx_upstream_tag = ", "upstream_tag"),
+            ("layout = \"source\"", "layout = \"tree\"", "layout must be \"source\""),
+            ("arch = \"universal\"", "arch = \"aarch64\"", "arch must be universal"),
+            ("os = \"macos\"", "os = \"windows\"", "os must be \"macos\""),
+            ("https://", "http://", "https URL"),
+            (
+                "upstream_commit = \"ca788dc4",
+                "upstream_commit = \"0000dead",
+                "url must end in the commit",
+            ),
+        ] {
+            let error = parse_manifest(&reader_row_with(from, to))
+                .map(|pins| pins.len())
+                .expect_err(to);
+            assert!(error.contains(refusal), "{to}: {error}");
+        }
+
+        // The address ends in the commit alone, so the file is given its ending here.
+        assert_eq!(
+            archive_path(pin, Path::new("target")),
+            Path::new("target")
+                .join("engines")
+                .join("mediaremote-adapter")
+                .join(format!("{READER_COMMIT}.tar.gz"))
+        );
+    }
+
+    #[test]
+    fn every_mac_gets_the_one_universal_reader() {
+        let pins = parse_manifest(MANIFEST).expect("manifest parses");
+        let intel = Host {
+            os: Some("macos"),
+            arch: Some("x86_64"),
+        };
+        let reader = row("mediaremote-adapter", "macos", "universal");
+        for (host, arch) in [(MAC_ARM, "aarch64"), (intel, "x86_64")] {
+            // Without --arch: the other engines as before, the reader with them.
+            assert_eq!(
+                selected(&pins, &[], host),
+                Ok(vec![
+                    row("libmpv", "macos", arch),
+                    row("cef", "macos", arch),
+                    row("libvlc", "macos", arch),
+                    reader.clone(),
+                ])
+            );
+            assert_eq!(
+                selected(&pins, &["--engine", "mediaremote-adapter"], host),
+                Ok(vec![reader.clone()])
+            );
+        }
+        for arch in ["all", "universal", "aarch64", "x86_64"] {
+            assert_eq!(
+                selected(&pins, &["--engine", "mediaremote-adapter", "--arch", arch], MAC_ARM),
+                Ok(vec![reader.clone()]),
+                "{arch}"
+            );
+        }
+        // A Windows host asks for it only by naming macOS.
+        let windows = selected(&pins, &[], WINDOWS_X64).expect("the Windows engines");
+        assert!(!windows.contains(&reader), "{windows:?}");
+        assert!(
+            selected(&pins, &["--os", "macos"], WINDOWS_X64)
+                .expect("the macOS rows of this processor")
+                .contains(&reader)
+        );
+        assert_eq!(
+            selected(&pins, &["--engine", "mediaremote-adapter"], WINDOWS_X64),
+            Err("no windows pin for engine 'mediaremote-adapter' and arch 'x86_64'".to_owned())
+        );
+        // A processor no Mac has picks nothing.
+        assert!(selected(&pins, &["--os", "macos", "--arch", "riscv"], WINDOWS_X64).is_err());
+    }
+
     /// The Windows rows of the committed manifest and one macOS libmpv row per flavor.
     fn pins_of_both_systems() -> Vec<Pin> {
         let mut pins = parse_manifest(MANIFEST).expect("manifest parses");
