@@ -26,6 +26,10 @@ use crate::{
 const DEBOUNCE: Duration = Duration::from_secs(1);
 /// The waits after a build that failed: after the first, after the second, after every later one.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(30)];
+/// A tap that stood this long before the next change ends a series of rebuilds.
+const STOOD: Duration = Duration::from_secs(10);
+/// How many rebuilds of a series come after [`DEBOUNCE`] alone; every further one waits as after a build that failed.
+const RAPID_REBUILDS: usize = 2;
 /// How long after a call that hung has returned the next build comes.
 const AFTER_STUCK: Duration = Duration::from_secs(30);
 /// The least time between two builds that exact zeros ask for.
@@ -110,16 +114,17 @@ pub(crate) enum Order {
     TearDown,
     /// Say which processes have running output ([`TapEvent::Zeros`]).
     Playing,
-    /// Say [`TapEvent::RateChanged`] when a device of the tap runs at another rate than at the build.
-    CheckRate,
+    /// Say what is another than at the build, when something is: the default output, the life or the rate of a device.
+    Check,
 }
 
 /// What the Core Audio thread and the listeners say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Report {
     Event(TapEvent),
-    /// A listener saw a rate being set; only the Core Audio thread reads whether it is another one.
-    RateMayHaveChanged,
+    /// A listener was called. Core Audio also calls it when the value is the one from before (a rate that is set again,
+    /// the default output while an aggregate device comes or goes), so the Core Audio thread reads what is true.
+    MayHaveChanged,
 }
 
 /// The ends the Core Audio thread works with.
@@ -171,6 +176,10 @@ pub(crate) struct Rebuild {
     hold: Option<Instant>,
     stuck: bool,
     failures: usize,
+    /// When the last tap was built that a change asked for.
+    built_at: Option<Instant>,
+    /// How many changes in a row met a tap that had not stood for [`STOOD`].
+    rapid: usize,
     clocks: Option<(SystemTime, Instant)>,
     /// The playing processes the last build for exact zeros was asked with, and when.
     asked: Option<BTreeSet<u32>>,
@@ -260,6 +269,8 @@ impl Rebuild {
             hold: None,
             stuck: false,
             failures: 0,
+            built_at: None,
+            rapid: 0,
             clocks: None,
             asked: None,
             asked_at: None,
@@ -290,6 +301,7 @@ impl Rebuild {
                 self.up = true;
                 self.failures = 0;
                 self.retry = None;
+                self.built_at = Some(now);
             }
             TapEvent::Failed => {
                 self.up = false;
@@ -307,8 +319,23 @@ impl Rebuild {
         }
     }
 
+    /// A change asks for a build, a second after the last signal of a burst. Building a tap makes and removes an audio
+    /// device, for which Core Audio looks at its devices again, so a build could bring the next signal about, and every one
+    /// makes the volume keys of the Mac wait. So a series of changes that each meet a new tap waits longer and longer.
     fn signal(&mut self, now: Instant) {
-        self.signalled = Some(now + DEBOUNCE);
+        let settled = now + DEBOUNCE;
+        if let Some(at) = self.signalled {
+            self.signalled = Some(at.max(settled));
+            return;
+        }
+        let stood = self
+            .built_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= STOOD);
+        self.rapid = if stood { 0 } else { self.rapid.saturating_add(1) };
+        self.signalled = Some(match self.rapid.checked_sub(RAPID_REBUILDS + 1) {
+            None => settled,
+            Some(further) => now + BACKOFF[further.min(BACKOFF.len() - 1)],
+        });
     }
 
     /// Exact zeros while `playing` have running output: one build for a set of programs, another one when a new program
@@ -542,11 +569,13 @@ impl Running {
                 Report::Event(event) => {
                     if event == TapEvent::Built {
                         self.quiet_since = now;
+                        // What changed after the build had read it and before its listeners stood told nobody.
+                        let _ = self.orders.send(Order::Check);
                     }
                     self.rebuild.on(event, now);
                 }
-                Report::RateMayHaveChanged => {
-                    let _ = self.orders.send(Order::CheckRate);
+                Report::MayHaveChanged => {
+                    let _ = self.orders.send(Order::Check);
                 }
             }
         }
@@ -703,6 +732,33 @@ mod tests {
         assert_eq!(steps(&mut rebuild, at + ms(1400)), [Step::TearDown, Step::Build]);
         rebuild.on(TapEvent::Built, at + secs(2));
         assert_eq!(steps(&mut rebuild, at + secs(100)), [], "one rebuild for all of them");
+    }
+
+    #[test]
+    fn a_change_that_follows_every_build_is_built_for_less_and_less() {
+        let start = Instant::now();
+        let mut rebuild = built(start);
+        let mut at = start;
+        for wait in [secs(1), secs(1), secs(2), secs(5), secs(30), secs(30)] {
+            // The build itself brings the signal about, twice.
+            at += ms(200);
+            rebuild.on(TapEvent::DefaultOutput, at);
+            rebuild.on(TapEvent::DefaultOutput, at + ms(1));
+            let due = at + wait.max(ms(1001));
+            assert_eq!(steps(&mut rebuild, due - ms(1)), [], "not before {wait:?}");
+            assert_eq!(
+                steps(&mut rebuild, due),
+                [Step::TearDown, Step::Build],
+                "after {wait:?}"
+            );
+            at = due;
+            rebuild.on(TapEvent::Built, at);
+        }
+
+        // A tap that stood ten seconds ends the series: a person who plugs in a headset waits a second again.
+        at += secs(10);
+        rebuild.on(TapEvent::DefaultOutput, at);
+        assert_eq!(steps(&mut rebuild, at + secs(1)), [Step::TearDown, Step::Build]);
     }
 
     #[test]
@@ -982,21 +1038,25 @@ mod tests {
         static SEAT: AtomicBool = AtomicBool::new(false);
         let (seen, orders) = mpsc::channel();
         let capture = Started::new(&SEAT, move |link: Link| {
-            let mut checked = false;
+            let (mut builds, mut checks) = (0, 0);
             while let Ok(order) = link.orders.recv() {
                 let _ = seen.send(order);
                 match order {
                     Order::Build => {
+                        builds += 1;
                         link.watch
                             .during("a call that returns", Kind::Short, || link.sink.set_rate(48_000));
                         let _ = link.reports.send(Report::Event(TapEvent::Built));
-                        if !checked {
-                            let _ = link.reports.send(Report::RateMayHaveChanged);
-                        }
                     }
-                    Order::CheckRate => {
-                        checked = true;
-                        let _ = link.reports.send(Report::Event(TapEvent::RateChanged));
+                    Order::Check => {
+                        checks += 1;
+                        // The default output changed while the first tap was built; a listener of the second one is called
+                        // for nothing.
+                        if builds == 1 {
+                            let _ = link.reports.send(Report::Event(TapEvent::DefaultOutput));
+                        } else if checks == 2 {
+                            let _ = link.reports.send(Report::MayHaveChanged);
+                        }
                     }
                     Order::TearDown | Order::Playing => {}
                 }
@@ -1005,9 +1065,16 @@ mod tests {
         let next = || orders.recv_timeout(secs(10)).expect("an order");
 
         assert_eq!(next(), Order::Build);
-        assert_eq!(next(), Order::CheckRate);
-        assert_eq!(next(), Order::TearDown, "the rate changed, so the tap is built again");
+        assert_eq!(next(), Order::Check, "what changed during the build is looked for");
+        assert_eq!(next(), Order::TearDown, "the output changed, so the tap is built again");
         assert_eq!(next(), Order::Build);
+        assert_eq!(next(), Order::Check);
+        assert_eq!(next(), Order::Check, "a listener's call is looked into");
+        assert_eq!(
+            orders.recv_timeout(ms(1500)),
+            Err(mpsc::RecvTimeoutError::Timeout),
+            "and is no change by itself"
+        );
         capture.end();
         assert_eq!(LIMITS.short, secs(5));
         assert_eq!(LIMITS.long, secs(70));

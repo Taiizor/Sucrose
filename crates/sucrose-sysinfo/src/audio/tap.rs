@@ -85,6 +85,8 @@ pub(super) struct Tap {
     /// The queue the listeners were added with, which their removal names again.
     listening: Option<DispatchRetained<DispatchQueue>>,
     listeners: Vec<Listener>,
+    /// The default output at the build; 0 when Core Audio did not say.
+    output: AudioObjectID,
     /// The devices whose rate was read at the build, and the rate.
     rates: Vec<(AudioObjectID, f64)>,
     rate: f64,
@@ -310,6 +312,7 @@ impl Tap {
             block: None,
             listening: None,
             listeners: Vec::new(),
+            output: 0,
             rates: Vec::new(),
             rate: 0.0,
             channels: 0,
@@ -328,6 +331,7 @@ impl Tap {
                 message: "this Mac has no output device".to_owned(),
             });
         }
+        this.output = output;
 
         let description = describe_tap(scope);
         let mut tap: AudioObjectID = 0;
@@ -409,33 +413,33 @@ impl Tap {
         this.started = true;
 
         if let Some(reports) = reports {
-            this.listen_for_changes(output, reports);
+            this.listen_for_changes(reports);
         }
         Ok(this)
     }
 
     /// The default output, a restarted Core Audio, and the life and rate of the aggregate device and of the default
     /// output (a Bluetooth headset that opens its microphone changes its rate). A listener that cannot be added is left
-    /// out: the zeros of a tap that went dead still ask for a new one.
-    fn listen_for_changes(&mut self, output: AudioObjectID, reports: &mpsc::Sender<Report>) {
+    /// out: the zeros of a tap that went dead still ask for a new one. Only a restarted Core Audio is taken at its word;
+    /// every other call has [`Tap::changed`] look.
+    fn listen_for_changes(&mut self, reports: &mpsc::Sender<Report>) {
         self.listening = Some(DispatchQueue::new(
             "dev.sucrose.tap.listeners",
             DispatchQueueAttr::SERIAL,
         ));
-        let event = Report::Event;
         self.listen(
             system(),
             kAudioHardwarePropertyDefaultOutputDevice,
             reports,
-            event(TapEvent::DefaultOutput),
+            Report::MayHaveChanged,
         );
         self.listen(
             system(),
             kAudioHardwarePropertyServiceRestarted,
             reports,
-            event(TapEvent::ServiceRestarted),
+            Report::Event(TapEvent::ServiceRestarted),
         );
-        for device in [self.device, output] {
+        for device in [self.device, self.output] {
             if device == 0 {
                 continue;
             }
@@ -443,7 +447,7 @@ impl Tap {
                 device,
                 kAudioDevicePropertyDeviceIsAlive,
                 reports,
-                event(TapEvent::DeviceDied),
+                Report::MayHaveChanged,
             );
             if let Ok(rate) = self.nominal_rate(device) {
                 self.rates.push((device, rate));
@@ -451,7 +455,7 @@ impl Tap {
                     device,
                     kAudioDevicePropertyNominalSampleRate,
                     reports,
-                    Report::RateMayHaveChanged,
+                    Report::MayHaveChanged,
                 );
             }
         }
@@ -519,6 +523,37 @@ impl Tap {
                 message: "the device has no rate".to_owned(),
             })
         }
+    }
+
+    /// What is another than at the build, read anew. A default output or a rate that cannot be read is no change, a device
+    /// whose life cannot be read is gone.
+    fn changed(&self) -> Option<TapEvent> {
+        let mut output: AudioObjectID = 0;
+        let asked = self
+            .watch
+            .during("kAudioHardwarePropertyDefaultOutputDevice", Kind::Short, || {
+                // SAFETY: the property is an `AudioObjectID`, a number.
+                unsafe { read(system(), kAudioHardwarePropertyDefaultOutputDevice, &mut output) }
+            });
+        if asked == 0 && output != self.output {
+            return Some(TapEvent::DefaultOutput);
+        }
+        if [self.device, self.output]
+            .into_iter()
+            .any(|device| device != 0 && !self.alive(device))
+        {
+            return Some(TapEvent::DeviceDied);
+        }
+        self.rate_changed().then_some(TapEvent::RateChanged)
+    }
+
+    fn alive(&self, device: AudioObjectID) -> bool {
+        let mut alive: u32 = 0;
+        let status = self.watch.during("kAudioDevicePropertyDeviceIsAlive", Kind::Short, || {
+            // SAFETY: the property is a `UInt32`, a number.
+            unsafe { read(device, kAudioDevicePropertyDeviceIsAlive, &mut alive) }
+        });
+        status == 0 && alive != 0
     }
 
     /// Whether a device of the tap runs at another rate than at the build.
@@ -651,9 +686,9 @@ pub(super) fn run(link: Link) {
             Order::Playing => tell(TapEvent::Zeros {
                 playing: watch.during("kAudioHardwarePropertyProcessObjectList", Kind::Short, playing),
             }),
-            Order::CheckRate => {
-                if tap.as_ref().is_some_and(Tap::rate_changed) {
-                    tell(TapEvent::RateChanged);
+            Order::Check => {
+                if let Some(event) = tap.as_ref().and_then(Tap::changed) {
+                    tell(event);
                 }
             }
         });
