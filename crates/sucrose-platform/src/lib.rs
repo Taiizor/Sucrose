@@ -67,6 +67,7 @@ pub mod layout;
 mod local_time;
 pub mod lock_picture;
 pub mod lock_screen;
+mod permission;
 pub mod power_override;
 pub mod userinit;
 
@@ -88,6 +89,7 @@ pub mod macos {
     pub use crate::imp::{WindowEntry, foreground_description, playing_activity, surface_level, window_server_windows};
 }
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
+pub use permission::{Permission, PermissionState};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 #[cfg(unix)]
@@ -226,6 +228,9 @@ const SYSTEM_SETTINGS_APP: &str = "file:///System/Applications/System%20Settings
 pub enum SettingsPane {
     /// macOS System Settings, General, Login Items & Extensions (D-19).
     LoginItems,
+    /// macOS System Settings, Privacy & Security, Screen & System Audio Recording, where the person allows or refuses
+    /// what [`Permission::SystemAudio`] stands for (06-61).
+    SystemAudio,
 }
 
 impl SettingsPane {
@@ -234,6 +239,7 @@ impl SettingsPane {
     pub const fn url(self) -> &'static str {
         match self {
             Self::LoginItems => "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+            Self::SystemAudio => "",
         }
     }
 
@@ -1169,6 +1175,28 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("opening the system settings"))
     }
 
+    /// Whether this OS asks a person for something Sucrose tells about. Where it does not, every
+    /// [`Permission`] reads as granted, nothing is asked and the Portal is told nothing. Any thread.
+    fn has_permissions(&self) -> bool {
+        false
+    }
+
+    /// What the OS says about `permission` right now, without asking the person anything; `None` when the OS gives no
+    /// answer at all, which is never read as a refusal. A running process may keep being told its first answer (macOS).
+    /// Any thread.
+    fn permission_state(&self, permission: Permission) -> Option<PermissionState> {
+        let _ = permission;
+        Some(PermissionState::Granted)
+    }
+
+    /// Asks the person for `permission` where the OS has a question for it, and hands the answer to `done`, on any
+    /// thread and possibly before this returns. Nothing waits for the answer. Where the OS asks nothing, `done` gets a
+    /// yes at once. Any thread.
+    fn request_permission(&self, permission: Permission, done: Box<dyn FnOnce(bool) + Send>) {
+        let _ = permission;
+        done(true);
+    }
+
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where
     /// the installer asks for one (Sucrose never elevates itself), waits for it to end and returns its exit code. A
     /// refused prompt or a launch failure is a [`PlatformError::Os`].
@@ -1506,6 +1534,19 @@ mod tests {
             [address, "file:///System/Applications/System%20Settings.app"]
         );
         // Neither target is an address open_url takes, so no caller reaches them with a text of its own.
+        assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
+    }
+
+    #[test]
+    fn the_audio_pane_has_an_address_and_a_fallback() {
+        let pane = super::SettingsPane::SystemAudio;
+        let address = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture";
+
+        assert_eq!(pane.url(), address);
+        assert_eq!(
+            pane.targets(),
+            [address, "file:///System/Applications/System%20Settings.app"]
+        );
         assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
     }
 

@@ -37,10 +37,10 @@ use sucrose_ipc::{
     portal::{
         CreateFailure, CreateStageView, DeleteOutcome, DisplayView, EngineReportView, ExportOutcome, Launch,
         LaunchReply, MAX_ADAPTERS, MAX_IMPORT_FILES, MAX_PATH_TEXT, MaintainReport, MoveOutcome, MoveRefusal,
-        NoticesView, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView, PropertyFileOutcome,
-        PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange, StartupMode,
-        StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, SystemFailureView, UseOutcome,
-        UseRefusal,
+        NoticesView, PermissionsView, PortalEvent, PortalPage, PortalRequest, PropertiesFailure, PropertiesView,
+        PropertyFileOutcome, PublishStageView, ReportStateView, RuleState, RuntimeState, SaveOutcome, SettingChange,
+        StartupMode, StoreCardRef, StoreInstallFailure, StoreInstallView, SystemActionView, SystemFailureView,
+        UseOutcome, UseRefusal,
     },
     protocol::{
         Assignment, ClockTick, InputSettings, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService,
@@ -50,7 +50,8 @@ use sucrose_ipc::{
 };
 use sucrose_platform::{
     AutostartState, EventLoop, Flow, GpuPreferenceChange, LoopEnd, LoopEvent, LoopProxy, LoopSignals, LoopTimers,
-    MonitorInfo, PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction, TrayEntry, TrayImages,
+    MonitorInfo, Permission, PermissionState, PlatformError, PowerEvent, RectPx, SessionEvent, Tray, TrayAction,
+    TrayEntry, TrayImages,
 };
 // ScreenArea is read below to choose the surface rectangle.
 use sucrose_core::settings::{
@@ -84,6 +85,7 @@ use crate::{
     },
     notices::{self, Marker, Notices},
     os_wallpaper::{self, Driver as OsPicture, Hold, PlanTarget, Wanted as OsPictureWanted},
+    permissions::{PermissionBoard, PermissionSource, state_word},
     placement::{self, Placement, PlacementAction, SPAN_TARGET, Target},
     portal_link::{
         PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, editor_only_args, portal_args,
@@ -211,6 +213,9 @@ enum Event {
     LogFile(PathBuf),
     /// The sound scan thread found that another application started or stopped playing sound (PLAY-04).
     SoundOthers(bool),
+    /// The data hub read what the OS says about the sound permission, or the person answered its question (06-61).
+    /// `None` when the OS gives no answer.
+    Permission(Option<PermissionState>),
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
     /// The desktop icons keeper finished a change the Portal asked for (macOS, D-23): the answer, with the state read back
@@ -3213,7 +3218,22 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     }
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
     let data_settings = DataSettings::default();
-    let (data_sample, data_release, data_take) = system_sampling_with_thumbnails(data_settings.clone());
+    // The Audio group asks the person before its first capture (D-10). The board holds what macOS has not allowed and
+    // the Portal is told from it; this thread never asks macOS for a permission itself.
+    let (data_sample, data_release, data_take, look_at_permissions) = system_sampling_with_thumbnails(
+        data_settings.clone(),
+        PermissionSource::platform(Permission::SystemAudio),
+        {
+            let notifier = notifier.clone();
+            Box::new(move |state| {
+                notifier.send(Event::Permission(state));
+            })
+        },
+    );
+    let has_permissions = platform.has_permissions();
+    let mut permissions = PermissionBoard::default();
+    // What the Portal was told last; `None` while nothing was, and again when a Portal registers.
+    let mut last_permissions: Option<PermissionsView> = None;
     // The stored graphics adapter the Graphic rule last resolved its adapter for (see `sync_graphic_adapter`).
     let mut graphic_resolved: Option<String> = None;
     // What the Network rule last resolved its adapter and ping for (see `sync_network_adapter`).
@@ -3312,6 +3332,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             .is_some_and(|link| link.pid == pid);
                         if holds && !quitting {
                             data.want(slot, pid, &groups);
+                            // A theme that listens starts: the permission may have changed since the last one.
+                            if groups.contains(&DataGroup::Audio) {
+                                look_at_permissions();
+                            }
                         } else {
                             tracing::debug!(slot, pid, "ignoring a data request of a renderer that is gone or replaced");
                         }
@@ -3525,6 +3549,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // The engine report follows the Welcome (announced at the end of this pass), and so do the notices.
                                 last_engines = None;
                                 last_notices = NoticesView::default();
+                                last_permissions = None;
                                 last_cycling = None;
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
@@ -4122,6 +4147,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 PortalRequest::DismissNotice(kind) => {
                                     notices.dismiss(kind);
                                 }
+                                // The Portal's window became active: the person may have been in the system settings (06-61). The
+                                // next reading of a listening page looks; without one no cause can hold.
+                                PortalRequest::ReadPermissions => look_at_permissions(),
                                 // Start Wallpaper Again (SVC-05, D-31): every monitor of the renderer notice gets its renderer back with a
                                 // fresh budget, and the notice is gone.
                                 PortalRequest::StartWallpaperAgain => {
@@ -4806,6 +4834,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             timers.set(LOGIN_TIMER, LOGIN_CHECK_MS);
                         }
                     }
+                    Event::Permission(state) => {
+                        permissions.set_audio(state);
+                        if has_permissions {
+                            tracing::info!("permission system-audio state={}", state_word(state));
+                        }
+                    }
                     Event::SoundOthers(playing) => {
                         sound.set_others(playing);
                         sync_sound(&sound, &mut fleet, &renderers);
@@ -5329,6 +5363,9 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
             }
             publish_notices(&mut portals, &mut last_notices, notices.view());
+            // A cause holds only while a listening page runs (06-61); the end of a pass knows whether one does.
+            permissions.set_listening(data.wants(DataGroup::Audio));
+            publish_permissions(&mut portals, &mut last_permissions, permissions.view(has_permissions));
             Flow::Continue
         }
         LoopEvent::EndSession => {
@@ -9467,6 +9504,17 @@ fn publish_engines(portals: &mut PortalRegistry, last: &mut Option<EngineReportV
     true
 }
 
+/// Tells the Portal what the OS has not allowed (06-61) when it differs from what it was told last; `true` when it was
+/// sent. `None` is a service with nothing to tell, which sends nothing. A Portal that registers starts from `None`.
+fn publish_permissions(
+    portals: &mut PortalRegistry,
+    last: &mut Option<PermissionsView>,
+    view: Option<PermissionsView>,
+) -> bool {
+    let _ = (portals, last, view);
+    false
+}
+
 /// Tells the Portal the notices when they differ from what it was told last (SVC-05, D-31); `true` when they were sent. A Portal that
 /// registers starts from no notices, so the ones that wait reach it right after its Welcome.
 fn publish_notices(portals: &mut PortalRegistry, last: &mut NoticesView, view: NoticesView) -> bool {
@@ -10440,6 +10488,7 @@ mod tests {
     use super::*;
     use crate::supervisor::ENGINE_MISSING;
     use sucrose_engine::Availability;
+    use sucrose_ipc::portal::PermissionCause;
 
     #[test]
     fn a_setup_close_request_routes_to_close_applications() {
@@ -18178,6 +18227,54 @@ mod tests {
         }
         thread::sleep(Duration::from_millis(100));
         written.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    #[test]
+    fn a_portal_is_told_the_permissions_after_its_welcome_and_never_where_the_os_asks_nothing() {
+        let (mut portals, written) = registry_with_a_portal();
+        let welcome = PortalEvent::Focus { page: None };
+        let mut board = PermissionBoard::default();
+        let mut last = None;
+        let empty = PermissionsView::default();
+        let refused = PermissionsView {
+            causes: vec![PermissionCause::SystemAudioDenied],
+        };
+
+        assert!(
+            !publish_permissions(&mut portals, &mut last, board.view(true)),
+            "nothing was told yet"
+        );
+        board.set_listening(true);
+        board.set_audio(Some(PermissionState::Granted));
+        assert!(publish_permissions(&mut portals, &mut last, board.view(true)));
+        assert!(
+            !publish_permissions(&mut portals, &mut last, board.view(true)),
+            "no change"
+        );
+        board.set_audio(Some(PermissionState::Denied));
+        assert!(publish_permissions(&mut portals, &mut last, board.view(true)));
+        // The theme ends: the cause goes, and the view without one is told.
+        board.set_listening(false);
+        assert!(publish_permissions(&mut portals, &mut last, board.view(true)));
+        assert!(
+            !publish_permissions(&mut portals, &mut last, board.view(false)),
+            "an OS that asks nothing"
+        );
+        let told = [empty.clone(), refused, empty.clone()].map(PortalEvent::Permissions);
+        assert_eq!(written_to(&written, 4), [vec![welcome.clone()], told.to_vec()].concat());
+
+        // A Portal that registers is told the view once after its Welcome.
+        let (mut portals, written) = registry_with_a_portal();
+        let mut last = None;
+        assert!(publish_permissions(&mut portals, &mut last, board.view(true)));
+        assert!(!publish_permissions(&mut portals, &mut last, board.view(true)));
+        assert_eq!(written_to(&written, 2), [welcome, PortalEvent::Permissions(empty)]);
+
+        // Where the OS asks nothing, nothing is ever sent.
+        let (mut portals, written) = registry_with_a_portal();
+        let mut last = None;
+        assert!(!publish_permissions(&mut portals, &mut last, board.view(false)));
+        assert_eq!(written_to(&written, 1).len(), 1);
     }
 
     fn open_editor(monitor: &str) -> PortalEvent {

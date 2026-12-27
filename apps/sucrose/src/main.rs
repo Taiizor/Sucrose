@@ -34,6 +34,7 @@ mod logs;
 mod modules;
 mod notices;
 mod os_wallpaper;
+mod permissions;
 mod placement;
 mod portal_link;
 mod power_override;

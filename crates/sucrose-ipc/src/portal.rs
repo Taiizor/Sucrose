@@ -433,6 +433,10 @@ pub enum PortalRequest {
     /// [`PortalEvent::LockScreenApplied`] and a fresh [`PortalEvent::LockScreen`]. One Apply runs at a time: a second is answered
     /// [`LockApplyOutcome::Busy`]. Appended after [`PortalRequest::GetLockScreen`] (protocol 19).
     ApplyLockScreen(LockScreenChoice),
+    /// Ask the service to look at the OS's permissions again (06-61), which the Portal does when its window becomes
+    /// active. A change comes back as [`PortalEvent::Permissions`]; without one there is no answer. Appended after
+    /// [`PortalRequest::ApplyLockScreen`] (protocol 21).
+    ReadPermissions,
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -660,6 +664,7 @@ impl PortalRequest {
             Self::StopUpdate => "StopUpdate",
             Self::GetLockScreen => "GetLockScreen",
             Self::ApplyLockScreen(..) => "ApplyLockScreen",
+            Self::ReadPermissions => "ReadPermissions",
         }
     }
 }
@@ -927,6 +932,24 @@ pub enum PortalEvent {
     /// file is gone), so the picture Sucrose set stays (DESK-09, D-25). Sent once for each time the setting is turned off.
     /// The Portal says so. Appended after [`PortalEvent::LockScreenApplied`] (protocol 19).
     BackgroundImagePreviousUnknown,
+    /// What the OS has not allowed that Sucrose would use now (06-61, D-10), an empty list when nothing is missing. Sent
+    /// only on an OS that asks a person for permissions, from the first state the service read on: once after the Welcome
+    /// and at each change. Appended after [`PortalEvent::BackgroundImagePreviousUnknown`] (protocol 21).
+    Permissions(PermissionsView),
+}
+
+/// The causes of [`PortalEvent::Permissions`] that hold now.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermissionsView {
+    /// What is missing, empty when nothing is.
+    pub causes: Vec<PermissionCause>,
+}
+
+/// One thing the OS has not allowed. Later causes are appended.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionCause {
+    /// A running theme listens to the computer's sound and the person refused it: the theme gets silence.
+    SystemAudioDenied,
 }
 
 /// How a lock screen medium scales to the screen (Round F, DESK-10): the four modes of the dialog, in its order.
@@ -2647,8 +2670,21 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_version_is_20_because_a_fallback_names_its_cause() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 20);
+    fn the_portal_protocol_version_is_21_because_the_service_tells_what_macos_has_not_allowed() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 21);
+        let request = PortalRequest::ReadPermissions;
+        let bytes = postcard::to_stdvec(&request).expect("encode");
+        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+        assert_eq!(request.kind(), "ReadPermissions");
+        for causes in [Vec::new(), vec![PermissionCause::SystemAudioDenied]] {
+            let event = PortalEvent::Permissions(PermissionsView { causes });
+            let bytes = postcard::to_stdvec(&event).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
+        }
+    }
+
+    #[test]
+    fn a_fallback_view_round_trips_with_its_cause() {
         for cause in [FallbackCauseView::Unavailable, FallbackCauseView::Codec] {
             let view = FallbackView {
                 kind: WallpaperType::Video,

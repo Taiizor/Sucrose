@@ -1228,6 +1228,13 @@ impl PortalApp {
                     self.notices = notices;
                     cx.notify();
                 }
+                // What the OS has not allowed (06-61); 06-62 shows it.
+                PortalEvent::Permissions(view) => {
+                    tracing::debug!(
+                        causes = view.causes.len(),
+                        "the service sent what the OS has not allowed"
+                    );
+                }
                 // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog counts down from it.
                 PortalEvent::Cycling(view) => {
                     tracing::debug!(

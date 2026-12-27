@@ -14,7 +14,7 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded};
 use serde_json::Value;
 use sucrose_core::compatible::DataGroup;
 use sucrose_ipc::blob::BLOB_MAX;
-use sucrose_platform::PlatformError;
+use sucrose_platform::{PermissionState, PlatformError};
 use sucrose_sysinfo::{
     AudioCapture, GraphicSampler, MediaSession, NetworkReading, Pinger, ProcessorSampler, StorageSampler, SysInfoError,
     ThroughputSampler,
@@ -22,6 +22,7 @@ use sucrose_sysinfo::{
 
 use crate::{
     modules::{module_off, start_module},
+    permissions::{AudioGate, GateStep, LookAgain, PermissionSource},
     signals::graphic_targets,
 };
 
@@ -364,6 +365,12 @@ impl DataModule {
         self.follow();
     }
 
+    /// Whether the page of some renderer wants `group` now.
+    #[must_use]
+    pub fn wants(&self, group: DataGroup) -> bool {
+        lock(&self.wanted).values().any(|entry| entry.groups.contains(&group))
+    }
+
     /// Whether the hub exists.
     #[cfg(test)]
     #[must_use]
@@ -461,6 +468,13 @@ impl DataSettings {
 /// How long a source that failed (WMI unavailable, a counter missing) is left alone before the next attempt.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// Starts the capture of the Audio group: [`AudioCapture::start`], or a count of its calls in a test.
+pub type StartCapture = Box<dyn FnMut() -> Result<AudioCapture, SysInfoError> + Send>;
+
+/// Hears the state of the sound permission: at the first reading after each look and at each change. `None` when the OS
+/// gives no answer. It must not wait: it is called under the sampler's lock.
+pub type TellPermission = Box<dyn Fn(Option<PermissionState>) + Send>;
+
 /// What the sampler holds for one group that needs more than a single call.
 enum Held<T> {
     /// Nothing yet: the next reading creates it.
@@ -512,6 +526,10 @@ struct SystemState {
     storage: Held<StorageSampler>,
     settings: DataSettings,
     audio: Held<AudioCapture>,
+    /// Whether the person allows the capture (D-10); asked before each reading of the Audio group.
+    gate: AudioGate,
+    tell: TellPermission,
+    start_capture: StartCapture,
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
     media: Held<MediaSession>,
     bios: Held<Value>,
@@ -525,7 +543,13 @@ impl SystemState {
         Self::with_settings(DataSettings::default())
     }
 
+    /// A sampler that never asks the OS for a permission.
+    #[cfg(test)]
     fn with_settings(settings: DataSettings) -> Self {
+        Self::with_permission(settings, silent_source(), Box::new(|_| {}))
+    }
+
+    fn with_permission(settings: DataSettings, source: PermissionSource, tell: TellPermission) -> Self {
         Self {
             processor: Held::Empty,
             graphic: Held::Empty,
@@ -534,6 +558,9 @@ impl SystemState {
             storage: Held::Empty,
             settings,
             audio: Held::Empty,
+            gate: AudioGate::new(source),
+            tell,
+            start_capture: Box::new(AudioCapture::start),
             media: Held::Empty,
             bios: Held::Empty,
             motherboard: Held::Empty,
@@ -816,7 +843,7 @@ impl SystemState {
     /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`].
     fn audio(&mut self) -> Option<Value> {
         if self.audio.may_try() {
-            match AudioCapture::start() {
+            match (self.start_capture)() {
                 Ok(capture) => {
                     tracing::info!(format = capture.format(), "audio capture started");
                     self.audio = Held::Ready(capture);
@@ -903,20 +930,49 @@ impl SystemState {
     }
 }
 
+/// A sound permission for tests that never asks the person: granted where the OS asks nothing, refused on macOS, so that
+/// a test run there builds no tap and raises no question.
+#[cfg(test)]
+fn silent_source() -> PermissionSource {
+    PermissionSource::new(
+        || {
+            Some(if cfg!(target_os = "macos") {
+                PermissionState::Denied
+            } else {
+                PermissionState::Granted
+            })
+        },
+        |_| {},
+    )
+}
+
 /// The sampler of this build and the release that goes with it: the groups `sucrose-sysinfo` provides, as the JSON text
 /// the legacy payload holds. Everything the sampler holds sits behind one lock, so a release from the service thread
 /// waits for a reading in progress on the hub thread.
 #[cfg(test)]
 #[must_use]
 pub fn system_sampling() -> (Sampler, Release) {
-    let (sample, release, _take) = system_sampling_with_thumbnails(DataSettings::default());
+    let (sample, release, _take, _look) =
+        system_sampling_with_thumbnails(DataSettings::default(), silent_source(), Box::new(|_| {}));
     (sample, release)
 }
 
-/// [`system_sampling`] with the source of the album art of the Audio group, which shares the sampler's media session.
+/// [`system_sampling`] with the source of the album art of the Audio group, which shares the sampler's media session,
+/// and the permission the Audio group's capture needs: `source` is where it is read and asked for, `tell` hears it, and
+/// the last closure makes the next reading look at it again without the sampler's lock.
 #[must_use]
-pub fn system_sampling_with_thumbnails(settings: DataSettings) -> (Sampler, Release, TakeThumbnail) {
-    let state = Arc::new(Mutex::new(SystemState::with_settings(settings)));
+pub fn system_sampling_with_thumbnails(
+    settings: DataSettings,
+    source: PermissionSource,
+    tell: TellPermission,
+) -> (Sampler, Release, TakeThumbnail, LookAgain) {
+    sampling(SystemState::with_permission(settings, source, tell))
+}
+
+/// The closures over one [`SystemState`].
+fn sampling(state: SystemState) -> (Sampler, Release, TakeThumbnail, LookAgain) {
+    let look_again = state.gate.looker();
+    let state = Arc::new(Mutex::new(state));
     let sample: Sampler = {
         let state = Arc::clone(&state);
         Arc::new(move |group| {
@@ -931,7 +987,7 @@ pub fn system_sampling_with_thumbnails(settings: DataSettings) -> (Sampler, Rele
     let release: Release = Arc::new(move |group| {
         state.lock().unwrap_or_else(PoisonError::into_inner).release(group);
     });
-    (sample, release, take)
+    (sample, release, take, look_again)
 }
 
 /// The sampler of [`system_sampling`] without its release.
@@ -946,6 +1002,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::permissions::fake::FakePermission;
 
     type Log = Arc<Mutex<Vec<(u8, Vec<DataGroup>)>>>;
 
@@ -1862,5 +1919,117 @@ mod tests {
             "a later page opens the capture afresh"
         );
         release(DataGroup::Audio);
+    }
+
+    /// A sampler state whose sound permission is `fake` and whose capture only counts its starts; also the states told.
+    #[allow(clippy::type_complexity)]
+    fn audio_state(
+        fake: &Arc<FakePermission>,
+    ) -> (SystemState, Arc<AtomicUsize>, Arc<Mutex<Vec<Option<PermissionState>>>>) {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&told);
+        let mut state = SystemState::with_permission(
+            DataSettings::default(),
+            fake.source(),
+            Box::new(move |permission| heard.lock().expect("told").push(permission)),
+        );
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        state.start_capture = Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(SysInfoError::Os {
+                call: "test capture",
+                message: "counted".to_owned(),
+            })
+        });
+        (state, starts, told)
+    }
+
+    #[test]
+    fn a_refusal_gives_silence_and_leaves_the_media_fields() {
+        let fake = FakePermission::new(Some(PermissionState::Denied));
+        let (mut state, starts, told) = audio_state(&fake);
+        let media = |state: &SystemState| match &state.media {
+            Held::Ready(session) => session.fields(),
+            _ => sucrose_sysinfo::media_unavailable(),
+        };
+
+        state.read(DataGroup::Audio).expect("the group reads");
+        assert!(!matches!(state.media, Held::Empty), "the media session was asked for");
+        let before = media(&state);
+        let audio = state.read(DataGroup::Audio).expect("the group reads");
+        let after = media(&state);
+
+        for bands in ["Data", "DataLeft", "DataRight"] {
+            assert_eq!(audio[bands], serde_json::json!(vec![0.0_f32; 128]), "{bands}");
+        }
+        // Only the names are printed: the values are what plays on the machine that runs the test.
+        for (key, value) in &before {
+            if key != "State" && key != "ThumbnailString" {
+                assert!(
+                    audio[key] == *value || audio[key] == after[key],
+                    "{key} is not what the media session gives"
+                );
+            }
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 0, "a refused capture is never started");
+        assert_eq!(*told.lock().expect("told"), [Some(PermissionState::Denied)]);
+    }
+
+    #[test]
+    fn an_allowed_question_starts_the_capture_at_the_next_reading() {
+        let fake = FakePermission::new(Some(PermissionState::NotAsked));
+        let (mut state, starts, told) = audio_state(&fake);
+
+        state.read(DataGroup::Audio).expect("the group reads");
+        state.read(DataGroup::Audio).expect("the group reads");
+        assert_eq!(starts.load(Ordering::SeqCst), 0, "not while the question is open");
+
+        fake.answer(true);
+        state.read(DataGroup::Audio).expect("the group reads");
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            *told.lock().expect("told"),
+            [Some(PermissionState::NotAsked), Some(PermissionState::Granted)]
+        );
+
+        // A release of the group makes the next reading look again, and what it finds is told again.
+        state.release(DataGroup::Audio);
+        state.read(DataGroup::Audio).expect("the group reads");
+        assert_eq!(fake.reads(), 2);
+        assert_eq!(told.lock().expect("told").len(), 3);
+        assert_eq!(fake.requests(), 1);
+    }
+
+    #[test]
+    fn an_answer_on_the_callers_own_stack_ends_no_reading() {
+        let fake = FakePermission::new(Some(PermissionState::NotAsked));
+        fake.answer_at_once(true);
+        let (state, starts, _told) = audio_state(&fake);
+        let (sample, _release, _take, _look) = sampling(state);
+        let (go, next) = bounded::<()>(1);
+        let (done, read) = bounded(1);
+        let reader = thread::spawn(move || {
+            while next.recv().is_ok() {
+                done.send(sample(DataGroup::Audio).is_some()).expect("the test listens");
+            }
+        });
+
+        go.send(()).expect("the reader listens");
+        assert_eq!(
+            read.recv_timeout(Duration::from_secs(5)),
+            Ok(true),
+            "the reading comes back"
+        );
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            0,
+            "the answer is taken by the next reading"
+        );
+        go.send(()).expect("the reader listens");
+        assert_eq!(read.recv_timeout(Duration::from_secs(5)), Ok(true));
+        drop(go);
+        reader.join().expect("the reader ends");
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "the next reading starts the capture");
     }
 }
