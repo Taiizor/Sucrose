@@ -672,6 +672,11 @@ fn vlc_parts(folder: &Path) -> Result<Vec<String>, String> {
     Ok(VLC_LIBRARIES.map(str::to_owned).into_iter().chain(names).collect())
 }
 
+/// The three parts of the now playing reader `fetch-engines` placed beside the programs.
+fn media_parts(_folder: &Path) -> Result<(), String> {
+    Ok(())
+}
+
 /// The dylibs of the `mpv` folder `fetch-engines` placed beside the programs, by name.
 fn dylib_names(folder: &Path) -> Result<Vec<String>, String> {
     let missing = || {
@@ -1111,11 +1116,14 @@ It doesn't record or keep the sound."
                 "Contents/Frameworks/mpv/libmpv.2.dylib",
                 "Contents/Frameworks/Sucrose Helper.app/Contents/MacOS/Sucrose Helper",
                 "Contents/Resources/sucrose.icns",
+                "Contents/Resources/mediaremote-adapter.pl",
+                "Contents/Helpers/MediaRemoteAdapterTestClient",
                 "Contents/Resources/licenses/Sucrose-GPL-3.0.txt",
                 "Contents/Resources/licenses/libmpv-macos-source-offer.txt",
                 "Contents/Resources/licenses/libmpv-macos-licenses.md",
                 "Contents/Resources/licenses/libvlc-macos-source-offer.txt",
                 "Contents/Resources/licenses/libVLC-COPYING.txt",
+                "Contents/Resources/licenses/mediaremote-adapter-LICENSE.txt",
                 "Contents/Resources/licenses/CEF-LICENSE.txt",
                 "Contents/Resources/licenses/CEF-CREDITS.html",
             ]
@@ -1154,6 +1162,8 @@ It doesn't record or keep the sound."
                 "Sucrose.app/Contents/Frameworks/Chromium Embedded Framework.framework/Versions/A/Libraries/libGLESv2.dylib",
                 "Sucrose.app/Contents/Frameworks/Chromium Embedded Framework.framework",
                 "Sucrose.app/Contents/Frameworks/Sucrose Helper.app",
+                "Sucrose.app/Contents/Frameworks/MediaRemoteAdapter.framework",
+                "Sucrose.app/Contents/Helpers/MediaRemoteAdapterTestClient",
                 "Sucrose.app/Contents/MacOS/sucrose-portal",
                 "Sucrose.app/Contents/MacOS/sucrose",
                 "Sucrose.app",
@@ -1195,8 +1205,12 @@ It doesn't record or keep the sound."
             "xtask/licenses/libmpv-macos-licenses.md",
             "xtask/licenses/libvlc-macos-source-offer.txt",
             "xtask/licenses/libvlc-COPYING.txt",
+            "xtask/licenses/mediaremote-adapter-LICENSE.txt",
         ] {
             put(&scratch.0, name, name);
+        }
+        for part in READER_PARTS {
+            put(&build.join("media-remote"), part, part);
         }
 
         let cef = cef_parts(&side).expect("the framework");
@@ -1229,7 +1243,14 @@ It doesn't record or keep the sound."
         ] {
             assert_eq!(value_of(plist, key), Some(value), "{key}");
         }
-        assert_eq!(plan.trees, [(side, format!("{FRAMEWORK_IN}/Versions/A"))]);
+        let reader = build.join("media-remote").join("MediaRemoteAdapter.framework");
+        assert_eq!(
+            plan.trees,
+            [
+                (side, format!("{FRAMEWORK_IN}/Versions/A")),
+                (reader, READER_IN.to_owned()),
+            ]
+        );
         let links: Vec<(&str, &str)> = plan
             .links
             .iter()
@@ -1401,6 +1422,90 @@ It doesn't record or keep the sound."
         assert!(
             !order.iter().any(|code| code.ends_with("Contents/MacOS/Sucrose Helper")),
             "the helper's program is signed with its app"
+        );
+    }
+
+    const READER_IN: &str = "Contents/Frameworks/MediaRemoteAdapter.framework";
+    const READER_CLIENT_IN: &str = "Contents/Helpers/MediaRemoteAdapterTestClient";
+    /// The three parts of the now playing reader, below its folder of a build.
+    const READER_PARTS: [&str; 3] = [
+        "mediaremote-adapter.pl",
+        "MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter",
+        "MediaRemoteAdapterTestClient",
+    ];
+
+    #[test]
+    fn the_bundle_holds_the_media_reader_and_its_license() {
+        let plan = sample();
+        let reader = Path::new("build").join("media-remote");
+        let from_of = |to: &str| {
+            plan.files
+                .iter()
+                .find(|(_, planned)| planned == to)
+                .map(|(from, _)| from.clone())
+        };
+        assert_eq!(
+            from_of("Contents/Resources/mediaremote-adapter.pl"),
+            Some(reader.join("mediaremote-adapter.pl"))
+        );
+        assert_eq!(
+            from_of(READER_CLIENT_IN),
+            Some(reader.join("MediaRemoteAdapterTestClient"))
+        );
+        assert_eq!(
+            plan.trees.last(),
+            Some(&(reader.join("MediaRemoteAdapter.framework"), READER_IN.to_owned())),
+            "behind CEF's tree, with its links"
+        );
+
+        let license = "mediaremote-adapter-LICENSE.txt";
+        assert_eq!(
+            from_of(&format!("Contents/Resources/licenses/{license}")),
+            Some(Path::new("root").join("xtask").join("licenses").join(license))
+        );
+        // Byte for byte the LICENSE of the pinned commit.
+        let committed = crate::workspace_root().join("xtask").join("licenses").join(license);
+        assert_eq!(
+            file_sha256(&committed).as_deref(),
+            Ok("a489c16a6be195584fa0b35e28fca54abc8492eb0cc05d851dd24f522f4900a2")
+        );
+
+        let scratch = Scratch::new("media");
+        let folder = scratch.0.join("media-remote");
+        let command = "cargo xtask fetch-engines --engine mediaremote-adapter";
+        let message = media_parts(&folder).expect_err("nothing placed");
+        assert!(message.contains(command), "{message}");
+        for part in READER_PARTS {
+            put(&folder, part, part);
+        }
+        assert_eq!(media_parts(&folder), Ok(()));
+        for part in READER_PARTS {
+            fs::remove_file(folder.join(part)).expect("remove");
+            let message = media_parts(&folder).expect_err(part);
+            assert!(message.contains(command) && message.contains(part), "{message}");
+            put(&folder, part, part);
+        }
+    }
+
+    #[test]
+    fn the_media_reader_is_signed_before_the_app() {
+        let order = sign_order(&sample());
+        let at = |name: &str| {
+            let path = format!("{BUNDLE_NAME}/{name}");
+            let found: Vec<usize> = (0..order.len()).filter(|&at| order[at] == path).collect();
+            assert_eq!(found.len(), 1, "{path} is signed once");
+            found[0]
+        };
+        for code in [READER_IN, READER_CLIENT_IN] {
+            assert!(at(HELPER_IN) < at(code), "{code} stands behind CEF's helper app");
+            assert!(
+                at(code) < at("Contents/MacOS/sucrose-portal"),
+                "{code} before the programs"
+            );
+        }
+        assert!(
+            !order.iter().any(|code| code.ends_with(".pl")),
+            "the script is sealed as a resource"
         );
     }
 
