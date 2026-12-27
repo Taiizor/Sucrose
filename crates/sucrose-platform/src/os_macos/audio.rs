@@ -9,7 +9,7 @@
 use std::{
     collections::BTreeSet,
     ffi::c_void,
-    mem,
+    io, mem,
     ptr::{self, NonNull},
     sync::{LazyLock, Once},
     time::Duration,
@@ -189,15 +189,30 @@ fn check(context: &'static str, status: i32) -> Result<(), PlatformError> {
     }
 }
 
-/// The parent of a process; `None` for one that went or belongs to another user.
-fn parent_of(pid: u32) -> Option<u32> {
-    let pid = libc::pid_t::try_from(pid).ok()?;
+/// What the process table says about a process; an error for one that has ended or belongs to another user.
+fn process_info(pid: u32) -> io::Result<libc::proc_bsdinfo> {
+    let pid = libc::pid_t::try_from(pid).map_err(io::Error::other)?;
     // SAFETY: proc_bsdinfo holds integers and character arrays only, for which all zero bytes are a valid value.
     let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
-    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).ok()?;
+    let size = libc::c_int::try_from(size_of::<libc::proc_bsdinfo>()).map_err(io::Error::other)?;
     // SAFETY: the buffer is `info`, exactly `size` bytes that the call may write and that live for the whole call.
     let written = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    (written == size).then_some(info.pbi_ppid)
+    if written == size {
+        Ok(info)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The parent of a process; `None` for one that went or belongs to another user.
+fn parent_of(pid: u32) -> Option<u32> {
+    process_info(pid).ok().map(|info| info.pbi_ppid)
+}
+
+/// Whether a process has ended, also while its parent has not looked after it yet. The process of another user has not:
+/// that one is refused with another error (XNU's proc_info.c).
+fn ended(pid: u32) -> bool {
+    process_info(pid).is_err_and(|error| error.raw_os_error() == Some(libc::ESRCH))
 }
 
 /// The (process, parent) pairs of the processes that tell them. Every descendant of the service belongs to its user, so
@@ -237,12 +252,19 @@ pub(crate) fn sounds() -> Result<Vec<MacSound>, PlatformError> {
 
 /// Whether a program other than the service `own` and what belongs to it has sound now.
 pub(super) fn other_audio_playing(own: u32) -> Result<bool, PlatformError> {
-    let sounds = sounds()?;
+    audio::heard_twice(|| heard(own))
+}
+
+/// One reading for [`other_audio_playing`].
+fn heard(own: u32) -> Result<bool, PlatformError> {
+    let mut sounds = sounds()?;
     // While nothing runs there is nothing to ask the process table about.
     if !sounds.iter().any(|sound| sound.running) {
         return Ok(false);
     }
     let tree = audio::descendants(own, &processes());
+    // Core Audio may list a process for a moment after its end, when nothing tells any more whose it was.
+    sounds.retain(|sound| !ended(sound.process));
     Ok(audio::sounds_for_another(&sounds, &tree, responsible_pid(own)))
 }
 

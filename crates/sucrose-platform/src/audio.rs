@@ -5,8 +5,8 @@
 //!
 //! Also here, without any OS call, is which sound is another application's (the "play sound only when all applications
 //! are silent" rule): [`plays_for_another`] over the audio sessions of Windows and [`sounds_for_another`] over the
-//! process objects of Core Audio on macOS, and [`BoundedRead`], which keeps a read of Core Audio that does not return
-//! from holding its caller.
+//! process objects of Core Audio on macOS, [`heard_twice`], which asks again before it believes a yes there, and
+//! [`BoundedRead`], which keeps a read of Core Audio that does not return from holding its caller.
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -123,6 +123,16 @@ pub fn sounds_for_another(sounds: &[MacSound], tree: &[u32], service_responsible
     sounds.iter().any(|sound| {
         sound.running && sound.process != 0 && sound.bundle != ALERT_SOUNDS && !is_own(sound, tree, service_responsible)
     })
+}
+
+/// Whether two readings in a row say that another program has sound; a no is believed at once. One reading takes the list
+/// of sounds before the list of processes, so an own process that ends between the two is in the first only and looks like
+/// another program there. The next reading no longer has it.
+///
+/// # Errors
+/// The first error of `heard`.
+pub fn heard_twice<E>(mut heard: impl FnMut() -> Result<bool, E>) -> Result<bool, E> {
+    Ok(heard()? && heard()?)
 }
 
 /// A read that may never return, run where no caller waits for it longer than the limit it gives: a call of Core Audio
@@ -537,6 +547,44 @@ mod tests {
             sounds.insert(place, other.clone());
             assert!(heard(&sounds), "another program at place {place}");
         }
+    }
+
+    #[test]
+    fn an_own_process_that_ends_while_it_is_read_is_no_other_program() {
+        /// The sounds and then the process tree of one reading.
+        type Reading = Result<(Vec<MacSound>, Vec<u32>), &'static str>;
+        // The answer to these readings, one after the other, and how many were taken.
+        let ask = |readings: &[Reading]| {
+            let mut taken = 0;
+            let answer = heard_twice(|| {
+                let reading = readings[taken].clone();
+                taken += 1;
+                reading.map(|(sounds, tree)| sounds_for_another(&sounds, &tree, HOLDER))
+            });
+            (answer, taken)
+        };
+        let renderer = sounding(101, "", HOLDER);
+        let other = sounding(900, "com.example.player", Some(900));
+
+        assert_eq!(
+            ask(&[Ok((vec![renderer.clone()], vec![100])), Ok((vec![], vec![100]))]),
+            (Ok(false), 2),
+            "the renderer had sound in the first list and was gone from the process table"
+        );
+        assert_eq!(
+            ask(&[
+                Ok((vec![renderer.clone(), other.clone()], vec![100])),
+                Ok((vec![other], vec![100]))
+            ]),
+            (Ok(true), 2),
+            "another program is still there in the second reading"
+        );
+        assert_eq!(
+            ask(&[Ok((vec![renderer], TREE.to_vec()))]),
+            (Ok(false), 1),
+            "a no is not asked again"
+        );
+        assert_eq!(ask(&[Err("no answer")]), (Err("no answer"), 1));
     }
 
     #[test]
