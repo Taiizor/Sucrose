@@ -18,8 +18,8 @@ use sucrose_core::{
     settings::{Backdrop, Stretch, ThemeMode},
 };
 use sucrose_ipc::portal::{
-    MoveOutcome, MoveRefusal, PermissionsView, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode,
-    StartupRefusal,
+    MoveOutcome, MoveRefusal, PermissionCause, PermissionsView, PortalRequest, PortalSettings, SettingChange,
+    StartupInfo, StartupMode, StartupRefusal,
 };
 use sucrose_platform::{PlatformError, SettingsPane};
 
@@ -30,6 +30,7 @@ use super::row::{
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
+    banner,
     dialogs::{move_library, priority::PriorityDialog},
     i18n::{self, tr, tr_with},
     ipc::ServiceLink,
@@ -518,8 +519,10 @@ pub struct GeneralPage {
     priority_startup: bool,
     /// The OS the page is on (`std::env::consts::OS`); a field, so the macOS page is tested on every machine.
     os: &'static str,
-    /// Opens a pane of the OS's settings for the button of the permission note.
+    /// Opens a pane of the OS's settings for the button of a permission note.
     open_pane: fn(SettingsPane) -> Result<(), PlatformError>,
+    /// What the service told the OS has not allowed; empty until it told.
+    permissions: PermissionsView,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -635,6 +638,7 @@ impl GeneralPage {
             priority_startup,
             os: std::env::consts::OS,
             open_pane: |pane| sucrose_platform::current().open_settings_pane(pane),
+            permissions: PermissionsView::default(),
             background,
             language,
             language_shown,
@@ -686,8 +690,18 @@ impl GeneralPage {
         self.open_pane = open;
     }
 
-    /// What the service told the OS has not allowed (06-61).
-    pub fn set_permissions(&mut self, _view: &PermissionsView, _: &mut Context<Self>) {}
+    /// What the service told the OS has not allowed (06-61); the notes of the rows follow it.
+    pub fn set_permissions(&mut self, view: &PermissionsView, cx: &mut Context<Self>) {
+        if self.permissions != *view {
+            self.permissions = view.clone();
+            cx.notify();
+        }
+    }
+
+    /// Whether the Sound group shows the note about the Mac's sound now: on macOS while the service tells the refusal.
+    fn shows_audio_note(&self) -> bool {
+        self.os == "macos" && self.permissions.causes.contains(&PermissionCause::SystemAudioDenied)
+    }
 
     /// The service says whether the library is being moved: the row shows the progress text and its controls rest.
     pub fn set_moving(&mut self, moving: bool, cx: &mut Context<Self>) {
@@ -945,14 +959,19 @@ impl GeneralPage {
         }
     }
 
-    /// The button of the permission note: opens the login items pane off the UI thread. It changes nothing by itself and
-    /// needs no service; a pane that does not open is logged and the note stays.
-    fn open_login_items(&self, cx: &mut Context<Self>) {
+    /// The button of the note and of the banner about the Mac's sound: opens the pane where the person allows it.
+    pub fn open_audio_pane(&self, cx: &mut Context<Self>) {
+        self.open_settings_pane(SettingsPane::SystemAudio, cx);
+    }
+
+    /// The button of a permission note: opens `pane` off the UI thread. It changes nothing by itself and needs no
+    /// service; a pane that does not open is logged and the note stays.
+    fn open_settings_pane(&self, pane: SettingsPane, cx: &mut Context<Self>) {
         let open = self.open_pane;
         cx.background_executor()
             .spawn(async move {
-                if let Err(error) = open(SettingsPane::LoginItems) {
-                    tracing::warn!(%error, "the login items pane cannot be opened");
+                if let Err(error) = open(pane) {
+                    tracing::warn!(%error, ?pane, "the settings pane cannot be opened");
                 }
             })
             .detach();
@@ -1279,7 +1298,7 @@ impl Render for GeneralPage {
             ));
         }
         if self.shows_background_note() {
-            let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_login_items(cx));
+            let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_settings_pane(SettingsPane::LoginItems, cx));
             startup = startup.footer(permission_note(
                 "startup-background-note",
                 NoteLook::Warning,
@@ -1463,7 +1482,7 @@ impl Render for GeneralPage {
 
         // Engine Volume: the level speaker, the slider and the number; the sound rules sit under it.
         let level = slider_percent(self.volume.read(cx).value().start());
-        let sound_row = SettingRow::new(
+        let mut sound_row = SettingRow::new(
             tr("Portal.GeneralSettingPage.EngineVolume"),
             Some(tr("Portal.GeneralSettingPage.EngineVolume.Description")),
         )
@@ -1503,9 +1522,19 @@ impl Render for GeneralPage {
             div()
                 .w(px(NUMBER_WIDTH))
                 .child(Input::new(&self.sensitivity.state).disabled(disabled)),
-        ))
-        .state(state)
-        .build(cx);
+        ));
+        if self.shows_audio_note() {
+            let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_audio_pane(cx));
+            sound_row = sound_row.footer(permission_note(
+                "sound-audio-note",
+                NoteLook::Warning,
+                banner::permission_text(PermissionCause::SystemAudioDenied),
+                Some((tr("Portal.Permission.OpenSettings"), Box::new(open))),
+                window,
+                cx,
+            ));
+        }
+        let sound_row = sound_row.state(state).build(cx);
 
         super::column_tracked(
             "settings-general",

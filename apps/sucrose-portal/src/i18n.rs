@@ -517,6 +517,9 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs",
     "Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff",
     "Portal.Permission.OpenSettings",
+    // 06-62
+    "Portal.Permission.SystemAudio.Denied",
+    "Portal.Permission.Reopen",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",

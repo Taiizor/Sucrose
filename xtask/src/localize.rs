@@ -1725,6 +1725,9 @@ mod tests {
         // 06-58: what the Remote Desktop and Virtualization rules cover on macOS.
         "Portal.PerformanceSettingPage.RemoteHint",
         "Portal.PerformanceSettingPage.VirtualHint",
+        // 06-62
+        "Portal.Permission.SystemAudio.Denied",
+        "Portal.Permission.Reopen",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

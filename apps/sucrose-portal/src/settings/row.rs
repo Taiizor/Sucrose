@@ -4,13 +4,15 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme, Icon, IndexPath, Sizable as _, StyledExt as _,
+    ActiveTheme, Colorize as _, Icon, IndexPath, Sizable as _, StyledExt as _,
     button::Button,
     input::InputState,
+    live_region::LiveRegion,
     select::{Select, SelectEvent, SelectItem, SelectState},
     skeleton::Skeleton,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
@@ -326,32 +328,73 @@ pub struct NoteStyle {
 }
 
 impl NoteLook {
-    /// The icon and the colors the look is drawn with.
+    /// The icon and the colors the look is drawn with: Info as `Alert::info` draws them, Warning as the warning pair of
+    /// `theme::warning_colors`.
     pub fn style(self, cx: &App) -> NoteStyle {
-        let colors = crate::theme::warning_colors(cx);
-        NoteStyle {
-            icon: IconName::TriangleAlert,
-            icon_color: colors.icon,
-            background: colors.background,
-            border: colors.border,
+        match self {
+            Self::Info => {
+                let info = cx.theme().info;
+                NoteStyle {
+                    icon: IconName::Info,
+                    icon_color: info,
+                    background: info.mix_oklab(transparent_white(), 0.04),
+                    border: info.mix_oklab(transparent_white(), 0.3),
+                }
+            }
+            Self::Warning => {
+                let colors = crate::theme::warning_colors(cx);
+                NoteStyle {
+                    icon: IconName::TriangleAlert,
+                    icon_color: colors.icon,
+                    background: colors.background,
+                    border: colors.border,
+                }
+            }
         }
     }
 }
 
-/// The note about something the OS does not allow or has to explain (UI-SPEC "Permission note"): the icon of the look at
-/// the start edge, `text`, and where `button` is given one outline button at the end edge, which moves below the text
-/// where the text would get less than [`NOTE_TEXT_WIDTH`]. It has no state of its own: the caller draws it only while
-/// its cause holds, and its button works without the service.
+/// The note about something the OS does not allow or has to explain (UI-SPEC "Permission note"): a [`note_box`] with at
+/// most one button, an outline button at the end edge. It has no state of its own: the caller draws it only while its
+/// cause holds, and its button works without the service.
 pub fn permission_note(
     id: &'static str,
-    _look: NoteLook,
+    look: NoteLook,
     text: SharedString,
     button: Option<(SharedString, NoteClick)>,
     _: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let (button, on_click) = button.unwrap_or_else(|| (SharedString::default(), Box::new(|_, _, _| {})));
-    let colors = crate::theme::warning_colors(cx);
+    let button = button.map(|(label, on_click)| {
+        div()
+            .flex_none()
+            .debug_selector(move || format!("{id}-button"))
+            .child(note_button(format!("{id}-button"), label, on_click).outline())
+            .into_any_element()
+    });
+    note_box(id, look, text, button.into_iter().collect(), cx)
+}
+
+/// A button of a note, in the size of its buttons (32 px high, 96 px minimum width).
+pub fn note_button(id: impl Into<SharedString>, label: SharedString, on_click: NoteClick) -> Button {
+    Button::new(id.into())
+        .label(label)
+        .h(px(32.))
+        .min_w(px(96.))
+        .on_click(on_click)
+}
+
+/// The box of a permission note: the icon of the look at the start edge, `text`, and `buttons` at the end edge, which
+/// move below the text where the text would get less than [`NOTE_TEXT_WIDTH`]. The text wraps and is never cut. It is a
+/// live region, so a screen reader says it when the note appears.
+pub fn note_box(
+    id: &'static str,
+    look: NoteLook,
+    text: SharedString,
+    buttons: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let style = look.style(cx);
     let words = crate::theme::row()
         .flex_grow(1.)
         .flex_shrink(1.)
@@ -367,9 +410,9 @@ pub fn permission_note(
                 .h(px(NOTE_LINE))
                 .debug_selector(move || format!("{id}-icon"))
                 .child(
-                    Icon::new(IconName::TriangleAlert)
+                    Icon::new(style.icon)
                         .with_size(px(NOTE_ICON))
-                        .text_color(colors.icon),
+                        .text_color(style.icon_color),
                 ),
         )
         .child(
@@ -381,7 +424,7 @@ pub fn permission_note(
                 .line_height(px(NOTE_LINE))
                 .text_color(cx.theme().foreground)
                 .debug_selector(move || format!("{id}-text"))
-                .child(text),
+                .child(LiveRegion::new(SharedString::from(format!("{id}-live")), text)),
         );
     let note = crate::theme::row()
         .w_full()
@@ -393,22 +436,16 @@ pub fn permission_note(
         .py_2()
         .rounded(px(ROW_RADIUS))
         .border_1()
-        .border_color(colors.border)
-        .bg(colors.background)
+        .border_color(style.border)
+        .bg(style.background)
         .debug_selector(move || id.to_owned());
-    // Alone on its own line the button stands at the end edge: the right in LTR, the left in RTL.
+    let has_buttons = !buttons.is_empty();
+    // Alone on their own line the buttons stand at the end edge: the right in LTR, the left in RTL.
     gpui_kit::base::LogicalStyledExt::justify_flex_end(note)
         .child(words)
-        .child(
-            div().flex_none().debug_selector(move || format!("{id}-button")).child(
-                Button::new(SharedString::from(format!("{id}-button")))
-                    .outline()
-                    .label(button)
-                    .h(px(32.))
-                    .min_w(px(96.))
-                    .on_click(on_click),
-            ),
-        )
+        .when(has_buttons, |note| {
+            note.child(crate::theme::row().flex_none().gap_2().children(buttons))
+        })
         .into_any_element()
 }
 

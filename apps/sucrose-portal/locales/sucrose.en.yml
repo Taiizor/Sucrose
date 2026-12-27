@@ -159,6 +159,8 @@
 "Portal.GeneralSettingPage.ApplicationStartup.DisabledByOs": "Task Manager turned off the Sucrose startup entry, so Sucrose won't start at sign-in. Turn it on in Task Manager's Startup apps, or choose None and then Normal."
 "Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff": "macOS has Sucrose turned off under Allow in the Background, so Sucrose won't start at login. Turn it on in System Settings, General, Login Items."
 "Portal.Permission.OpenSettings": "Open System Settings"
+"Portal.Permission.SystemAudio.Denied": "Sucrose can't hear your Mac's sound, so audio-reactive wallpapers stay silent. Turn on Sucrose under System Audio Recording Only in System Settings."
+"Portal.Permission.Reopen": "If it stays silent, quit and open Sucrose again."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Menu Bar Icon"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Visibility in the menu bar. Sucrose will continue to run discreetly."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "Close all Sucrose applications when the menu bar icon is closed"

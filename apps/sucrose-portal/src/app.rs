@@ -9,8 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{Backdrop, EngineType, ThemeMode};
 use sucrose_ipc::portal::{
-    EngineReportView, FallbackCauseView, NoticesView, PortalEvent, PortalRequest, PortalSettings, RuntimeState,
-    SettingChange,
+    EngineReportView, FallbackCauseView, NoticesView, PermissionsView, PortalEvent, PortalRequest, PortalSettings,
+    RuntimeState, SettingChange,
 };
 
 use sucrose_ipc::portal::UseOutcome;
@@ -134,7 +134,7 @@ pub struct PortalApp {
     _library_events: Subscription,
     /// Follows the OS light/dark setting while the theme mode is System.
     _appearance: Subscription,
-    /// The window became active: a permission note of the General page reads its state again.
+    /// The window became active: the permissions and the startup state behind a permission note are read again.
     _activation: Subscription,
     /// Whether this OS can show a window backdrop (read once at start; D-22).
     window_backdrop: bool,
@@ -147,6 +147,11 @@ pub struct PortalApp {
     tray_hint_shown: bool,
     /// The notices the service keeps (SVC-05, D-31): the banners under the connection banner draw them.
     notices: NoticesView,
+    /// What the service told the OS has not allowed (06-61). `None` until it told on this connection, which is how
+    /// Windows and Linux stay: they ask a person for none of it.
+    permissions: Option<PermissionsView>,
+    /// Dismiss Notice of the permission banner was pressed; the next theme that starts shows it again.
+    audio_banner_dismissed: bool,
     /// The save dialog of Create Log Bundle is open: one at a time.
     bundle_dialog_open: bool,
     /// Close of the tray hint was pressed: the window closes when the service answers, or after [`HINT_WRITE_WAIT`].
@@ -342,10 +347,18 @@ impl PortalApp {
             |this: &Self| this.theme_mode() == ThemeMode::System,
             |this, window, cx| this.apply_theme(window, cx),
         );
-        // Back from System Settings: while the General page shows a permission note, the state behind it is read again
-        // (RefreshStartup). At no other activation is anything sent, and nothing polls (D-19, D-008).
+        // Back from System Settings. Once the service has told the permissions (macOS alone), every activation asks it for
+        // a new look (ReadPermissions), on whichever page and whether or not a cause holds: a permission taken back, or a
+        // question still open, is no cause yet. While the General page shows the note about Allow in the Background, the
+        // startup state is read again too (RefreshStartup). Nothing else is sent, and nothing polls (D-19, D-008).
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
-            if window.is_window_active() && this.mode == Mode::Settings(SettingsTab::General) {
+            if !window.is_window_active() {
+                return;
+            }
+            if this.permissions.is_some() {
+                this.link.send(PortalRequest::ReadPermissions);
+            }
+            if this.mode == Mode::Settings(SettingsTab::General) {
                 this.general.update(cx, |page, cx| page.on_window_active(cx));
             }
         });
@@ -405,6 +418,8 @@ impl PortalApp {
             background,
             tray_hint_shown: false,
             notices: NoticesView::default(),
+            permissions: None,
+            audio_banner_dismissed: false,
             bundle_dialog_open: false,
             closing_after_hint: false,
             _hint_timer: None,
@@ -779,6 +794,7 @@ impl PortalApp {
         crate::crash::update_context(&settings);
         update::remember_time(&settings.update_time, cx);
         self.settings = Some(settings);
+        self.follow_theme_starts(&runtime);
         self.runtime = Some(runtime);
         // The language that started the Portal came from the same stored value, so this applies only
         // when it changed since or the Welcome came after the window opened.
@@ -838,6 +854,10 @@ impl PortalApp {
                 PortalEvent::Welcome { settings, runtime } => {
                     // The follow-up after this Welcome brings the current update state; one of an earlier connection is not it.
                     update::forget_state(cx);
+                    // Nor is a permission the service of an earlier connection told: this one tells after its Welcome.
+                    self.permissions = None;
+                    self.general
+                        .update(cx, |page, cx| page.set_permissions(&PermissionsView::default(), cx));
                     self.load_pages(settings, runtime, true, window, cx);
                     // What the lock screen is (DESK-10): a read, so the card menu knows whether to offer Lock Screen and which card is
                     // the current medium. Nothing is changed by it.
@@ -922,6 +942,7 @@ impl PortalApp {
                         .update(cx, |display, cx| display.set_runtime(runtime.clone(), cx));
                     let cycling = self.header.read(cx).cycling();
                     cycling.update(cx, |cycling, cx| cycling.set_runtime(runtime.clone(), cx));
+                    self.follow_theme_starts(&runtime);
                     self.runtime = Some(runtime);
                 }
                 PortalEvent::Startup(info) => {
@@ -1228,12 +1249,15 @@ impl PortalApp {
                     self.notices = notices;
                     cx.notify();
                 }
-                // What the OS has not allowed (06-61); 06-62 shows it.
+                // What the OS has not allowed (06-61): the permission banner and the notes of the General page follow it.
                 PortalEvent::Permissions(view) => {
                     tracing::debug!(
                         causes = view.causes.len(),
                         "the service sent what the OS has not allowed"
                     );
+                    self.general.update(cx, |page, cx| page.set_permissions(&view, cx));
+                    self.permissions = Some(view);
+                    cx.notify();
                 }
                 // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog counts down from it.
                 PortalEvent::Cycling(view) => {
@@ -1346,6 +1370,30 @@ fn dwm_result_text(result: Option<&Result<(), sucrose_platform::PlatformError>>)
 }
 
 impl PortalApp {
+    /// Where `now` runs a theme that the state before did not run, a dismissed permission banner may show again.
+    fn follow_theme_starts(&mut self, now: &RuntimeState) {
+        if theme_started(self.runtime.as_ref(), now) {
+            self.audio_banner_dismissed = false;
+        }
+    }
+
+    /// The permission banner, while a cause holds and there is room for it (06-UI-SPEC "Permission note").
+    fn permission_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cause = banner::permission_banner(
+            &self.permissions.as_ref()?.causes,
+            self.audio_banner_dismissed,
+            banner::notice_banners(&self.notices).len(),
+        )?;
+        let dismiss = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.audio_banner_dismissed = true;
+            cx.notify();
+        });
+        let open = cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.general.update(cx, |page, cx| page.open_audio_pane(cx));
+        });
+        Some(banner::permission_notice(cause, Box::new(dismiss), Box::new(open), cx))
+    }
+
     /// The notice banners of the notices the service keeps, each pressing a button into [`PortalApp::on_notice_button`].
     fn notice_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         banner::notice_banners(&self.notices)
@@ -1424,6 +1472,8 @@ impl Render for PortalApp {
                 )
                 // The notice banners stack under the connection banner, two at most (SVC-05, D-31).
                 .children(self.notice_banners(cx))
+                // The permission banner is the last of them, and only where fewer than two notices stand (06-62).
+                .when_some(self.permission_banner(cx), |column, banner| column.child(banner))
                 // The rule banner belongs to the Performance tab only (D-27).
                 .when_some(
                     matches!(self.mode, Mode::Settings(SettingsTab::Performance))
@@ -1446,6 +1496,19 @@ impl Render for PortalApp {
                 .child(self.status_bar.clone()),
         )
     }
+}
+
+/// Whether a monitor of `now` plays a theme that no monitor of `before` played: the start of a theme, as the Portal
+/// sees it.
+fn theme_started(before: Option<&RuntimeState>, now: &RuntimeState) -> bool {
+    fn playing(state: &RuntimeState) -> impl Iterator<Item = &str> {
+        state
+            .displays
+            .iter()
+            .filter(|display| display.running)
+            .filter_map(|display| display.theme.as_deref())
+    }
+    playing(now).any(|theme| !before.is_some_and(|before| playing(before).any(|ran| ran == theme)))
 }
 
 /// The folder of the theme the monitor `monitor` shows, read from the service's last runtime state: `monitor` is the

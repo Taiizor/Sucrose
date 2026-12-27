@@ -1,5 +1,6 @@
-//! The connection banner (UI-SPEC E6): between the header row and the content, full width, 8 x 16 padding. Its text wraps
-//! onto more lines instead of being cut.
+//! The banners between the header row and the content, full width, 8 x 16 padding, their texts wrapping instead of being
+//! cut: the connection banner (UI-SPEC E6), the notice banners of the service, the rule banner of the Performance tab and
+//! the permission banner (06-UI-SPEC "Permission note").
 
 use gpui_kit::component::{
     alert::Alert,
@@ -13,11 +14,17 @@ use sucrose_ipc::portal::{NoticeKindView, NoticesView, PermissionCause, PortalRe
 use sucrose_platform::LocalStamp;
 
 use crate::{
-    i18n::{tr, tr_with},
+    i18n::{self, tr, tr_with},
     ipc::ConnectionState,
-    settings::performance::rule_keys,
+    settings::{
+        performance::rule_keys,
+        row::{NoteClick, NoteLook, note_box, note_button},
+    },
     theme::{self, Mirror as _},
 };
+
+/// How many notice banners stack under the connection banner at most (UI-SPEC), the permission banner among them.
+const MAX_BANNERS: usize = 2;
 
 /// The banner for `state`, or nothing while the Portal is connected. `on_retry` runs when the user presses Try Again,
 /// which only the failed state offers.
@@ -188,14 +195,62 @@ pub fn notice_banners(view: &NoticesView) -> Vec<NoticeBanner> {
     banners
 }
 
-/// Which cause the permission banner names now, if it is drawn (UI-SPEC "Permission note", the banner form).
-pub fn permission_banner(_causes: &[PermissionCause], _dismissed: bool, _notices: usize) -> Option<PermissionCause> {
-    None
+/// Which cause the permission banner names now, if it is drawn (UI-SPEC "Permission note", the banner form): `causes`
+/// are what the service told, `dismissed` is Dismiss Notice, and with `notices` banners already there a permission
+/// banner would be one too many.
+pub fn permission_banner(causes: &[PermissionCause], dismissed: bool, notices: usize) -> Option<PermissionCause> {
+    if dismissed || notices >= MAX_BANNERS {
+        return None;
+    }
+    causes
+        .contains(&PermissionCause::SystemAudioDenied)
+        .then_some(PermissionCause::SystemAudioDenied)
 }
 
 /// The sentence of a cause, as the banner and the note on its settings page say it.
-pub fn permission_text(_cause: PermissionCause) -> SharedString {
-    SharedString::default()
+pub fn permission_text(cause: PermissionCause) -> SharedString {
+    match cause {
+        PermissionCause::SystemAudioDenied => {
+            let denied = tr("Portal.Permission.SystemAudio.Denied");
+            // macOS tells a running program nothing new after the switch (06-PROBE.md d_preflight_live `stale`).
+            let reopen = tr("Portal.Permission.Reopen");
+            SharedString::from(i18n::composed_line(&format!("{denied} {reopen}")))
+        }
+    }
+}
+
+/// The banner of a cause: the Warning note across the content, with Dismiss Notice and the button that opens the pane
+/// of the cause at its end edge. It stands in the margin of the notice banners.
+pub fn permission_notice(cause: PermissionCause, on_dismiss: NoteClick, on_open: NoteClick, cx: &App) -> AnyElement {
+    let dismiss = div()
+        .flex_none()
+        .debug_selector(|| "permission-banner-dismiss".to_owned())
+        .child(note_button("permission-banner-dismiss", tr("Portal.Crash.Dismiss"), on_dismiss).ghost())
+        .into_any_element();
+    let open = div()
+        .flex_none()
+        .debug_selector(|| "permission-banner-button".to_owned())
+        .child(
+            note_button(
+                "permission-banner-button",
+                tr("Portal.Permission.OpenSettings"),
+                on_open,
+            )
+            .outline(),
+        )
+        .into_any_element();
+    theme::row()
+        .w_full()
+        .px_4()
+        .py_2()
+        .child(note_box(
+            "permission-banner",
+            NoteLook::Warning,
+            permission_text(cause),
+            vec![dismiss, open],
+            cx,
+        ))
+        .into_any_element()
 }
 
 /// The name the save dialog offers for a log bundle made at `stamp`: the legacy `sucrose_log_yyyyMMdd_HHmmss.zip`.
