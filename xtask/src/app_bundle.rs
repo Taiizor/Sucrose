@@ -1,8 +1,8 @@
 //! `cargo xtask app-bundle`: the development `Sucrose.app` of macOS (06-CONTEXT D-31, D-33, D-35).
 //!
-//! The task builds nothing. It takes the two programs of `target/<profile>`, the libmpv set, libVLC with its plugins and
-//! the CEF framework `fetch-engines` placed beside them, lays out the bundle in a fresh folder, signs it inside out and
-//! moves it into place. libVLC's files keep VideoLAN's signature where it verifies.
+//! The task builds nothing. It takes the two programs of `target/<profile>`, the libmpv set, libVLC with its plugins, the
+//! CEF framework and the now playing reader `fetch-engines` placed beside them, lays out the bundle in a fresh folder,
+//! signs it inside out and moves it into place. libVLC's files keep VideoLAN's signature where it verifies.
 //! CEF gets the versioned form of a framework (`Versions/A` and links), which `codesign` wants and CEF's maker does not
 //! ship, and one helper app whose program is a copy of `sucrose`. The layout, the property lists and the signing order
 //! come from pure functions that are tested on every OS; the links and the signing need a Mac.
@@ -20,6 +20,7 @@ use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, bundl
 use crate::engines_mac::{FRAMEWORK, HELPER_APP, HELPER_NAME, SIDE_BUNDLE, helper_plist};
 use crate::fetch_engines::{file_sha256, is_plain_dylib_name, macos_cef_dist};
 use crate::localize::info_texts;
+use crate::media_adapter;
 
 const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--out <folder>] [--sign adhoc|identity]";
 
@@ -69,7 +70,8 @@ struct BundlePlan {
     texts: Vec<(String, String)>,
     /// Symbolic links made inside the bundle: where each one is, and what it names.
     links: Vec<(String, String)>,
-    /// Nested code that is signed before the programs, in order: CEF's libraries, its framework and its helper app.
+    /// Nested code that is signed before the programs, in order: CEF's libraries, its framework and its helper app, then
+    /// the now playing reader's framework and test client.
     nested: Vec<String>,
 }
 
@@ -82,9 +84,9 @@ struct CefParts {
     libraries: Vec<String>,
 }
 
-/// The layout of `Sucrose.app` from the programs, the `mpv` and `vlc` folders and the CEF framework of `profile_dir`. Every
-/// file is named one by one, the framework as one tree, so nothing else of a build folder (debug symbols, `.d` files) can come
-/// along.
+/// The layout of `Sucrose.app` from the programs, the `mpv`, `vlc` and `media-remote` folders and the CEF framework of
+/// `profile_dir`. Every file is named one by one, each framework as one tree, so nothing else of a build folder (debug
+/// symbols, `.d` files) can come along.
 fn plan(
     profile_dir: &Path,
     icon: &Path,
@@ -115,6 +117,16 @@ fn plan(
         format!("{helper}/Contents/MacOS/{HELPER_NAME}"),
     ));
     files.push((icon.to_path_buf(), "Contents/Resources/sucrose.icns".to_owned()));
+    // The now playing reader (06-CONTEXT D-64 (10)): macOS's perl runs the script and loads the framework in a process of
+    // its own, and the script's `test` starts the client. No program of Sucrose links or loads any of it.
+    let reader = profile_dir.join(media_adapter::FOLDER);
+    let reader_framework = format!("Contents/Frameworks/{}", media_adapter::FRAMEWORK);
+    let reader_client = format!("Contents/Helpers/{}", media_adapter::TEST_CLIENT);
+    files.push((
+        reader.join(media_adapter::SCRIPT),
+        format!("Contents/Resources/{}", media_adapter::SCRIPT),
+    ));
+    files.push((reader.join(media_adapter::TEST_CLIENT), reader_client.clone()));
     files.extend(
         licenses
             .iter()
@@ -152,11 +164,11 @@ fn plan(
         .libraries
         .iter()
         .map(|name| format!("{libraries}/{name}"))
-        .chain([framework, helper.clone()])
+        .chain([framework, helper.clone(), reader_framework.clone(), reader_client])
         .collect();
     BundlePlan {
         files,
-        trees: vec![(side, tree)],
+        trees: vec![(side, tree), (reader.join(media_adapter::FRAMEWORK), reader_framework)],
         texts: [
             ("Contents/Info.plist".to_owned(), info_plist(&short, &build)),
             (
@@ -178,7 +190,7 @@ fn plan(
 
 /// The license texts of the bundle: Sucrose's GPL-3.0, which is also the text the libmpv set is distributed under
 /// (GPL-3.0-or-later), the source offer of that set and the license of each of its libraries, libVLC's source offer and
-/// GPL text, and CEF's license and credits from its dist.
+/// GPL text, the BSD-3-Clause text of the now playing reader, and CEF's license and credits from its dist.
 fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
     let of_xtask = |name: &str| (root.join("xtask").join("licenses").join(name), name.to_owned());
     let mut files = vec![
@@ -191,6 +203,8 @@ fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
             root.join("xtask").join("licenses").join("libvlc-COPYING.txt"),
             "libVLC-COPYING.txt".to_owned(),
         ),
+        // The LICENSE of the pinned commit of mediaremote-adapter, byte for byte.
+        of_xtask("mediaremote-adapter-LICENSE.txt"),
     ];
     files.extend(
         CEF_LICENSES
@@ -318,8 +332,8 @@ fn english_usage_texts() -> String {
 }
 
 /// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv and libVLC, CEF's
-/// libraries, its framework and its helper app, then the Portal, then the service, then the bundle, which seals what is
-/// inside it. Code is signed before what contains it.
+/// libraries, its framework and its helper app, the now playing reader's framework and test client, then the Portal, then
+/// the service, then the bundle, which seals what is inside it. Code is signed before what contains it.
 fn sign_order(plan: &BundlePlan) -> Vec<String> {
     let inside = |to: &str| format!("{BUNDLE_NAME}/{to}");
     let mut order: Vec<String> = plan
@@ -466,6 +480,8 @@ fn build(options: &Options) -> Result<(), String> {
         .join("sucrose.icns");
     let version = LegacyVersion::from_cargo(env!("CARGO_PKG_VERSION")).map_err(|error| error.to_string())?;
     let vlc = vlc_parts(&profile_dir.join("vlc"))?;
+    // `plan` names the reader's files: a build folder without them gets the command that makes them, not a cargo build.
+    media_parts(&profile_dir.join(media_adapter::FOLDER))?;
     let plan = plan(
         &profile_dir,
         &icon,
@@ -673,8 +689,15 @@ fn vlc_parts(folder: &Path) -> Result<Vec<String>, String> {
 }
 
 /// The three parts of the now playing reader `fetch-engines` placed beside the programs.
-fn media_parts(_folder: &Path) -> Result<(), String> {
-    Ok(())
+fn media_parts(folder: &Path) -> Result<(), String> {
+    match media_adapter::missing_part(folder) {
+        None => Ok(()),
+        Some(part) => Err(format!(
+            "{} holds no {part}: run cargo xtask fetch-engines --engine {}",
+            folder.display(),
+            media_adapter::NAME
+        )),
+    }
 }
 
 /// The dylibs of the `mpv` folder `fetch-engines` placed beside the programs, by name.
