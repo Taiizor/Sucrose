@@ -163,6 +163,10 @@ fn let_the_mac_sleep() -> i32 {
     }
 }
 
+/// Room in a list for the programs that connect to Core Audio between the call that sizes it and the one that reads it, as
+/// the reader of the playing programs in sucrose-platform has it: a list that no longer fits is cut or refused.
+const NEWCOMERS: usize = 16;
+
 /// The object ids a list property of the system object holds; empty when it cannot be read.
 fn objects(selector: AudioObjectPropertySelector) -> Vec<AudioObjectID> {
     let address = address(selector);
@@ -177,10 +181,10 @@ fn objects(selector: AudioObjectPropertySelector) -> Vec<AudioObjectID> {
             NonNull::from(&mut size),
         )
     };
-    let mut list: Vec<AudioObjectID> = vec![0; size as usize / size_of::<AudioObjectID>()];
-    if status != 0 || list.is_empty() {
+    if status != 0 {
         return Vec::new();
     }
+    let mut list: Vec<AudioObjectID> = vec![0; size as usize / size_of::<AudioObjectID>() + NEWCOMERS];
     let mut size = u32::try_from(mem::size_of_val(list.as_slice())).unwrap_or(u32::MAX);
     // SAFETY: `list` has room for the `size` bytes the call is told of and takes any bytes as object ids; the address
     // and `size` live for the call, and the property takes no qualifier.
@@ -197,7 +201,7 @@ fn objects(selector: AudioObjectPropertySelector) -> Vec<AudioObjectID> {
     if status != 0 {
         return Vec::new();
     }
-    // Fewer than were sized when a process ended in between.
+    // The call says how much of the room it used.
     list.truncate(size as usize / size_of::<AudioObjectID>());
     list
 }
