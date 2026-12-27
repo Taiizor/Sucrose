@@ -24,15 +24,14 @@ use objc2_core_audio::{
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap, AudioObjectAddPropertyListenerBlock,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock, AudioObjectSetPropertyData, CATapDescription,
-    CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
-    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
-    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
-    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyRunLoop,
-    kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID, kAudioSubTapDriftCompensationKey,
-    kAudioSubTapUIDKey, kAudioTapPropertyFormat,
+    AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock, CATapDescription, CATapMuteBehavior,
+    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
+    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive,
+    kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyDefaultOutputDevice,
+    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyServiceRestarted,
+    kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyIsRunningOutput,
+    kAudioProcessPropertyPID, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
 };
 use objc2_core_audio_types::{
     AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp, kAudioFormatFlagIsFloat, kAudioFormatLinearPCM,
@@ -599,30 +598,6 @@ impl Drop for Tap {
     }
 }
 
-/// Tells Core Audio to send its notifications on a thread of its own. Without this they go through the run loop of the
-/// main thread, which a program without one (a test) never turns, so no change would be heard of.
-fn notify_on_own_thread(watch: &Watch) {
-    let address = address(kAudioHardwarePropertyRunLoop);
-    let mut run_loop: *const c_void = ptr::null();
-    let status = watch.during("kAudioHardwarePropertyRunLoop", Kind::Short, || {
-        // SAFETY: the property is a `CFRunLoopRef`, and the null one asks for Core Audio's own thread; the address and
-        // the value live for the call.
-        unsafe {
-            AudioObjectSetPropertyData(
-                system(),
-                NonNull::from(&address),
-                0,
-                ptr::null(),
-                size_of::<*const c_void>() as u32,
-                NonNull::from(&mut run_loop).cast::<c_void>(),
-            )
-        }
-    });
-    if status != 0 {
-        tracing::debug!(status, "Core Audio keeps its notifications on the main thread");
-    }
-}
-
 /// The body of the Core Audio thread of a capture: it carries out the orders of the supervisor until their channel
 /// closes, and then takes its tap down.
 pub(super) fn run(link: Link) {
@@ -632,7 +607,12 @@ pub(super) fn run(link: Link) {
         sink,
         watch,
     } = link;
-    autoreleasepool(|_| notify_on_own_thread(&watch));
+    // The first call of Core Audio, so a hang of it is named like any other.
+    watch.during(
+        "kAudioHardwarePropertyRunLoop",
+        Kind::Short,
+        sucrose_platform::core_audio_on_own_thread,
+    );
     let mut tap: Option<Tap> = None;
     let mut warned = false;
     // The supervisor is gone when a report cannot be sent, and the next look at the orders ends this thread.
@@ -684,6 +664,7 @@ pub(super) fn run(link: Link) {
 /// See [`super::process_sound`].
 pub(super) fn process_sound(processes: &[u32], window: Duration) -> Result<ProcessSound, SysInfoError> {
     autoreleasepool(|_| {
+        sucrose_platform::core_audio_on_own_thread();
         let objects: Vec<AudioObjectID> = processes
             .iter()
             .filter_map(|process| process_object(*process))
@@ -698,7 +679,6 @@ pub(super) fn process_sound(processes: &[u32], window: Duration) -> Result<Proce
         let count = objects.len();
         let sink = Arc::new(Sink::new(48_000));
         let watch = Arc::default();
-        notify_on_own_thread(&watch);
         let tap = Tap::open(&Scope::Processes(objects), &sink, &watch, None)?;
         thread::sleep(window);
         drop(tap);

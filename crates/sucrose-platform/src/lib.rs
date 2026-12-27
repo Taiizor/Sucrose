@@ -810,6 +810,15 @@ pub fn own_sound_processes(root: u32) -> Vec<u32> {
     imp::own_sound_processes(root)
 }
 
+/// Asks Core Audio, once in this process, to call its notification handlers on a thread of its own, so that what it
+/// reports reaches a program whose main thread turns no run loop and never runs on the main loop of the service. Whoever
+/// calls Core Audio calls this first. It is a call of Core Audio itself and can take as long as one: never call it under
+/// a lock or on a main loop.
+#[cfg(target_os = "macos")]
+pub fn core_audio_on_own_thread() {
+    imp::core_audio_on_own_thread();
+}
+
 /// Every process object of Core Audio, without changing anything (a measuring aid, as [`audio_session_levels`] is on
 /// Windows: sound is checked by number, not by ear). No sound is read. The bundle ids it holds are for comparing only
 /// and are never logged. Can take 2 s when Core Audio does not answer.

@@ -48,7 +48,7 @@ pub(crate) use crate::unsupported::{
     windows_ubr,
 };
 pub use activity::playing_activity;
-pub(crate) use audio::{own_sound_processes, sounds};
+pub(crate) use audio::{core_audio_on_own_thread, own_sound_processes, sounds};
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;

@@ -21,12 +21,10 @@ dispatch2 = { workspace = true, features = ["std"] }
 libc = { workspace = true }
 mach2 = { workspace = true }
 objc2 = { workspace = true }
-# The process tap and its aggregate device (06-CONTEXT D-09). `AudioHardwareDeprecated` names only the run loop property
-# that hands the notifications of Core Audio to its own thread.
+# The process tap and its aggregate device (06-CONTEXT D-09).
 objc2-core-audio = { workspace = true, features = [
     "std",
     "AudioHardware",
-    "AudioHardwareDeprecated",
     "block2",
     "dispatch2",
     "objc2",
@@ -49,6 +47,9 @@ objc2-foundation = { workspace = true, features = [
 # `libc` is for the registry calls of IOKit, `ps` for the power sources.
 objc2-io-kit = { workspace = true, features = ["libc", "ps"] }
 objc2-system-configuration = { workspace = true, features = ["SCDynamicStore", "SCNetworkConfiguration"] }
+# The one place that gives Core Audio's notifications a thread of their own, shared with the reader of the sounding
+# processes (`core_audio_on_own_thread`).
+sucrose-platform = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -74,8 +75,9 @@ windows = { workspace = true, features = [
 ] }
 wmi = { workspace = true }
 
-[target.'cfg(any(windows, target_os = "macos"))'.dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 # The graphics tests ask the platform for the adapters, as the service does, to know whether the GPU counters must open.
+# On macOS it is a dependency already.
 sucrose-platform = { workspace = true }
 
 [lints]

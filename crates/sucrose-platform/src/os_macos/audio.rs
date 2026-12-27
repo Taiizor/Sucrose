@@ -11,16 +11,17 @@ use std::{
     ffi::c_void,
     mem,
     ptr::{self, NonNull},
-    sync::LazyLock,
+    sync::{LazyLock, Once},
     time::Duration,
 };
 
 use objc2::rc::autoreleasepool;
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, kAudioHardwarePropertyProcessObjectList, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyBundleID,
-    kAudioProcessPropertyIsRunningOutput, kAudioProcessPropertyPID,
+    AudioObjectPropertySelector, AudioObjectSetPropertyData, kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyRunLoop, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectSystemObject, kAudioProcessPropertyBundleID, kAudioProcessPropertyIsRunningOutput,
+    kAudioProcessPropertyPID,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 
@@ -44,6 +45,33 @@ struct Object {
 /// The one reader of Core Audio in this process: at most one thread is ever inside it.
 static READS: LazyLock<BoundedRead<Result<Vec<Object>, PlatformError>>> = LazyLock::new(BoundedRead::new);
 
+/// See [`crate::core_audio_on_own_thread`]. Core Audio attaches its notification handlers to the run loop of the main
+/// thread; when `kAudioHardwarePropertyRunLoop` is set to null it makes a thread of its own for them (Apple's
+/// AudioHardwareDeprecated.h). PortAudio (`PaMacCore_Initialize`) and RtAudio (`RtApiCore`) set the same before their
+/// first call; RtAudio's reason is that properties are otherwise not read and updated correctly.
+pub(crate) fn core_audio_on_own_thread() {
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        let address = address(kAudioHardwarePropertyRunLoop);
+        let mut run_loop: *const c_void = ptr::null();
+        // SAFETY: the property is a `CFRunLoopRef`, a pointer that may be null; the address and the value live for the
+        // call, and the property takes no qualifier.
+        let status = unsafe {
+            AudioObjectSetPropertyData(
+                kAudioObjectSystemObject.unsigned_abs(),
+                NonNull::from(&address),
+                0,
+                ptr::null(),
+                size_of::<*const c_void>() as u32,
+                NonNull::from(&mut run_loop).cast::<c_void>(),
+            )
+        };
+        if status != 0 {
+            tracing::debug!(status, "Core Audio keeps its notifications on the main thread");
+        }
+    });
+}
+
 /// Every process object, read within [`LIMIT`].
 fn objects() -> Result<Vec<Object>, PlatformError> {
     READS
@@ -58,6 +86,7 @@ fn objects() -> Result<Vec<Object>, PlatformError> {
 
 /// Every process object Core Audio knows now. One that goes while it is read is left out.
 fn read_objects() -> Result<Vec<Object>, PlatformError> {
+    core_audio_on_own_thread();
     let system = kAudioObjectSystemObject.unsigned_abs();
     let address = address(kAudioHardwarePropertyProcessObjectList);
     let mut size: u32 = 0;
