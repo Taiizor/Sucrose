@@ -221,3 +221,29 @@ Two libVLC players through the service (`a_video_on_libvlc_plays_in_step_on_two_
 | macos-26-intel | 10.1, 193 | 10.1, 197 | 10.3, 198 | 9.9, 186 |
 
 The timers of these images are as late uncovered as covered, with and without the activity, so these numbers say nothing about App Nap; RM-91 asks a real Mac.
+
+## macOS system data readers (06-58)
+
+**CI runner, debug build.** Run 52031486178 (commit 452d8581), on the three hosted Macs, which are virtual machines without a GPU driver that reports a load and without a battery. A release build on a real Mac will read other figures.
+
+One read of each group of system data and of the process list, in microseconds: the mean of 20 reads (`what_each_reader_costs`, step "Test", beside the other tests of the package). The wait of 260 ms before each processor read is not counted. Each storage read is made by a new sampler, so it includes the volume list, which a running sampler reads at most every 10 s.
+
+| One read (microseconds) | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|
+| Memory | 21 | 30 | 13 |
+| Processor | 135 | 214 | 149 |
+| Graphics (the driver reports no load here) | 44 | 262 | 138 |
+| Network (one interface's counters) | 3 | 4 | 2 |
+| Storage, with the volume list | 4845 | 23113 | 5235 |
+| Battery (no battery on these images) | 80 | 215 | 139 |
+| Firmware and board | 99 | 1034 | 338 |
+| Process list of the signed-in user (about 270 to 320 programs) | 727 | 1906 | 918 |
+
+The first read of a process is dearer. The volume list and disks took 33.1, 36.2 and 23.8 ms (`read_ms`), all under the 50 ms above which the list would need a thread of its own. The names of the network interfaces took 32.2, 20.3 and 8.4 ms (`list_ms`). The question whether a Screen Sharing session is on, which reads every process while nobody shares, took 3.9, 3.9 and 2.8 ms (`session_ms`).
+
+The service with a CEF page that asks for all nine groups (`every_data_group_reaches_a_web_theme_on_cef`, the service process alone, not the renderer or CEF's processes):
+
+| Over 30 s | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|
+| Memory (mean resident size, MB) | 51 | 27 | 29 |
+| CPU (% of one core) | 1.2 | 1.1 | 0.9 |
