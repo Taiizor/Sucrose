@@ -121,6 +121,11 @@ pub(super) fn wait_step() {
     }
 }
 
+/// The wait between two pump calls while the browser starts: the same, the run loop hands out what waits for this thread.
+pub(super) fn start_step() {
+    wait_step();
+}
+
 /// The view behind a handle that names one, retained for as long as the result lives. `None` for a null pointer and on
 /// any thread but the main one.
 fn view_at(pointer: *mut c_void) -> Option<Retained<NSView>> {

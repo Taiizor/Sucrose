@@ -39,5 +39,10 @@ objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["std", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { workspace = true, features = ["std", "NSDate", "NSRunLoop"] }
 
+# CEF starts its processes from the program that hosts it, which the default harness cannot be.
+[[test]]
+name = "document_script"
+harness = false
+
 [lints]
 workspace = true

@@ -9,9 +9,10 @@ use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT, WPARAM},
     System::LibraryLoader::LoadLibraryW,
     UI::WindowsAndMessaging::{
-        DestroyWindow, FindWindowExW, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect, PostMessageW,
-        SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_NOACTIVATE, WS_THICKFRAME, WS_VISIBLE,
+        DestroyWindow, DispatchMessageW, FindWindowExW, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
+        MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, SW_HIDE,
+        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT, WS_EX_NOACTIVATE, WS_THICKFRAME, WS_VISIBLE,
     },
 };
 use windows::core::{PCWSTR, w};
@@ -66,6 +67,36 @@ pub(super) fn pooled<T>(work: impl FnOnce() -> T) -> T {
 /// The wait between two pump calls of the close loop.
 pub(super) fn wait_step() {
     thread::sleep(Duration::from_millis(10));
+}
+
+/// How many messages [`start_step`] hands out before CEF gets its next turn.
+const START_STEP_MESSAGES: usize = 100;
+
+/// The wait between two pump calls while the browser starts. The first start of a new program can take many seconds, and
+/// the surface is a window inside the shell's: what Windows has for this thread's windows is handed out meanwhile, as the
+/// renderer's loop does it, so that nobody waits for them.
+pub(super) fn start_step() {
+    // SAFETY: no handle is waited for (an empty list is allowed); the call ends when a message arrives or the time is up
+    // and only reads this thread's own queue state.
+    let _ = unsafe { MsgWaitForMultipleObjects(None, false, 10, QS_ALLINPUT) };
+    let mut message = MSG::default();
+    // Not without an end: a window that never stops asking to be painted must not outlast the caller's time limit.
+    for _ in 0..START_STEP_MESSAGES {
+        // SAFETY: `message` is a valid out pointer; no window handle takes the messages of every window of this thread.
+        if !unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
+            return;
+        }
+        if message.message == WM_QUIT {
+            // SAFETY: a plain integer; the loop that runs after the start still has to see it.
+            unsafe { PostQuitMessage(message.wParam.0 as i32) };
+            return;
+        }
+        // SAFETY: `message` was filled by PeekMessageW just above.
+        unsafe {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
 }
 
 /// The window info of the browser for the surface `parent` with the rectangle `rect` (left, top, right, bottom).

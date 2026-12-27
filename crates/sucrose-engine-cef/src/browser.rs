@@ -313,6 +313,58 @@ fn utf8(path: &Path, what: &str) -> Result<String, CefError> {
 #[cfg(any(test, has_cef))]
 const CONTEXT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long [`CefHost::start`] waits for DevTools to take the script of the document start before it loads the page all
+/// the same. The answer needs Chromium's first renderer process, without which no page loads either: a virus scanner that
+/// had not seen the program yet kept it back for about 20 s.
+#[cfg(has_cef)]
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What came of the registration of the script every new document runs first.
+#[cfg(has_cef)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentStart {
+    /// Every document that starts from now on runs the script before its own.
+    InPlace,
+    /// CEF or DevTools refused a call.
+    Refused,
+    /// DevTools did not answer within [`SCRIPT_TIMEOUT`].
+    NoAnswer,
+}
+
+/// The answers DevTools gave, by the number of the call. An answer can come before the call has returned its number, so
+/// all of them are kept.
+#[cfg(any(test, has_cef))]
+#[derive(Debug, Default)]
+struct Answers(Mutex<Vec<(i32, bool)>>);
+
+#[cfg(any(test, has_cef))]
+impl Answers {
+    /// DevTools answered the call `id`, with a success or not.
+    fn note(&self, id: i32, success: bool) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((id, success));
+    }
+
+    /// Whether DevTools took every one of `calls`; `None` while an answer is missing that can still change it. The number
+    /// 0 is a call CEF refused itself.
+    fn taken(&self, calls: [i32; 2]) -> Option<bool> {
+        let given = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let answers = calls.map(|call| match call {
+            0 => Some(false),
+            _ => given.iter().find_map(|(id, success)| (*id == call).then_some(*success)),
+        });
+        if answers.contains(&Some(false)) {
+            Some(false)
+        } else if answers.contains(&None) {
+            None
+        } else {
+            Some(true)
+        }
+    }
+}
+
 /// Runs `step` until `ready` says yes or `limit` has passed. `true` when it is ready.
 #[cfg(any(test, has_cef))]
 fn wait_until(ready: impl Fn() -> bool, mut step: impl FnMut(), limit: Duration) -> bool {
@@ -547,10 +599,11 @@ mod imp {
     };
 
     use super::{
-        CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, FocusRequest, Freeze,
+        Answers, CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, DocumentStart, FocusRequest, Freeze,
         IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback,
-        ProfileLease, Pump, PumpGuard, Repainted, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step,
-        do_close_answer, document_script, key_action, set_focus_answer, settings_values, utf8, wait_until, window,
+        ProfileLease, Pump, PumpGuard, Repainted, SCRIPT_TIMEOUT, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH,
+        close_step, do_close_answer, document_script, key_action, set_focus_answer, settings_values, utf8, wait_until,
+        window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -572,10 +625,12 @@ mod imp {
         /// The browser was made on about:blank so that the document-start script could be registered before the page
         /// loads: the load end of that blank page is not the wallpaper's first frame.
         skip_blank: AtomicBool,
-        /// The shim to run when the page has loaded, set only when DevTools did not take it at document start.
+        /// The script to run in every page that has loaded, set only when DevTools did not take it at document start.
         late_script: Mutex<Option<String>>,
         /// The newest level of a page that applies the volume itself ([`CefStart::page_volume`]).
         page_volume: Mutex<Option<u8>>,
+        /// A page has loaded that applies the volume itself: its script is there, from the document start or late.
+        volume_in_page: AtomicBool,
     }
 
     wrap_browser_process_handler! {
@@ -778,12 +833,12 @@ mod imp {
                 }
                 let url = CefString::from(&frame.url()).to_string();
                 if url == BLANK_PAGE && self.shared.skip_blank.load(Ordering::SeqCst) {
-                    tracing::debug!("the blank page the time base script was registered on finished loading");
+                    tracing::debug!("the blank page the document-start script was registered on finished loading");
                     return;
                 }
                 tracing::info!(url = ?url, status = http_status_code, "page loaded");
-                // The fallback of a script DevTools did not take at document start: it runs now, late.
-                let late = self.shared.late_script.lock().unwrap_or_else(PoisonError::into_inner).take();
+                // The fallback of a script DevTools did not take at document start: it runs now, late, in every page.
+                let late = self.shared.late_script.lock().unwrap_or_else(PoisonError::into_inner).clone();
                 if let Some(script) = late {
                     frame.execute_java_script(
                         Some(&CefString::from(script.as_str())),
@@ -799,6 +854,8 @@ mod imp {
                         Some(&CefString::from("sucrose://page-call")),
                         0,
                     );
+                    self.shared.volume_in_page.store(true, Ordering::SeqCst);
+                    tracing::info!(level, "page volume applied");
                 }
                 // The page's own scripts have run by now: the calls go in before the first frame is reported.
                 for call in (self.shared.page_calls)(&url, http_status_code) {
@@ -902,22 +959,66 @@ mod imp {
     /// The address a browser is made on while a document-start script is registered before the wallpaper page loads.
     const BLANK_PAGE: &str = "about:blank";
 
+    // Keeps what DevTools answered to the calls of `register_document_script`: whether each succeeded, and nothing else.
+    wrap_dev_tools_message_observer! {
+        struct AnswersObserver {
+            answers: Arc<Answers>,
+        }
+
+        impl DevToolsMessageObserver {
+            fn on_dev_tools_method_result(
+                &self,
+                _browser: Option<&mut Browser>,
+                message_id: ::std::os::raw::c_int,
+                success: ::std::os::raw::c_int,
+                _result: Option<&[u8]>,
+            ) {
+                self.answers.note(message_id, success == 1);
+            }
+        }
+    }
+
     /// Registers `script` with the DevTools protocol (`Page.addScriptToEvaluateOnNewDocument`) through the browser host
     /// in this process: it runs in every new document of the browser before the page's own scripts. Nothing opens a
-    /// port or a channel; the page gets no way back. `false` when CEF refused the call.
-    fn register_document_script(browser: &Browser, script: &str) -> bool {
-        let Some(host) = browser.host() else { return false };
+    /// port or a channel; the page gets no way back.
+    ///
+    /// Chromium runs such a script only for a session with the `Page` domain enabled: without `Page.enable` it takes the
+    /// script and never runs it (`InspectorPageAgent::DidCreateMainWorldContext` is a probe that `enable` turns on). And
+    /// the next page can live in another process, whose session starts from what the answers of this one said. So both
+    /// answers are awaited before the page may load, for at most [`SCRIPT_TIMEOUT`]; `step` runs CEF meanwhile.
+    fn register_document_script(browser: &Browser, script: &str, step: impl FnMut()) -> DocumentStart {
+        let Some(host) = browser.host() else {
+            return DocumentStart::Refused;
+        };
         let Some(mut params) = dictionary_value_create() else {
-            return false;
+            return DocumentStart::Refused;
         };
         if params.set_string(Some(&CefString::from("source")), Some(&CefString::from(script))) != 1 {
-            return false;
+            return DocumentStart::Refused;
         }
-        host.execute_dev_tools_method(
-            0,
-            Some(&CefString::from("Page.addScriptToEvaluateOnNewDocument")),
-            Some(&mut params),
-        ) != 0
+        let answers = Arc::new(Answers::default());
+        // CEF asks the observer for as long as this is held.
+        let Some(_observer) =
+            host.add_dev_tools_message_observer(Some(&mut AnswersObserver::new(Arc::clone(&answers))))
+        else {
+            return DocumentStart::Refused;
+        };
+        let calls = [
+            host.execute_dev_tools_method(0, Some(&CefString::from("Page.enable")), None),
+            host.execute_dev_tools_method(
+                0,
+                Some(&CefString::from("Page.addScriptToEvaluateOnNewDocument")),
+                Some(&mut params),
+            ),
+        ];
+        if !wait_until(|| answers.taken(calls).is_some(), step, SCRIPT_TIMEOUT) {
+            return DocumentStart::NoAnswer;
+        }
+        if answers.taken(calls) == Some(true) {
+            DocumentStart::InPlace
+        } else {
+            DocumentStart::Refused
+        }
     }
 
     /// What a DevTools method parameter holds: the Heavy step needs a word or a number, nothing else.
@@ -1265,8 +1366,13 @@ mod imp {
             let paths = window::settings_paths(start)?;
             // CEF requires the API version before any other call.
             let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
-            // On macOS the start below pumps by itself, and the loop does not run before it is over.
-            let pump = Arc::new(Pump::new(Arc::clone(&start.wake), !cfg!(target_os = "macos")));
+            // A script that runs at document start (the page volume, the time base) must be in place before the page's own
+            // scripts run: the browser is made on about:blank, the script is registered with DevTools, and then the page is
+            // loaded.
+            let script = document_script(start.page_volume, start.document_start_script.as_deref());
+            // On macOS, and for such a script, the start below pumps by itself, and the loop does not run before it is over.
+            let pumps_itself = cfg!(target_os = "macos") || script.is_some();
+            let pump = Arc::new(Pump::new(Arc::clone(&start.wake), !pumps_itself));
             let guard = PumpGuard::default();
             let context_ready = Arc::new(AtomicBool::new(false));
             let shared = Arc::new(Shared {
@@ -1279,6 +1385,7 @@ mod imp {
                 skip_blank: AtomicBool::new(false),
                 late_script: Mutex::new(None),
                 page_volume: Mutex::new(start.page_volume),
+                volume_in_page: AtomicBool::new(false),
             });
             // The persistent profile (primary monitor) or an ephemeral one (D-33); both paths name the same folder, so
             // CEF's process singleton lock and the profile never meet another running instance's.
@@ -1348,15 +1455,12 @@ mod imp {
             }
             // On macOS CEF makes no browser before its context is ready, which takes the pump (06-PROBE.md, Round C).
             // Windows has it ready when initialize returns.
+            let mut step = || {
+                window::pooled(|| guard.run(&pump, cef::do_message_loop_work));
+                window::start_step();
+            };
             if cfg!(target_os = "macos")
-                && !wait_until(
-                    || context_ready.load(Ordering::SeqCst),
-                    || {
-                        window::pooled(|| guard.run(&pump, cef::do_message_loop_work));
-                        window::wait_step();
-                    },
-                    CONTEXT_TIMEOUT,
-                )
+                && !wait_until(|| context_ready.load(Ordering::SeqCst), &mut step, CONTEXT_TIMEOUT)
             {
                 cef::shutdown();
                 return Err(CefError::Initialize(
@@ -1392,10 +1496,6 @@ mod imp {
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
             );
-            // A script that runs at document start (the page volume, the time base) must be in place before the page's own
-            // scripts run: the browser is made on about:blank, the script is registered with DevTools, and then the page is
-            // loaded.
-            let script = document_script(start.page_volume, start.document_start_script.as_deref());
             let first = if script.is_some() { BLANK_PAGE } else { url };
             if script.is_some() {
                 shared.skip_blank.store(true, Ordering::SeqCst);
@@ -1419,12 +1519,29 @@ mod imp {
                 } else {
                     "time base"
                 };
-                if register_document_script(&browser, &script) {
-                    tracing::info!("{name} script registered at document start");
-                } else {
+                let asked = Instant::now();
+                let outcome = register_document_script(&browser, &script, &mut step);
+                let elapsed_ms = asked.elapsed().as_millis();
+                match outcome {
+                    DocumentStart::InPlace => {
+                        tracing::info!(elapsed_ms, "{name} script registered at document start");
+                    }
+                    DocumentStart::Refused => {
+                        tracing::warn!(
+                            "DevTools did not take the {name} script; it runs after the page loaded instead"
+                        );
+                    }
+                    DocumentStart::NoAnswer => {
+                        tracing::warn!(
+                            elapsed_ms,
+                            "DevTools did not answer about the {name} script; the page loads all the same and the script \
+                             runs after it loaded"
+                        );
+                    }
+                }
+                if outcome != DocumentStart::InPlace {
                     // Best effort: the script runs when the page has loaded instead, which offsets the clocks, or
                     // turns the sound down, from then on.
-                    tracing::warn!("DevTools did not take the {name} script; it runs after the page loaded instead");
                     *shared.late_script.lock().unwrap_or_else(PoisonError::into_inner) = Some(script);
                 }
                 if let Some(frame) = browser.main_frame() {
@@ -1493,8 +1610,9 @@ mod imp {
         }
 
         /// Sets the level (0..=100) of a page that applies the volume itself ([`CefStart::page_volume`]) and passes it to
-        /// the page at once; a page that loads later starts from it. `false`, and nothing happens, for a browser that does
-        /// not apply the volume in the page.
+        /// the page at once; a page that loads later gets it when it has loaded. `true` when a page has loaded that runs
+        /// the page volume script, so that the level is applied. `false`, and nothing happens, for a browser that does not
+        /// apply the volume in the page.
         pub fn set_page_volume(&self, level: u8) -> bool {
             {
                 let mut held = self.shared.page_volume.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1504,7 +1622,11 @@ mod imp {
                 *held = Some(level);
             }
             self.execute_script(&pages::page_volume_script(level));
-            true
+            let applied = self.shared.volume_in_page.load(Ordering::SeqCst);
+            if !applied {
+                tracing::debug!(level, "no page has loaded yet, it gets the page volume then");
+            }
+            applied
         }
 
         /// Runs a script in the main frame, as the page calls do (the in-page pause). The page gets no host object and no
@@ -1714,6 +1836,7 @@ mod imp {
                 skip_blank: AtomicBool::new(false),
                 late_script: Mutex::new(None),
                 page_volume: Mutex::new(None),
+                volume_in_page: AtomicBool::new(false),
             })
         }
 
@@ -1746,6 +1869,20 @@ mod imp {
 
             handler.on_before_close(None);
             assert!(shared.closed.load(Ordering::SeqCst));
+        }
+
+        // Called through the handler's C function table, as CEF calls it.
+        #[test]
+        fn the_observer_of_the_start_keeps_whether_devtools_took_a_call() {
+            let answers = Arc::new(Answers::default());
+            let observer = AnswersObserver::new(Arc::clone(&answers));
+
+            observer.on_dev_tools_method_result(None, 1, 1, None);
+            assert_eq!(answers.taken([1, 2]), None);
+            observer.on_dev_tools_method_result(None, 2, 1, None);
+            assert_eq!(answers.taken([1, 2]), Some(true));
+            observer.on_dev_tools_method_result(None, 3, 0, None);
+            assert_eq!(answers.taken([1, 3]), Some(false));
         }
 
         /// Browsers made as CEF makes them, counted objects with a table of functions; no CEF code runs. Not on 32-bit
@@ -2328,6 +2465,29 @@ mod tests {
         ));
         assert_eq!(steps.get(), 3);
         assert!(!wait_until(|| false, || {}, Duration::from_millis(5)));
+    }
+
+    // DevTools takes the script also without `Page.enable` and then never runs it: only both answers say that it will run.
+    #[test]
+    fn the_document_script_counts_as_registered_once_devtools_took_both_calls() {
+        let answers = Answers::default();
+        assert_eq!(answers.taken([4, 5]), None, "nothing answered yet");
+        answers.note(5, true);
+        assert_eq!(
+            answers.taken([4, 5]),
+            None,
+            "the script was taken, the Page domain is not on"
+        );
+        answers.note(3, false);
+        assert_eq!(answers.taken([4, 5]), None, "another call's answer says nothing");
+        answers.note(4, true);
+        assert_eq!(answers.taken([4, 5]), Some(true));
+        // A refusal ends the wait at once, whichever call it is for.
+        answers.note(6, false);
+        assert_eq!(answers.taken([6, 7]), Some(false));
+        assert_eq!(answers.taken([7, 6]), Some(false));
+        assert_eq!(answers.taken([0, 7]), Some(false), "CEF refused the call itself");
+        assert_eq!(answers.taken([4, 0]), Some(false));
     }
 
     #[test]
