@@ -2264,7 +2264,8 @@ mod tests {
     }
 
     /// The language row is on the General page, so that page is on screen when the language changes: it is drawn again
-    /// in the new language and stays where it was scrolled to.
+    /// in the new language and stays where it was scrolled to. The permission banner and the note of its Sound group
+    /// follow the language with it (06-62).
     #[gpui_kit::test]
     fn live_switch_keeps_the_scroll_position_of_the_shown_general_page(cx: &mut TestAppContext) {
         use crate::{
@@ -2272,7 +2273,7 @@ mod tests {
             settings::{Mode, SettingsTab},
         };
         use sucrose_core::language::Language;
-        use sucrose_ipc::portal::{PortalSettings, SettingChange};
+        use sucrose_ipc::portal::{PermissionCause, PermissionsView, PortalSettings, SettingChange};
 
         cx.update(gpui_kit::init);
         cx.update(crate::theme::install);
@@ -2287,7 +2288,18 @@ mod tests {
         window.simulate_resize(gpui_kit::size(px(1000.), px(480.)));
         let general = Mode::Settings(SettingsTab::General);
         app.update_in(window, |app, window, cx| app.set_mode(general, window, cx));
+        app.update_in(window, |app, window, cx| {
+            app.general.update(cx, |page, _| page.as_on("macos"));
+            let view = PermissionsView {
+                causes: vec![PermissionCause::SystemAudioDenied],
+            };
+            app.on_link_event(LinkEvent::Event(PortalEvent::Permissions(view)), window, cx);
+        });
         draw(window);
+        let noted = |window: &mut VisualTestContext| {
+            ["permission-banner", "sound-audio-note"].map(|selector| window.debug_bounds(selector).is_some())
+        };
+        assert_eq!(noted(window), [true, true], "the banner and the note are there");
         let offset = |window: &mut VisualTestContext| {
             app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().offset())
         };
@@ -2299,6 +2311,7 @@ mod tests {
         // A frame cuts the offset of a column that does not scroll back to zero, so this proves the page is scrolled.
         assert_eq!(offset(window), scrolled, "the drawn page is scrolled");
 
+        crate::i18n::test_log::start();
         app.update_in(window, |app, window, cx| {
             let change = SettingChange::Culture(Some("DE".to_owned()));
             app.on_link_event(LinkEvent::Event(PortalEvent::Changed(change)), window, cx);
@@ -2309,6 +2322,18 @@ mod tests {
             window.update(|_, cx| crate::i18n::applied_language(cx)),
             Language::from_code("de").expect("German is one of the 25")
         );
+        assert_eq!(noted(window), [true, true], "and stay through the switch");
+        let shown = crate::i18n::test_log::take();
+        for key in [
+            "Portal.Crash.Dismiss",
+            "Portal.Permission.OpenSettings",
+            "Portal.Permission.SystemAudio.Denied",
+        ] {
+            assert!(
+                shown.iter().any(|(shown, _)| shown == key),
+                "{key} is built again in German"
+            );
+        }
         assert_eq!(app.read_with(window, |app, _| app.mode), general);
         assert_eq!(
             offset(window),

@@ -18,12 +18,13 @@ use sucrose_core::{
     settings::{Backdrop, Stretch, ThemeMode},
 };
 use sucrose_ipc::portal::{
-    MoveOutcome, MoveRefusal, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode, StartupRefusal,
+    MoveOutcome, MoveRefusal, PermissionsView, PortalRequest, PortalSettings, SettingChange, StartupInfo, StartupMode,
+    StartupRefusal,
 };
 use sucrose_platform::{PlatformError, SettingsPane};
 
 use super::row::{
-    Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
+    Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteLook, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
     choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, permission_note,
     select_box, select_box_visible, set_choices, show_choice, slider_percent,
 };
@@ -679,6 +680,15 @@ impl GeneralPage {
         self.os = os;
     }
 
+    /// Where the button of a permission note opens its pane, replaced so that a test opens nothing.
+    #[cfg(test)]
+    pub(crate) fn set_pane_opener(&mut self, open: fn(SettingsPane) -> Result<(), PlatformError>) {
+        self.open_pane = open;
+    }
+
+    /// What the service told the OS has not allowed (06-61).
+    pub fn set_permissions(&mut self, _view: &PermissionsView, _: &mut Context<Self>) {}
+
     /// The service says whether the library is being moved: the row shows the progress text and its controls rest.
     pub fn set_moving(&mut self, moving: bool, cx: &mut Context<Self>) {
         if self.moving != moving {
@@ -1272,9 +1282,9 @@ impl Render for GeneralPage {
             let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_login_items(cx));
             startup = startup.footer(permission_note(
                 "startup-background-note",
+                NoteLook::Warning,
                 tr("Portal.GeneralSettingPage.ApplicationStartup.BackgroundOff"),
-                tr("Portal.Permission.OpenSettings"),
-                open,
+                Some((tr("Portal.Permission.OpenSettings"), Box::new(open))),
                 window,
                 cx,
             ));
@@ -2314,7 +2324,8 @@ mod tests {
 mod sound_tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use sucrose_ipc::portal::{
-        PortalRequest, PortalSettings, SettingChange, SoundView, StartupInfo, StartupMode, StartupRefusal,
+        PermissionCause, PermissionsView, PortalRequest, PortalSettings, SettingChange, SoundView, StartupInfo,
+        StartupMode, StartupRefusal,
     };
 
     use gpui_kit::component::{WindowExt as _, select::SelectEvent};
@@ -2323,7 +2334,7 @@ mod sound_tests {
     use super::{
         GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, notify_keys, startup_note, volume_icon,
     };
-    use crate::{background::BackgroundImage, i18n::tr, ipc::ServiceLink};
+    use crate::{background::BackgroundImage, banner::permission_text, i18n::tr, ipc::ServiceLink};
 
     fn settings() -> PortalSettings {
         PortalSettings {
@@ -2750,6 +2761,80 @@ mod sound_tests {
 
     /// The panes the note's button asked for, in the test below alone.
     static OPENED_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// Whether the Sound group draws the note about the Mac's sound after the page is on `os` and was told `causes`.
+    fn audio_note_drawn(
+        page: &gpui_kit::Entity<GeneralPage>,
+        os: &'static str,
+        causes: &[PermissionCause],
+        window: &mut gpui_kit::VisualTestContext,
+    ) -> bool {
+        page.update_in(window, |page, _, cx| {
+            page.as_on(os);
+            page.set_permissions(
+                &PermissionsView {
+                    causes: causes.to_vec(),
+                },
+                cx,
+            );
+        });
+        draw(window);
+        window.debug_bounds("sound-audio-note").is_some()
+    }
+
+    #[gpui_kit::test]
+    fn the_sound_group_shows_the_audio_note_on_macos_while_refused(cx: &mut TestAppContext) {
+        const REFUSED: &[PermissionCause] = &[PermissionCause::SystemAudioDenied];
+        assert_eq!(
+            &*permission_text(PermissionCause::SystemAudioDenied),
+            "Sucrose can't hear your Mac's sound, so audio-reactive wallpapers stay silent. Turn on Sucrose under \
+             System Audio Recording Only in System Settings. If it stays silent, quit and open Sucrose again."
+        );
+
+        let (page, window, queue) = page(cx, &settings(), true);
+        assert!(!audio_note_drawn(&page, "macos", &[], window), "no cause, no note");
+        assert!(audio_note_drawn(&page, "macos", REFUSED, window));
+        for os in ["windows", "linux"] {
+            assert!(!audio_note_drawn(&page, os, REFUSED, window), "{os}");
+        }
+        // It stays when the service is gone: its button needs no service.
+        assert!(audio_note_drawn(&page, "macos", REFUSED, window));
+        page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
+        assert!(audio_note_drawn(&page, "macos", REFUSED, window));
+        // And it goes with its cause.
+        assert!(!audio_note_drawn(&page, "macos", &[], window));
+        let _ = requests(&queue);
+    }
+
+    /// The panes the audio note's button asked for, in the test below alone.
+    static AUDIO_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    #[gpui_kit::test]
+    fn the_audio_note_opens_its_pane(cx: &mut TestAppContext) {
+        let (page, window, queue) = page(cx, &settings(), true);
+        // Tall enough for the Sound group to be on screen, where a click can reach it.
+        window.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(2400.)));
+        page.update(window, |page, _| {
+            page.set_pane_opener(|pane| {
+                AUDIO_PANES.lock().expect("not poisoned").push(pane);
+                Ok(())
+            });
+        });
+        assert!(audio_note_drawn(
+            &page,
+            "macos",
+            &[PermissionCause::SystemAudioDenied],
+            window
+        ));
+        let _ = requests(&queue);
+        let button = window
+            .debug_bounds("sound-audio-note-button")
+            .expect("the note has its button");
+        window.simulate_click(button.center(), gpui_kit::Modifiers::none());
+        draw(window);
+        assert_eq!(*AUDIO_PANES.lock().expect("not poisoned"), [SettingsPane::SystemAudio]);
+        assert!(requests(&queue).is_empty(), "nothing is changed or asked");
+    }
 
     #[gpui_kit::test]
     fn the_note_button_opens_the_login_items_pane_and_sends_nothing(cx: &mut TestAppContext) {

@@ -9,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use sucrose_core::settings::RuleCondition;
-use sucrose_ipc::portal::{NoticeKindView, NoticesView, PortalRequest, RuleState, RuntimeState};
+use sucrose_ipc::portal::{NoticeKindView, NoticesView, PermissionCause, PortalRequest, RuleState, RuntimeState};
 use sucrose_platform::LocalStamp;
 
 use crate::{
@@ -188,6 +188,16 @@ pub fn notice_banners(view: &NoticesView) -> Vec<NoticeBanner> {
     banners
 }
 
+/// Which cause the permission banner names now, if it is drawn (UI-SPEC "Permission note", the banner form).
+pub fn permission_banner(_causes: &[PermissionCause], _dismissed: bool, _notices: usize) -> Option<PermissionCause> {
+    None
+}
+
+/// The sentence of a cause, as the banner and the note on its settings page say it.
+pub fn permission_text(_cause: PermissionCause) -> SharedString {
+    SharedString::default()
+}
+
 /// The name the save dialog offers for a log bundle made at `stamp`: the legacy `sucrose_log_yyyyMMdd_HHmmss.zip`.
 pub fn bundle_file_name(stamp: LocalStamp) -> String {
     format!(
@@ -236,10 +246,15 @@ pub fn notice_banner(
 #[cfg(test)]
 mod tests {
     use sucrose_core::settings::RuleCondition;
-    use sucrose_ipc::portal::{NoticeKindView, NoticesView, PortalRequest, RuleState, ServiceNoticeView};
+    use sucrose_ipc::portal::{
+        NoticeKindView, NoticesView, PermissionCause, PortalRequest, RuleState, ServiceNoticeView,
+    };
     use sucrose_platform::LocalStamp;
 
-    use super::{NoticeBanner, NoticeButton, bundle_file_name, bundle_request, notice_banners, rule_banner_text};
+    use super::{
+        NoticeBanner, NoticeButton, bundle_file_name, bundle_request, notice_banners, permission_banner,
+        rule_banner_text,
+    };
 
     fn many() -> NoticesView {
         NoticesView {
@@ -264,6 +279,21 @@ mod tests {
             monitors: vec!["DISPLAY2".to_owned()],
         };
         assert_eq!(notice_banners(&only_monitors).len(), 1);
+    }
+
+    #[test]
+    fn the_audio_banner_shows_while_refused_and_never_as_the_third() {
+        let refused = [PermissionCause::SystemAudioDenied];
+        for notices in [0, 1] {
+            assert_eq!(
+                permission_banner(&refused, false, notices),
+                Some(PermissionCause::SystemAudioDenied),
+                "beside {notices} notices"
+            );
+        }
+        assert_eq!(permission_banner(&refused, false, 2), None, "never the third banner");
+        assert_eq!(permission_banner(&refused, true, 0), None, "dismissed");
+        assert_eq!(permission_banner(&[], false, 0), None, "no cause");
     }
 
     #[test]

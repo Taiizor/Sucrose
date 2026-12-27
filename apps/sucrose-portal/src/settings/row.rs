@@ -304,18 +304,53 @@ const NOTE_LINE: f32 = 18.0;
 /// The room between the note's icon and its text.
 const NOTE_ICON_GAP: f32 = 8.0;
 
-/// The note about something the OS does not allow (UI-SPEC "Permission note", the Warning look): the warning icon at the
-/// start edge, `text`, and one outline button labeled `button` at the end edge, which moves below the text where the text
-/// would get less than [`NOTE_TEXT_WIDTH`]. It has no state of its own: the caller draws it only while its cause holds,
-/// and its button works without the service.
+/// What a button of a permission note does when it is pressed.
+pub type NoteClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// The two looks of a [`permission_note`] (UI-SPEC "Permission note").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteLook {
+    /// An explanation or an offer.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the notes of 06-69 are the first to use it"))]
+    Info,
+    /// Something the OS refused or blocks.
+    Warning,
+}
+
+/// The icon and the colors of one look.
+pub struct NoteStyle {
+    pub icon: IconName,
+    pub icon_color: Hsla,
+    pub background: Hsla,
+    pub border: Hsla,
+}
+
+impl NoteLook {
+    /// The icon and the colors the look is drawn with.
+    pub fn style(self, cx: &App) -> NoteStyle {
+        let colors = crate::theme::warning_colors(cx);
+        NoteStyle {
+            icon: IconName::TriangleAlert,
+            icon_color: colors.icon,
+            background: colors.background,
+            border: colors.border,
+        }
+    }
+}
+
+/// The note about something the OS does not allow or has to explain (UI-SPEC "Permission note"): the icon of the look at
+/// the start edge, `text`, and where `button` is given one outline button at the end edge, which moves below the text
+/// where the text would get less than [`NOTE_TEXT_WIDTH`]. It has no state of its own: the caller draws it only while
+/// its cause holds, and its button works without the service.
 pub fn permission_note(
     id: &'static str,
+    _look: NoteLook,
     text: SharedString,
-    button: SharedString,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    button: Option<(SharedString, NoteClick)>,
     _: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let (button, on_click) = button.unwrap_or_else(|| (SharedString::default(), Box::new(|_, _, _| {})));
     let colors = crate::theme::warning_colors(cx);
     let words = crate::theme::row()
         .flex_grow(1.)
@@ -736,19 +771,22 @@ impl PortField {
 mod tests {
     use std::time::Duration;
 
+    use gpui_kit::assets::IconName;
+    use gpui_kit::component::{ActiveTheme as _, Colorize as _};
     // Not `use gpui_kit::*`: its `test` macro would shadow the built-in attribute.
     use gpui_kit::{
         Bounds, Context, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, InteractiveElement as _,
         IntoElement, LineLayout, Modifiers, NoopTextSystem, ParentElement as _, Pixels, PlatformTextSystem, Point,
         Render, RenderGlyphParams, ShapedGlyphs, SharedString, Size, Styled as _, TestAppContext, TextRenderingMode,
-        VisualTestContext, Window, div, point, px,
+        VisualTestContext, Window, div, point, px, transparent_white,
     };
 
     use sucrose_core::language::{Language, Source};
 
     use super::{
-        Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, commit_number, commit_port,
-        control_state, footer_line, label_text, permission_note, select_box, slider_percent,
+        Choice, ChoiceSelect, ControlState, NoteClick, NoteLook, SELECT_WIDTH, SettingRow, choice_select,
+        commit_number, commit_port, control_state, footer_line, label_text, permission_note, select_box,
+        slider_percent,
     };
     use crate::i18n::{self, test_log};
 
@@ -920,44 +958,158 @@ mod tests {
         );
     }
 
-    /// A permission note in a box of `width` px.
+    /// A permission note in a box of `width` px, with or without its button.
     struct Noted {
         width: f32,
+        look: NoteLook,
+        button: bool,
     }
 
     impl Render for Noted {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             div().w(px(self.width)).child(permission_note(
                 "sample-note",
+                self.look,
                 SharedString::from("The system turned Sucrose off, so it won't start at login. Turn it on again."),
-                SharedString::from("Open Settings"),
-                |_, _, _| {},
+                self.button.then(|| {
+                    let nothing: NoteClick = Box::new(|_, _, _| {});
+                    (SharedString::from("Open Settings"), nothing)
+                }),
                 window,
                 cx,
             ))
         }
     }
 
-    /// The bounds of the note, its icon, its text and its button, drawn `width` px wide in the language of `code`.
-    fn note_parts(width: f32, code: &str, cx: &mut TestAppContext) -> [Bounds<Pixels>; 4] {
+    /// A window with a [`Noted`] note, drawn in the language of `code`.
+    fn noted<'a>(
+        look: NoteLook,
+        button: bool,
+        width: f32,
+        code: &str,
+        cx: &'a mut TestAppContext,
+    ) -> &'a mut VisualTestContext {
         cx.update(gpui_kit::init);
         cx.update(crate::theme::install);
         cx.update(|cx| {
             let language = Language::from_code(code).expect("one of the 25 languages");
             i18n::apply_language(language, Source::Settings, cx);
         });
-        let (_, window) = cx.add_window_view(move |_, _| Noted { width });
+        let (_, window) = cx.add_window_view(move |_, _| Noted { width, look, button });
         draw(window);
+        window
+    }
+
+    /// The bounds of one part of the note.
+    fn part(window: &mut VisualTestContext, selector: &'static str) -> Bounds<Pixels> {
+        window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("the note has {selector}"))
+    }
+
+    /// The bounds of the note, its icon, its text and its button, drawn `width` px wide in the language of `code`.
+    fn note_parts(width: f32, code: &str, cx: &mut TestAppContext) -> [Bounds<Pixels>; 4] {
+        let window = noted(NoteLook::Warning, true, width, code, cx);
         [
             "sample-note",
             "sample-note-icon",
             "sample-note-text",
             "sample-note-button",
         ]
-        .map(|selector| {
-            window
-                .debug_bounds(selector)
-                .unwrap_or_else(|| panic!("{code}: the note has {selector}"))
+        .map(|selector| part(window, selector))
+    }
+
+    #[gpui_kit::test]
+    fn the_note_has_an_info_and_a_warning_look(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        cx.update(|cx| {
+            let (info, warning) = (NoteLook::Info.style(cx), NoteLook::Warning.style(cx));
+            let theme = cx.theme();
+            assert_eq!(info.icon, IconName::Info);
+            assert_eq!(info.icon_color, theme.info);
+            assert_eq!(info.background, theme.info.mix_oklab(transparent_white(), 0.04));
+            assert_eq!(info.border, theme.info.mix_oklab(transparent_white(), 0.3));
+            let colors = crate::theme::warning_colors(cx);
+            assert_eq!(warning.icon, IconName::TriangleAlert);
+            assert_eq!(warning.icon_color, colors.icon);
+            assert_eq!(warning.background, colors.background);
+            assert_eq!(warning.border, colors.border);
+        });
+        for (look, code, width) in every_note() {
+            let [note, icon, text, button] = {
+                let window = noted(look, true, width, code, cx);
+                [
+                    "sample-note",
+                    "sample-note-icon",
+                    "sample-note-text",
+                    "sample-note-button",
+                ]
+                .map(|selector| part(window, selector))
+            };
+            let which = format!("{look:?} {code} {width}");
+            let (start_of_icon, start_of_text) = if code == "AR" {
+                (note.right() - icon.right(), icon.left() - text.right())
+            } else {
+                (icon.left() - note.left(), text.left() - icon.right())
+            };
+            assert!(
+                same(start_of_icon, px(17.)),
+                "{which}: the icon {icon:?} is at the start of {note:?}"
+            );
+            assert!(
+                same(start_of_text, px(8.)),
+                "{which}: the text {text:?} follows the icon {icon:?}"
+            );
+            assert!(same(icon.top(), text.top()), "{which}: the icon is on the first line");
+            assert!(text.size.width >= px(240.), "{which}: the text has its room: {text:?}");
+            // At 480 px the button stands beside the text, at 300 px below it; at the end edge both times.
+            assert_eq!(
+                button.top() >= text.bottom(),
+                width < 400.0,
+                "{which}: {button:?} and {text:?}"
+            );
+            let from_end = if code == "AR" {
+                button.left() - note.left()
+            } else {
+                note.right() - button.right()
+            };
+            assert!(same(from_end, px(17.)), "{which}: the button {button:?} ends {note:?}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_note_without_a_button_ends_with_its_text(cx: &mut TestAppContext) {
+        for (look, code, width) in every_note() {
+            let window = noted(look, false, width, code, cx);
+            let which = format!("{look:?} {code} {width}");
+            assert!(
+                window.debug_bounds("sample-note-button").is_none(),
+                "{which}: no button"
+            );
+            let (note, text) = (part(window, "sample-note"), part(window, "sample-note-text"));
+            assert!(
+                same(note.bottom() - text.bottom(), px(9.)),
+                "{which}: {note:?} ends with {text:?}"
+            );
+            let to_end = if code == "AR" {
+                text.left() - note.left()
+            } else {
+                note.right() - text.right()
+            };
+            assert!(
+                same(to_end, px(17.)),
+                "{which}: the text {text:?} has the whole line of {note:?}"
+            );
+        }
+    }
+
+    /// Each look, left to right and in Arabic, wide and narrow.
+    fn every_note() -> impl Iterator<Item = (NoteLook, &'static str, f32)> {
+        [NoteLook::Info, NoteLook::Warning].into_iter().flat_map(|look| {
+            ["EN", "AR"]
+                .into_iter()
+                .flat_map(move |code| [480.0, 300.0].into_iter().map(move |width| (look, code, width)))
         })
     }
 

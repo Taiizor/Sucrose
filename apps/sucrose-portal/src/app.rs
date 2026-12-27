@@ -1472,10 +1472,11 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DisplayView, EngineReportView, FallbackCauseView, FallbackView, PortalEvent, PortalPage, PortalRequest,
-        PortalSettings, RuleState, RuntimeState, SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
+        DisplayView, EngineReportView, FallbackCauseView, FallbackView, NoticesView, PermissionCause, PermissionsView,
+        PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState, RuntimeState, ServiceNoticeView,
+        SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
     };
-    use sucrose_platform::PlatformError;
+    use sucrose_platform::{PlatformError, SettingsPane};
 
     use std::time::Duration;
 
@@ -2523,6 +2524,159 @@ mod tests {
             [],
             "Windows has its Task Manager sentence and no note"
         );
+    }
+
+    /// The runtime state of a service whose monitors show `displays`.
+    fn runtime_with(displays: Vec<DisplayView>) -> LinkEvent {
+        let LinkEvent::Event(PortalEvent::Welcome { mut runtime, .. }) = welcome("", Vec::new()) else {
+            unreachable!("welcome builds a Welcome");
+        };
+        runtime.displays = displays;
+        LinkEvent::Event(PortalEvent::Runtime(runtime))
+    }
+
+    /// What the service tells about the permissions.
+    fn permissions(causes: &[PermissionCause]) -> LinkEvent {
+        LinkEvent::Event(PortalEvent::Permissions(PermissionsView {
+            causes: causes.to_vec(),
+        }))
+    }
+
+    /// The panes the permission banner asked for, in the test below alone.
+    static BANNER_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// The banner about the Mac's sound stays dismissed until a theme starts that did not run before; the note of the
+    /// General page stays, also where the banner would be the third notice.
+    #[gpui_kit::test]
+    fn a_dismissed_audio_banner_comes_back_with_the_next_theme(cx: &mut TestAppContext) {
+        const REFUSED: &[PermissionCause] = &[PermissionCause::SystemAudioDenied];
+        let rain = || vec![view(D1, Some("rain"))];
+        let early = vec![LinkEvent::Connected, welcome("", rain())];
+        let (app, window, events, requests) = portal_started_with(early, cx);
+        let general = app.read_with(window, |app, _| app.general.clone());
+        general.update(window, |page, _| {
+            page.as_on("macos");
+            page.set_pane_opener(|pane| {
+                BANNER_PANES.lock().expect("not poisoned").push(pane);
+                Ok(())
+            });
+        });
+        let send = |event: LinkEvent, window: &mut VisualTestContext| {
+            events.try_send(event).expect("the app takes the event");
+            draw(window);
+        };
+        let banner = |window: &mut VisualTestContext| window.debug_bounds("permission-banner").is_some();
+        let press = |name: &'static str, window: &mut VisualTestContext| {
+            let at = bounds_of(name, window).center();
+            window.simulate_click(at, Modifiers::none());
+            draw(window);
+        };
+
+        draw(window);
+        assert!(!banner(window), "no cause, no banner");
+        send(permissions(REFUSED), window);
+        assert!(banner(window));
+        let _ = requests.try_iter().count();
+
+        press("permission-banner-button", window);
+        assert_eq!(*BANNER_PANES.lock().expect("not poisoned"), [SettingsPane::SystemAudio]);
+        assert!(banner(window), "opening System Settings changes nothing");
+
+        press("permission-banner-dismiss", window);
+        assert!(!banner(window), "dismissed");
+        assert_eq!(
+            requests.try_iter().count(),
+            0,
+            "neither button asks the service anything"
+        );
+        // The same theme still runs, and the service tells the cause again: it stays dismissed.
+        send(runtime_with(rain()), window);
+        send(permissions(REFUSED), window);
+        assert!(!banner(window));
+        // The next theme starts.
+        send(runtime_with(vec![view(D1, Some("snow"))]), window);
+        assert!(banner(window), "the next theme shows it again");
+
+        press("permission-banner-dismiss", window);
+        send(runtime_with(vec![view(D1, None)]), window);
+        assert!(!banner(window), "a theme that ended is no theme that starts");
+        send(runtime_with(vec![view(D1, Some("snow"))]), window);
+        assert!(banner(window), "it did not run before");
+
+        // Two notices are there: the permission would be the third banner. Its note stays.
+        send(
+            LinkEvent::Event(PortalEvent::Notices(NoticesView {
+                service: Some(ServiceNoticeView { report_saved: false }),
+                monitors: vec!["DISPLAY1".to_owned()],
+            })),
+            window,
+        );
+        assert!(!banner(window), "never the third");
+        app.update_in(window, |app, window, cx| {
+            app.set_mode(Mode::Settings(SettingsTab::General), window, cx);
+        });
+        draw(window);
+        assert!(window.debug_bounds("sound-audio-note").is_some(), "the note stays");
+
+        send(LinkEvent::Event(PortalEvent::Notices(NoticesView::default())), window);
+        assert!(banner(window));
+        send(permissions(&[]), window);
+        assert!(!banner(window), "the cause is gone");
+        assert!(window.debug_bounds("sound-audio-note").is_none());
+
+        // A new connection starts with nothing told: a cause of the old service is not shown.
+        send(permissions(REFUSED), window);
+        send(welcome("", rain()), window);
+        assert!(!banner(window));
+        assert!(window.debug_bounds("sound-audio-note").is_none());
+    }
+
+    /// Once the service has told the permissions (macOS alone does), each activation of the window asks for a new look,
+    /// on whichever page and whether or not a cause holds.
+    #[gpui_kit::test]
+    fn coming_back_to_the_window_reads_the_permissions_once_the_service_told_them(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", Vec::new())];
+        let (app, window, events, requests) = portal_started_with(early, cx);
+        let open = |mode: Mode, window: &mut VisualTestContext| {
+            app.update_in(window, |app, window, cx| app.set_mode(mode, window, cx));
+            window.run_until_parked();
+        };
+        let send = |event: LinkEvent, window: &mut VisualTestContext| {
+            events.try_send(event).expect("the app takes the event");
+            window.run_until_parked();
+        };
+        let looks = |requests: &crossbeam_channel::Receiver<PortalRequest>| {
+            requests
+                .try_iter()
+                .filter(|request| *request == PortalRequest::ReadPermissions)
+                .count()
+        };
+        // How many new looks coming back to the window asks for.
+        let come_back = |window: &mut VisualTestContext| {
+            lose_the_foreground(window);
+            let _ = requests.try_iter().count();
+            window.update(|window, _| window.activate_window());
+            window.run_until_parked();
+            looks(&requests)
+        };
+
+        for mode in [Mode::Library, Mode::Settings(SettingsTab::General)] {
+            open(mode, window);
+            assert_eq!(come_back(window), 0, "{mode:?}: nothing before the service told");
+        }
+        for causes in [&[][..], &[PermissionCause::SystemAudioDenied][..]] {
+            let _ = requests.try_iter().count();
+            send(permissions(causes), window);
+            assert_eq!(looks(&requests), 0, "{causes:?}: nothing without an activation");
+            for mode in [Mode::Library, Mode::Settings(SettingsTab::General)] {
+                open(mode, window);
+                assert_eq!(come_back(window), 1, "{causes:?} {mode:?}");
+                assert_eq!(come_back(window), 1, "{causes:?} {mode:?}: each time");
+            }
+        }
+        // A new connection: nothing until that service told.
+        send(welcome("", Vec::new()), window);
+        assert_eq!(come_back(window), 0);
     }
 
     /// A choice in the tray menu is the user's own action, made while the menu's window (the service's) is the active
