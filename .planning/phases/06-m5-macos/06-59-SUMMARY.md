@@ -193,6 +193,16 @@ See `key-decisions`. No entry was added to `docs/DECISIONS.md` (the plan asks fo
 - **`system_profiler`** prints "Default Output Device: Yes" on these images: read from its usual format, not from a run log.
 - **libVLC under the software renderer and the 6 s tone video looping** in each video engine for the length of the test: not seen on a runner.
 
+## Post-execution review
+
+Four warnings and eight minor findings; all held but half of the last one. Nothing of it has run on a Mac.
+
+- `7f888f456`: Core Audio's notifications get a thread of its own in one place, `sucrose_platform::core_audio_on_own_thread()`, set once before the first call; the tap of 06-60 uses it too (`sucrose-sysinfo` depends on `sucrose-platform` on macOS). Apple's AudioHardwareDeprecated.h says what null means; whether values go stale without it is not proven.
+- `e5eb48c4a`: another program counts after two readings in a row, and a process that has ended never does. `df568a4db`: room for 16 newcomers in the list. `13f4c08a2`: switching the rule off or quitting can wait 2 s, once (the plan's truth is corrected).
+- `f0765956c`: the own-sound test counts the mute from afplay's output and gives five scans 8 s. mpv's renderer must log volume 0 and 100. The built-in player logs neither on macOS (its volume goes through the audio controller), so that half is not applied.
+- `8de152aac`: "Keep the display on (macOS)" looks for the output device and starts the audio daemon again, before "Test"; the plan's check of the audio step for `killall coreaudiod` no longer holds.
+- Changed line: `macos audio: <engine> afplay heard after <ms> ms, muted after <ms> ms, back after <ms> ms`. New names: `core_audio_on_own_thread`, `audio::heard_twice`.
+
 ## Known Stubs
 
 None.
