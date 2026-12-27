@@ -849,14 +849,14 @@ impl SystemState {
         if let Some(state) = self.gate.news() {
             (self.tell)(state);
         }
-        // What is playing needs no permission, so the media session is followed whatever becomes of the capture.
-        let media = self.media_fields();
         if step == GateStep::Silent {
             if matches!(self.audio, Held::Ready(_)) {
                 tracing::info!("audio capture stopped, the sound is not allowed");
             }
             // Empty, not failed: an allowed capture starts at the next reading.
             self.audio = Held::Empty;
+            // What is playing needs no permission, so the media session is followed without a capture too.
+            let media = self.media_fields();
             return Some(sucrose_sysinfo::audio_silent_with(
                 &media.unwrap_or_else(sucrose_sysinfo::media_unavailable),
             ));
@@ -877,6 +877,8 @@ impl SystemState {
                 }
             }
         }
+        // After the capture: a system without one has no Audio group, and no media session is opened for it.
+        let media = self.media_fields();
         Some(match (&self.audio, media) {
             (Held::Ready(capture), Some(media)) => capture.snapshot_with(&media),
             (Held::Ready(capture), None) => capture.snapshot(),
@@ -2019,6 +2021,39 @@ mod tests {
         assert_eq!(fake.reads(), 2);
         assert_eq!(told.lock().expect("told").len(), 3);
         assert_eq!(fake.requests(), 1);
+    }
+
+    #[test]
+    fn a_system_without_a_capture_opens_no_media_session() {
+        let fake = FakePermission::new(Some(PermissionState::Granted));
+        let (mut state, _starts, _told) = audio_state(&fake);
+        state.start_capture = Box::new(|| Err(SysInfoError::Unsupported("test capture")));
+
+        assert!(state.read(DataGroup::Audio).is_none(), "the group is not offered");
+        assert!(
+            matches!(state.media, Held::Empty),
+            "a session was opened for a group that sends nothing"
+        );
+    }
+
+    #[test]
+    fn a_new_look_reaches_the_gate_of_the_sampler() {
+        let fake = FakePermission::new(Some(PermissionState::Granted));
+        let (state, _starts, told) = audio_state(&fake);
+        let (sample, _release, _take, look) = sampling(state);
+
+        assert!(sample(DataGroup::Audio).is_some());
+        fake.say(Some(PermissionState::Denied));
+        assert!(sample(DataGroup::Audio).is_some());
+        assert_eq!(fake.reads(), 1, "the permission is not read at every reading");
+        look();
+        assert!(sample(DataGroup::Audio).is_some());
+        assert_eq!(fake.reads(), 2, "the look reads it again");
+        assert_eq!(
+            told.lock().expect("told").last(),
+            Some(&Some(PermissionState::Denied)),
+            "and tells what it found"
+        );
     }
 
     #[test]
