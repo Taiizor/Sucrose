@@ -4,7 +4,7 @@
 //!
 //! While macOS's question about the sound of the Mac stands, no Core Audio call of any process returns for about 30 s
 //! (06-54 d_tap_unasked), so every call here runs inside one [`BoundedRead`]: the sound scan is joined on the service's
-//! main loop when its rule is switched off and at Quit, and must not be held by a call that hangs.
+//! main loop when its rule is switched off and at Quit, and a call that hangs may hold it for [`LIMIT`] once, not longer.
 
 use std::{
     collections::BTreeSet,
