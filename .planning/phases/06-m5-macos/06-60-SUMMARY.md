@@ -61,18 +61,18 @@ coverage:
     requirement: MAC-03
     verification:
       - kind: unit
-        ref: "crates/sucrose-sysinfo/src/audio/rebuild.rs: several_signals_give_one_rebuild_after_a_second, a_wake_is_seen_from_the_clocks, zeros_ask_for_one_rebuild_while_the_same_programs_play, no_device_is_tried_again_later, a_stuck_call_ends_the_attempts, a_start_and_a_drop_return_while_a_call_hangs, the_bands_fall_to_zero_when_no_buffer_comes"
+        ref: "crates/sucrose-sysinfo/src/audio/rebuild.rs: several_signals_give_one_rebuild_after_a_second, a_wake_is_seen_from_the_clocks, a_deaf_tap_is_replaced_within_seconds_every_time, zeros_that_no_build_ends_are_built_for_less_and_less, no_device_is_tried_again_later, a_stuck_call_ends_the_attempts, a_start_and_a_drop_return_while_a_call_hangs, the_bands_fall_to_zero_when_no_buffer_comes"
         status: pass
     human_judgment: false
   - id: D2
-    description: "The tap of the Mac's sound: bands move with a tone, one program alone, no device left after a drop or kill -9, it comes back after another default output, and its cost"
+    description: "The tap of the Mac's sound: bands move with a tone, one program alone, no device left after a drop, the next capture hears after a kill -9, the Mac may sleep while it runs, it comes back after another default output, and its cost"
     requirement: MAC-03
     verification:
       - kind: other
         ref: "cargo clippy for aarch64-apple-darwin and x86_64-apple-darwin in the Linux container (sucrose-sysinfo, all targets)"
         status: pass
       - kind: integration
-        ref: "crates/sucrose-sysinfo/tests/macos_audio.rs (five tests, the macOS audio step of rust.yml)"
+        ref: "crates/sucrose-sysinfo/tests/macos_audio.rs (six tests, the macOS audio step of rust.yml)"
         status: unknown
     human_judgment: true
     rationale: "Core Audio code is type-checked and linted only; it runs first on the GitHub macOS runners at push 3 (06-62)"
@@ -239,6 +239,19 @@ Looked at the locked objc2 crate sources (signatures, constants), the probe's `R
 ## Issues Encountered
 
 - The RED stub hung one test (see Task Commits).
+
+## Post-execution review
+
+Two blockers, eight warnings, eight minor findings; all held. Nothing of the fixes has run on a Mac.
+
+- `dc4a941c2`: SwitchAudioSource is on no image, so the default-output test sets the output through Core Audio; two notes corrected. `b84a19177`: the tap tests print the capture's log, `deaf_after`, `heard=<n>/20`; the search after kill -9 proves nothing by itself, the next capture that hears does.
+- `a21f0e579`: the tap kept the Mac from idle sleep; the service now sets `kAudioHardwarePropertySleepingIsAllowed` before each build. New runner test `a_running_capture_does_not_keep_the_mac_awake` (`pmset`, with the default as counter-proof).
+- `ce79a95bd`: a tap that went deaf (macOS 26: 5 of 15 in the probe's records) is built again after 2 s of zeros; without success after 10, 20 .. 300 s; never where nothing plays. This replaces "once per set of programs, not twice a minute".
+- `f0c501449`: a listener's call is looked into before a rebuild (`Order::Check`, `Report::MayHaveChanged`, once `CheckRate` and `RateMayHaveChanged`); rebuilds in a row wait 1, 1, 2, 5, 30 s.
+- `a6d491982`: 70 s limit for building and teardown; the service's end waits up to 300 ms for the teardown (`audio_capture_left`). `b3cb84a1d`: spare room in the list of programs.
+- `9df26a509`: volume tests: three tries for a tap, the level is waited for in the sound (`wait_for_quieter`), a page silent at 0 is heard again at 100. `3e02c81b8`: the audio step survives a tap program that dies or hangs, and leaves the taps out without the permission rows.
+- Runner lines that prove it: `macos audio: kept awake for the tap by default=[..] .. for the capture=[] .. proven=yes`, `macos audio: default output changed from <id> to <id>` (macos-latest), `deaf_after=`, `heard=<n>/20`.
+- Not changed and not measured: by the same rule of Core Audio a renderer that plays sound keeps the Mac awake with Stay Awake off too; on Windows the power override covers that for web engines (D-065).
 
 ## Known Stubs
 
