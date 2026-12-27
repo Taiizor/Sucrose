@@ -7,9 +7,9 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use common::{
     ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_CLOSED, OS_WEB_VIEW_ENGINE, PortalClient,
-    TestService, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs,
-    readings::devtools_end_problem, service_runs, skipped, start_for_libvlc, use_theme, wait_for_engines,
-    write_gif_theme,
+    TestService, TreeAudio, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs,
+    read_tone, read_tree_audio, readings::devtools_end_problem, service_runs, skipped, start_for_libvlc, use_theme,
+    wait_for_engines, write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -3998,70 +3998,9 @@ fn the_applied_audio_level_is_read_from_the_renderer_log() {
     );
 }
 
-/// What the audio sessions of a service's process tree (its renderers and their web engine processes) read over a window,
-/// without changing anything (sound is measured, never judged by ear).
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct TreeAudio {
-    /// The most sessions one reading found.
-    sessions: usize,
-    /// The lowest session volume of any reading, 1.0 when no session was read.
-    min_level: f32,
-    /// The highest peak of any session stream in any reading.
-    max_peak: f32,
-    /// Whether any reading found a muted session.
-    muted: bool,
-}
-
-/// Reads the audio sessions of the process tree of `service` every 100 ms for `window`.
-fn read_tree_audio(service: &TestService, window: std::time::Duration) -> TreeAudio {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut system = System::new().expect("the process list can be read");
-    let mut audio = TreeAudio {
-        sessions: 0,
-        min_level: 1.0,
-        max_peak: 0.0,
-        muted: false,
-    };
-    let until = std::time::Instant::now() + window;
-    loop {
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        let pairs: Vec<(u32, u32)> = system
-            .processes()
-            .values()
-            .map(|process| (process.pid().as_u32(), process.parent().map_or(0, Pid::as_u32)))
-            .collect();
-        let tree = sucrose_platform::audio::descendants(service.pid(), &pairs);
-        let sessions = sucrose_platform::audio_session_levels(&tree).expect("the audio sessions can be read");
-        audio.sessions = audio.sessions.max(sessions.len());
-        for session in &sessions {
-            audio.min_level = audio.min_level.min(session.level);
-            audio.max_peak = audio.max_peak.max(session.peak);
-            audio.muted |= session.muted;
-        }
-        if std::time::Instant::now() >= until {
-            return audio;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-}
-
-/// The peak a quiet tone has to reach before a reading of it counts (the fixtures play at a gain of about 0.02).
-const TONE_PEAK: f32 = 0.003;
-
-/// Waits up to 30 s for the tone to be heard in the process tree of `service`, then reads two seconds of it.
-fn read_tone(service: &TestService) -> TreeAudio {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while read_tree_audio(service, std::time::Duration::from_millis(500)).max_peak < TONE_PEAK {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the tone is never heard in the process tree of the service"
-        );
-    }
-    read_tree_audio(service, std::time::Duration::from_secs(2))
-}
-
-/// A WebView2 page plays at `level` while its sessions stay at full level (D-045, FLAG-04-51): the sessions of
-/// `msedgewebview2.exe` are never lowered or muted, and the peak of the stream is `level` percent of the peak at 100.
+/// A page that applies its own volume plays at `level` while its sessions stay at full level (D-045, FLAG-04-51): the
+/// sessions of `msedgewebview2.exe` are never lowered or muted, and the peak of the stream is `level` percent of the peak
+/// at 100. macOS has no session level (see `read_tree_audio`), so there the peaks carry the proof.
 #[allow(clippy::print_stderr)]
 fn assert_page_volume_follows(test: &str, level: u8, before: TreeAudio, after: TreeAudio) {
     let ratio = after.max_peak / before.max_peak;
@@ -4088,9 +4027,10 @@ fn assert_page_volume_follows(test: &str, level: u8, before: TreeAudio, after: T
     );
 }
 
-/// The engine of the first start line of every slot is WebView2; says so and returns `false` when another engine played.
+/// The engine of the first start line of every slot is `engine_name`; says so and returns `false` when another engine
+/// played.
 #[allow(clippy::print_stderr)]
-fn webview2_played(test: &str, service: &TestService) -> bool {
+fn web_engine_played(test: &str, service: &TestService, engine_name: &str) -> bool {
     let first = wait_for_engine_starts_on_every_slot(service, 1);
     for line in first.values().filter_map(|log| starts(log).first().copied()) {
         eprintln!("{test}: {line}");
@@ -4098,7 +4038,7 @@ fn webview2_played(test: &str, service: &TestService) -> bool {
     if first
         .values()
         .filter_map(|log| starts(log).first().copied())
-        .any(|line| !line.contains("engine=\"WebView2"))
+        .any(|line| !line.contains(&format!("engine=\"{engine_name}")))
     {
         skipped(test, "another engine played the wallpaper here");
         return false;
@@ -4106,24 +4046,39 @@ fn webview2_played(test: &str, service: &TestService) -> bool {
     true
 }
 
-/// The Sucrose volume of a Web theme without its own file reaches a WebView2 page as the page's own volume (FLAG-04-51,
-/// D-045): the `fixture` plays a quiet tone, the editor changes the set's `volume` to 30 and the peak of the tone falls to
+/// What a test of the web engine `engine_name` needs: CEF, or the OS web view. Windows has both.
+fn web_need(engine_name: &str) -> Need {
+    if engine_name == "Cef" {
+        Need::Cef
+    } else {
+        Need::OsWebView
+    }
+}
+
+/// The Sucrose volume of a Web theme without its own file reaches a page that applies its own volume (FLAG-04-51, D-045:
+/// WebView2 on Windows, and both web engines on macOS): the `fixture` plays a quiet tone, the editor changes the set's `volume` to 30 and the peak of the tone falls to
 /// about a third of its peak at 100 while every session of the tree stays at level 1.00 and none is muted; the renderer logs
 /// `page volume applied level=30`. It plays a real, quiet sound on the desktop, so it runs on purpose.
-fn a_webview2_page_plays_at_the_set_volume(test: &str, scratch: &str, fixture: &str) {
-    if !service_runs(test) || !needs(test, Need::AudioSessions) {
+fn a_webview2_page_plays_at_the_set_volume(
+    test: &str,
+    scratch: &str,
+    fixture: &str,
+    engine_setting: &str,
+    engine_name: &str,
+) {
+    if !service_runs(test) || !needs(test, web_need(engine_name)) {
         return;
     }
-    let service = TestService::start(scratch, &json!({ "Engine": { "Web": "WebViewLive" } }));
+    let service = TestService::start(scratch, &json!({ "Engine": { "Web": engine_setting } }));
     copy_web_fixture(&service, fixture);
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
-    if !report.playable.contains(&WallpaperType::Web) || !webview2_is_ready(&report) {
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
         skipped(test, "the engine is not installed here");
         return;
     }
     assert_eq!(use_theme(&mut portal, fixture), UseOutcome::Applied);
-    if !webview2_played(test, &service) {
+    if !web_engine_played(test, &service, engine_name) {
         return;
     }
     let before = read_tone(&service);
@@ -4141,9 +4096,9 @@ fn a_webview2_page_plays_at_the_set_volume(test: &str, scratch: &str, fixture: &
     wait_for_copy(
         &service.dir.join("Properties").join(format!("{fixture}Sucrose")),
         "\"value\": 30",
-        5,
+        os_secs(5, 15),
     );
-    wait_for_renderer_log(&service, "page volume applied level=30", 20);
+    wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
     std::thread::sleep(std::time::Duration::from_millis(500));
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
 
@@ -4155,28 +4110,33 @@ fn a_webview2_page_plays_at_the_set_volume(test: &str, scratch: &str, fixture: &
     portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
 }
 
-/// The global wallpaper volume reaches a WebView2 page of a theme with properties of its own as the page's volume: the
+/// The global wallpaper volume reaches a page that applies its own volume, of a theme with properties of its own: the
 /// `tone-props` fixture starts at a WallpaperVolume of 100, a change to 30 lowers the peak to about a third while every
-/// session stays at level 1.00 and none is muted. `false` when WebView2 did not play here.
-fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool {
+/// session stays at level 1.00 and none is muted. `false` when the engine did not play here.
+fn a_webview2_page_follows_the_global_volume(
+    test: &str,
+    scratch: &str,
+    engine_setting: &str,
+    engine_name: &str,
+) -> bool {
     let service = TestService::start(
         &format!("{scratch}-follow"),
-        &json!({ "Engine": { "Web": "WebViewLive", "WallpaperVolume": 100 } }),
+        &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 100 } }),
     );
     copy_web_fixture(&service, "tone-props");
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
-    if !report.playable.contains(&WallpaperType::Web) || !webview2_is_ready(&report) {
+    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
         skipped(test, "the engine is not installed here");
         return false;
     }
     assert_eq!(use_theme(&mut portal, "tone-props"), UseOutcome::Applied);
-    if !webview2_played(test, &service) {
+    if !web_engine_played(test, &service, engine_name) {
         return false;
     }
     let before = read_tone(&service);
     portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(30)));
-    wait_for_renderer_log(&service, "page volume applied level=30", 20);
+    wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
     std::thread::sleep(std::time::Duration::from_millis(500));
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
     assert_page_volume_follows(test, 30, before, after);
@@ -4188,12 +4148,12 @@ fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool 
     // sound, because the document-created script carries the level of the start (the last level wins).
     let late = TestService::start(
         &format!("{scratch}-late"),
-        &json!({ "Engine": { "Web": "WebViewLive", "WallpaperVolume": 30 } }),
+        &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 30 } }),
     );
     copy_web_fixture(&late, "tone-props");
     let (mut late_portal, _) = PortalClient::hello(&late, None);
     assert_eq!(use_theme(&mut late_portal, "tone-props"), UseOutcome::Applied);
-    if !webview2_played(test, &late) {
+    if !web_engine_played(test, &late, engine_name) {
         return false;
     }
     let started_at_30 = read_tone(&late);
@@ -4206,20 +4166,23 @@ fn a_webview2_page_follows_the_global_volume(test: &str, scratch: &str) -> bool 
 /// `tone` fixture plays a quiet WebAudio tone, the editor opens it as `Sucrose`, a ChangeProperty of `volume` 50 is kept in
 /// `Properties/toneSucrose` (the theme folder gets no file) and every renderer logs `audio level applied` with at least one
 /// session at level 0.50 (the wallpaper volume is 100). It plays a real, quiet sound on the desktop, so it runs on purpose.
+/// WebView2 pages, and on macOS the pages of both web engines, apply the level themselves
+/// ([`a_webview2_page_plays_at_the_set_volume`], at 30).
 fn the_sucrose_volume_reaches_the_audio_sessions(test: &str, scratch: &str, engine_setting: &str, engine_name: &str) {
-    if !service_runs(test) || !needs(test, Need::AudioSessions) {
+    if !service_runs(test) || !needs(test, web_need(engine_name)) {
         return;
     }
-    // WebView2 theme pages take the level from Sucrose's page script and keep their sessions at full level (FLAG-04-51).
-    if engine_name == "WebView2" {
-        a_webview2_page_plays_at_the_set_volume(test, scratch, "tone");
+    // WebView2 theme pages take the level from Sucrose's page script and keep their sessions at full level (FLAG-04-51);
+    // macOS has no volume per process, so there CEF's pages do too (D-045).
+    if engine_name != "Cef" || cfg!(target_os = "macos") {
+        a_webview2_page_plays_at_the_set_volume(test, scratch, "tone", engine_setting, engine_name);
         return;
     }
     let service = TestService::start(scratch, &json!({ "Engine": { "Web": engine_setting } }));
     copy_web_fixture(&service, "tone");
     let (mut portal, _) = PortalClient::hello(&service, None);
     let report = wait_for_engines(&portal);
-    if !report.playable.contains(&WallpaperType::Web) || (engine_name == "WebView2" && !webview2_is_ready(&report)) {
+    if !report.playable.contains(&WallpaperType::Web) {
         skipped(test, "the engine is not installed here");
         return;
     }
@@ -4340,6 +4303,8 @@ fn a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at
         "a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level",
         "sucrose-volume-frame-webview2",
         "tone-frame",
+        "WebViewLive",
+        OS_WEB_VIEW_ENGINE,
     );
 }
 
@@ -4364,7 +4329,7 @@ fn the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webv
         "the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2",
         "sucrose-volume-webview2",
         "WebViewLive",
-        "WebView2",
+        OS_WEB_VIEW_ENGINE,
     );
 }
 
@@ -4380,9 +4345,12 @@ fn the_global_volume_reaches_a_theme_with_properties(
     engine_setting: &str,
     engine_name: &str,
 ) {
-    if !service_runs(test) || !needs(test, Need::AudioSessions) {
+    if !service_runs(test) || !needs(test, web_need(engine_name)) {
         return;
     }
+    // WebView2 applies the volume in the page and keeps its sessions at full level (FLAG-04-51); macOS has no volume per
+    // process, so there CEF does too (D-045).
+    let in_page = engine_name != "Cef" || cfg!(target_os = "macos");
     let slots = monitor_slots();
     let engine_ready = |portal: &PortalClient| -> bool {
         let report = wait_for_engines(portal);
@@ -4393,12 +4361,11 @@ fn the_global_volume_reaches_a_theme_with_properties(
         }
         true
     };
-    // WebView2 applies the volume in the page and keeps its sessions at full level (FLAG-04-51).
-    if engine_name == "WebView2" && !a_webview2_page_follows_the_global_volume(test, scratch) {
+    if in_page && !a_webview2_page_follows_the_global_volume(test, scratch, engine_setting, engine_name) {
         return;
     }
     // A volume of 50: the master's sessions are at 0.50, a follower's page is muted.
-    if engine_name != "WebView2" {
+    if !in_page {
         let service = TestService::start(
             scratch,
             &json!({ "Engine": { "Web": engine_setting, "WallpaperVolume": 50 } }),
@@ -4480,7 +4447,7 @@ fn the_global_volume_reaches_a_theme_with_properties(
     for line in started.values().filter_map(|log| starts(log).first().copied()) {
         eprintln!("{test}: {line}");
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(30, 60));
     loop {
         let by_slot = renderer_logs_by_slot(&service);
         if by_slot.len() >= slots && by_slot.values().all(|log| log.contains("page muted muted=true")) {
@@ -4491,6 +4458,12 @@ fn the_global_volume_reaches_a_theme_with_properties(
                 by_slot.values().all(|log| !log.contains("audio level applied")),
                 "a global volume of 0 sets no session level: {by_slot:?}"
             );
+            // Where the level is the page's own, the muted page is also heard to be silent.
+            if cfg!(target_os = "macos") {
+                let silent = read_tree_audio(&service, std::time::Duration::from_secs(2));
+                eprintln!("{test}: at a volume of 0: {silent:?}");
+                assert_eq!(silent.max_peak, 0.0, "a muted page is heard: {silent:?}");
+            }
             break;
         }
         assert!(
@@ -4521,7 +4494,7 @@ fn the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2() {
         "the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2",
         "sucrose-global-volume-webview2",
         "WebViewLive",
-        "WebView2",
+        OS_WEB_VIEW_ENGINE,
     );
 }
 
@@ -6685,7 +6658,8 @@ fn wait_for_more(text_of: impl Fn() -> String, needle: &str, before: usize, seco
 }
 
 /// A volume change from a Portal client reaches the running wallpaper (PLAY-02): the `tone-props` page on CEF lowers its audio
-/// sessions to 0.30 for a WallpaperVolume of 30, mutes its page for 0 and comes back for 100; the `tone-video` fixture on mpv
+/// sessions to 0.30 for a WallpaperVolume of 30, mutes its page for 0 and comes back for 100 (on macOS the page applies the
+/// level itself, and the tone is heard: about a third of its peak at 30, none at 0); the `tone-video` fixture on mpv
 /// logs `volume changed volume=20`. It plays real, quiet sounds on the desktop, so it runs on purpose and skips where CEF,
 /// libmpv or the tone video are missing.
 #[test]
@@ -6693,7 +6667,7 @@ fn wait_for_more(text_of: impl Fn() -> String, needle: &str, before: usize, seco
 #[allow(clippy::print_stderr)]
 fn a_volume_change_reaches_the_running_wallpaper() {
     const NAME: &str = "a_volume_change_reaches_the_running_wallpaper";
-    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
+    if !service_runs(NAME) || !needs(NAME, Need::Cef) {
         return;
     }
     {
@@ -6723,19 +6697,41 @@ fn a_volume_change_reaches_the_running_wallpaper() {
                 let change = |portal: &mut PortalClient, volume: u8| {
                     portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(volume)));
                 };
+                // macOS has no volume per process, so there the page applies the level and the tone is the proof.
+                let before = cfg!(target_os = "macos").then(|| read_tone(&service));
                 let muted = occurrences(&logs(), "page muted muted=true");
                 change(&mut portal, 30);
-                wait_for_renderer_log(&service, "level=0.30", 20);
+                if let Some(before) = before {
+                    wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
+                    assert_page_volume_follows(NAME, 30, before, after);
+                } else {
+                    wait_for_renderer_log(&service, "level=0.30", 20);
+                }
                 change(&mut portal, 0);
-                wait_for_more(logs, "page muted muted=true", muted, 20);
-                let back =
-                    occurrences(&logs(), "page muted muted=false") + occurrences(&logs(), "audio level restored");
+                wait_for_more(logs, "page muted muted=true", muted, os_secs(20, 60));
+                if cfg!(target_os = "macos") {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let silent = read_tree_audio(&service, std::time::Duration::from_secs(2));
+                    eprintln!("{NAME}: at a volume of 0: {silent:?}");
+                    assert_eq!(silent.max_peak, 0.0, "a muted page is heard: {silent:?}");
+                }
+                // What says that the page is back: macOS has no session level to restore.
+                let returned = |text: &str| {
+                    let restored = if cfg!(target_os = "macos") {
+                        0
+                    } else {
+                        occurrences(text, "audio level restored")
+                    };
+                    occurrences(text, "page muted muted=false") + restored
+                };
+                let back = returned(&logs());
                 change(&mut portal, 100);
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(os_secs(20, 60));
                 loop {
                     let text = logs();
-                    let now = occurrences(&text, "page muted muted=false") + occurrences(&text, "audio level restored");
-                    if now > back && service.settings_file()["Engine"]["WallpaperVolume"] == 100 {
+                    if returned(&text) > back && service.settings_file()["Engine"]["WallpaperVolume"] == 100 {
                         break;
                     }
                     assert!(
@@ -6776,7 +6772,7 @@ fn a_volume_change_reaches_the_running_wallpaper() {
         assert!(line.contains("engine=\"Mpv\""), "mpv plays on slot {slot}: {log}");
     }
     portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(20)));
-    wait_for_renderer_log(&service, "volume changed volume=20", 20);
+    wait_for_renderer_log(&service, "volume changed volume=20", os_secs(20, 60));
     assert_eq!(service.settings_file()["Engine"]["WallpaperVolume"], 20);
 }
 
@@ -7627,7 +7623,7 @@ fn keeps_the_step(display: &common::macos::FixtureDisplay, picture: &std::path::
 #[ignore = "plays quiet tones on CEF and mpv from scratch data folders; debug first-start-volume-quieter runs it"]
 fn a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start() {
     const NAME: &str = "a_level_left_by_a_killed_web_renderer_does_not_lower_the_next_start";
-    if !service_runs(NAME) || !needs(NAME, Need::AudioSessions) {
+    if !service_runs(NAME) || !needs(NAME, Need::Windows("Windows remembers a session's level per program")) {
         return;
     }
     // Plays `tone` on CEF at `volume` until a renderer logs `needle`, then kills the service; `false` when CEF cannot play.

@@ -12,6 +12,8 @@ use common::{
     wait_for_embedded, wait_for_engine_starts_on_every_slot, wait_for_engines, wait_for_renderer_log,
     wait_for_service_log, wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
 };
+#[cfg(target_os = "macos")]
+use common::{read_tone, read_tree_audio};
 use serde_json::json;
 use sucrose_core::{
     settings::{EngineType, FullScreenAction, RuleCondition},
@@ -501,7 +503,9 @@ fn loop_mode_changes_on_a_libvlc_video_keep_the_input_that_plays() {
 /// libVLC, the editor opens the theme as `VlcPlayer` (the built-in VLC set, `volume` right after `mute`), a change of
 /// `brightness` is saved in `Properties/tone-videoVlcPlayer` (the service is the only writer) and the renderer logs
 /// `property applied key=brightness`; a change of `volume` to 30 gives the audio sessions of the renderer the level 0.30
-/// (`audio level applied`). It plays a real, quiet sound on the desktop from a scratch data folder, so it runs on purpose.
+/// (`audio level applied`). macOS has no volume per process; there
+/// `a_volume_change_is_heard_on_a_running_libvlc_video` hears what libVLC plays. It plays a real, quiet sound on the
+/// desktop from a scratch data folder, so it runs on purpose.
 #[test]
 #[ignore = "plays a video on the desktop from a scratch data folder; plan 75 runs it"]
 #[allow(clippy::print_stderr)]
@@ -576,10 +580,10 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
     });
     wait_for_renderer_log(&service, "property applied key=volume", os_secs(10, 30));
     wait_for_copy(&copy, "\"value\": 30", os_secs(5, 15));
-    // macOS has no volume per process: libVLC's player takes the level as its own volume, and reading what a program
-    // puts out is Round D's (MAC-03).
+    // macOS has no volume per process: libVLC's player takes the level as its own volume. Hearing it needs a permission
+    // row that the step of this test does not have, so another test does it.
     #[cfg(target_os = "macos")]
-    eprintln!("{NAME}: the level of the audio sessions is left out on macOS (MAC-03, Round D)");
+    eprintln!("{NAME}: the volume of libVLC is heard by a_volume_change_is_heard_on_a_running_libvlc_video");
     #[cfg(not(target_os = "macos"))]
     {
         // The master's sessions get the wallpaper volume (100) times the set's volume over 100.
@@ -605,6 +609,72 @@ fn a_brightness_change_reaches_the_running_libvlc_video() {
         !logs.contains("property not applied") && !logs.contains("libVLC refused"),
         "no property was refused: {logs}"
     );
+}
+
+/// The `volume` of the VLC set reaches what libVLC plays on macOS (PROP-05, D-047): the tone video is heard at 100, the
+/// set's `volume` changes to 30 and the peak falls to about 0.3 of what it was. The player takes the cube root of the level
+/// and libVLC cubes its volume, so the level itself arrives; a cube without the root would leave 0.03. It needs the
+/// permission row for the sound of the Mac, so it runs in the audio step only.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "hears a video on libVLC; the macOS audio step runs it"]
+#[allow(clippy::print_stderr)]
+fn a_volume_change_is_heard_on_a_running_libvlc_video() {
+    const NAME: &str = "a_volume_change_is_heard_on_a_running_libvlc_video";
+    if !service_runs(NAME) || !needs(NAME, Need::Vlc) {
+        return;
+    }
+    let Some(video) = tone_video_or_skip(NAME) else {
+        return;
+    };
+    let (_draws, service) = start_for_libvlc(
+        "vlc-volume",
+        &json!({
+            "Engine": { "Video": "VlcPlayerLive", "WallpaperLoop": true },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+    );
+    write_video_theme(&service, "tone-video", &video);
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    if !libvlc_ready(&portal) {
+        skipped(
+            NAME,
+            "libVLC is not installed next to the executable (cargo xtask fetch-engines --engine libvlc)",
+        );
+        return;
+    }
+    assert_eq!(use_theme(&mut portal, "tone-video"), UseOutcome::Applied);
+    for (slot, log) in &wait_for_engine_starts_on_every_slot(&service, 1) {
+        let line = starts(log)[0];
+        eprintln!("{NAME}: slot {slot}: {line}");
+        assert!(line.contains("engine=\"Vlc\""), "libVLC plays on slot {slot}: {log}");
+    }
+    wait_for_renderer_log(&service, "vlc properties applied", os_secs(10, 30));
+    let before = read_tone(&service);
+
+    portal.request(&PortalRequest::OpenProperties {
+        folder: "tone-video".to_owned(),
+    });
+    let (view, _document) = open_properties(&portal, "tone-video");
+    assert_eq!(view.kind, "VlcPlayer");
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: "tone-video".to_owned(),
+        key: "volume".to_owned(),
+        control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
+    });
+    wait_for_renderer_log(&service, "property applied key=volume", os_secs(10, 30));
+    // libVLC hands its audio output buffers that were filled before the change.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
+
+    let ratio = after.max_peak / before.max_peak;
+    eprintln!("{NAME}: at 100 {before:?}, at 30 {after:?}");
+    eprintln!("macos audio: libvlc volume 30 ratio={ratio:.2}");
+    assert!(
+        (0.2..=0.4).contains(&ratio),
+        "the peak at 30 is about 0.3 of the peak at 100: {before:?} {after:?}"
+    );
+    portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
 }
 
 /// An H.264 Video theme plays on the built-in video player (Media Foundation): the renderer logs

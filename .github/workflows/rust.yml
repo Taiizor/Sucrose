@@ -74,11 +74,15 @@ jobs:
           # needed 102 and 118 minutes in run 51847276534, so these two have 150.
           # gpu_load: whether the image's GPU driver reports a utilization, the d_gpu line of 06-PROBE.md (probe run
           # 51989344290): `none` on all three, so the graphics tests accept there that no load can be read.
+          # audio_tap: the image's Core Audio tap has its proof, the d_tcc_client, d_tap_hears and d_tap_pids lines of
+          # 06-PROBE.md (probe run 51989344290): the row of the runner agent counts for a program started from the shell,
+          # a tone was heard and a tap of named processes heard them. The tap tests and the volume tests run only there.
           - os: macos-latest
             arch: aarch64
             limit: 120
             engine_tests: full
             gpu_load: none
+            audio_tap: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -90,6 +94,7 @@ jobs:
             limit: 150
             engine_tests: full
             gpu_load: none
+            audio_tap: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -100,6 +105,7 @@ jobs:
             limit: 150
             engine_tests: short
             gpu_load: none
+            audio_tap: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -1035,15 +1041,70 @@ jobs:
             exit 1
           fi
           echo "macos service tests (Round D, system data): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"
+      # The rows the tests of Round D need in the permission databases of this throwaway runner (06-CONTEXT D-62). Only
+      # this step writes them, never a program, a test or an xtask task of the repository, and it refuses any machine that
+      # is not a hosted runner. d_tcc_client of 06-PROBE.md is `app+agent` on the four images: for a test started from the
+      # shell the row of the runner agent counts, and neither a program's own path nor /bin/bash does. The second half of
+      # the round adds services to the array here. The wait after the end of tccd is longer than the 10 s launchd may
+      # hold a job back that it started a moment before, so that no test meets that wait inside a call.
+      - name: Allow what the Round D tests need on this runner (macOS, D-62)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::macos permissions: this is no hosted runner, no row is written"
+            exit 1
+          fi
+          services=(
+            kTCCServiceAudioCapture
+          )
+          agent=$(ps -axo comm= | grep 'hosted-compute-agent$' | head -n 1 || true)
+          if [ -z "$agent" ]; then
+            echo "::error::macos permissions: the runner agent is not among the processes"
+            exit 1
+          fi
+          clients=("$agent")
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for service in "${services[@]}"; do
+            for client in "${clients[@]}"; do
+              # A client with a slash is the path of a program, else a bundle id.
+              case "$client" in
+                */*) type=1 ;;
+                *) type=0 ;;
+              esac
+              row="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version,
+                csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                VALUES ('$service', '$client', $type, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                'UNUSED', 0);"
+              sudo sqlite3 -cmd ".timeout 10000" "$system" "$row"
+              sqlite3 -cmd ".timeout 10000" "$user" "$row"
+            done
+          done
+          sudo killall tccd || true
+          sleep 12
+          list=$(printf ", '%s'" "${services[@]}")
+          query="SELECT service, client, client_type, auth_value FROM access WHERE service IN (${list:2})
+            ORDER BY service, client;"
+          echo "rows of the system database (service|client|client_type|auth_value):"
+          sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+          echo "rows of the user database (service|client|client_type|auth_value):"
+          sqlite3 -cmd ".timeout 10000" "$user" "$query"
       # "Play sound only when all applications are silent" on a Mac (06-59): the wallpaper's own sound does not silence it
       # on CEF, WKWebView, mpv, libVLC and the built-in player (a short leg: the first three), another program's sound
-      # does, and the volume comes back; and the rule against a second Sucrose service. Both tests are in these files and
-      # in no other step, run by their exact names with the checks of the step above. They need no grant of a permission.
-      # An image without a default output device plays nothing: the audio daemon is started again once, and a leg that
-      # still names none is run again by hand.
+      # does, and the volume comes back; and the rule against a second Sucrose service. Those two need no grant of a
+      # permission. The tap of the Mac's sound and the volume tests need the row of the step above (06-60) and run only
+      # where matrix.audio_tap is true: first the five tests of crates/sucrose-sysinfo/tests/macos_audio.rs, then the
+      # service tests, the two of the global volume on the legs with the full engine set only. All are in these files and
+      # in no other step, run by their exact names with the checks of the step above. A failed tap test does not keep the
+      # service tests from running. An image without a default output device plays nothing: the audio daemon is started
+      # again once, and a leg that still names none is run again by hand.
       - name: macOS audio tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 25
+        timeout-minutes: 45
         shell: bash
         env:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
@@ -1070,7 +1131,42 @@ jobs:
             # A second Sucrose service with a tone is another program to the first
             the_silent_rule_mutes_while_another_application_plays
           )
+          volume=(
+            # The volume of a theme, heard: WKWebView, CEF, WKWebView, then CEF and mpv, and libVLC
+            a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level
+            the_sucrose_volume_of_a_web_theme_without_properties_reaches_its_audio_sessions_on_cef
+            the_sucrose_volume_of_a_web_theme_without_properties_reaches_the_page_on_webview2
+            a_volume_change_reaches_the_running_wallpaper
+            a_volume_change_is_heard_on_a_running_libvlc_video
+          )
+          global_volume=(
+            the_global_volume_reaches_a_theme_with_its_own_properties_on_cef
+            the_global_volume_reaches_a_theme_with_its_own_properties_on_webview2
+          )
+          tap_tests=(
+            a_tone_moves_the_bands_and_silence_rests_them
+            a_tap_of_one_program_hears_only_that_one
+            a_dropped_or_killed_capture_leaves_no_device_behind
+            the_tap_comes_back_after_the_default_output_changed
+            what_the_tap_costs
+          )
           test -d target/macos-app || mkdir target/macos-app
+          failed=
+          if [ "${{ matrix.audio_tap }}" = true ]; then
+            tests+=("${volume[@]}")
+            if [ "${{ matrix.engine_tests }}" = full ]; then
+              tests+=("${global_volume[@]}")
+            fi
+            tap_log=target/macos-app/tap-tests-audio.log
+            cargo test --workspace --no-fail-fast --test macos_audio -- --ignored --exact --test-threads=1 --nocapture "${tap_tests[@]}" 2>&1 | tee "$tap_log" || failed=yes
+            passed=$(grep -oE '[0-9]+ passed' "$tap_log" | awk '{ sum += $1 } END { print sum + 0 }')
+            if [ "$passed" -ne "${#tap_tests[@]}" ]; then
+              echo "::error::macos audio tests (Round D), tap: $passed passed, not ${#tap_tests[@]}: a name ran nothing or a test failed"
+              failed=yes
+            fi
+          else
+            echo "macos audio: left out on this image, the tap has no proof there (06-PROBE.md d_tcc_client, d_tap_hears, d_tap_pids)"
+          fi
           log=target/macos-app/service-tests-audio.log
           # What the service logs of this step are newer than: the steps before have left logs of their own.
           begun=target/macos-app/audio.start
@@ -1096,6 +1192,10 @@ jobs:
           if [ -n "$crashed" ]; then
             printf '%s\n' "$crashed"
             echo "::error::macos audio tests (Round D): a renderer crashed"
+            exit 1
+          fi
+          if [ -n "$failed" ]; then
+            echo "::error::macos audio tests (Round D): a tap test failed, see its lines above the service tests"
             exit 1
           fi
           echo "macos audio tests (Round D): $passed of ${#tests[@]} passed, none skipped, no renderer crashed"

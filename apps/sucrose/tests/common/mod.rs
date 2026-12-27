@@ -104,6 +104,86 @@ pub const OS_WEB_VIEW_CLOSED: &str = if cfg!(target_os = "macos") {
     "webview2 closed"
 };
 
+/// What the sound of a service's processes (its renderers and their web engine processes) reads over a window, without
+/// changing anything (sound is measured, never judged by ear).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreeAudio {
+    /// The most audio sessions one reading found; on macOS the processes of the service that Core Audio knows.
+    pub sessions: usize,
+    /// The lowest session volume of any reading, 1.0 when no session was read; always 1.0 on macOS, which has none.
+    pub min_level: f32,
+    /// The highest peak of any session stream in any reading; on macOS of the processes' own mix.
+    pub max_peak: f32,
+    /// Whether any reading found a muted session; never on macOS.
+    pub muted: bool,
+}
+
+/// Reads the audio sessions of the process tree of `service` every 100 ms for `window`.
+#[cfg(not(target_os = "macos"))]
+pub fn read_tree_audio(service: &TestService, window: Duration) -> TreeAudio {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new().expect("the process list can be read");
+    let mut audio = TreeAudio {
+        sessions: 0,
+        min_level: 1.0,
+        max_peak: 0.0,
+        muted: false,
+    };
+    let until = Instant::now() + window;
+    loop {
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+        let pairs: Vec<(u32, u32)> = system
+            .processes()
+            .values()
+            .map(|process| (process.pid().as_u32(), process.parent().map_or(0, Pid::as_u32)))
+            .collect();
+        let tree = sucrose_platform::audio::descendants(service.pid(), &pairs);
+        let sessions = sucrose_platform::audio_session_levels(&tree).expect("the audio sessions can be read");
+        audio.sessions = audio.sessions.max(sessions.len());
+        for session in &sessions {
+            audio.min_level = audio.min_level.min(session.level);
+            audio.max_peak = audio.max_peak.max(session.peak);
+            audio.muted |= session.muted;
+        }
+        if Instant::now() >= until {
+            return audio;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Listens for `window` to the processes the silent rule counts as the own sound of `service`
+/// (`sucrose_platform::own_sound_processes`: its process tree and WebKit's processes), through a tap of those alone. macOS
+/// has no volume per process, so there is no level and no mute to read. Without the permission row for the sound of the
+/// Mac the tap reads zeros.
+#[cfg(target_os = "macos")]
+pub fn read_tree_audio(service: &TestService, window: Duration) -> TreeAudio {
+    let processes = sucrose_platform::own_sound_processes(service.pid());
+    let sound = sucrose_sysinfo::process_sound(&processes, window).expect("the tap of the service's processes");
+    TreeAudio {
+        sessions: sound.processes,
+        min_level: 1.0,
+        max_peak: sound.peak,
+        muted: false,
+    }
+}
+
+/// The peak a quiet tone has to reach before a reading of it counts (the fixtures play at a gain of about 0.02).
+pub const TONE_PEAK: f32 = 0.003;
+
+/// Waits up to 30 s (90 s on macOS, where an engine's first start reads it from disk and draws in software) for the tone
+/// to be heard from the processes of `service`, then reads two seconds of it.
+pub fn read_tone(service: &TestService) -> TreeAudio {
+    let deadline = Instant::now() + Duration::from_secs(os_secs(30, 90));
+    while read_tree_audio(service, Duration::from_millis(500)).max_peak < TONE_PEAK {
+        assert!(
+            Instant::now() < deadline,
+            "the tone is never heard in the process tree of the service"
+        );
+    }
+    read_tree_audio(service, Duration::from_secs(2))
+}
+
 /// What a service test needs that not every OS of [`service_runs`] has. Windows has all of it.
 #[derive(Debug, Clone, Copy)]
 pub enum Need {
@@ -115,14 +195,11 @@ pub enum Need {
     OsWebView,
     /// The libVLC video engine, which macOS has once `cargo xtask fetch-engines` placed it (06-CONTEXT D-54).
     Vlc,
-    /// The audio sessions of other programs and of the wallpaper.
-    AudioSessions,
     /// libmpv beside the program, which macOS has once `cargo xtask fetch-engines` placed it.
     Libmpv,
 }
 
-/// Whether this OS has `need`. On macOS a test that cannot run there says why, and in which planning round it will where
-/// one brings it (06-CONTEXT D-38), and returns. An engine whose files are missing there fails the test instead, so that
+/// Whether this OS has `need`. On macOS a test that cannot run there says why and returns. An engine whose files are missing there fails the test instead, so that
 /// no engine test is skipped unnoticed.
 pub fn needs(test: &str, need: Need) -> bool {
     if !cfg!(target_os = "macos") {
@@ -139,28 +216,25 @@ pub fn needs(test: &str, need: Need) -> bool {
         );
         true
     };
-    let (reason, round) = match need {
+    match need {
         Need::Libmpv => {
             let found = sucrose_engine_mpv::loader::locate(folder, None).is_some();
-            return placed(found, "libmpv", "cargo xtask fetch-engines --engine libmpv");
+            placed(found, "libmpv", "cargo xtask fetch-engines --engine libmpv")
         }
         Need::Cef => {
             let found = sucrose_engine_cef::loader::locate(folder, &sucrose_engine_cef::loader::present).is_some();
-            return placed(found, "CEF", "cargo xtask fetch-engines --engine cef");
+            placed(found, "CEF", "cargo xtask fetch-engines --engine cef")
         }
         Need::Vlc => {
             let found = sucrose_engine_vlc::loader::locate(folder, None).is_some();
-            return placed(found, "libVLC", "cargo xtask fetch-engines --engine libvlc");
+            placed(found, "libVLC", "cargo xtask fetch-engines --engine libvlc")
         }
-        Need::OsWebView => return true,
+        Need::OsWebView => true,
         Need::Windows(reason) => {
             say(format_args!("{test}: skipped on macOS, Windows only: {reason}"));
-            return false;
+            false
         }
-        Need::AudioSessions => ("audio sessions are not read on macOS yet", "D"),
-    };
-    say(format_args!("{test}: skipped on macOS, {reason}, Round {round}"));
-    false
+    }
 }
 
 /// Says on stderr that a test returned early and why, so a skipped run is visible in the output.
