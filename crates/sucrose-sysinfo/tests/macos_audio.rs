@@ -23,10 +23,11 @@ use std::{
 
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, AudioObjectSetPropertyData, kAudioDevicePropertyDeviceUID,
-    kAudioHardwarePropertyDevices, kAudioHardwarePropertySleepingIsAllowed, kAudioHardwarePropertyTapList,
-    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectSystemObject,
+    AudioObjectPropertyScope, AudioObjectPropertySelector, AudioObjectSetPropertyData,
+    kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioDevicePropertyDeviceUID,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDevices, kAudioHardwarePropertySleepingIsAllowed,
+    kAudioHardwarePropertyTapList, kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput, kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 use sucrose_sysinfo::{AudioCapture, DEVICE_UID_PREFIX, ProcessSound, process_sound};
@@ -171,6 +172,29 @@ fn address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress 
 
 fn system() -> AudioObjectID {
     kAudioObjectSystemObject.unsigned_abs()
+}
+
+/// A number property of an object in a scope; 0 when it has none.
+fn number(object: AudioObjectID, selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> u32 {
+    let address = AudioObjectPropertyAddress {
+        mScope: scope,
+        ..address(selector)
+    };
+    let mut value: u32 = 0;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: every property read here is a `UInt32` or an `AudioObjectID`, which is one; `value` has room for the `size`
+    // bytes the call is told of, every local lives for the call, and none takes a qualifier.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast::<c_void>(),
+        )
+    };
+    if status == 0 { value } else { 0 }
 }
 
 /// Sets a number property of the system object; the status of Core Audio.
@@ -521,50 +545,45 @@ fn a_running_capture_does_not_keep_the_mac_awake() {
     assert!(released.is_empty(), "and lets go of it: {released:?}");
 }
 
-/// `SwitchAudioSource` of switchaudio-osx, which the hosted images install.
-fn switch(arguments: &[&str]) -> String {
-    let output = Command::new("SwitchAudioSource")
-        .args(arguments)
-        .output()
-        .unwrap_or_else(|error| panic!("SwitchAudioSource is missing on this image (switchaudio-osx): {error}"));
-    assert!(
-        output.status.success(),
-        "SwitchAudioSource {arguments:?}: {}",
-        output.status
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
 /// Puts the default output back, on every way out of the test.
-struct Restore(String);
+struct Restore(AudioObjectID);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        let back = Command::new("SwitchAudioSource")
-            .args(["-t", "output", "-s", &self.0])
-            .status();
         println!(
             "macos audio: default output put back: {}",
-            back.is_ok_and(|status| status.success())
+            set_number(kAudioHardwarePropertyDefaultOutputDevice, self.0) == 0
         );
     }
 }
 
+/// The default output is set through Core Audio itself: no image has a program for it (06-PROBE.md d_tap_device).
 #[test]
 #[ignore = "needs the permission row of the audio step of rust.yml"]
 fn the_tap_comes_back_after_the_default_output_changed() {
-    let outputs = switch(&["-a", "-t", "output"]);
-    let current = switch(&["-c", "-t", "output"]).trim().to_owned();
-    let Some(other) = outputs
-        .lines()
-        .map(str::trim)
-        .find(|name| !name.is_empty() && *name != current)
-    else {
+    let default = || {
+        number(
+            system(),
+            kAudioHardwarePropertyDefaultOutputDevice,
+            kAudioObjectPropertyScopeGlobal,
+        )
+    };
+    let current = default();
+    let other = objects(kAudioHardwarePropertyDevices).into_iter().find(|device| {
+        *device != current
+            && number(
+                *device,
+                kAudioDevicePropertyDeviceCanBeDefaultDevice,
+                kAudioObjectPropertyScopeOutput,
+            ) == 1
+            && device_uid(*device).is_some_and(|uid| !uid.starts_with(DEVICE_UID_PREFIX))
+    });
+    let Some(other) = other else {
         println!("macos audio: default output: one device only");
         return;
     };
     let scratch = Scratch::new("default");
-    let tone = scratch.wav("tone.wav", 30, HEIGHT);
+    let tone = scratch.wav("tone.wav", 40, HEIGHT);
     let capture = capture();
     let _player = Started::afplay(&tone);
     assert!(
@@ -573,9 +592,15 @@ fn the_tap_comes_back_after_the_default_output_changed() {
     );
     let before = own_devices();
 
-    let _restore = Restore(current.clone());
+    let _restore = Restore(current);
     let changed = Instant::now();
-    switch(&["-t", "output", "-s", other]);
+    let status = set_number(kAudioHardwarePropertyDefaultOutputDevice, other);
+    assert_eq!(status, 0, "the default output cannot be set to device {other}");
+    assert!(
+        wait_for(seconds(2), || default() == other),
+        "the default output stayed {}, not {other}",
+        default()
+    );
     // A new device of a tap has a new UID, which shows that the tap was built again and did not only go on.
     let rebuilt = wait_for(seconds(5), || {
         let now = own_devices();
@@ -586,11 +611,16 @@ fn the_tap_comes_back_after_the_default_output_changed() {
         rebuilt,
         "the tap was not built again within 5 s of another default output"
     );
-    // Long enough for the bands of the old tap to have fallen if the new one heard nothing.
+    // Long enough for the bands of the old tap to have fallen if the new one heard nothing; then the best of a few
+    // seconds, because a tap of macOS 26 can go deaf and be replaced meanwhile.
     thread::sleep(seconds(3));
-    let peak = highest(&capture).1;
+    let mut peak = 0.0;
+    wait_for(seconds(6), || {
+        peak = highest(&capture).1.max(peak);
+        peak > 0.05
+    });
     println!(
-        "macos audio: default output changed, built again after {} ms, peak={peak:.3}",
+        "macos audio: default output changed from {current} to {other}, built again after {} ms, peak={peak:.3}",
         after.as_millis()
     );
     assert!(peak > 0.05, "the new tap does not hear the tone: {peak}");

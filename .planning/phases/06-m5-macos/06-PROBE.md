@@ -347,7 +347,7 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 - **d_tap_slowest:** `round-d.jsonl` of both runs, the slowest call of the taps with `preflight_before` 0, rounded to milliseconds; the value is the larger of the two (run 51989344290: 79, 35, 161, 123; run 51997365085: 117, 65, 259, 308). It was "name of the default output" everywhere but in the second run on macos-26-intel, where it was `AudioHardwareCreateAggregateDevice`.
 - **d_tap_rates:** `round-d.jsonl`, `tap_rate` and `device_rate` of the taps that ran. On the Intel images the only output is "Null Audio Device", listed at 44100 before anything played; on macos-26-intel it ran at 48000 during the taps.
 - **d_tap_kill:** `round-d.jsonl`, "tap started again after the kill": peak 200 to 215 after `kill -9` (`facts.log`: "the tapping process was killed with -9").
-- **d_tap_device:** `facts.log`: "outputs SwitchAudioSource lists:" is empty and "no second output: the default output was not changed" on the four, so the change was never made. Intel: `round-d.jsonl` check `devices` lists one device, hence `single`. arm64: it lists three devices and the helper named none, so the check gave nothing (interpreted).
+- **d_tap_device:** `facts.log`: "outputs SwitchAudioSource lists:" is empty and "no second output: the default output was not changed" on the four, so the change was never made. Intel: `round-d.jsonl` check `devices` lists one device, hence `single`. arm64: it lists three devices. The helper did not run at all: the job logs of run 51989344290 say "SwitchAudioSource: command not found" three times per image, so the check gave nothing (corrected 2026-12-27; this line said that the helper named no device).
 - **d_tap_pids:** `round-d.jsonl`: the tap of the `afplay` with the silent file stayed at 0 while another played the tone; the tap of the one with the tone had 200 to 219.
 - **d_sound_list:** `round-d.jsonl`, check `processes` with preflight 2 and no row: status 0, 12 or 13 entries, on the four.
 - **d_sound_own:** `round-d.jsonl`, check `player`: a page of ProbeD.app sounded through `com.apple.WebKit.GPU` with parent 1 and the app's pid as responsible pid (the entry's own pid is another); the built-in player of ProbeD.app sounded as ProbeD itself (pid = own pid, parent 1, responsible = itself, bundle `dev.sucrose.ProbeD`). From the shell the same, with the runner agent as responsible program.
@@ -398,7 +398,7 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 - **d_tap_slowest:** 06-60: ten times the largest value is 3.1 s, under 5 s, so the limit is 5 s.
 - **d_tap_rates:** 06-60 takes the device's rate; it equals the tap's everywhere, 44100 on macos-15-intel.
 - **d_tap_kill:** 06-60: nothing changes, no 2 s wait for the first rebuild.
-- **d_tap_device:** 06-60 rebuilds on a change in either case; no image proved it (`single` or `unknown`), so it is left to the real Mac.
+- **d_tap_device:** 06-60 rebuilds on a change in either case; the probe proved it on no image (`single` or `unknown`). Its runner test sets the default output through Core Audio itself, which on macos-latest has the "Null Audio Device" to go to; two real outputs are left to the real Mac.
 - **d_tap_pids:** 06-60: the volume tests have their instrument on every image.
 - **d_sound_list:** 06-59: the rule needs no permission; nothing to tell the maintainer.
 - **d_sound_own:** 06-59: its rules hold as written (`responsible` and `own`); no bundle id list is needed for Sucrose's own pages or player.
