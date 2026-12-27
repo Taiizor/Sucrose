@@ -200,6 +200,8 @@ Sucrose.app/Contents/
   Resources/sucrose.icns     the icon (Brand kit 04-sunrise-warm)
   Resources/licenses/        Sucrose's GPL-3.0, the libmpv source offer and the license of each library, the libVLC
                              source offer and GPL text, CEF's license and credits
+  Resources/<language>.lproj/InfoPlist.strings
+                             the texts of macOS's permission questions in the 25 languages
 ```
 
 - **Which process is which:** opening the app starts `Contents/MacOS/sucrose`, the service, which has no Dock icon (`LSUIElement`, D-31 of phase 6) and starts the Portal by its usual start rule. The renderers are the same program in renderer mode; the Portal is its own program in the same folder.
@@ -210,7 +212,7 @@ Sucrose.app/Contents/
 - **Proven on the hosted Macs (06-41, CI run 51744907037, debug build):** WKWebView (`sucrose-engine-webkit`) plays Web, Gif, Video and Url themes from the build folder on macos-latest, macos-15-intel and macos-26-intel and takes over from a CEF without its framework; `Sucrose.app` shows an http address with a domain name in it. A renderer of a still Web theme runs with two or three WebKit processes, which launchd starts and which end with it.
 - **Libraries:** `sucrose` carries the run path `@executable_path/../Frameworks/mpv` (`apps/sucrose/build.rs`), through which the dylibs also find each other, and `@executable_path/../Frameworks/vlc` for libVLC; vendor files are not edited.
 - **Signing:** every Mach-O is signed inside out (libmpv's dylibs, libVLC's files where VideoLAN's signature does not verify, CEF's libraries, its framework and its helper app, Portal, service, bundle), ad hoc by default, or with the identity whose SHA-1 is in `SUCROSE_MAC_SIGN_IDENTITY`; xtask reads no certificate, password or keychain. The signed bundle is verified; when a signature does not verify, `app-bundle` says which code fails, then makes and signs the bundle once more before it gives up (seen once, on macos-15-intel in CI run 51733164595; the cause is not known). An existing folder is replaced only when its `Info.plist` carries the identifier, or when it holds no file at any depth (a build cache can bring back a bundle's folders without their files).
-- **Not yet:** the disk image, universal binaries, the release certificate and notarization come with the package (Round E of phase 6), and the permission texts of `Info.plist` with the features that ask for them (Rounds D and E).
+- **Not yet:** the disk image, universal binaries, the release certificate and notarization come with the package (Round E of phase 6), and the permission texts of `Info.plist` with the features that ask for them (Rounds D and E). The first one is there, the question for the Mac's sound (06-61): `app-bundle` writes it from `xtask/locales/infoplist.yml`, whose 24 other languages show the English text until they are translated.
 
 ## Data and paths
 

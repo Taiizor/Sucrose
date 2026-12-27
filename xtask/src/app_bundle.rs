@@ -157,7 +157,7 @@ fn plan(
     BundlePlan {
         files,
         trees: vec![(side, tree)],
-        texts: vec![
+        texts: [
             ("Contents/Info.plist".to_owned(), info_plist(&short, &build)),
             (
                 format!("Contents/Library/LaunchAgents/{BUNDLED_AGENT_FILE}"),
@@ -167,7 +167,10 @@ fn plan(
                 format!("{helper}/Contents/Info.plist"),
                 helper_plist(HELPER_IDENTIFIER, &short, &build),
             ),
-        ],
+        ]
+        .into_iter()
+        .chain(info_strings())
+        .collect(),
         links,
         nested,
     }
@@ -198,10 +201,12 @@ fn license_files(root: &Path, cef_dist: &Path) -> Vec<(PathBuf, String)> {
 }
 
 /// `Info.plist` of the bundle: `version` is `YY.M.D`, `build` the same with the revision, both plain numbers. The process is
-/// an agent with no Dock icon of its own (D-31). There is no `NSSupportsAutomaticGraphicsSwitching` (D-16), and no
-/// permission text before the features that ask for a permission exist. A wallpaper page may load http addresses, as
-/// URL wallpapers do on Windows; App Transport Security stays on for everything that is not web content (D-57 (5)).
+/// an agent with no Dock icon of its own (D-31). There is no `NSSupportsAutomaticGraphicsSwitching` (D-16). A permission
+/// has its text only when a feature asks for it ([`INFO_TEXTS`]); the development region is English, so a language
+/// without a text shows the English one (D-15). A wallpaper page may load http addresses, as URL wallpapers do on
+/// Windows; App Transport Security stays on for everything that is not web content (D-57 (5)).
 fn info_plist(version: &str, build: &str) -> String {
+    let usage_texts = english_usage_texts();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -209,6 +214,8 @@ fn info_plist(version: &str, build: &str) -> String {
 <dict>\n\
 \t<key>CFBundleInfoDictionaryVersion</key>\n\
 \t<string>6.0</string>\n\
+\t<key>CFBundleDevelopmentRegion</key>\n\
+\t<string>en</string>\n\
 \t<key>CFBundleIdentifier</key>\n\
 \t<string>{IDENTIFIER}</string>\n\
 \t<key>CFBundleName</key>\n\
@@ -233,6 +240,7 @@ fn info_plist(version: &str, build: &str) -> String {
 \t<true/>\n\
 \t<key>NSHighResolutionCapable</key>\n\
 \t<true/>\n\
+{usage_texts}\
 \t<key>NSAppTransportSecurity</key>\n\
 \t<dict>\n\
 \t\t<key>NSAllowsArbitraryLoadsInWebContent</key>\n\
@@ -251,9 +259,62 @@ const INFO_TEXTS: &[&str] = &["NSAudioCaptureUsageDescription"];
 /// folder of its code. None: 06-PROBE.md `d_lproj` has `de`, `zh-Hans` and `nb` picked on all four images.
 const FURTHER_FOLDERS: [(&str, &str); 0] = [];
 
+/// The folder of a language's texts in the bundle; macOS knows Sucrose's one Chinese as Simplified Chinese.
+fn lproj(locale: &str) -> &str {
+    if locale == "zh" { "zh-Hans" } else { locale }
+}
+
 /// The `InfoPlist.strings` of one language: the text of each key of [`INFO_TEXTS`].
-fn strings_file(_texts: &BTreeMap<String, String>) -> String {
-    String::new()
+fn strings_file(texts: &BTreeMap<String, String>) -> String {
+    let quoted = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\r', "\\r")
+            .replace('\n', "\\n")
+    };
+    INFO_TEXTS
+        .iter()
+        .filter_map(|&key| {
+            texts
+                .get(key)
+                .map(|text| format!("\"{key}\" = \"{}\";\n", quoted(text)))
+        })
+        .collect()
+}
+
+/// The `InfoPlist.strings` files of the bundle, one for each language of Sucrose.
+fn info_strings() -> Vec<(String, String)> {
+    let texts = info_texts();
+    let file = |folder: &str, locale: &str| {
+        texts.get(locale).map(|texts| {
+            (
+                format!("Contents/Resources/{folder}.lproj/InfoPlist.strings"),
+                strings_file(texts),
+            )
+        })
+    };
+    language::ALL
+        .iter()
+        .filter_map(|language| file(lproj(language.locale()), language.locale()))
+        .chain(
+            FURTHER_FOLDERS
+                .iter()
+                .filter_map(|&(folder, locale)| file(folder, locale)),
+        )
+        .collect()
+}
+
+/// The keys of [`INFO_TEXTS`] in English as entries of `Info.plist`, which macOS shows where no language's text fits.
+fn english_usage_texts() -> String {
+    let texts = info_texts();
+    let escaped = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    INFO_TEXTS
+        .iter()
+        .filter_map(|&key| {
+            let text = texts.get("en")?.get(key)?;
+            Some(format!("\t<key>{key}</key>\n\t<string>{}</string>\n", escaped(text)))
+        })
+        .collect()
 }
 
 /// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv and libVLC, CEF's
@@ -1061,7 +1122,13 @@ It doesn't record or keep the sound."
         );
         assert_eq!(plan.files[0].0, Path::new("build").join("sucrose"));
         assert_eq!(plan.files[3].0, Path::new("build").join("mpv").join("libmpv.2.dylib"));
-        let texts: Vec<&str> = plan.texts.iter().map(|(to, _)| to.as_str()).collect();
+        // The strings files of the 25 languages have a test of their own.
+        let texts: Vec<&str> = plan
+            .texts
+            .iter()
+            .map(|(to, _)| to.as_str())
+            .filter(|to| !to.ends_with("InfoPlist.strings"))
+            .collect();
         assert_eq!(
             texts,
             [
@@ -1499,7 +1566,7 @@ It doesn't record or keep the sound."
 
         assert!(check("<a><b></a></b>").is_err(), "the matcher sees a wrong order");
         assert!(check("<a><b/>").is_err(), "the matcher sees a missing end");
-        for (name, text) in &sample().texts {
+        for (name, text) in sample().texts.iter().filter(|(name, _)| name.ends_with(".plist")) {
             assert!(text.starts_with("<?xml "), "{name}");
             let elements = check(text).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(elements > 10, "{name}: {elements}");

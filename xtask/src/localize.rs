@@ -352,16 +352,38 @@ fn parse_branch_file(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
     all
 }
 
+/// The texts of macOS's permission questions, one section per language (D-65 (11)). No [`Target`]: it has no legacy
+/// source, no generated file and no review list. It lies beside xtask because the service loads every file of its own
+/// locale folder.
+const INFO_FILE: &str = include_str!("../locales/infoplist.yml");
+
 /// The texts of macOS's permission questions by language (by [`language::Language::locale`]), then by Info.plist key.
 pub(crate) type InfoTexts = BTreeMap<&'static str, BTreeMap<String, String>>;
 
 /// The texts of the questions, for every language of Sucrose.
 pub(crate) fn info_texts() -> InfoTexts {
-    info_texts_of("")
+    info_texts_of(INFO_FILE)
 }
 
-fn info_texts_of(_text: &str) -> InfoTexts {
-    BTreeMap::new()
+/// Every language gets every key of the section `en`: its own text where its section has one that is not empty, else the
+/// English one.
+fn info_texts_of(text: &str) -> InfoTexts {
+    let sections = parse_branch_file(text);
+    let english = sections.get("en").cloned().unwrap_or_default();
+    language::ALL
+        .iter()
+        .map(|language| {
+            let own = sections.get(language.locale());
+            let texts = english
+                .iter()
+                .map(|(key, fallback)| {
+                    let text = own.and_then(|texts| texts.get(key)).filter(|text| !text.is_empty());
+                    (key.clone(), text.unwrap_or(fallback).clone())
+                })
+                .collect();
+            (language.locale(), texts)
+        })
+        .collect()
 }
 
 /// `--extract-branch-strings`: reads the lock screen texts of the 25 languages from the pinned commit and writes [`BRANCH_FILE`].

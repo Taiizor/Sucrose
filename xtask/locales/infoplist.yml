@@ -1,0 +1,6 @@
+# The texts of macOS's permission questions, the usage descriptions of Sucrose.app's Info.plist (06-CONTEXT D-65 (11)).
+# `cargo xtask app-bundle` reads it: the section `en` goes into Info.plist, and every language of Sucrose gets a
+# <language>.lproj/InfoPlist.strings (zh as zh-Hans). macOS shows the text in the Mac's language, not in Sucrose's. A
+# language without a section, or with an empty or missing text, gets the English one.
+en:
+  "NSAudioCaptureUsageDescription": "Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. It doesn't record or keep the sound."
