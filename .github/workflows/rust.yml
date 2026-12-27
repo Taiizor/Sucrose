@@ -1059,6 +1059,7 @@ jobs:
       # the round adds services to the array here. The wait after the end of tccd is longer than the 10 s launchd may
       # hold a job back that it started a moment before, so that no test meets that wait inside a call.
       - name: Allow what the Round D tests need on this runner (macOS, D-62)
+        id: permission-rows
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 5
         shell: bash
@@ -1108,9 +1109,11 @@ jobs:
       # on CEF, WKWebView, mpv, libVLC and the built-in player (a short leg: the first three), another program's sound
       # does, and the volume comes back; and the rule against a second Sucrose service. Those two need no grant of a
       # permission. The tap of the Mac's sound and the volume tests need the row of the step above (06-60) and run only
-      # where matrix.audio_tap is true: first the six tests of crates/sucrose-sysinfo/tests/macos_audio.rs, then the
-      # service tests, the two of the global volume on the legs with the full engine set only. All are in these files and
-      # in no other step, run by their exact names with the checks of the step above. A failed tap test does not keep the
+      # where matrix.audio_tap is true and that step went well, because without the row every tap raises macOS's question,
+      # and each Core Audio call of every program then waits 30 s. First come the six tests of
+      # crates/sucrose-sysinfo/tests/macos_audio.rs, then the service tests, the two of the global volume on the legs with
+      # the full engine set only. All are in these files and in no other step, run by their exact names with the checks of
+      # the step above. A tap test that fails, crashes or hangs (its program is ended after ten minutes) does not keep the
       # service tests from running. An image without a default output device plays nothing: "Keep the display on" has
       # started the audio daemon again there, and a leg that still names none is run again by hand.
       - name: macOS audio tests (Round D)
@@ -1158,18 +1161,26 @@ jobs:
           )
           test -d target/macos-app || mkdir target/macos-app
           failed=
-          if [ "${{ matrix.audio_tap }}" = true ]; then
+          rows="${{ steps.permission-rows.outcome }}"
+          if [ "${{ matrix.audio_tap }}" = true ] && [ "$rows" = success ]; then
             tests+=("${volume[@]}")
             if [ "${{ matrix.engine_tests }}" = full ]; then
               tests+=("${global_volume[@]}")
             fi
             tap_log=target/macos-app/tap-tests-audio.log
+            # The tests call Core Audio on their own thread, and nothing else ends one whose call never returns.
+            (sleep 600; pkill -f '/macos_audio-') > /dev/null 2>&1 &
+            limit=$!
             cargo test --workspace --no-fail-fast --test macos_audio -- --ignored --exact --test-threads=1 --nocapture "${tap_tests[@]}" 2>&1 | tee "$tap_log" || failed=yes
-            passed=$(grep -oE '[0-9]+ passed' "$tap_log" | awk '{ sum += $1 } END { print sum + 0 }')
+            kill "$limit" 2> /dev/null || true
+            # A program that died has written no "passed": grep then fails, which must not end the step.
+            passed=$(grep -oE '[0-9]+ passed' "$tap_log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
             if [ "$passed" -ne "${#tap_tests[@]}" ]; then
               echo "::error::macos audio tests (Round D), tap: $passed passed, not ${#tap_tests[@]}: a name ran nothing or a test failed"
               failed=yes
             fi
+          elif [ "${{ matrix.audio_tap }}" = true ]; then
+            echo "macos audio: no tap and no volume test runs, the permission step before ended as '$rows'"
           else
             echo "macos audio: left out on this image, the tap has no proof there (06-PROBE.md d_tcc_client, d_tap_hears, d_tap_pids)"
           fi
@@ -1220,7 +1231,7 @@ jobs:
             -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
             -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
             -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
-            -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
+            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-app/ \; || true
           for log in target/tmp/portal/*/Log; do
             [ -d "$log" ] || continue
@@ -1265,7 +1276,7 @@ jobs:
             -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
             -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
             -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
-            -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
+            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-tracer/ \; || true
           if [ -f target/debug/sucrose ]; then
             otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true
