@@ -5,6 +5,9 @@
 #![allow(unsafe_code, clippy::print_stdout)]
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+#[path = "pmset.rs"]
+mod pmset;
+
 use std::{
     ffi::c_void,
     fs,
@@ -20,9 +23,10 @@ use std::{
 
 use objc2_core_audio::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, kAudioDevicePropertyDeviceUID, kAudioHardwarePropertyDevices,
-    kAudioHardwarePropertyTapList, kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    AudioObjectPropertySelector, AudioObjectSetPropertyData, kAudioDevicePropertyDeviceUID,
+    kAudioHardwarePropertyDevices, kAudioHardwarePropertySleepingIsAllowed, kAudioHardwarePropertyTapList,
+    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectSystemObject,
 };
 use objc2_core_foundation::{CFRetained, CFString};
 use sucrose_sysinfo::{AudioCapture, DEVICE_UID_PREFIX, ProcessSound, process_sound};
@@ -167,6 +171,23 @@ fn address(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress 
 
 fn system() -> AudioObjectID {
     kAudioObjectSystemObject.unsigned_abs()
+}
+
+/// Sets a number property of the system object; the status of Core Audio.
+fn set_number(selector: AudioObjectPropertySelector, mut value: u32) -> i32 {
+    let address = address(selector);
+    // SAFETY: every property set here is a `UInt32` or an `AudioObjectID`, which is one, and its size is given; the
+    // address and the value live for the call, and none takes a qualifier.
+    unsafe {
+        AudioObjectSetPropertyData(
+            system(),
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            size_of::<u32>() as u32,
+            NonNull::from(&mut value).cast::<c_void>(),
+        )
+    }
 }
 
 /// The object ids of a list property of the system object.
@@ -418,6 +439,86 @@ fn a_dropped_or_killed_capture_leaves_no_device_behind() {
         highest(&capture).1
     );
     assert!(heard, "the next capture hears nothing");
+}
+
+/// The types of the assertions that keep this Mac awake for the process `process`: the ones `coreaudiod` holds for it, and
+/// its own. Nothing of another program is kept or printed.
+fn kept_awake_for(process: u32) -> (Vec<String>, Vec<String>) {
+    let output = Command::new("/usr/bin/pmset")
+        .args(["-g", "assertions"])
+        .output()
+        .expect("pmset runs");
+    assert!(output.status.success(), "pmset: {}", output.status);
+    let all = pmset::assertions(&String::from_utf8_lossy(&output.stdout));
+    let kinds = |of: &dyn Fn(&pmset::Assertion) -> bool| {
+        all.iter()
+            .filter(|assertion| of(assertion))
+            .map(|assertion| assertion.kind.clone())
+            .collect::<Vec<_>>()
+    };
+    (
+        kinds(&|assertion| assertion.program == "coreaudiod" && assertion.made_for == Some(process)),
+        kinds(&|assertion| assertion.holder == process),
+    )
+}
+
+/// Whether the Mac may go to sleep is the Stay Awake switch's to say (DESK-11), not the tap's. The same process first reads
+/// a tap the way Core Audio treats it by default, which shows what the capture has to avoid.
+#[test]
+#[ignore = "needs the permission row of the audio step of rust.yml"]
+fn a_running_capture_does_not_keep_the_mac_awake() {
+    let own = std::process::id();
+    let scratch = Scratch::new("awake");
+    let player = Started::afplay(&scratch.wav("tone.wav", 40, HEIGHT));
+    let playing = player.0.id();
+    assert!(
+        wait_for(seconds(10), || {
+            process_sound(&[playing], Duration::from_millis(500)).is_ok_and(|sound| sound.processes == 1)
+        }),
+        "afplay has no process object"
+    );
+
+    // An earlier capture of this program has set it already.
+    let status = set_number(kAudioHardwarePropertySleepingIsAllowed, 0);
+    assert_eq!(status, 0, "kAudioHardwarePropertySleepingIsAllowed");
+    let listening = thread::spawn(move || process_sound(&[playing], seconds(4)));
+    thread::sleep(seconds(2));
+    let (without, _) = kept_awake_for(own);
+    let (player_holds, _) = kept_awake_for(playing);
+    listening
+        .join()
+        .expect("the listener ends")
+        .expect("the tap of one program");
+    // Core Audio may hold it a moment longer than the device ran.
+    let gone = Instant::now();
+    wait_for(seconds(15), || kept_awake_for(own).0.is_empty());
+    let gone = gone.elapsed().as_millis();
+
+    let capture = capture();
+    let (captured, by_itself) = kept_awake_for(own);
+    // The switch keeps its say while the tap runs.
+    let platform = sucrose_platform::current();
+    platform.set_thread_awake(true).expect("the assertion is taken");
+    let (_, held) = kept_awake_for(own);
+    platform.set_thread_awake(false).expect("the assertion is released");
+    let (later, released) = kept_awake_for(own);
+    drop(capture);
+    println!(
+        "macos audio: kept awake for the tap by default={without:?} (gone after {gone} ms) for the capture={captured:?} later={later:?} for \
+         afplay={player_holds:?}; Stay Awake on={held:?} off={released:?}; proven={}",
+        if without.is_empty() {
+            "no, this image holds none by default either"
+        } else {
+            "yes"
+        }
+    );
+
+    assert!(
+        captured.is_empty() && later.is_empty() && by_itself.is_empty(),
+        "the capture keeps the Mac awake: {captured:?} {later:?} {by_itself:?}"
+    );
+    assert_eq!(held, ["PreventUserIdleDisplaySleep"], "Stay Awake holds its own");
+    assert!(released.is_empty(), "and lets go of it: {released:?}");
 }
 
 /// `SwitchAudioSource` of switchaudio-osx, which the hosted images install.

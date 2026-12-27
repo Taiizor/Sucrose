@@ -1108,7 +1108,7 @@ jobs:
       # on CEF, WKWebView, mpv, libVLC and the built-in player (a short leg: the first three), another program's sound
       # does, and the volume comes back; and the rule against a second Sucrose service. Those two need no grant of a
       # permission. The tap of the Mac's sound and the volume tests need the row of the step above (06-60) and run only
-      # where matrix.audio_tap is true: first the five tests of crates/sucrose-sysinfo/tests/macos_audio.rs, then the
+      # where matrix.audio_tap is true: first the six tests of crates/sucrose-sysinfo/tests/macos_audio.rs, then the
       # service tests, the two of the global volume on the legs with the full engine set only. All are in these files and
       # in no other step, run by their exact names with the checks of the step above. A failed tap test does not keep the
       # service tests from running. An image without a default output device plays nothing: "Keep the display on" has
@@ -1152,6 +1152,7 @@ jobs:
             a_tone_moves_the_bands_and_silence_rests_them
             a_tap_of_one_program_hears_only_that_one
             a_dropped_or_killed_capture_leaves_no_device_behind
+            a_running_capture_does_not_keep_the_mac_awake
             the_tap_comes_back_after_the_default_output_changed
             what_the_tap_costs
           )

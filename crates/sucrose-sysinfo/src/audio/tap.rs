@@ -24,11 +24,12 @@ use objc2_core_audio::{
     AudioDeviceStop, AudioHardwareCreateAggregateDevice, AudioHardwareCreateProcessTap,
     AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap, AudioObjectAddPropertyListenerBlock,
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID, AudioObjectPropertyAddress,
-    AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock, CATapDescription, CATapMuteBehavior,
-    kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey, kAudioAggregateDeviceTapAutoStartKey,
-    kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey, kAudioDevicePropertyDeviceIsAlive,
-    kAudioDevicePropertyNominalSampleRate, kAudioHardwarePropertyDefaultOutputDevice,
-    kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyServiceRestarted,
+    AudioObjectPropertySelector, AudioObjectRemovePropertyListenerBlock, AudioObjectSetPropertyData, CATapDescription,
+    CATapMuteBehavior, kAudioAggregateDeviceIsPrivateKey, kAudioAggregateDeviceNameKey,
+    kAudioAggregateDeviceTapAutoStartKey, kAudioAggregateDeviceTapListKey, kAudioAggregateDeviceUIDKey,
+    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyNominalSampleRate,
+    kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyProcessObjectList,
+    kAudioHardwarePropertyServiceRestarted, kAudioHardwarePropertySleepingIsAllowed,
     kAudioHardwarePropertyTranslatePIDToProcessObject, kAudioObjectPropertyElementMain,
     kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject, kAudioProcessPropertyIsRunningOutput,
     kAudioProcessPropertyPID, kAudioSubTapDriftCompensationKey, kAudioSubTapUIDKey, kAudioTapPropertyFormat,
@@ -136,6 +137,28 @@ unsafe fn read<T: Copy>(object: AudioObjectID, selector: AudioObjectPropertySele
             ptr::null(),
             NonNull::from(&mut size),
             NonNull::from(value).cast::<c_void>(),
+        )
+    }
+}
+
+/// Lets the Mac go to sleep by itself while this process reads its tap: Core Audio otherwise takes a power assertion
+/// (`PreventUserIdleSystemSleep`) for a process whose device runs, and a tap runs in silence too. So a theme that shows the
+/// sound would keep the Mac awake day and night, which only the Stay Awake switch may do (DESK-11). The property counts
+/// for this process alone, the service, which plays no sound itself: its own assertion for Stay Awake, and those of the
+/// renderers and of other programs that play, stay. The status of Core Audio.
+fn let_the_mac_sleep() -> i32 {
+    let address = address(kAudioHardwarePropertySleepingIsAllowed);
+    let mut allowed: u32 = 1;
+    // SAFETY: the property is a `UInt32`, whose size is given; the address and the value live for the call, and the
+    // property takes no qualifier.
+    unsafe {
+        AudioObjectSetPropertyData(
+            system(),
+            NonNull::from(&address),
+            0,
+            ptr::null(),
+            size_of::<u32>() as u32,
+            NonNull::from(&mut allowed).cast::<c_void>(),
         )
     }
 }
@@ -650,6 +673,7 @@ pub(super) fn run(link: Link) {
     );
     let mut tap: Option<Tap> = None;
     let mut warned = false;
+    let mut kept_awake = false;
     // The supervisor is gone when a report cannot be sent, and the next look at the orders ends this thread.
     let tell = |event: TapEvent| {
         let _ = reports.send(Report::Event(event));
@@ -662,6 +686,15 @@ pub(super) fn run(link: Link) {
             Order::Build => {
                 // The tap that stands goes first: two of them would feed one sink.
                 tap = None;
+                // Before the device starts, and again for each one: a restarted Core Audio may not know it any more.
+                let status = watch.during("kAudioHardwarePropertySleepingIsAllowed", Kind::Long, let_the_mac_sleep);
+                if status != 0 && !kept_awake {
+                    kept_awake = true;
+                    tracing::warn!(
+                        status,
+                        "the Mac does not go to sleep by itself while a wallpaper shows its sound"
+                    );
+                }
                 match Tap::open(&Scope::Everything, &sink, &watch, Some(&reports)) {
                     Ok(built) => {
                         tracing::info!(
