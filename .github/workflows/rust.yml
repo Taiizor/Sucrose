@@ -289,6 +289,15 @@ jobs:
         with:
           path: target/engines/mpv-macos
           key: ${{ steps.libmpv-cache.outputs.cache-primary-key }}
+      # The reader of "now playing" (06-63): two clang calls on its pinned source, after the SHA256 matched, placed in
+      # target/debug/media-remote/. No cache step: the two calls take less time than a cache. A failure here does not skip
+      # the rest of the job; "Engines that could not be fetched (macOS)" then fails it.
+      - name: Build the pinned media reader (macOS)
+        id: media-adapter
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        continue-on-error: true
+        run: cargo xtask fetch-engines --engine mediaremote-adapter
       # The engines of Round C (06-34): CEF and libVLC, from their makers only, by the pinned addresses and SHA256 of
       # xtask/engines.toml. No step uploads an engine file (06-CONTEXT D-57 (7)); the caches are this repository's own.
       # cef-dll-sys builds the CEF wrapper with CMake and Ninja on macOS too, and not every image has Ninja.
@@ -1487,10 +1496,10 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
       - run: cargo check --workspace --target x86_64-apple-darwin
         if: ${{ !cancelled() && runner.os == 'macOS' && matrix.arch == 'aarch64' && steps.test-build.outcome == 'success' }}
-      # The CEF and libVLC fetch steps go on after a failure, so that one run still reports clippy, the tests and the
-      # evidence; this step keeps such a leg red.
+      # The CEF and libVLC fetch steps and the media reader's build go on after a failure, so that one run still reports
+      # clippy, the tests and the evidence; this step keeps such a leg red.
       - name: Engines that could not be fetched (macOS)
-        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.cef-mac-fetch.outcome == 'failure' || steps.libvlc-mac-fetch.outcome == 'failure') }}
+        if: ${{ !cancelled() && runner.os == 'macOS' && (steps.cef-mac-fetch.outcome == 'failure' || steps.libvlc-mac-fetch.outcome == 'failure' || steps.media-adapter.outcome == 'failure') }}
         shell: bash
         run: |
           if [ "${{ steps.cef-mac-fetch.outcome }}" = failure ]; then
@@ -1498,6 +1507,9 @@ jobs:
           fi
           if [ "${{ steps.libvlc-mac-fetch.outcome }}" = failure ]; then
             echo "::error::libVLC could not be fetched: see the step 'Fetch the pinned libVLC and place it (macOS)'"
+          fi
+          if [ "${{ steps.media-adapter.outcome }}" = failure ]; then
+            echo "::error::the media reader could not be built: see the step 'Build the pinned media reader (macOS)'"
           fi
           exit 1
       - name: Free disk at the end (macOS)

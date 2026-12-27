@@ -54,13 +54,13 @@ const FRAMEWORK_FILES: [&str; 3] = [
 ];
 
 /// A value of a property list.
-enum Value<'a> {
+pub(crate) enum Value<'a> {
     Text(&'a str),
     True,
 }
 
 /// A property list of these keys, in this order. No text given here holds a character XML would read as markup.
-fn plist(entries: &[(&str, Value)]) -> String {
+pub(crate) fn plist(entries: &[(&str, Value)]) -> String {
     let body: String = entries
         .iter()
         .map(|(key, value)| match value {
@@ -263,7 +263,7 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// Removes a folder tree that may not be there.
-fn remove_folder(folder: &Path) -> Result<(), String> {
+pub(crate) fn remove_folder(folder: &Path) -> Result<(), String> {
     match fs::remove_dir_all(folder) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("cannot clear {}: {e}", folder.display())),
         _ => Ok(()),
@@ -272,7 +272,7 @@ fn remove_folder(folder: &Path) -> Result<(), String> {
 
 /// Renames the finished folder `staged` to `target`. What is at `target` moves aside first and comes back when the rename
 /// fails.
-fn replace_folder(staged: &Path, target: &Path) -> Result<(), String> {
+pub(crate) fn replace_folder(staged: &Path, target: &Path) -> Result<(), String> {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let previous = target.with_file_name(format!(".{name}.old-{}", std::process::id()));
     remove_folder(&previous)?;

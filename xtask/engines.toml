@@ -23,6 +23,10 @@
 # target/engines/vlc-macos/<arch>/dist/, and it is copied into the `vlc` folder next to the dev executables. The dmg holds
 # no license text: the GPL text is the COPYING.txt of the Windows archive of the same version, and where the source is
 # stands in xtask/licenses/libvlc-macos-source-offer.txt.
+# mediaremote-adapter row (layout = "source", 06-CONTEXT D-43): the reader of "now playing" of macOS, built here from
+# its source by clang; no binary of it is downloaded. GitHub makes the archive from the pinned commit on request. A new
+# hash for the same commit means that the archive's packing changed: a person checks what it holds against the commit
+# before the pin is moved.
 # A row without `os` is a Windows row. macOS libmpv rows (os = "macos", layout = "dylibs", arch universal, aarch64 or
 # x86_64, D-39 of 06-CONTEXT): a mirror of IINA's dylib set, one flat 7z per flavor, made by `cargo xtask
 # mirror-libmpv-macos` and published as a release of this repository (IINA serves the files from an unversioned path with no
@@ -240,3 +244,16 @@ size = 63465193
 version = "3.0.24"
 layout = "dmg"
 license = "GPL-2.0-or-later"
+
+[[engine]]
+name = "mediaremote-adapter"
+os = "macos"
+arch = "universal"
+url = "https://codeload.github.com/ungive/mediaremote-adapter/tar.gz/ca788dc4375c50433e64c7891a8002eda2018a3d"
+sha256 = "bccf5d8b06592c55385f804e9a55b36d45feffdc801f7e4733f40a9e571d3e26"
+size = 39560
+layout = "source"
+upstream_repo = "ungive/mediaremote-adapter"
+upstream_tag = "v0.9.1"
+upstream_commit = "ca788dc4375c50433e64c7891a8002eda2018a3d"
+license = "BSD-3-Clause"

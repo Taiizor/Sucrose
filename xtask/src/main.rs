@@ -34,7 +34,7 @@ tasks:
   bindgen-vlc    regenerate the libVLC bindings from the pinned vlc.h (needs --features bindgen; --header <path>)
   check-imports  list the imported libraries of Windows executables and fail on any outside KnownDLLs, ntdll and the API sets (<exe>...; Windows only; the elevated helper, D-054); --no-vc-runtime fails only on a Visual C++ runtime import (the setup)
   ci             run the checks CI runs: fmt, clippy, test (and check-imports on the elevated helper and the lock screen DLL on Windows)
-  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|all, --os, --arch, --from, --print-sha256)
+  fetch-engines  download, verify and place pinned engine binaries (xtask/engines.toml; --engine libmpv|cef|libvlc|mediaremote-adapter|all, --os, --arch, --from, --print-sha256); mediaremote-adapter, the now playing reader, is built from its source on macOS
   lockscreen     the development client of the lock screen on the production helper: apply, remove (both raise the OS's UAC prompt; never run by a test or CI) and status (read only; Windows only)
   lockscreen-spike  package: build the DESK-10 lock screen spike (exp/LockScreen) with the static C runtime and write target/lockscreen-spike/package (DLL, spike.exe, runbook, test PNG, SHA256SUMS.txt); installs nothing
   localize       convert the legacy XAML strings of the 25 languages to the rust-i18n YAML of the Portal and the service (--lang <XX>|all, --target portal|service, --check; --review-check, --review-mark <xx>, --review-clear <xx>; --extract-branch-strings reads the lock screen texts of the pinned C# branch commit into xtask/data, opt-in, needs git)

@@ -18,6 +18,10 @@
 //! (`engines_mac`). A pin names its OS; only the pins of the chosen OS are fetched (`--os`, default this machine's), and
 //! only the pins of this machine's OS are placed.
 //!
+//! The now playing reader of macOS (`layout = "source"`, 06-CONTEXT D-43) is the one pin that is not a binary: the
+//! archive of its source is checked on every machine and compiled on a macOS host only, and the result is placed as
+//! `media-remote/` next to the development executables (`media_adapter`).
+//!
 //! The pins live in `xtask/engines.toml`. Nothing is written outside `target/`, and nothing from an archive is
 //! trusted before its hash matches: a mismatch deletes the file and fails.
 
@@ -35,7 +39,7 @@ use sucrose_engine::mach_o;
 use sucrose_engine_vlc::vlccore::SYMBOLS as VLC_CORE_SYMBOLS;
 use sucrose_platform::Arch;
 
-use crate::engines_mac;
+use crate::{engines_mac, media_adapter};
 
 /// The pin manifest, compiled in so the task works from any working directory.
 const MANIFEST: &str = include_str!("../engines.toml");
@@ -49,7 +53,7 @@ const DYLIB_MANIFEST: &str = "MANIFEST.sha256";
 /// The files a dylibs archive may hold beside its dylibs and [`DYLIB_MANIFEST`].
 const DYLIB_TEXTS: [&str; 2] = ["LICENSES.md", "SOURCE.txt"];
 /// Engines the manifest may pin.
-const ENGINES: [&str; 3] = ["libmpv", "cef", "libvlc"];
+const ENGINES: [&str; 4] = ["libmpv", "cef", "libvlc", media_adapter::NAME];
 /// The files whose absence means an extracted libVLC dist (or a placed `vlc` folder) is not usable.
 const VLC_REQUIRED_FILES: [&str; 2] = ["libvlc.dll", "libvlccore.dll"];
 /// The same of a macOS dist.
@@ -164,6 +168,12 @@ impl Pin {
         self.name == "libvlc"
     }
 
+    /// An archive of source that is built rather than unpacked: the now playing reader. Its one row is universal and
+    /// serves a Mac of either processor.
+    fn is_source(&self) -> bool {
+        self.layout.as_deref() == Some("source")
+    }
+
     /// The two libraries of a libVLC dist of this pin's OS.
     fn vlc_libraries(&self) -> &'static [&'static str; 2] {
         if self.os() == "macos" {
@@ -198,6 +208,16 @@ impl Pin {
     }
 
     fn describe(&self) -> String {
+        if self.is_source() {
+            return format!(
+                "{} {} (source of {} @ {}, {})",
+                self.name,
+                text(&self.upstream_tag),
+                text(&self.upstream_repo),
+                text(&self.upstream_commit),
+                self.license
+            );
+        }
         if self.is_cef() {
             return format!(
                 "cef {} (sha1 {}, {})",
@@ -276,6 +296,9 @@ pub fn parse_manifest(text_in: &str) -> Result<Vec<Pin>, String> {
         let (name, os, arch) = (pin.name.as_str(), pin.os(), pin.arch.as_str());
         if !ENGINES.contains(&name) {
             return Err(format!("engines.toml: unknown engine '{name}'"));
+        }
+        if name == media_adapter::NAME && os != "macos" {
+            return Err(format!("engines.toml: {name} {arch}: os must be \"macos\""));
         }
         let arches = match os {
             "windows" => WINDOWS_ARCHES,
@@ -367,9 +390,29 @@ fn check_cef_pin(pin: &Pin, row: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The fields a macOS row needs: libmpv a set of dylibs, CEF a tree, libVLC a dmg.
+/// The fields a macOS row needs: libmpv a set of dylibs, CEF a tree, libVLC a dmg, the now playing reader its source.
 fn check_macos_pin(pin: &Pin) -> Result<(), String> {
     let (name, arch) = (pin.name.as_str(), pin.arch.as_str());
+    if name == media_adapter::NAME {
+        let refuse = |what: &str| Err(format!("engines.toml: {name} {arch}: {what}"));
+        if pin.layout.as_deref() != Some("source") {
+            return refuse("layout must be \"source\"");
+        }
+        if arch != "universal" {
+            return refuse("arch must be universal");
+        }
+        if text(&pin.upstream_tag).is_empty() {
+            return refuse("upstream_tag is required");
+        }
+        if !is_lower_hex(text(&pin.upstream_commit), 40) {
+            return refuse("upstream_commit must be 40 lowercase hex digits");
+        }
+        // The archive GitHub makes of a commit is addressed by the commit alone.
+        if pin.asset() != text(&pin.upstream_commit) {
+            return refuse("url must end in the commit");
+        }
+        return Ok(());
+    }
     if name == "cef" {
         // CEF publishes one archive per processor; the universal framework is merged when the package is built.
         if arch == "universal" {
@@ -584,7 +627,10 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
             "--engine" => {
                 let engine = value("--engine")?;
                 if engine != "all" && !ENGINES.contains(&engine.as_str()) {
-                    return Err(format!("unknown engine '{engine}'; use libmpv, cef, libvlc or all"));
+                    return Err(format!(
+                        "unknown engine '{engine}'; use libmpv, cef, libvlc, {} or all",
+                        media_adapter::NAME
+                    ));
                 }
                 options.engine = (engine != "all").then_some(engine);
             }
@@ -596,7 +642,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// `cargo xtask fetch-engines [--engine libmpv|cef|libvlc|all] [--os windows|macos] [--arch x86_64|i686|aarch64|universal|all]
+/// `cargo xtask fetch-engines [--engine libmpv|cef|libvlc|mediaremote-adapter|all] [--os windows|macos] [--arch x86_64|i686|aarch64|universal|all]
 /// [--from <archive>] [--print-sha256]`.
 pub fn run(args: &[String]) -> ExitCode {
     match fetch(args) {
@@ -609,7 +655,8 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 /// The pins a command line asks for: the chosen engine (default every one) for the chosen OS (default the host's) and
-/// architecture (default the host's, `all` for every pinned one).
+/// architecture (default the host's, `all` for every pinned one). A source pin is one universal build: every processor of
+/// a Mac picks it.
 fn select<'a>(pins: &'a [Pin], options: &Options, host: Host) -> Result<Vec<&'a Pin>, String> {
     let os = match options.os.as_deref() {
         Some(os) => os,
@@ -624,7 +671,7 @@ fn select<'a>(pins: &'a [Pin], options: &Options, host: Host) -> Result<Vec<&'a 
         .iter()
         .filter(|p| p.os() == os)
         .filter(|p| options.engine.as_deref().is_none_or(|engine| p.name == engine))
-        .filter(|p| arch.is_none_or(|arch| p.arch == arch))
+        .filter(|p| arch.is_none_or(|arch| p.arch == arch || (p.is_source() && MACOS_ARCHES.contains(&arch))))
         .collect();
     if wanted.is_empty() {
         return Err(format!(
@@ -652,6 +699,14 @@ fn fetch(args: &[String]) -> Result<(), String> {
     for pin in wanted {
         if options.print_sha256 {
             print_sha256(pin, options.from.as_deref(), &target_dir)?;
+        } else if pin.is_source() {
+            fetch_media_adapter(
+                pin,
+                options.from.as_deref(),
+                &target_dir,
+                host,
+                &media_adapter::AppleTools,
+            )?;
         } else if pin.is_dylibs() {
             fetch_libmpv_dylibs(pin, options.from.as_deref(), &target_dir, host)?;
         } else if pin.is_cef() {
@@ -670,11 +725,57 @@ fn dylibs_cache_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
     target_dir.join("engines").join("mpv-macos").join(&pin.arch)
 }
 
+/// Where the archive and the builds of the now playing reader live.
+fn media_cache_dir(pin: &Pin, target_dir: &Path) -> PathBuf {
+    target_dir.join("engines").join(&pin.name)
+}
+
+/// The now playing reader of macOS (06-CONTEXT D-43): the archive of its source is verified on every machine and
+/// compiled on a Mac only, where the result is placed as `media-remote/` beside the development programs
+/// (`media_adapter`). `tool` runs the build's programs.
+fn fetch_media_adapter(
+    pin: &Pin,
+    from: Option<&Path>,
+    target_dir: &Path,
+    host: Host,
+    tool: &dyn media_adapter::BuildTool,
+) -> Result<(), String> {
+    println!("{}: {}", pin.arch, pin.describe());
+    let cache = media_cache_dir(pin, target_dir);
+    fs::create_dir_all(&cache).map_err(|e| format!("cannot create {}: {e}", cache.display()))?;
+    let archive = archive_path(pin, target_dir);
+    let obtain = || {
+        obtain_archive(pin, from, &archive).map_err(|e| {
+            format!(
+                "{e}\nGitHub makes this archive from commit {} on request. If it came through and only its size or \
+                 hash differs, GitHub may pack it anew now: compare what it holds with the commit by hand, and move the \
+                 pin in xtask/engines.toml only after that.",
+                text(&pin.upstream_commit)
+            )
+        })
+    };
+    if host.os != Some(pin.os()) {
+        obtain()?;
+        println!("{}: the archive is checked, it is built on macOS only", pin.name);
+        return Ok(());
+    }
+    let pinned = media_adapter::Pinned {
+        commit: text(&pin.upstream_commit),
+        tag: text(&pin.upstream_tag),
+        sha256: &pin.sha256,
+    };
+    let folders = destinations(target_dir, pin.os(), &pin.arch, host);
+    media_adapter::provide(&pinned, &archive, &cache, &folders, obtain, tool)
+}
+
 /// Where the archive of a pin is cached: libmpv next to its extracted files, CEF in `target/engines/cef/downloads`
 /// (outside every version folder, so `cef-dll-sys` never sees it), libVLC in its own `target/engines/vlc/<arch>`,
 /// the macOS libmpv in `target/engines/mpv-macos/<arch>`.
 fn archive_path(pin: &Pin, target_dir: &Path) -> PathBuf {
-    if pin.is_dylibs() {
+    if pin.is_source() {
+        // The address ends in the commit alone.
+        media_cache_dir(pin, target_dir).join(format!("{}.tar.gz", pin.asset()))
+    } else if pin.is_dylibs() {
         dylibs_cache_dir(pin, target_dir).join(pin.asset())
     } else if pin.is_cef() {
         target_dir

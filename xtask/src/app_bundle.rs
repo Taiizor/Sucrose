@@ -821,7 +821,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
 
 /// Copies a folder tree as it is: folders (empty ones too), files with their modes ([`copy_file`]) and symbolic links with
 /// the target they name, never followed: a followed link would break a framework's signature.
-fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
@@ -839,13 +839,13 @@ fn copy_tree_with_links(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn make_link(target: &Path, at: &Path) -> io::Result<()> {
+pub(crate) fn make_link(target: &Path, at: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, at)
 }
 
 /// The task runs on macOS only; elsewhere a link is an error, because making one on Windows needs a privilege.
 #[cfg(not(unix))]
-fn make_link(_target: &Path, at: &Path) -> io::Result<()> {
+pub(crate) fn make_link(_target: &Path, at: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         format!("a link is made on macOS only: {}", at.display()),
