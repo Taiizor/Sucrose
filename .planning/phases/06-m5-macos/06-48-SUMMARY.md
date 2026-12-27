@@ -234,6 +234,8 @@ Task 2 (`tdd="true"`): RED `f8484622`, GREEN `f40731b9`. `check tdd-red-evidence
 
 ## Issues Encountered
 
+- Added 2026-12-27, `b39361d29`: runs 51989343274 and 52031486178 were red in the two-display test on libVLC although the follower was right. libVLC draws every late picture there, and a seek empties the follower's queue only; the test compares the displays up to the first seek and judges the follower's picture after it by the place it was sent to.
+
 - macos-26-intel showed a black screen twice (runs 51847276534 and 51877372415, first attempt). The cause is likely but not proven; the look before each test stays.
 - One renderer crash report per macOS leg in the counting run itself (the DevTools crash above).
 

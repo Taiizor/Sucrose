@@ -251,6 +251,7 @@ Two blockers, eight warnings, eight minor findings; all held. Nothing of the fix
 - `a6d491982`: 70 s limit for building and teardown; the service's end waits up to 300 ms for the teardown (`audio_capture_left`). `b3cb84a1d`: spare room in the list of programs.
 - `9df26a509`: volume tests: three tries for a tap, the level is waited for in the sound (`wait_for_quieter`), a page silent at 0 is heard again at 100. `3e02c81b8`: the audio step survives a tap program that dies or hangs, and leaves the taps out without the permission rows.
 - Runner lines that prove it: `macos audio: kept awake for the tap by default=[..] .. for the capture=[] .. proven=yes`, `macos audio: default output changed from <id> to <id>` (macos-latest), `deaf_after=`, `heard=<n>/20`.
+- `a96f881ad` (after run 52031486178, which heard CEF at full level at every volume from 1 to 99): the page volume script never ran in a CEF page, because DevTools runs it only with `Page.enable`; the time base shim of Duplicate on CEF had the same fault on every OS. The test `document_script` of sucrose-engine-cef shows it on Windows; the volume tests of push 3 have to hear it (ratio about 0.30, 0 when muted, a renderer that starts at 30).
 - Not changed and not measured: by the same rule of Core Audio a renderer that plays sound keeps the Mac awake with Stay Awake off too; on Windows the power override covers that for web engines (D-065).
 
 ## Known Stubs

@@ -243,6 +243,16 @@ Looked at: the locked block2 0.6.2 and objc2-core-foundation 0.3.2 sources, the 
 
 - The memory failures under "What was run".
 
+## Post-execution review
+
+No blocker, two warnings, six minor findings; all held. Nothing of the fixes has run on a Mac.
+
+- `d91fa8586` (findings 1 and 4): the two data group tests were green with a refused, open or unread permission; they now need `permission system-audio state=granted` in the service log, and rust.yml leaves them out when the permission step did not go well.
+- `0023a078c`, `31514f2bf` (finding 2): macos-26-intel never showed macOS's question in three runs; 06-PROBE.md and D-090 say so. The refused app test of 06-62 also asks the log for a request that was made (`b986a05fe`).
+- `6f6499561` (findings 3 and 5): the media session is opened after the capture again, as before this plan, so a system without a capture opens none (`a_system_without_a_capture_opens_no_media_session`, seen failing without the fix); `a_new_look_reaches_the_gate_of_the_sampler` covers the look closure.
+- Findings 6, 7 and 8 ask for no code. For the rows of 06-62 in 06-REAL-MAC.md: close the question with Escape, see whether Sucrose stands in the list and whether the next start asks again (macOS may answer "false" there too); start a build folder's `sucrose` from Terminal with a listening theme (expected: not-asked, then denied, the service lives); what the preflight says on macOS 14.2 and 14.3.
+- Noticed by the reviewer, not checked: in Arabic and Hebrew AppKit may put the window buttons on the right, where the Portal's title bar does not expect them.
+
 ## Known Stubs
 
 None. The Portal only logs the view at debug level; 06-62 shows it, as the plan says.
@@ -256,7 +266,7 @@ None.
 - Not proven yet, and the lines of push 3 (06-62) that will prove it:
   - the functions are found and the row is read: the service log's `permission system-audio state=granted` / `state=denied` in 06-62's two app tests
   - the bundle's texts: `macos app: usage texts languages=25 keys=1`
-  - no request on the hosted runners: the two data group tests pass behind the permission step, and "No crash report of Sucrose (macOS)" stays green
+  - no request on the hosted runners: the two data group tests print the service's `permission system-audio state=granted` and fail on any other answer (their pages alone look the same whatever macOS answers), and "No crash report of Sucrose (macOS)" stays green
 - Only a real Mac shows the question itself, and what the switch in System Settings does to a running Sucrose.
 - MAC-03 stays open: 06-75 decides it.
 - Noticed, not changed: section 2.3 of `.github/PRIVACY_POLICY.md` still speaks of Windows loopback only (06-60 noted it too).
