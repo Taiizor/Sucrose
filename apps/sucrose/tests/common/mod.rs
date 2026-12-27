@@ -156,10 +156,24 @@ pub fn read_tree_audio(service: &TestService, window: Duration) -> TreeAudio {
 /// (`sucrose_platform::own_sound_processes`: its process tree and WebKit's processes), through a tap of those alone. macOS
 /// has no volume per process, so there is no level and no mute to read. Without the permission row for the sound of the
 /// Mac the tap reads zeros.
+///
+/// A helper process of an engine can end between the list and the tap of it, and a busy Core Audio refuses a tap now and
+/// then, so a tap that cannot be built is tried three times, each with a new list.
 #[cfg(target_os = "macos")]
 pub fn read_tree_audio(service: &TestService, window: Duration) -> TreeAudio {
-    let processes = sucrose_platform::own_sound_processes(service.pid());
-    let sound = sucrose_sysinfo::process_sound(&processes, window).expect("the tap of the service's processes");
+    let mut tries = 0;
+    let sound = loop {
+        tries += 1;
+        let processes = sucrose_platform::own_sound_processes(service.pid());
+        match sucrose_sysinfo::process_sound(&processes, window) {
+            Ok(sound) => break sound,
+            Err(error) => {
+                say(format_args!("the tap of the service's processes, try {tries}: {error}"));
+                assert!(tries < 3, "the tap of the service's processes cannot be built: {error}");
+                thread::sleep(Duration::from_millis(300));
+            }
+        }
+    };
     TreeAudio {
         sessions: sound.processes,
         min_level: 1.0,
@@ -182,6 +196,25 @@ pub fn read_tone(service: &TestService) -> TreeAudio {
         );
     }
     read_tree_audio(service, Duration::from_secs(2))
+}
+
+/// Gives a lower volume that a renderer has logged the time to reach the sound, before a test reads the peak it asserts.
+/// The line is written when the level is handed to the page, not when the page has applied it. Windows gets half a second.
+/// A hosted Mac, whose engines draw in software, is listened to until the peak is at `most` or below, for 15 s at most: one
+/// buffer of the old level would be the peak of the whole reading that follows.
+pub fn wait_for_quieter(service: &TestService, most: f32) {
+    if !cfg!(target_os = "macos") {
+        thread::sleep(Duration::from_millis(500));
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        let peak = read_tree_audio(service, Duration::from_millis(500)).max_peak;
+        // Silence is an answer only where silence is asked for.
+        if peak <= most && (peak > 0.0 || most == 0.0) {
+            return;
+        }
+    }
 }
 
 /// What a service test needs that not every OS of [`service_runs`] has. Windows has all of it.

@@ -9,7 +9,7 @@ use common::{
     ANSWER_TIMEOUT, EVENT_TIMEOUT, EXIT_TIMEOUT, Need, OS_WEB_VIEW_CLOSED, OS_WEB_VIEW_ENGINE, PortalClient,
     TestService, TreeAudio, copy_fixture_library, copy_web_fixture, launch_reply, needs, open_properties, os_secs,
     read_tone, read_tree_audio, readings::devtools_end_problem, service_runs, skipped, start_for_libvlc, use_theme,
-    wait_for_engines, write_gif_theme,
+    wait_for_engines, wait_for_quieter, write_gif_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -4099,7 +4099,7 @@ fn a_webview2_page_plays_at_the_set_volume(
         os_secs(5, 15),
     );
     wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for_quieter(&service, before.max_peak / 2.0);
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
 
     assert_page_volume_follows(test, 30, before, after);
@@ -4137,7 +4137,7 @@ fn a_webview2_page_follows_the_global_volume(
     let before = read_tone(&service);
     portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(30)));
     wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    wait_for_quieter(&service, before.max_peak / 2.0);
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
     assert_page_volume_follows(test, 30, before, after);
     portal.request(&PortalRequest::RemoveWallpaper { monitor_id: None });
@@ -4463,6 +4463,10 @@ fn the_global_volume_reaches_a_theme_with_properties(
                 let silent = read_tree_audio(&service, std::time::Duration::from_secs(2));
                 eprintln!("{test}: at a volume of 0: {silent:?}");
                 assert_eq!(silent.max_peak, 0.0, "a muted page is heard: {silent:?}");
+                // The same page at 100 is heard, so it did play and the instrument did listen.
+                portal.request(&PortalRequest::Change(SettingChange::WallpaperVolume(100)));
+                let heard = read_tone(&service);
+                eprintln!("{test}: the same page at a volume of 100: {heard:?}");
             }
             break;
         }
@@ -6703,7 +6707,7 @@ fn a_volume_change_reaches_the_running_wallpaper() {
                 change(&mut portal, 30);
                 if let Some(before) = before {
                     wait_for_renderer_log(&service, "page volume applied level=30", os_secs(20, 60));
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    wait_for_quieter(&service, before.max_peak / 2.0);
                     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
                     assert_page_volume_follows(NAME, 30, before, after);
                 } else {
@@ -6712,10 +6716,11 @@ fn a_volume_change_reaches_the_running_wallpaper() {
                 change(&mut portal, 0);
                 wait_for_more(logs, "page muted muted=true", muted, os_secs(20, 60));
                 if cfg!(target_os = "macos") {
-                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    wait_for_quieter(&service, 0.0);
                     let silent = read_tree_audio(&service, std::time::Duration::from_secs(2));
                     eprintln!("{NAME}: at a volume of 0: {silent:?}");
                     assert_eq!(silent.max_peak, 0.0, "a muted page is heard: {silent:?}");
+                    assert!(silent.sessions >= 1, "nothing was listened to: {silent:?}");
                 }
                 // What says that the page is back: macOS has no session level to restore.
                 let returned = |text: &str| {
@@ -6739,6 +6744,11 @@ fn a_volume_change_reaches_the_running_wallpaper() {
                         "the page never came back at the full volume: {text}"
                     );
                     std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                // Heard again, so the silence before was the volume of 0 and not a page or an instrument that had ended.
+                if cfg!(target_os = "macos") {
+                    let again = read_tone(&service);
+                    eprintln!("{NAME}: back at 100: {again:?}");
                 }
             }
         }
