@@ -138,9 +138,15 @@ pub fn same_steps(samples: &[[usize; 2]]) -> usize {
 /// each display draws its own late picture: a step of 1 s took libVLC up to 4 s on two displays (run 51847276534), and mpv
 /// showed the same step in 3 of 10 looks with its clocks 67 ms apart (run 51864882066). How often the pictures are equal
 /// then measures the drawing, so it is not asked; that they are never more than two steps apart and that both move on is
-/// (mpv once showed steps two apart with a mean drift of 3.4 frames, run 51901469026).
+/// (mpv once showed steps two apart with a mean drift of 3.4 frames, run 51901469026). libVLC's pictures keep to that only
+/// until its follower seeks: [`queued_sync_problem`] judges them.
 /// The caller judges the clocks themselves ([`clocks_in_step`]).
 pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String> {
+    sync_problem_until(samples, slow_picture, samples.len())
+}
+
+/// [`sync_problem`], with only the first `comparable` samples asked for how far apart the two displays are.
+fn sync_problem_until(samples: &[[usize; 2]], slow_picture: bool, comparable: usize) -> Option<String> {
     let count = STEPS.len();
     let (least_same, least_steps, apart) = if slow_picture {
         (0, 2, 2)
@@ -148,7 +154,7 @@ pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String
         (samples.len().div_ceil(2), 3, 1)
     };
     let far = |[one, other]: &[usize; 2]| ((one + count - other) % count).min((other + count - one) % count) > apart;
-    if let Some(sample) = samples.iter().position(far) {
+    if let Some(sample) = samples.iter().take(comparable).position(far) {
         let limit = if apart == 1 { "one step" } else { "two steps" };
         return Some(format!("sample {sample} is more than {limit} apart: {samples:?}"));
     }
@@ -164,6 +170,70 @@ pub fn sync_problem(samples: &[[usize; 2]], slow_picture: bool) -> Option<String
         if steps.len() < least_steps {
             return Some(format!("display {display} shows only the steps {steps:?}: {samples:?}"));
         }
+    }
+    None
+}
+
+/// A seek of a follower for drift, as its log tells it.
+#[derive(Debug, Clone, Copy)]
+pub struct DriftSeek {
+    /// The follower's display, as its place in a sample.
+    pub display: usize,
+    /// When, as a time of day in seconds.
+    pub at: f64,
+    /// Where it went, in seconds of the video.
+    pub to: f64,
+}
+
+/// Whether the time of day `one` is before `other`, both in seconds and in the same run, which may straddle midnight.
+fn is_before(one: f64, other: f64) -> bool {
+    let span = log_span(one, other);
+    span > 0.0 && span < 43_200.0
+}
+
+/// [`sync_problem`] for libVLC in Apple's software renderer. It shows every picture, however late
+/// (`--no-drop-late-frames`), so on macos-latest its pictures were 12 s behind its clock after 15 s. Both displays are
+/// late alike until the follower seeks: that empties its queue and its picture is at the clock's place again, while the
+/// master keeps its own (runs 51989343274 and 52031486178). So the displays are compared before the first of `seeks` only,
+/// and after one the follower has to show the place it was sent to; a seek that leaves the clocks apart is the caller's
+/// ([`clocks_in_step`]). `taken`: the time of day before and after each capture, in seconds.
+pub fn queued_sync_problem(samples: &[[usize; 2]], taken: &[[f64; 2]], seeks: &[DriftSeek]) -> Option<String> {
+    let comparable = taken
+        .iter()
+        .take_while(|[_, after]| seeks.iter().all(|seek| is_before(*after, seek.at)))
+        .count();
+    sync_problem_until(samples, true, comparable)
+        .or_else(|| seeks.iter().find_map(|seek| wrong_place(samples, taken, seeks, seek)))
+}
+
+/// What is wrong with the first new picture after `seek`: it shows neither the step the seek went to nor one the video has
+/// reached since. The step of before the seek and the one after it may still be up.
+fn wrong_place(samples: &[[usize; 2]], taken: &[[f64; 2]], seeks: &[DriftSeek], seek: &DriftSeek) -> Option<String> {
+    let count = STEPS.len();
+    let step_s = f64::from(STEP_MS) / 1000.0;
+    let first = taken.iter().position(|[before, _]| is_before(seek.at, *before))?;
+    let old = samples[first.checked_sub(1)?][seek.display];
+    for (sample, [before, after]) in taken.iter().enumerate().skip(first) {
+        // From the next seek on the picture is that one's.
+        let sent_again = |other: &DriftSeek| {
+            other.display == seek.display && is_before(seek.at, other.at) && is_before(other.at, *before)
+        };
+        if seeks.iter().any(sent_again) {
+            return None;
+        }
+        let step = samples[sample][seek.display];
+        if step == old || step == (old + 1) % count {
+            continue;
+        }
+        // A follower runs at most 1.05 times as fast.
+        let reached = seek.to + 1.05 * log_span(seek.at, *after);
+        let right = ((seek.to / step_s) as usize..=(reached / step_s) as usize).any(|at| at % count == step);
+        return (!right).then(|| {
+            format!(
+                "sample {sample} shows step {step} on display {} after a seek to {:.3} s: {samples:?}",
+                seek.display, seek.to
+            )
+        });
     }
     None
 }

@@ -56,8 +56,8 @@ use common::{
     },
     process_alive,
     readings::{
-        LOOKS_APART, clock_steps, clocks_in_step, kept_its_time, names_a_portal_that_left, next_look, run_each,
-        same_steps, says_pause_changed, sync_problem, went_by,
+        DriftSeek, LOOKS_APART, clock_steps, clocks_in_step, kept_its_time, names_a_portal_that_left, next_look,
+        queued_sync_problem, run_each, same_steps, says_pause_changed, sync_problem, went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
@@ -3831,18 +3831,23 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
     stage.apply(theme);
     let started = Instant::now();
     // The time of day of the log lines.
-    let started_at = (unix_ms() % 86_400_000) as f64 / 1000.0;
+    let time_of_day = || (unix_ms() % 86_400_000) as f64 / 1000.0;
+    let started_at = time_of_day();
     let shown = on_both_displays(fixture, &stage, engine);
     let folder = shot_folder(&stage.service.dir);
     thread::sleep(Duration::from_secs(8).saturating_sub(started.elapsed()));
 
     let mut samples: Vec<[usize; 2]> = Vec::new();
+    let mut taken: Vec<[f64; 2]> = Vec::new();
+    let mut seeks: Vec<DriftSeek> = Vec::new();
     let first = Instant::now();
     let mut due = Duration::ZERO;
     for sample in 0..10 {
         thread::sleep(due.saturating_sub(first.elapsed()));
         let paths = [1, 2].map(|number| folder.join(format!("{name}-sync-{sample}-{number}.png")));
+        let before = time_of_day();
         capture_both(&paths);
+        taken.push([before, time_of_day()]);
         samples.push([0, 1].map(|at| {
             step_seen(&paths[at], &shown[at].1)
                 .unwrap_or_else(|| panic!("{name}: sample {sample} shows no step, see {}", paths[at].display()))
@@ -3874,13 +3879,17 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
                 })
         });
         println!("macos engines: {name}: {summary}");
-        for (_, _, renderer) in &shown {
+        for (display, (_, _, renderer)) in shown.iter().enumerate() {
             for line in stage.slot_log(renderer.slot).lines() {
                 if !line.contains("drift beyond half a second") {
                     continue;
                 }
                 let since = log_instant(line).map_or(f64::INFINITY, |at| log_span(started_at, at));
                 println!("macos engines: {name}: a seek for drift after {since:.1} s: {line}");
+                let (Some(at), Some(to)) = (log_instant(line), field_number(line, "position")) else {
+                    panic!("{name}: no time or no place in {line}");
+                };
+                seeks.push(DriftSeek { display, at, to });
                 // Where the picture is drawn in software, mpv and libVLC may fall behind for good; what a person sees of it
                 // is judged by the samples.
                 assert!(
@@ -3909,7 +3918,13 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         || shown
             .iter()
             .any(|(_, _, renderer)| stage.slot_log(renderer.slot).contains("renderer=\"software\""));
-    if let Some(problem) = sync_problem(&samples, slow_picture) {
+    let problem = if engine.soft_gl {
+        println!("macos engines: {name}: the captures were taken at {taken:.2?}, the seeks {seeks:.2?}");
+        queued_sync_problem(&samples, &taken, &seeks)
+    } else {
+        sync_problem(&samples, slow_picture)
+    };
+    if let Some(problem) = problem {
         panic!("{name}: {problem}");
     }
 

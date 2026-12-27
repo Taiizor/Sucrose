@@ -6,10 +6,11 @@ mod common;
 use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
 use common::readings::{
-    FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps,
-    clocks_in_step, devtools_end_problem, kept_its_time, launch_services_entries, may_be_ended_for_the_desktop,
-    names_a_portal_that_left, native_fullscreen_sticks, next_look, no_portal_is_connected, nothing_started,
-    programs_of_the_space_shown, run_each, same_steps, says_pause_changed, step_of, sync_problem, went_by,
+    DriftSeek, FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS,
+    clock_steps, clocks_in_step, devtools_end_problem, kept_its_time, launch_services_entries,
+    may_be_ended_for_the_desktop, names_a_portal_that_left, native_fullscreen_sticks, next_look,
+    no_portal_is_connected, nothing_started, programs_of_the_space_shown, queued_sync_problem, run_each, same_steps,
+    says_pause_changed, step_of, sync_problem, went_by,
 };
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
@@ -342,6 +343,77 @@ fn a_slow_picture_may_show_fewer_steps_but_no_frozen_display() {
     ];
     assert_eq!(sync_problem(&far_behind, true), None);
     assert!(sync_problem(&far_behind, false).is_some());
+}
+
+#[test]
+fn a_seek_of_a_queued_picture_is_judged_by_its_place() {
+    let taken = |starts: [f64; 10], day: f64| starts.map(|at| [(at + day) % 86_400.0, (at + 0.4 + day) % 86_400.0]);
+    // The last ones on both sides of midnight as well: the times of the runs are seconds in a minute.
+    for day in [0.0, 86_355.0, 86_340.0] {
+        let seek = |at: f64, to| DriftSeek {
+            display: 0,
+            at: (at + day) % 86_400.0,
+            to,
+        };
+        // What libVLC showed on macos-latest in run 52031486178: display 0 seeks, display 1 is the master.
+        let samples = [
+            [0, 0],
+            [0, 0],
+            [6, 1],
+            [6, 1],
+            [6, 1],
+            [0, 1],
+            [0, 1],
+            [1, 1],
+            [1, 1],
+            [1, 2],
+        ];
+        let times = taken([38.8, 39.7, 40.9, 41.9, 42.9, 43.9, 45.2, 46.4, 47.3, 48.6], day);
+        let seeks = [seek(40.41, 6.539), seek(42.51, 8.536), seek(51.22, 17.263)];
+        assert_eq!(queued_sync_problem(&samples, &times, &seeks), None);
+        // The same pictures without a seek, or after one of the two seeks went to another place, are wrong.
+        assert!(
+            queued_sync_problem(&samples, &times, &[])
+                .expect("no seek")
+                .contains("more than two steps apart")
+        );
+        for wrong in [
+            [seek(40.41, 2.0), seek(42.51, 8.536)],
+            [seek(40.41, 6.539), seek(42.51, 12.0)],
+        ] {
+            assert!(
+                queued_sync_problem(&samples, &times, &wrong)
+                    .expect("another place")
+                    .contains("after a seek to"),
+                "{wrong:?}"
+            );
+        }
+        // What it showed in run 51989343274.
+        let samples = [
+            [1, 1],
+            [1, 1],
+            [1, 1],
+            [1, 2],
+            [2, 2],
+            [2, 2],
+            [2, 2],
+            [2, 3],
+            [3, 3],
+            [6, 3],
+        ];
+        let times = taken([50.0, 51.0, 52.1, 53.4, 54.2, 55.2, 56.3, 57.5, 58.5, 59.7], day);
+        assert_eq!(
+            queued_sync_problem(&samples, &times, &[seek(59.298, 14.72), seek(61.58, 17.52)]),
+            None
+        );
+        // Apart before the seek stays wrong, and so does a display that stands still.
+        assert!(queued_sync_problem(&[[1, 5]; 10], &times, &[seek(59.298, 14.72)]).is_some());
+        assert!(
+            queued_sync_problem(&[[3, 3]; 10], &times, &[seek(59.298, 14.72)])
+                .expect("both frozen")
+                .contains("shows only the steps")
+        );
+    }
 }
 
 #[test]
