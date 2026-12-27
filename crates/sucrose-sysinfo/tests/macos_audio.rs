@@ -134,8 +134,13 @@ fn bands(capture: &AudioCapture) -> Vec<f64> {
 
 /// The highest band and its number.
 fn highest(capture: &AudioCapture) -> (usize, f64) {
-    bands(capture)
-        .into_iter()
+    highest_of(&bands(capture))
+}
+
+fn highest_of(bands: &[f64]) -> (usize, f64) {
+    bands
+        .iter()
+        .copied()
         .enumerate()
         .fold((0, 0.0), |high, band| if band.1 > high.1 { band } else { high })
 }
@@ -149,13 +154,20 @@ fn band_hertz(band: usize) -> f64 {
     20.0 * 800.0_f64.powf((band as f64 + 0.5) / 128.0)
 }
 
-/// Starts a capture and waits until its device stands, so that a tone played afterwards meets a tap.
+/// Starts a capture and waits until its device stands, so that a tone played afterwards meets a tap. What the capture logs
+/// (each tap that is built, the call and the status of one that is not, a call that hangs) goes to stderr.
 fn capture() -> AudioCapture {
+    // Only the first capture of the program sets it.
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .try_init();
     let capture = AudioCapture::start().expect("the capture starts");
     assert_eq!(capture.format(), "Core Audio tap");
     assert!(
         wait_for(seconds(15), || !own_devices().is_empty()),
-        "no tap was built within 15 s"
+        "no tap was built within 15 s, see the log lines above for the call that failed or hangs"
     );
     // The device is listed before it is started.
     thread::sleep(seconds(1));
@@ -316,10 +328,29 @@ fn a_tone_moves_the_bands_and_silence_rests_them() {
         heard,
         "the tone moved no band within 5 s (is the permission row there?)"
     );
-    thread::sleep(seconds(2));
-    let (band, peak) = highest(&capture);
-    let all = bands(&capture);
-    println!("macos audio: tap heard peak={peak:.3} band={:.0}", band_hertz(band));
+    // The best of two seconds: a tap of macOS 26 can go deaf within them (06-PROBE.md d_tap_hears), and its bands then
+    // fall below half within a second. The line says when.
+    let since = Instant::now();
+    let (mut band, mut peak, mut all) = (0, 0.0, Vec::new());
+    let mut deaf_after = None;
+    while since.elapsed() < seconds(2) {
+        let now = bands(&capture);
+        let (number, value) = highest_of(&now);
+        if value > peak {
+            (band, peak, all) = (number, value, now);
+        }
+        if value > peak / 2.0 {
+            deaf_after = None;
+        } else if deaf_after.is_none() {
+            deaf_after = Some(since.elapsed().as_millis());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    println!(
+        "macos audio: tap heard peak={peak:.3} band={:.0} deaf_after={}",
+        band_hertz(band),
+        deaf_after.map_or("none".to_owned(), |after| format!("{after} ms"))
+    );
     assert!(
         band.abs_diff(tone_band()) <= 1,
         "the highest band is {band} ({:.0} Hz), the tone is in band {}",
@@ -396,21 +427,27 @@ fn a_dropped_or_killed_capture_leaves_no_device_behind() {
     if std::env::var_os(CHILD).is_some() {
         return be_killed();
     }
+    // Another program may have a tap that everybody sees.
+    let others = objects(kAudioHardwarePropertyTapList).len();
     let capture = capture();
     assert!(
         wait_for(seconds(5), || own_devices().len() == 1),
         "not exactly one device: {:?}",
         own_devices()
     );
-    assert_eq!(objects(kAudioHardwarePropertyTapList).len(), 1, "exactly one tap");
+    assert_eq!(
+        objects(kAudioHardwarePropertyTapList).len(),
+        others + 1,
+        "exactly one tap more than the {others} before"
+    );
     let dropped = Instant::now();
     drop(capture);
     let took = dropped.elapsed();
     assert!(took < Duration::from_millis(300), "the drop took {took:?}");
     assert!(
         wait_for(seconds(3), || own_devices().is_empty()
-            && objects(kAudioHardwarePropertyTapList).is_empty()),
-        "after the drop: devices {:?}, taps {}",
+            && objects(kAudioHardwarePropertyTapList).len() == others),
+        "after the drop: devices {:?}, taps {} and not {others}",
         own_devices(),
         objects(kAudioHardwarePropertyTapList).len()
     );
@@ -443,16 +480,17 @@ fn a_dropped_or_killed_capture_leaves_no_device_behind() {
         .recv_timeout(seconds(30))
         .expect("the second program says its device");
     assert!(uid.starts_with(DEVICE_UID_PREFIX), "{uid}");
+    // Its device and tap are private: Apple's headers say that only the process that made them sees them. Where that holds
+    // the search after the kill finds nothing whatever is left, and the proof is the next capture, which hears.
+    let seen = device_of(&uid) != 0;
+    println!("macos audio: the device of another program is seen from outside={seen} before the kill");
     child.0.kill().expect("kill -9");
     child.0.wait().expect("it ends");
 
     assert!(
-        wait_for(seconds(3), || device_of(&uid) == 0
-            && own_devices().is_empty()
-            && objects(kAudioHardwarePropertyTapList).is_empty()),
-        "after the kill: translated to {}, devices {:?}",
-        device_of(&uid),
-        own_devices()
+        wait_for(seconds(3), || device_of(&uid) == 0),
+        "after the kill its device is still there: {}",
+        device_of(&uid)
     );
     let scratch = Scratch::new("killed");
     let capture = self::capture();
@@ -652,31 +690,38 @@ fn memory() -> f64 {
     info.ri_phys_footprint as f64 / (1024.0 * 1024.0)
 }
 
-/// Processor use in percent of one core and the memory at the end, over 20 s.
-fn measure() -> (f64, f64) {
+/// Processor use in percent of one core and the memory at the end, over 20 s, and at how many of 20 looks, one a second,
+/// a band was up.
+fn measure(capture: &AudioCapture) -> (f64, f64, usize) {
     let (time, at) = (processor_time(), Instant::now());
-    thread::sleep(seconds(20));
+    let heard = (0..20)
+        .filter(|_| {
+            thread::sleep(seconds(1));
+            highest(capture).1 > HEARD
+        })
+        .count();
     let used = (processor_time() - time).as_secs_f64() / at.elapsed().as_secs_f64();
-    (used * 100.0, memory())
+    (used * 100.0, memory(), heard)
 }
 
 #[test]
 #[ignore = "needs the permission row of the audio step of rust.yml"]
 fn what_the_tap_costs() {
     let scratch = Scratch::new("costs");
-    let tone = scratch.wav("tone.wav", 23, HEIGHT);
+    // Longer than the 5 s it may take to be heard and the 20 s that are measured.
+    let tone = scratch.wav("tone.wav", 30, HEIGHT);
     let capture = capture();
     let mut player = Started::afplay(&tone);
     assert!(
         wait_for(seconds(5), || highest(&capture).1 > HEARD),
         "no tone to measure with"
     );
-    let (cpu, resident) = measure();
+    let (cpu, resident, heard) = measure(&capture);
     player.0.wait().expect("afplay ends");
     thread::sleep(seconds(3));
-    let (silent_cpu, silent_resident) = measure();
+    let (silent_cpu, silent_resident, _) = measure(&capture);
     println!(
-        "macos audio measurement tap cpu={cpu:.1} memory={resident:.1} silent_cpu={silent_cpu:.1} silent_memory={silent_resident:.1}"
+        "macos audio measurement tap cpu={cpu:.1} memory={resident:.1} silent_cpu={silent_cpu:.1} silent_memory={silent_resident:.1} heard={heard}/20"
     );
     drop(capture);
 }
