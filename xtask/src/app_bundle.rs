@@ -14,11 +14,12 @@ use std::{
     process::{Command, ExitCode},
 };
 
-use sucrose_core::version::LegacyVersion;
+use sucrose_core::{language, version::LegacyVersion};
 use sucrose_platform::autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, bundled_agent_plist};
 
 use crate::engines_mac::{FRAMEWORK, HELPER_APP, HELPER_NAME, SIDE_BUNDLE, helper_plist};
 use crate::fetch_engines::{file_sha256, is_plain_dylib_name, macos_cef_dist};
+use crate::localize::info_texts;
 
 const USAGE: &str = "usage: cargo xtask app-bundle [--profile debug|release] [--out <folder>] [--sign adhoc|identity]";
 
@@ -240,6 +241,19 @@ fn info_plist(version: &str, build: &str) -> String {
 </dict>\n\
 </plist>\n"
     )
+}
+
+/// The usage texts of `Info.plist`: the keys of `xtask/locales/infoplist.yml` this build has a feature for. A text for a
+/// permission nothing asks for is left out.
+const INFO_TEXTS: &[&str] = &["NSAudioCaptureUsageDescription"];
+
+/// Further folder names a language's texts are written under too, as (folder, locale), where macOS did not pick the
+/// folder of its code. None: 06-PROBE.md `d_lproj` has `de`, `zh-Hans` and `nb` picked on all four images.
+const FURTHER_FOLDERS: [(&str, &str); 0] = [];
+
+/// The `InfoPlist.strings` of one language: the text of each key of [`INFO_TEXTS`].
+fn strings_file(_texts: &BTreeMap<String, String>) -> String {
+    String::new()
 }
 
 /// What `codesign` signs, in order, relative to the folder that holds the bundle: each library of libmpv and libVLC, CEF's
@@ -939,8 +953,66 @@ mod tests {
             assert_eq!(value_of(plist, key), Some(value), "{key}");
         }
         assert!(!plist.contains("NSSupportsAutomaticGraphicsSwitching"), "D-16");
-        assert!(!plist.contains("UsageDescription"), "no permission is asked yet");
         assert!(carries_identifier(plist));
+    }
+
+    #[test]
+    fn only_texts_with_a_feature_are_in_the_plist() {
+        let plist = info_plist("1.2.3", "1.2.3.4");
+        assert!(plist.contains("<key>NSAudioCaptureUsageDescription</key>"));
+        assert!(!plist.contains("NSMicrophoneUsageDescription"));
+        assert!(!plist.contains("NSCameraUsageDescription"));
+        assert_eq!(plist.matches("UsageDescription</key>").count(), INFO_TEXTS.len());
+    }
+
+    #[test]
+    fn a_strings_file_escapes_quotes_backslashes_and_line_ends() {
+        let text = "a \"quote\", a back\\slash,\r\ntwo lines and an é";
+        let texts = BTreeMap::from([("NSAudioCaptureUsageDescription".to_owned(), text.to_owned())]);
+
+        assert_eq!(
+            strings_file(&texts),
+            "\"NSAudioCaptureUsageDescription\" = \"a \\\"quote\\\", a back\\\\slash,\\r\\ntwo lines and an é\";\n"
+        );
+    }
+
+    #[test]
+    fn the_bundle_says_in_every_language_why_it_listens() {
+        let plan = sample();
+        let strings: Vec<&str> = plan
+            .texts
+            .iter()
+            .map(|(to, _)| to.as_str())
+            .filter(|to| to.ends_with("InfoPlist.strings"))
+            .collect();
+        assert_eq!(strings.len(), 25 + FURTHER_FOLDERS.len(), "{strings:?}");
+        let texts = info_texts();
+        for language in language::ALL {
+            let folder = if language.locale() == "zh" {
+                "zh-Hans"
+            } else {
+                language.locale()
+            };
+            let file = text_of(&plan, &format!("Contents/Resources/{folder}.lproj/InfoPlist.strings"));
+            assert_eq!(file, strings_file(&texts[language.locale()]), "{folder}");
+            assert!(file.contains("Sucrose"), "{folder}: {file}");
+        }
+        for (folder, locale) in FURTHER_FOLDERS {
+            let file = text_of(&plan, &format!("Contents/Resources/{folder}.lproj/InfoPlist.strings"));
+            assert_eq!(file, strings_file(&texts[locale]), "{folder}");
+        }
+        assert!(strings.contains(&"Contents/Resources/nb.lproj/InfoPlist.strings"));
+        assert!(!strings.contains(&"Contents/Resources/zh.lproj/InfoPlist.strings"));
+
+        let plist = text_of(&plan, "Contents/Info.plist");
+        assert_eq!(value_of(plist, "CFBundleDevelopmentRegion"), Some("en"));
+        assert_eq!(
+            value_of(plist, "NSAudioCaptureUsageDescription"),
+            Some(
+                "Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. \
+It doesn't record or keep the sound."
+            )
+        );
     }
 
     #[test]

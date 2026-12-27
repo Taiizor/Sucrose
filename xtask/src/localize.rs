@@ -352,6 +352,18 @@ fn parse_branch_file(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
     all
 }
 
+/// The texts of macOS's permission questions by language (by [`language::Language::locale`]), then by Info.plist key.
+pub(crate) type InfoTexts = BTreeMap<&'static str, BTreeMap<String, String>>;
+
+/// The texts of the questions, for every language of Sucrose.
+pub(crate) fn info_texts() -> InfoTexts {
+    info_texts_of("")
+}
+
+fn info_texts_of(_text: &str) -> InfoTexts {
+    BTreeMap::new()
+}
+
 /// `--extract-branch-strings`: reads the lock screen texts of the 25 languages from the pinned commit and writes [`BRANCH_FILE`].
 fn extract_branch_strings(root: &Path) -> Result<(), String> {
     let all = branch_texts_from_git(root)?;
@@ -1792,6 +1804,28 @@ mod tests {
                 !generated.contains_key("Portal.ThemeLockScreen.Save"),
                 "Save is a replaced key: the Portal words it itself"
             );
+        }
+    }
+
+    #[test]
+    fn a_language_without_a_text_gets_the_english_one() {
+        let text = "# what the file is\n\
+en:\n  \"NSFirst\": \"Sucrose's first\"\n  \"NSSecond\": \"Sucrose's second\"\n\
+de:\n  \"NSFirst\": \"Das erste\"\n  \"NSSecond\": \"\"\n";
+
+        let all = info_texts_of(text);
+
+        assert_eq!(all.len(), language::ALL.len());
+        for language in language::ALL {
+            let texts = &all[language.locale()];
+            let first = if language.locale() == "de" {
+                "Das erste"
+            } else {
+                "Sucrose's first"
+            };
+            assert_eq!(texts.len(), 2, "{}", language.locale());
+            assert_eq!(texts["NSFirst"], first, "{}", language.locale());
+            assert_eq!(texts["NSSecond"], "Sucrose's second", "{}", language.locale());
         }
     }
 
