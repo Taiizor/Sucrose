@@ -50,7 +50,7 @@ mod on_windows {
         core::w,
     };
 
-    /// Set for the copy of this program that hosts the browser.
+    /// Set for the copy of this program that hosts the browser: the scratch folder it works in.
     const HOST: &str = "SUCROSE_DOCUMENT_SCRIPT_HOST";
     /// A run that never ends fails instead of hanging. The first start of CEF after a build can take many seconds.
     const WATCHDOG: Duration = Duration::from_secs(120);
@@ -77,8 +77,8 @@ mod on_windows {
         (window.__SucrosePageVolume ? window.__SucrosePageVolume.get() : 'none'));";
 
     pub(super) fn run() {
-        if env::var_os(HOST).is_some() {
-            host();
+        if let Some(scratch) = env::var_os(HOST) {
+            host(Path::new(&scratch));
         } else if env::args().any(|argument| argument == "--ignored") {
             start_beside_cef();
         } else {
@@ -101,8 +101,10 @@ mod on_windows {
                 )
             });
         let copy = Copy::new(&program, folder);
+        // This process removes it: CEF keeps files in it open until the process that hosts it has ended.
+        let scratch = Scratch::new();
         let status = Command::new(&copy.0)
-            .env(HOST, "1")
+            .env(HOST, &scratch.0)
             .status()
             .unwrap_or_else(|error| panic!("cannot start the copy beside CEF: {error}"));
         assert!(
@@ -112,20 +114,19 @@ mod on_windows {
         eprintln!("document_script: passed");
     }
 
-    fn host() {
+    fn host(scratch: &Path) {
         thread::spawn(|| {
             thread::sleep(WATCHDOG);
             eprintln!("document_script: timed out");
             process::exit(1);
         });
-        let scratch = Scratch::new();
-        let theme = scratch.0.join("theme");
+        let theme = scratch.join("theme");
         fs::create_dir_all(&theme).expect("the theme folder");
         fs::write(theme.join("page.html"), PAGE).expect("the page");
         let profile = profile::acquire(
-            &scratch.0.join("web"),
+            &scratch.join("web"),
             "Cef",
-            &scratch.0.join("profiles"),
+            &scratch.join("profiles"),
             0,
             ProfileKind::Ephemeral,
             Duration::ZERO,
@@ -139,7 +140,7 @@ mod on_windows {
         let loaded = Arc::new(Mutex::new(Vec::<String>::new()));
         let pages = Arc::clone(&loaded);
         let start = CefStart {
-            log_file: scratch.0.join("cef.log"),
+            log_file: scratch.join("cef.log"),
             subprocess_path: env::current_exe().expect("this program"),
             wake: Arc::new(|| {}),
             on_loaded: Arc::new(move |url, _| {
