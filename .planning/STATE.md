@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-60-PLAN.md
-last_updated: "2026-12-27T00:10:15.688Z"
+stopped_at: Completed 06-61-PLAN.md
+last_updated: "2026-12-27T01:56:23.173Z"
 last_activity: 2026-12-26
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 2c2ea7d0133409c56f2dddbf546b38d76920255b
+state_head: bf1aabf1e3467bd50c133d77338349c35d9d25d9
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 351
-  percent: 72
+  completed_plans: 352
+  percent: 73
 ---
 
 # Project State
@@ -28,12 +28,12 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 59 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 60 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute Round D
 Last activity: 2026-12-26 - Planned Phase 6 Round D (06-52..06-75): system data, system audio, media session, input forwarding, desktop focus, Remote and Virtual rules, microphone and camera, permission notes; the end-of-round questions of Round C are answered (06-CONTEXT D-63, 06-51-SUMMARY.md)
 Next step: `/gsd-execute-phase 6` for Round D, starting with the probe 06-52 to 06-54 (push 1). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. 06-54 stops for the maintainer when the probe meets one of its stops (M, S, T). MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. `check api-coverage.verify-pre` fails on two rows of COVERAGE.md until 06-63 shortens them. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
-Progress: [███████░░░] 72%
+Progress: [███████░░░] 73%
 
 ## Performance Metrics
 
@@ -408,6 +408,7 @@ Progress: [███████░░░] 72%
 | Phase 06 P57 | 30 min | 3 tasks | 15 files |
 | Phase 06 P59 | 28 min | 2 tasks | 14 files |
 | Phase 06 P60 | 38 min | 2 tasks | 15 files |
+| Phase 06 P61 | 45 min | 2 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -960,6 +961,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-59: every Core Audio read of the rule runs in one BoundedRead with a 2 s limit, so a call that hangs never holds the scan or the main loop
 - [Phase 06]: 06-60: macOS's spectrum comes from one Core Audio process tap of every program (D-089); one Core Audio thread per process does every call and nothing waits for it
 - [Phase 06]: 06-60: a real-time audio callback only stores atomics; the visualizer runs on the supervising thread
+- [Phase 06]: 06-61: no second look on macOS (d_tap_writeback is same): a permission given in System Settings counts after Sucrose is opened again, and no tap is built while it is refused; a child-process preflight is proposed, not built
+- [Phase 06]: 06-61: rust.yml writes the runner permission row before the system data tests, whose page listens
 
 ### Pending Todos
 
@@ -1083,6 +1086,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-27T00:09:53.778Z
-Stopped at: Completed 06-60-PLAN.md
+Last session: 2026-12-27T01:55:56.844Z
+Stopped at: Completed 06-61-PLAN.md
 Resume file: None
