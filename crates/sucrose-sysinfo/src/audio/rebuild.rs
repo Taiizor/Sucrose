@@ -72,8 +72,9 @@ pub(crate) struct Limits {
 }
 
 /// Short: ten times the slowest call measured (06-PROBE.md d_tap_slowest, 308 ms) is 3.1 s, and never under 5 s.
-/// Long: macOS may ask its question inside the calls that start the capture and gives up after 60 s; an app nobody was
-/// asked for waited 30 s there (d_tap_unasked).
+/// Long, for building a tap and taking it down: macOS may ask its question inside the calls that start the capture and
+/// gives up after 60 s, and while the question stands every other call waits too, the ones that take a half-built tap down
+/// among them (30 s each, d_tap_unasked). That is no hang, and the next build is not to be held back for it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const LIMITS: Limits = Limits {
     short: Duration::from_secs(5),
@@ -279,6 +280,18 @@ impl Drop for Seat {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
     }
+}
+
+/// Waits until no thread holds the seat of `flag`, for `limit` at most; whether it is free.
+pub(crate) fn left_within(flag: &AtomicBool, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while flag.load(Ordering::Acquire) {
+        if Instant::now() >= until {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    true
 }
 
 impl Rebuild {
@@ -1125,16 +1138,16 @@ mod tests {
         thread::sleep(ms(600));
         assert!(second.took < ms(300), "start took {:?}", second.took);
         assert_eq!(WORKERS.load(Ordering::SeqCst), 0, "the first thread holds the seat");
+        // What the end of the service does: it waits for the thread, but not for a call that hangs.
+        let before = Instant::now();
+        assert!(!left_within(&SEAT, ms(100)));
+        assert!(before.elapsed() < ms(500), "waited {:?}", before.elapsed());
         let took = second.end();
         assert!(took < ms(300), "the drop took {took:?}");
 
         release.send(()).expect("the first worker waits");
-        let until = Instant::now() + secs(10);
-        while SEAT.load(Ordering::SeqCst) && Instant::now() < until {
-            thread::sleep(ms(10));
-        }
         assert!(
-            !SEAT.load(Ordering::SeqCst),
+            left_within(&SEAT, secs(10)),
             "the seat is free when the first thread ended"
         );
         assert!(Seat::take(&SEAT).is_some());

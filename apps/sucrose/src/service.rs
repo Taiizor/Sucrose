@@ -5794,6 +5794,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     if !answers_written(&answers_due, ANSWER_EXIT_WAIT) {
         tracing::warn!("the answer to the setup's close request was not written in time");
     }
+    // The capture of the computer's sound ends with the hub. On a Mac a thread of its own then takes the tap down, and the
+    // end of the process should not meet it inside Core Audio.
+    drop(data);
+    if !sucrose_sysinfo::audio_capture_left(AUDIO_EXIT_WAIT) {
+        tracing::debug!("the capture of the sound still runs while the service ends");
+    }
     if loop_end == LoopEnd::Failed {
         // Not a Quit: the renderers die with the job object, and the failure must reach the exit code and the log.
         anyhow::bail!("the message loop failed, the service cannot run without it");
@@ -6675,6 +6681,10 @@ fn write_answer(
 /// How long the end of the service waits for the answers it still owes ([`answers_written`]). Writing one takes no time once
 /// its thread runs; a launcher that reads nothing holds the exit no longer than this.
 const ANSWER_EXIT_WAIT: Duration = Duration::from_secs(2);
+
+/// How long the end of the service waits for the thread that takes the tap of a Mac's sound down: the calls of a teardown
+/// took 4 to 8 ms together on the hosted Macs, 220 ms at most (06-54), and one that hangs is not waited for.
+const AUDIO_EXIT_WAIT: Duration = Duration::from_millis(300);
 
 /// Waits until every answer in `due` is written ([`write_answer`]), at most `limit` for all of them; whether they are.
 fn answers_written(due: &[Receiver<()>], limit: Duration) -> bool {

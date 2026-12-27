@@ -28,7 +28,7 @@ mod wmi_info;
 
 use serde_json::Value;
 
-pub use audio::{AudioCapture, audio_silent_with, audio_unavailable, audio_unavailable_with};
+pub use audio::{AudioCapture, audio_capture_left, audio_silent_with, audio_unavailable, audio_unavailable_with};
 #[cfg(target_os = "macos")]
 pub use audio::{DEVICE_UID_PREFIX, ProcessSound, process_sound};
 pub use date::date_snapshot;

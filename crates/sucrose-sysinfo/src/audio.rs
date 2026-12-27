@@ -11,6 +11,7 @@
 use std::{
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread::JoinHandle,
+    time::Duration,
 };
 
 use serde_json::{Map, Value, json};
@@ -230,6 +231,14 @@ impl Drop for AudioCapture {
     }
 }
 
+/// Waits until nothing of a dropped [`AudioCapture`] runs any more, for `limit` at most; whether that is so. For the end of
+/// the process: on macOS the drop leaves the tap to a thread that takes it down, which should not be inside Core Audio
+/// when the process ends. Elsewhere the drop itself ends the capture and the answer comes at once.
+#[must_use]
+pub fn audio_capture_left(limit: Duration) -> bool {
+    platform::left_within(limit)
+}
+
 /// What a set of processes plays: how many of them Core Audio knows, and the highest sample of their mix.
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -246,7 +255,7 @@ pub struct ProcessSound {
 /// # Errors
 /// [`SysInfoError::Os`] when the tap of those processes cannot be built.
 #[cfg(target_os = "macos")]
-pub fn process_sound(processes: &[u32], window: std::time::Duration) -> Result<ProcessSound, SysInfoError> {
+pub fn process_sound(processes: &[u32], window: Duration) -> Result<ProcessSound, SysInfoError> {
     tap::process_sound(processes, window)
 }
 
@@ -261,6 +270,7 @@ mod platform {
     use std::{
         sync::{Arc, Mutex, atomic::AtomicBool, mpsc},
         thread::JoinHandle,
+        time::Duration,
     };
 
     use super::{rebuild, tap};
@@ -279,6 +289,10 @@ mod platform {
             message: error.to_string(),
         })
     }
+
+    pub(super) fn left_within(limit: Duration) -> bool {
+        rebuild::left_within(&SEAT, limit)
+    }
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -286,6 +300,7 @@ mod platform {
     use std::{
         sync::{Arc, Mutex, mpsc},
         thread::JoinHandle,
+        time::Duration,
     };
 
     use crate::{SysInfoError, visualizer::Bands};
@@ -296,6 +311,10 @@ mod platform {
         _ready: mpsc::SyncSender<Result<String, SysInfoError>>,
     ) -> Result<JoinHandle<()>, SysInfoError> {
         Err(SysInfoError::Unsupported("the audio capture"))
+    }
+
+    pub(super) fn left_within(_limit: Duration) -> bool {
+        true
     }
 }
 
@@ -363,6 +382,11 @@ mod platform {
                 call: "spawn the audio capture thread",
                 message: error.to_string(),
             })
+    }
+
+    /// The drop of the capture has joined its thread.
+    pub(super) fn left_within(_limit: Duration) -> bool {
+        true
     }
 
     /// COM on the capture thread, left again when the thread ends.

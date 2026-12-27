@@ -348,7 +348,7 @@ impl Tap {
         let mut output: AudioObjectID = 0;
         let asked = this
             .watch
-            .during("kAudioHardwarePropertyDefaultOutputDevice", Kind::Short, || {
+            .during("kAudioHardwarePropertyDefaultOutputDevice", Kind::Long, || {
                 // SAFETY: the property is an `AudioObjectID`, a number.
                 unsafe { read(system(), kAudioHardwarePropertyDefaultOutputDevice, &mut output) }
             });
@@ -362,7 +362,7 @@ impl Tap {
 
         let description = describe_tap(scope);
         let mut tap: AudioObjectID = 0;
-        this.call("AudioHardwareCreateProcessTap", Kind::Short, || {
+        this.call("AudioHardwareCreateProcessTap", Kind::Long, || {
             // SAFETY: the description is live and `tap` is a local the call writes the new id to.
             unsafe { AudioHardwareCreateProcessTap(Some(&description), &raw mut tap) }
         })?;
@@ -370,7 +370,7 @@ impl Tap {
 
         // SAFETY: a description of integers and a float, for which all zero bytes are a value.
         let mut format: AudioStreamBasicDescription = unsafe { mem::zeroed() };
-        this.call("kAudioTapPropertyFormat", Kind::Short, || {
+        this.call("kAudioTapPropertyFormat", Kind::Long, || {
             // SAFETY: the property is an `AudioStreamBasicDescription`.
             unsafe { read(tap, kAudioTapPropertyFormat, &mut format) }
         })?;
@@ -590,9 +590,10 @@ impl Tap {
             .any(|&(device, rate)| self.nominal_rate(device).is_ok_and(|now| (now - rate).abs() > 0.5))
     }
 
-    /// One call of the teardown, made also when the capture has ended; whether it worked.
+    /// One call of the teardown, made also when the capture has ended; whether it worked. It waits like the build while
+    /// macOS's question stands, so it has the same limit.
     fn undo(&self, name: &'static str, call: impl FnOnce() -> i32) -> bool {
-        let done = check(name, self.watch.during(name, Kind::Short, call));
+        let done = check(name, self.watch.during(name, Kind::Long, call));
         if let Err(error) = &done {
             tracing::debug!(%error, "a part of the tap of the Mac's sound was not taken down");
         }
@@ -672,7 +673,7 @@ pub(super) fn run(link: Link) {
     // The first call of Core Audio, so a hang of it is named like any other.
     watch.during(
         "kAudioHardwarePropertyRunLoop",
-        Kind::Short,
+        Kind::Long,
         sucrose_platform::core_audio_on_own_thread,
     );
     let mut tap: Option<Tap> = None;
