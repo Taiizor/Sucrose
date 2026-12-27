@@ -1884,6 +1884,11 @@ fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
         Ok(audio) => check_silence(&mut app, &audio),
         Err(problem) => app.fail(problem),
     }
+    // A tap that is made while the sound is refused hears zeros too (06-PROBE.md d_tap_denied): there must be none.
+    let started = app.service_log().contains("audio capture started");
+    app.check(!started, || {
+        "a capture was started although the sound is refused".to_owned()
+    });
     // A question of macOS would be a window of another program. The window server has to list the renderer's own window,
     // or an empty list would say nothing.
     let renderer = connected_renderer(&app.service_log());
@@ -1897,6 +1902,10 @@ fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
         .collect();
     println!("macos app: questions of macOS since the app was opened: {raised:?}");
     app.check(raised.is_empty(), || format!("macOS asks the person: {raised:?}"));
+    // On macos-26-intel no window showed although macOS asked (06-PROBE.md d_tap_unasked), so the log counts as well: the
+    // service asks only where it read that nobody was asked before.
+    let asked = app.service_log().contains("permission system-audio state=not-asked");
+    app.check(!asked, || "the service asked macOS for the sound".to_owned());
 
     let views = permission_views(
         &mut app,
@@ -1961,7 +1970,9 @@ fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
     }
     let tone = Tone::play(&wav);
     let started = Instant::now();
-    match page_audio(port, "a band above 0", 10, |audio| highest(audio) > 0.0) {
+    // The band comes within a second. A tap that is deaf from its start (macos-26-intel, d_tap_hears) is built again only
+    // after 5 to 10 s, and the new one can be deaf too.
+    match page_audio(port, "a band above 0", 30, |audio| highest(audio) > 0.0) {
         Ok(audio) => println!(
             "macos app: the allowed page: highest={} after {} ms of the tone",
             highest(&audio),
@@ -1999,7 +2010,8 @@ fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
     app.end_all();
     let _tone = Tone::play(&wav);
     app.open_and_wait();
-    end_the_portal_of_the_opening(&app);
+    // With a wallpaper to play the service starts no Portal, so none is waited for.
+    app.end_portal();
     match page_audio(port, "a band above 0 after the kill", AUDIO_PAGE_LIMIT, |audio| {
         highest(audio) > 0.0
     }) {
