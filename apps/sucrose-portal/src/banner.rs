@@ -248,6 +248,7 @@ pub fn permission_notice(cause: PermissionCause, on_dismiss: NoteClick, on_open:
             NoteLook::Warning,
             permission_text(cause),
             vec![dismiss, open],
+            true,
             cx,
         ))
         .into_any_element()

@@ -26,7 +26,7 @@ use sucrose_platform::{PlatformError, SettingsPane};
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteLook, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
     choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, permission_note,
-    select_box, select_box_visible, set_choices, show_choice, slider_percent,
+    permission_note_below_banner, select_box, select_box_visible, set_choices, show_choice, slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -1525,7 +1525,7 @@ impl Render for GeneralPage {
         ));
         if self.shows_audio_note() {
             let open = cx.listener(|this, _: &ClickEvent, _, cx| this.open_audio_pane(cx));
-            sound_row = sound_row.footer(permission_note(
+            sound_row = sound_row.footer(permission_note_below_banner(
                 "sound-audio-note",
                 NoteLook::Warning,
                 banner::permission_text(PermissionCause::SystemAudioDenied),

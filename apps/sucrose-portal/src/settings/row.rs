@@ -365,6 +365,31 @@ pub fn permission_note(
     _: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    note_with_button(id, look, text, button, true, cx)
+}
+
+/// [`permission_note`] for a cause the permission banner names as well: the banner says it when it appears, and a screen
+/// reader does not say the same words a second time when the page of the note opens, nor when the banner is dismissed.
+pub fn permission_note_below_banner(
+    id: &'static str,
+    look: NoteLook,
+    text: SharedString,
+    button: Option<(SharedString, NoteClick)>,
+    _: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    note_with_button(id, look, text, button, false, cx)
+}
+
+/// The [`note_box`] of a permission note.
+fn note_with_button(
+    id: &'static str,
+    look: NoteLook,
+    text: SharedString,
+    button: Option<(SharedString, NoteClick)>,
+    live: bool,
+    cx: &App,
+) -> AnyElement {
     let button = button.map(|(label, on_click)| {
         div()
             .flex_none()
@@ -372,7 +397,7 @@ pub fn permission_note(
             .child(note_button(format!("{id}-button"), label, on_click).outline())
             .into_any_element()
     });
-    note_box(id, look, text, button.into_iter().collect(), cx)
+    note_box(id, look, text, button.into_iter().collect(), live, cx)
 }
 
 /// A button of a note, in the size of its buttons (32 px high, 96 px minimum width).
@@ -385,13 +410,14 @@ pub fn note_button(id: impl Into<SharedString>, label: SharedString, on_click: N
 }
 
 /// The box of a permission note: the icon of the look at the start edge, `text`, and `buttons` at the end edge, which
-/// move below the text where the text would get less than [`NOTE_TEXT_WIDTH`]. The text wraps and is never cut. It is a
-/// live region, so a screen reader says it when the note appears.
+/// move below the text where the text would get less than [`NOTE_TEXT_WIDTH`]. The text wraps and is never cut. Where it is
+/// `live`, a screen reader says it when the note appears; else it reads it like any other text.
 pub fn note_box(
     id: &'static str,
     look: NoteLook,
     text: SharedString,
     buttons: Vec<AnyElement>,
+    live: bool,
     cx: &App,
 ) -> AnyElement {
     let style = look.style(cx);
@@ -424,7 +450,17 @@ pub fn note_box(
                 .line_height(px(NOTE_LINE))
                 .text_color(cx.theme().foreground)
                 .debug_selector(move || format!("{id}-text"))
-                .child(LiveRegion::new(SharedString::from(format!("{id}-live")), text)),
+                .child(if live {
+                    LiveRegion::new(SharedString::from(format!("{id}-live")), text).into_any_element()
+                } else {
+                    // The role puts the text into the accessibility tree, as a gpui-component Label does it.
+                    div()
+                        .id(SharedString::from(format!("{id}-words")))
+                        .role(Role::Label)
+                        .aria_value(text.clone())
+                        .child(text)
+                        .into_any_element()
+                }),
         );
     let note = crate::theme::row()
         .w_full()
