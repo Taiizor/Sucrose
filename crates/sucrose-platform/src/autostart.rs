@@ -33,6 +33,9 @@ pub const LAUNCH_AGENT_LABEL: &str = "dev.sucrose.Sucrose";
 /// background task record per label, so with one label for both the file would turn the record of an unregistered item on
 /// again, and `SMAppService` would call the item enabled because of the file.
 pub const BUNDLED_AGENT_LABEL: &str = "dev.sucrose.Sucrose.login";
+/// The bundle identifier of `Sucrose.app`. A LaunchAgent file names it (`AssociatedBundleIdentifiers`), so that macOS
+/// counts a Sucrose the file started as the app, with the permissions the person gave the app.
+pub const APP_BUNDLE_ID: &str = "dev.sucrose.Sucrose";
 /// The file of the LaunchAgent inside `Sucrose.app` (`Contents/Library/LaunchAgents`), named after its label.
 pub const BUNDLED_AGENT_FILE: &str = "dev.sucrose.Sucrose.login.plist";
 /// The one argument of the start at login on macOS, `sucrose --login` (06-CONTEXT D-52 item 4).
@@ -179,15 +182,21 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
+/// The lines of a LaunchAgent file that name the app it belongs to.
+fn app_association() -> String {
+    format!("\t<key>AssociatedBundleIdentifiers</key>\n\t<string>{APP_BUNDLE_ID}</string>\n")
+}
+
 /// The LaunchAgent that starts `exe` with `args` in a graphical session when the user logs in: the file written to
-/// `~/Library/LaunchAgents`. `AbandonProcessGroup` keeps launchd from ending what that start leaves running, as in
-/// [`bundled_agent_plist`].
+/// `~/Library/LaunchAgents`. It names [`APP_BUNDLE_ID`] as the app it belongs to. `AbandonProcessGroup` keeps launchd
+/// from ending what that start leaves running, as in [`bundled_agent_plist`].
 pub fn launch_agent_plist(label: &str, exe: &str, args: &[&str]) -> String {
     let (label, exe) = (xml_escape(label), xml_escape(exe));
     let args: String = args
         .iter()
         .map(|arg| format!("\t\t<string>{}</string>\n", xml_escape(arg)))
         .collect();
+    let association = app_association();
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -195,6 +204,7 @@ pub fn launch_agent_plist(label: &str, exe: &str, args: &[&str]) -> String {
 <dict>\n\
 \t<key>Label</key>\n\
 \t<string>{label}</string>\n\
+{association}\
 \t<key>ProgramArguments</key>\n\
 \t<array>\n\
 \t\t<string>{exe}</string>\n\
@@ -374,14 +384,21 @@ pub fn remove_entry(kind: EntryKind, base: &Path) -> Result<(), PlatformError> {
     }
 }
 
+/// `text` without what two files of one entry may differ in: the stand-in line, which starts the same program the same
+/// way, and the lines that name the app, which a file written before them lacks (it gets them when the startup setting
+/// is saved again).
+fn comparable(text: &str) -> String {
+    text.replacen(STAND_IN_MARK, "", 1).replacen(&app_association(), "", 1)
+}
+
 /// What an entry file says: present when it exists and starts `exe`. Files carry no "turned off by the OS" flag.
 pub fn entry_state(kind: EntryKind, base: &Path, exe: &Path) -> AutostartState {
     let Ok(expected) = entry_text(kind, exe) else {
         return AutostartState::default();
     };
-    // A stand-in file starts the same program the same way.
-    let entry_present = std::fs::read_to_string(entry_path(kind, base))
-        .is_ok_and(|found| found.replacen(STAND_IN_MARK, "", 1) == expected);
+    let expected = comparable(&expected);
+    let entry_present =
+        std::fs::read_to_string(entry_path(kind, base)).is_ok_and(|found| comparable(&found) == expected);
     AutostartState {
         entry_present,
         ..AutostartState::default()
