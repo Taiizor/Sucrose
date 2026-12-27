@@ -31,8 +31,8 @@ use crate::{
     audio::{self, BoundedRead, MacSound},
 };
 
-/// How long one reading of Core Audio may take; it took under 0.4 s on the hosted Macs, the first call of a process
-/// included.
+/// How long one reading of Core Audio may take. On the idle hosted Macs the first call of a process took 25 to 586 ms, the
+/// longest on macos-26-intel (06-54, run 51989344290).
 const LIMIT: Duration = Duration::from_secs(2);
 
 /// What one process object says.
@@ -41,6 +41,9 @@ struct Object {
     bundle: String,
     running: bool,
 }
+
+/// Room in the list for the programs that connect to Core Audio between the call that sizes it and the one that reads it.
+const NEWCOMERS: usize = 16;
 
 /// The one reader of Core Audio in this process: at most one thread is ever inside it.
 static READS: LazyLock<BoundedRead<Result<Vec<Object>, PlatformError>>> = LazyLock::new(BoundedRead::new);
@@ -101,10 +104,7 @@ fn read_objects() -> Result<Vec<Object>, PlatformError> {
         )
     };
     check("sizing the list of processes with sound", status)?;
-    let mut list: Vec<AudioObjectID> = vec![0; size as usize / size_of::<AudioObjectID>()];
-    if list.is_empty() {
-        return Ok(Vec::new());
-    }
+    let mut list: Vec<AudioObjectID> = vec![0; size as usize / size_of::<AudioObjectID>() + NEWCOMERS];
     let mut size = u32::try_from(mem::size_of_val(list.as_slice())).unwrap_or(u32::MAX);
     // SAFETY: `list` has room for the `size` bytes the call is told of and takes any bytes as object ids; the address
     // and `size` live for the call, and the property takes no qualifier.
@@ -119,7 +119,7 @@ fn read_objects() -> Result<Vec<Object>, PlatformError> {
         )
     };
     check("listing the processes with sound", status)?;
-    // Fewer than were sized when a process ended in between.
+    // The call says how much of the room it used.
     list.truncate(size as usize / size_of::<AudioObjectID>());
     Ok(list.into_iter().filter_map(read_object).collect())
 }
