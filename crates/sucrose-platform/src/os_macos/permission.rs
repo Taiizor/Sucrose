@@ -10,7 +10,7 @@ use std::{
 };
 
 use block2::{Block, RcBlock};
-use objc2::{rc::autoreleasepool, runtime::Bool};
+use objc2::rc::autoreleasepool;
 use objc2_core_foundation::{CFDictionary, CFString};
 
 use crate::{Permission, PermissionState};
@@ -24,7 +24,7 @@ type Preflight = unsafe extern "C" fn(&CFString, *const CFDictionary) -> c_int;
 
 /// `void TCCAccessRequest(CFStringRef service, CFDictionaryRef options, void (^)(Boolean granted))`: shows the question
 /// where the person has not answered it, and calls the block on a queue of its own.
-type Request = unsafe extern "C" fn(&CFString, *const CFDictionary, &Block<dyn Fn(Bool)>);
+type Request = unsafe extern "C" fn(&CFString, *const CFDictionary, &Block<dyn Fn(u8)>);
 
 #[derive(Clone, Copy)]
 struct Functions {
@@ -104,10 +104,11 @@ pub(super) fn request(permission: Permission, done: Box<dyn FnOnce(bool) + Send>
     // A block can be called through a shared reference only, so the closure that runs once lies behind a lock that
     // nobody else holds.
     let done = Mutex::new(Some(done));
-    let answered = RcBlock::new(move |granted: Bool| {
+    // `Boolean` of CoreFoundation is an unsigned byte, read as one: any value but 0 is a yes.
+    let answered = RcBlock::new(move |granted: u8| {
         let done = done.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(done) = done {
-            done(granted.as_bool());
+            done(granted != 0);
         }
     });
     autoreleasepool(|_| {
