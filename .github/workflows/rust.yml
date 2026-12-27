@@ -440,8 +440,11 @@ jobs:
       # an hour (runs 51847276534 and 51877372415): there the display was on and the desktop gone. SUCROSE_DESKTOP_CHECK in
       # the steps below looks for that before each test, says it in a warning and tries to bring the desktop back
       # (desktop_in_front in apps/sucrose/tests/common/macos.rs); display.txt of the engine evidence says what the system did.
+      # The same step looks for the sound: "Test" already plays a tone (tests/macos_reads.rs of sucrose-platform), and an
+      # image without a default output device plays nothing. There the audio daemon is started again once.
       - name: Keep the display on (macOS)
         if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 5
         shell: bash
         run: |
           pmset -g | grep -E 'displaysleep|^ *sleep' || true
@@ -450,6 +453,14 @@ jobs:
           nohup caffeinate -d -i > /dev/null 2>&1 &
           sleep 1
           pmset -g assertions | grep -E 'PreventUserIdleDisplaySleep|caffeinate' || true
+          devices=$(system_profiler SPAudioDataType || true)
+          printf '%s\n' "$devices"
+          if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then
+            echo "macos audio: no default output device, the audio daemon is started again"
+            sudo killall coreaudiod || true
+            sleep 5
+            system_profiler SPAudioDataType || true
+          fi
       # --no-fail-fast: one failing test binary no longer hides the later ones. On macOS the variable asks
       # tests/macos_main_thread.rs of sucrose-platform for its checks with a second, virtual display (06-11).
       # The time limit: from 06-26 on the macOS legs run the service tests of apps/sucrose here as well, each with a real
@@ -1100,8 +1111,8 @@ jobs:
       # where matrix.audio_tap is true: first the five tests of crates/sucrose-sysinfo/tests/macos_audio.rs, then the
       # service tests, the two of the global volume on the legs with the full engine set only. All are in these files and
       # in no other step, run by their exact names with the checks of the step above. A failed tap test does not keep the
-      # service tests from running. An image without a default output device plays nothing: the audio daemon is started
-      # again once, and a leg that still names none is run again by hand.
+      # service tests from running. An image without a default output device plays nothing: "Keep the display on" has
+      # started the audio daemon again there, and a leg that still names none is run again by hand.
       - name: macOS audio tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 45
@@ -1116,14 +1127,8 @@ jobs:
           devices=$(system_profiler SPAudioDataType)
           printf '%s\n' "$devices"
           if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then
-            sudo killall coreaudiod || true
-            sleep 5
-            devices=$(system_profiler SPAudioDataType)
-            printf '%s\n' "$devices"
-            if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then
-              echo "::error::macos audio: no output device on this image"
-              exit 1
-            fi
+            echo "::error::macos audio: no output device on this image"
+            exit 1
           fi
           tests=(
             # The wallpaper's own sound on every engine that plays sound, and afplay as another program
