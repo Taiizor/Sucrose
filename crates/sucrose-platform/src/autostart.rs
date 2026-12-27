@@ -523,6 +523,41 @@ mod tests {
         assert_ne!(BUNDLED_AGENT_FILE, format!("{LAUNCH_AGENT_LABEL}.plist"));
     }
 
+    /// A folder of its own below the temporary folder, removed when dropped.
+    struct Scratch(PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_login_file_names_the_app_it_belongs_to() {
+        let named = "\t<key>AssociatedBundleIdentifiers</key>\n\t<string>dev.sucrose.Sucrose</string>\n";
+        let exe = Path::new("/Applications/Sucrose.app/Contents/MacOS/sucrose");
+        let other = Path::new("/Applications/Other.app/Contents/MacOS/sucrose");
+        let file = entry_text(EntryKind::LaunchAgent, exe).expect("a usable path");
+
+        assert_eq!(file.matches(named).count(), 1, "{file}");
+        assert_eq!(file.matches("AssociatedBundleIdentifiers").count(), 1, "{file}");
+        assert!(
+            !bundled_agent_plist(BUNDLED_AGENT_LABEL).contains("AssociatedBundleIdentifiers"),
+            "the agent inside the app belongs to it already"
+        );
+
+        // A file written before the key is still the entry, also one that stands in for the login item.
+        let scratch = Scratch(std::env::temp_dir().join(format!("sucrose-autostart-named-{}", std::process::id())));
+        let older = file.replacen(named, "", 1);
+        let stand_in = older.replacen("<plist", &format!("{STAND_IN_MARK}<plist"), 1);
+        for (what, text) in [("plain", &older), ("stand-in", &stand_in), ("new", &file)] {
+            write_entry_text(EntryKind::LaunchAgent, &scratch.0, text).expect("written");
+            let found = |exe| entry_state(EntryKind::LaunchAgent, &scratch.0, exe).entry_present;
+            assert!(found(exe), "{what}: the entry of this program");
+            assert!(!found(other), "{what}: not the entry of another program");
+        }
+    }
+
     #[test]
     fn the_bundled_agent_names_the_program_inside_the_bundle_and_the_login_flag() {
         assert_eq!(BUNDLED_AGENT_FILE, format!("{BUNDLED_AGENT_LABEL}.plist"));
