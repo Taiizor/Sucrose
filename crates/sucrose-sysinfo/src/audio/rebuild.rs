@@ -32,13 +32,28 @@ const STOOD: Duration = Duration::from_secs(10);
 const RAPID_REBUILDS: usize = 2;
 /// How long after a call that hung has returned the next build comes.
 const AFTER_STUCK: Duration = Duration::from_secs(30);
-/// The least time between two builds that exact zeros ask for.
-const ZERO_BUILD_EVERY: Duration = Duration::from_secs(60);
+/// The least time between two builds that exact zeros ask for, by how many in a row brought no sound back.
+const ZERO_WAITS: [Duration; 7] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
+/// Where in [`ZERO_WAITS`] the wait stands at most once sound was heard or a program began to play: 20 s.
+const ZERO_WAIT_AFTER_SOUND: usize = 2;
+/// Sound this soon after a build for zeros shows that the tap before was deaf and the Mac was not silent: a new tap hears
+/// a program that plays from its first buffer (06-PROBE.md d_tap_hears).
+const HEARD_AT_ONCE: Duration = Duration::from_secs(1);
 /// The wall clock ran this much further than the monotonic one (which stands while a Mac sleeps): the Mac slept.
 const WAKE_GAP: Duration = Duration::from_secs(5);
 /// Exact zeros or no buffer for this long, and the programs that play are asked for. A tap that was killed with its
 /// process leaves a working successor (06-PROBE.md d_tap_kill is `hears`), so the first time waits as long.
-const QUIET_BEFORE_ASKING: Duration = Duration::from_secs(5);
+const QUIET_BEFORE_ASKING: Duration = Duration::from_secs(2);
+/// How long until they are asked for again while it stays quiet.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
 /// The turn of the supervisor while the bands move, and at rest.
 const BUSY_TURN: Duration = Duration::from_millis(20);
 const REST_TURN: Duration = Duration::from_millis(250);
@@ -181,9 +196,16 @@ pub(crate) struct Rebuild {
     /// How many changes in a row met a tap that had not stood for [`STOOD`].
     rapid: usize,
     clocks: Option<(SystemTime, Instant)>,
-    /// The playing processes the last build for exact zeros was asked with, and when.
-    asked: Option<BTreeSet<u32>>,
-    asked_at: Option<Instant>,
+    /// The processes that played at the last look.
+    playing: BTreeSet<u32>,
+    /// When the build is due that exact zeros ask for.
+    zeros: Option<Instant>,
+    /// When the last build for zeros was ordered, and how many in a row brought no sound back.
+    zeros_built: Option<Instant>,
+    fruitless: usize,
+    /// Whether the build that runs was for zeros alone, and until when sound proves it right once it stands.
+    for_zeros: bool,
+    proof: Option<Instant>,
 }
 
 /// What the supervisor keeps of the samples: the visualizer and where it has read the ring.
@@ -272,8 +294,12 @@ impl Rebuild {
             built_at: None,
             rapid: 0,
             clocks: None,
-            asked: None,
-            asked_at: None,
+            playing: BTreeSet::new(),
+            zeros: None,
+            zeros_built: None,
+            fruitless: 0,
+            for_zeros: false,
+            proof: None,
         }
     }
 
@@ -296,12 +322,22 @@ impl Rebuild {
                 }
             }
             TapEvent::Zeros { playing } => self.zeros(&playing, now),
-            TapEvent::Heard => self.asked = None,
+            TapEvent::Heard => {
+                self.zeros = None;
+                if self.proof.take().is_some_and(|until| now <= until) {
+                    self.fruitless = 0;
+                }
+                self.fruitless = self.fruitless.min(ZERO_WAIT_AFTER_SOUND);
+            }
             TapEvent::Built => {
                 self.up = true;
                 self.failures = 0;
                 self.retry = None;
-                self.built_at = Some(now);
+                if std::mem::take(&mut self.for_zeros) {
+                    self.proof = Some(now + HEARD_AT_ONCE);
+                } else {
+                    self.built_at = Some(now);
+                }
             }
             TapEvent::Failed => {
                 self.up = false;
@@ -338,25 +374,25 @@ impl Rebuild {
         });
     }
 
-    /// Exact zeros while `playing` have running output: one build for a set of programs, another one when a new program
-    /// plays or sound was heard in between, and never two within a minute. A wallpaper that plays silence and a paused
-    /// player cost one build this way.
+    /// Exact zeros while `playing` have running output. Two things look like this: programs that are silent with an open
+    /// output, and a tap that went deaf, which macOS 26 brings about when a program hands over its sound late once
+    /// (06-PROBE.md d_tap_hears). Only a new tap tells them apart. So one is built at once, and while the builds bring no
+    /// sound the next one waits longer each time ([`ZERO_WAITS`]). A Mac on which nothing plays asks for none.
     fn zeros(&mut self, playing: &[u32], now: Instant) {
-        if playing.is_empty() {
+        // The answer to a question about a tap that was torn down meanwhile.
+        if !self.up {
             return;
         }
-        let new = self
-            .asked
-            .as_ref()
-            .is_none_or(|asked| playing.iter().any(|process| !asked.contains(process)));
-        let recently = self
-            .asked_at
-            .is_some_and(|at| now.saturating_duration_since(at) < ZERO_BUILD_EVERY);
-        if new && !recently {
-            self.asked = Some(playing.iter().copied().collect());
-            self.asked_at = Some(now);
-            self.signal(now);
+        let playing: BTreeSet<u32> = playing.iter().copied().collect();
+        if playing.iter().any(|process| !self.playing.contains(process)) {
+            self.fruitless = self.fruitless.min(ZERO_WAIT_AFTER_SOUND);
         }
+        self.playing = playing;
+        self.zeros = (!self.playing.is_empty()).then(|| {
+            self.zeros_built.map_or(now, |at| {
+                now.max(at + ZERO_WAITS[self.fruitless.min(ZERO_WAITS.len() - 1)])
+            })
+        });
     }
 
     /// The next step that is due; asked again after a [`Step::TearDown`], it gives the [`Step::Build`] that follows.
@@ -364,15 +400,23 @@ impl Rebuild {
         if self.stuck || self.hold.is_some_and(|until| now < until) {
             return None;
         }
-        if ![self.signalled, self.retry].iter().flatten().any(|at| now >= *at) {
+        let due = |at: Option<Instant>| at.is_some_and(|at| now >= at);
+        let changed = due(self.signalled) || due(self.retry);
+        if !changed && !due(self.zeros) {
             return None;
         }
         if self.up {
             self.up = false;
             return Some(Step::TearDown);
         }
+        self.for_zeros = !changed;
+        if self.for_zeros {
+            self.zeros_built = Some(now);
+            self.fruitless = self.fruitless.saturating_add(1);
+        }
         self.signalled = None;
         self.retry = None;
+        self.zeros = None;
         self.hold = None;
         Some(Step::Build)
     }
@@ -525,8 +569,8 @@ struct Running {
     stuck: Option<u64>,
     /// How many buffers with sound had come at the last turn.
     heard: u64,
-    /// Since when nothing was heard.
-    quiet_since: Instant,
+    /// When the programs that play are asked for, if nothing is heard until then.
+    ask_at: Instant,
 }
 
 impl Running {
@@ -557,7 +601,7 @@ impl Running {
             rebuild: Rebuild::new(now),
             stuck: None,
             heard: sink.heard(),
-            quiet_since: now,
+            ask_at: now + QUIET_BEFORE_ASKING,
         })
     }
 
@@ -568,7 +612,7 @@ impl Running {
             match report {
                 Report::Event(event) => {
                     if event == TapEvent::Built {
-                        self.quiet_since = now;
+                        self.ask_at = now + QUIET_BEFORE_ASKING;
                         // What changed after the build had read it and before its listeners stood told nobody.
                         let _ = self.orders.send(Order::Check);
                     }
@@ -590,14 +634,11 @@ impl Running {
         let heard = sink.heard();
         if heard != self.heard {
             self.heard = heard;
-            self.quiet_since = now;
+            self.ask_at = now + QUIET_BEFORE_ASKING;
             self.rebuild.on(TapEvent::Heard, now);
         }
-        if self.rebuild.is_up()
-            && self.stuck.is_none()
-            && now.saturating_duration_since(self.quiet_since) >= QUIET_BEFORE_ASKING
-        {
-            self.quiet_since = now;
+        if self.rebuild.is_up() && self.stuck.is_none() && now >= self.ask_at {
+            self.ask_at = now + ASK_AGAIN;
             let _ = self.orders.send(Order::Playing);
         }
         while let Some(step) = self.rebuild.due(now) {
@@ -794,36 +835,102 @@ mod tests {
         assert_eq!(steps(&mut rebuild, start + secs(3)), [Step::TearDown, Step::Build]);
     }
 
-    #[test]
-    fn zeros_ask_for_one_rebuild_while_the_same_programs_play() {
+    /// What a Mac does in one second, asked once more in the moment in which a tap was built (`true`): whether the tap
+    /// hears sound, and which programs have running output.
+    type Second<'a> = &'a dyn Fn(u64, bool) -> (bool, Vec<u32>);
+
+    /// The seconds at which a tap is built for zeros while `length` seconds pass, asked as the supervisor asks.
+    fn zero_builds(length: u64, mac: Second<'_>) -> Vec<u64> {
         let start = Instant::now();
         let mut rebuild = built(start);
-        let zeros = |playing: &[u32]| TapEvent::Zeros {
-            playing: playing.to_vec(),
-        };
-        // Whether a rebuild follows the event told at `at`; it is built at once when it does.
-        let mut asks = |event: TapEvent, at: u64| {
-            rebuild.on(event, start + secs(at));
-            let steps = steps(&mut rebuild, start + secs(at + 1));
-            if steps.is_empty() {
-                return false;
+        let mut ask_at = 2;
+        let mut builds = Vec::new();
+        for second in 0..length {
+            let now = start + secs(second);
+            let (sound, playing) = mac(second, false);
+            if sound {
+                rebuild.on(TapEvent::Heard, now);
+                ask_at = second + 2;
+            } else if second >= ask_at {
+                rebuild.on(TapEvent::Zeros { playing }, now);
+                ask_at = second + 5;
             }
-            assert_eq!(steps, [Step::TearDown, Step::Build]);
-            rebuild.on(TapEvent::Built, start + secs(at + 1));
-            true
-        };
+            match steps(&mut rebuild, now).as_slice() {
+                [] => {}
+                [Step::TearDown, Step::Build] => {
+                    rebuild.on(TapEvent::Built, now);
+                    // The new tap hears what plays from its first buffer.
+                    if mac(second, true).0 {
+                        rebuild.on(TapEvent::Heard, now + ms(250));
+                    }
+                    ask_at = second + 2;
+                    builds.push(second);
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        builds
+    }
 
-        assert!(!asks(zeros(&[]), 10), "nothing plays, so zeros are right");
-        assert!(asks(zeros(&[7]), 20));
-        assert!(!asks(zeros(&[7]), 90), "the same program plays on");
-        assert!(!asks(zeros(&[]), 100), "it stopped");
-        assert!(!asks(zeros(&[7]), 110), "and it is the same one");
-        assert!(asks(zeros(&[7, 8]), 120), "a new program plays");
-        assert!(!asks(zeros(&[7, 8, 9]), 150), "not twice within a minute");
-        assert!(asks(zeros(&[7, 8, 9]), 190));
-        assert!(!asks(TapEvent::Heard, 200));
-        assert!(!asks(zeros(&[7]), 210), "still within a minute");
-        assert!(asks(zeros(&[7]), 260), "sound was heard in between");
+    #[test]
+    fn a_deaf_tap_is_replaced_within_seconds_every_time() {
+        // Music without a pause; every tap goes deaf after it has heard two seconds of it.
+        let heard = std::cell::Cell::new(0);
+        let builds = zero_builds(60, &|_, fresh| {
+            heard.set(if fresh { 1 } else { heard.get() + 1 });
+            (heard.get() <= 2, vec![7])
+        });
+
+        assert!(builds.first().is_some_and(|first| *first <= 4), "{builds:?}");
+        let gaps: Vec<u64> = builds.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(gaps.iter().all(|gap| (5..=6).contains(gap)), "{gaps:?}");
+        assert!(builds.len() >= 9, "{builds:?}");
+    }
+
+    #[test]
+    fn zeros_that_no_build_ends_are_built_for_less_and_less() {
+        // A program with an open output that is silent for two hours.
+        let builds = zero_builds(7200, &|_, _| (false, vec![7]));
+        assert_eq!(builds.first(), Some(&2));
+        let waits: Vec<u64> = builds.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(waits.is_sorted(), "{waits:?}");
+        assert!(waits.first().is_some_and(|wait| *wait <= 12), "{waits:?}");
+        assert!(waits.iter().skip(6).all(|wait| *wait >= 300), "{waits:?}");
+        assert!(builds.len() <= 32, "{} builds in two hours", builds.len());
+
+        // A Mac on which nothing plays.
+        assert!(zero_builds(7200, &|_, _| (false, Vec::new())).is_empty());
+    }
+
+    #[test]
+    fn sound_that_comes_and_goes_by_itself_costs_a_build_every_20_s_at_most() {
+        // A call in which somebody speaks for five seconds and is silent for five.
+        let builds = zero_builds(3600, &|second, _| (second % 10 < 5, vec![7]));
+        let waits: Vec<u64> = builds.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(waits.iter().skip(2).all(|wait| *wait >= 20), "{waits:?}");
+    }
+
+    #[test]
+    fn a_tap_that_went_deaf_in_a_long_silence_is_replaced_soon_after_the_next_program() {
+        // An hour of a silent program, which leaves the longest wait; then another one plays and the tap hears nothing.
+        let deaf = std::cell::Cell::new(true);
+        let builds = zero_builds(3700, &|second, fresh| {
+            if second < 3600 {
+                return (false, vec![7]);
+            }
+            if fresh {
+                deaf.set(false);
+            }
+            (!deaf.get(), vec![7, 8])
+        });
+
+        let after = builds.iter().find(|second| **second >= 3600).expect("a build");
+        assert!(*after <= 3625, "built at {after}");
+        assert_eq!(
+            builds.iter().filter(|second| **second >= 3600).count(),
+            1,
+            "one was enough"
+        );
     }
 
     #[test]
@@ -1031,6 +1138,35 @@ mod tests {
             "the seat is free when the first thread ended"
         );
         assert!(Seat::take(&SEAT).is_some());
+    }
+
+    #[test]
+    fn the_supervisor_replaces_a_tap_that_went_deaf() {
+        static SEAT: AtomicBool = AtomicBool::new(false);
+        let (built, builds) = mpsc::channel();
+        let capture = Started::new(&SEAT, move |link: Link| {
+            while let Ok(order) = link.orders.recv() {
+                match order {
+                    Order::Build => {
+                        let _ = built.send(Instant::now());
+                        let _ = link.reports.send(Report::Event(TapEvent::Built));
+                        // A moment of the tone, and nothing but zeros from then on.
+                        link.sink.push(&tone(0, 4800), 2);
+                        link.sink.push_silence(4800);
+                    }
+                    Order::Playing => {
+                        let _ = link.reports.send(Report::Event(TapEvent::Zeros { playing: vec![7] }));
+                    }
+                    Order::TearDown | Order::Check => {}
+                }
+            }
+        });
+        let next = || builds.recv_timeout(secs(20)).expect("a build");
+
+        let first = next();
+        let took = next() - first;
+        assert!(took < secs(5), "a tap that hears nothing any more stood for {took:?}");
+        capture.end();
     }
 
     #[test]
