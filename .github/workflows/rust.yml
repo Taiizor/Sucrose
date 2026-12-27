@@ -77,12 +77,16 @@ jobs:
           # audio_tap: the image's Core Audio tap has its proof, the d_tcc_client, d_tap_hears and d_tap_pids lines of
           # 06-PROBE.md (probe run 51989344290): the row of the runner agent counts for a program started from the shell,
           # a tone was heard and a tap of named processes heard them. The tap tests and the volume tests run only there.
+          # app_rows: a permission row, an allowing and a refusing one, counts for the app macOS opened, the d_tcc_client
+          # and d_tap_denied lines of 06-PROBE.md (probe run 51989344290): the row of the opened app's bundle id counts and
+          # a refused tap hears zeros. The app tests of system audio run only there.
           - os: macos-latest
             arch: aarch64
             limit: 120
             engine_tests: full
             gpu_load: none
             audio_tap: true
+            app_rows: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -95,6 +99,7 @@ jobs:
             engine_tests: full
             gpu_load: none
             audio_tap: true
+            app_rows: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -106,6 +111,7 @@ jobs:
             engine_tests: short
             gpu_load: none
             audio_tap: true
+            app_rows: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -642,7 +648,8 @@ jobs:
           mv "$RUNNER_TEMP/app/Sucrose.app" /Applications/Sucrose.app
       # The app is opened as a person opens it and works on the runner's real data folder, its Finder, desktop picture and
       # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1. The test that changes the
-      # app itself has a step of its own below.
+      # app itself has a step of its own below. A test with _refused_ or _allowed_ in its name needs a permission row and
+      # runs in a step of Round D, so this run skips the two words.
       - name: macOS app tests (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 40
@@ -656,7 +663,7 @@ jobs:
           rm -rf target/macos-app
           mkdir -p target/macos-app
           status=0
-          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file || status=1
+          cargo test --workspace --test macos_app -- --ignored --test-threads=1 --nocapture --skip a_login_item_that_starts_nothing_gives_way_to_the_file --skip _refused_ --skip _allowed_ || status=1
           # The engine tests that need the installed app (06-37 on), by their exact names, whatever became of the tests
           # above. Each one has to say that it passed. One of them opens an http address with a domain name, which App
           # Transport Security blocks unless the app's Info.plist allows it (from macOS 14 it blocks http to IP addresses
@@ -741,8 +748,8 @@ jobs:
       # D-079: the LaunchAgent file takes the place of a login item that starts nothing, and stays. launchd starts the item on
       # most runners (not always on the Intel images, cause not known: "login item case=" of the two startup tests above says
       # which it was), so the test makes one that starts nothing: a copy of the app with another word in its LaunchAgent,
-      # signed ad hoc again, stands in /Applications while it runs. It puts the app back and leaves no entry; after it no step
-      # needs Sucrose.app, so a run that is cut off disturbs none.
+      # signed ad hoc again, stands in /Applications while it runs. It puts the app back and leaves no entry. A later step
+      # needs the app (macOS app and system audio, Round D) and checks first that the unchanged one is there.
       - name: macOS login item that starts nothing (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 20
@@ -1222,6 +1229,123 @@ jobs:
       # tests' scratch services go beside them (service-tests/<scratch folder>/Log): those of "Test" as well as of the step
       # above, passed or failed, because a scratch folder stays until the next run of its test. The tracer and the desktop
       # tests have evidence steps of their own.
+      # D-62, D-66: a row that refuses Sucrose.app the Mac's sound, by its bundle id and by the path of its program, for
+      # the first app test below. Only a step of this workflow writes such rows, and only on a hosted runner; the rows of
+      # the shell clients stay as they are. tccd keeps the answer it has read, so it is started anew.
+      - name: Refuse system audio to Sucrose.app (macOS, D-62)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' && matrix.app_rows }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::macos permissions: this is no hosted runner, no row is written"
+            exit 1
+          fi
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+            # A client with a slash is the path of a program, else a bundle id.
+            case "$client" in
+              */*) type=1 ;;
+              *) type=0 ;;
+            esac
+            row="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version,
+              csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+              indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+              VALUES ('kTCCServiceAudioCapture', '$client', $type, 0, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now,
+              NULL, NULL, 'UNUSED', 0);"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$row"
+            sqlite3 -cmd ".timeout 10000" "$user" "$row"
+          done
+          sudo killall tccd || true
+          sleep 12
+          query="SELECT service, client, client_type, auth_value FROM access WHERE service = 'kTCCServiceAudioCapture'
+            ORDER BY client;"
+          echo "rows of the system database (service|client|client_type|auth_value):"
+          sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+          echo "rows of the user database (service|client|client_type|auth_value):"
+          sqlite3 -cmd ".timeout 10000" "$user" "$query"
+      # The real app with the Mac's sound refused and then allowed (06-62), each test by its exact name, each with "1
+      # passed". The installed app has to be the unchanged one: the login item test above puts a changed copy in its place
+      # while it runs. Between the two tests the rows allow, written here once more and not by a shell function, so that
+      # the step shows what it writes. A failing first test does not keep the second from running.
+      - name: macOS app and system audio (Round D)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          SUCROSE_APP_TEST: "1"
+          SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/system-audio
+        run: |
+          if [ "${{ matrix.app_rows }}" != true ]; then
+            echo "macos app: system audio refused left out on this image, a permission row has no effect (06-PROBE.md d_tcc_client, d_tap_denied)"
+            echo "macos app: system audio allowed left out on this image, a permission row has no effect (06-PROBE.md d_tcc_client, d_tap_denied)"
+            exit 0
+          fi
+          caffeinate -u -t 2 || true
+          mkdir -p target/macos-app/system-audio
+          plist=/Applications/Sucrose.app/Contents/Library/LaunchAgents/dev.sucrose.Sucrose.login.plist
+          if codesign --verify --deep --strict /Applications/Sucrose.app && grep -qF -- '<string>--login</string>' "$plist"; then
+            echo "macos app: the installed Sucrose.app is the unchanged one"
+          else
+            echo "macos app: the installed Sucrose.app is changed or gone, it is built again"
+            pkill -9 -f /Applications/Sucrose.app/Contents/MacOS/ || true
+            cargo build --workspace --bins
+            cargo xtask app-bundle --out "$RUNNER_TEMP/app-audio"
+            rm -rf /Applications/Sucrose.app
+            mv "$RUNNER_TEMP/app-audio/Sucrose.app" /Applications/Sucrose.app
+          fi
+          status=0
+          log=target/macos-app/system-audio/refused.log
+          cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture system_audio_refused_leaves_the_theme_silent_and_tells_the_portal 2>&1 | tee "$log" || status=1
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "::error::macos app and system audio (Round D): the refused test has $passed passed, not 1"
+            status=1
+          fi
+          if [ "${{ matrix.audio_tap }}" != true ]; then
+            echo "macos app: system audio allowed left out on this image, the tap has no proof there (06-PROBE.md d_tcc_client, d_tap_hears, d_tap_pids)"
+            exit "$status"
+          fi
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::macos permissions: this is no hosted runner, no row is written"
+            exit 1
+          fi
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+            # A client with a slash is the path of a program, else a bundle id.
+            case "$client" in
+              */*) type=1 ;;
+              *) type=0 ;;
+            esac
+            row="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version,
+              csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+              indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+              VALUES ('kTCCServiceAudioCapture', '$client', $type, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now,
+              NULL, NULL, 'UNUSED', 0);"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$row"
+            sqlite3 -cmd ".timeout 10000" "$user" "$row"
+          done
+          sudo killall tccd || true
+          sleep 12
+          query="SELECT service, client, client_type, auth_value FROM access WHERE service = 'kTCCServiceAudioCapture'
+            ORDER BY client;"
+          echo "rows of the system database (service|client|client_type|auth_value):"
+          sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+          echo "rows of the user database (service|client|client_type|auth_value):"
+          sqlite3 -cmd ".timeout 10000" "$user" "$query"
+          log=target/macos-app/system-audio/allowed.log
+          cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture system_audio_allowed_moves_the_page_with_the_sound_of_the_mac 2>&1 | tee "$log" || status=1
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+          if [ "$passed" -ne 1 ]; then
+            echo "::error::macos app and system audio (Round D): the allowed test has $passed passed, not 1"
+            status=1
+          fi
+          exit "$status"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}
         shell: bash

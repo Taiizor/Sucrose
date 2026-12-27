@@ -12,7 +12,11 @@
 //! `macos_desktop.rs`.
 //!
 //! `a_login_item_that_starts_nothing_gives_way_to_the_file` puts a changed copy of the app in `/Applications` for a
-//! while. rust.yml leaves it out of the run above and gives it a step of its own after the last test that needs the app.
+//! while. rust.yml leaves it out of the run above and gives it a step of its own. A later step needs the app again (the
+//! system audio tests of 06-62) and checks that the unchanged one is installed before it runs them.
+//!
+//! A test with `_refused_` or `_allowed_` in its name needs a row in macOS's permission database that only rust.yml
+//! writes, on a hosted runner; the run above skips these two words.
 
 #![cfg(target_os = "macos")]
 // What they saw is printed for the CI log (`--nocapture`).
@@ -26,6 +30,8 @@ use std::{
     os::unix::fs::MetadataExt as _,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
+    process::{Child, Command},
+    sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -33,15 +39,28 @@ use std::{
 use common::{
     log_instant, log_span,
     macos::{
-        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, evidence_dir,
-        launch_services, refuse_outside_ci, run_tool, send_signal, wait_seen,
+        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, connected_renderer,
+        crashes, evidence_dir, free_developer_port, launch_services, page_value, process_table, program_name,
+        refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
+    readings::names_a_portal_that_left,
+    write_tone_wav,
 };
-use serde_json::Value;
-use sucrose_ipc::portal::{PortalEvent, PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome};
+use serde_json::{Value, json};
+use sucrose_ipc::{
+    connect,
+    portal::{
+        Launch, LaunchReply, PermissionCause, PermissionsView, PortalEvent, PortalPage, PortalRequest, SettingChange,
+        StartupInfo, StartupMode, UseOutcome,
+    },
+    protocol::ToService,
+    service_endpoint_for,
+};
 use sucrose_platform::{
     autostart::{BUNDLED_AGENT_FILE, BUNDLED_AGENT_LABEL, LAUNCH_AGENT_LABEL, LOGIN_FLAG, entry_stands_in},
-    current_uid, user_temp_dir,
+    current_uid,
+    macos::{WindowEntry, window_server_windows},
+    user_temp_dir,
 };
 
 /// The lines of the three processes that can be told of a second open.
@@ -74,10 +93,15 @@ fn end_the_portal_of_the_opening(app: &AppUnderTest) {
 
 /// Makes the tone video the wallpaper and waits until a renderer runs it.
 fn use_the_theme(app: &mut AppUnderTest) {
+    use_in_the_app(app, APP_THEME);
+}
+
+/// Makes the theme in the library folder `folder` the wallpaper and waits until a renderer runs it.
+fn use_in_the_app(app: &mut AppUnderTest, folder: &str) {
     let used = app.session(
-        "Use the tone video",
+        &format!("Use the theme {folder}"),
         Some(PortalRequest::Use {
-            folder: APP_THEME.to_owned(),
+            folder: folder.to_owned(),
         }),
         |event| matches!(event, PortalEvent::UseResult { .. }),
     );
@@ -105,7 +129,7 @@ fn use_the_theme(app: &mut AppUnderTest) {
         }
     });
     match running {
-        Ok(renderers) => println!("macos app: renderer {renderers:?} plays the tone video"),
+        Ok(renderers) => println!("macos app: renderer {renderers:?} plays the theme {folder}"),
         Err(problem) => app.fail(problem),
     }
 }
@@ -1548,4 +1572,490 @@ fn the_temp_cleaning_leaves_the_service_reachable() {
         )
     });
     app.passed();
+}
+
+// The sound of the Mac (06-62). The two tests with a permission row run only in the step of rust.yml that writes the row
+// (their names carry _refused_ and _allowed_, which the run of the whole file skips); no test writes, changes or removes
+// a row. What differs on a Mac: the app is opened by macOS and reads its own row (06-PROBE.md d_tcc_client names it by
+// its bundle id), macOS tells a running program nothing new after a row changed (d_preflight_live `stale`), so rust.yml
+// starts the permission service anew between the two, and CEF draws in software, so its page can take long to come. The
+// tone is `afplay`'s, another program; the log lines and the page's values are printed, never what a media session says.
+
+/// The web theme of the fixtures whose page keeps every Audio group it is handed in `window.__calls`.
+const AUDIO_THEME: &str = "audio";
+
+/// What the page was handed last: how many Audio groups so far, the length of each of its three spectra, the highest
+/// band of them and its keys, without the values a media session filled in.
+const LAST_AUDIO: &str = "(() => { const calls = window.__calls || []; if (!calls.length) { return null; } \
+    const audio = calls[calls.length - 1].payload; const bands = [audio.Data, audio.DataLeft, audio.DataRight]; \
+    return { calls: calls.length, lengths: bands.map((band) => band.length), \
+    highest: Math.max(0, ...bands.flat()), keys: Object.keys(audio) }; })()";
+
+/// Every key of the Audio group beside the three spectra. `State` belongs to the media session, whose values are not
+/// asserted: the runner may or may not count `afplay` as one.
+const MEDIA_KEYS: [&str; 24] = [
+    "State",
+    "Title",
+    "Artist",
+    "Subtitle",
+    "AlbumTitle",
+    "AlbumArtist",
+    "SourceAppId",
+    "TrackNumber",
+    "MediaType",
+    "PlaybackRate",
+    "PropsValid",
+    "RepeatMode",
+    "ShuffleEnabled",
+    "PlaybackMode",
+    "AlbumTrackCount",
+    "ThumbnailString",
+    "PlaybackState",
+    "EndTime",
+    "Position",
+    "StartTime",
+    "LastPlayingFileTime",
+    "PositionSetFileTime",
+    "MaxSeekTime",
+    "MinSeekTime",
+];
+
+/// How long the app, its renderer and the CEF page may take on a hosted Mac that draws in software, in seconds.
+const AUDIO_PAGE_LIMIT: u64 = 120;
+
+/// The programs that show macOS's questions (as `macos_engines.rs` looks for them).
+const QUESTION_OWNERS: [&str; 3] = ["SecurityAgent", "CoreAuthUI", "UserNotificationCenter"];
+
+/// Another program that plays a 440 Hz tone, ended when dropped.
+struct Tone(Child);
+
+impl Tone {
+    /// `afplay` playing `wav`.
+    fn play(wav: &Path) -> Self {
+        Self(Command::new("/usr/bin/afplay").arg(wav).spawn().expect("afplay starts"))
+    }
+}
+
+impl Drop for Tone {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The app with the audio theme in its library, set to play Web themes with CEF behind a free developer port; the port,
+/// and a tone file of ten minutes, more than a test lasts.
+fn audio_app(test: &'static str) -> (AppUnderTest, u16, PathBuf) {
+    let app = AppUnderTest::new(test, evidence_dir());
+    let port = free_developer_port();
+    let path = app.data.join("Setting").join("Sucrose.json");
+    let mut settings: Value =
+        serde_json::from_slice(&fs::read(&path).expect("the seeded settings")).expect("the settings are JSON");
+    settings["Engine"] = json!({ "Web": "CefSharpLive", "DeveloperPort": port });
+    fs::write(
+        &path,
+        serde_json::to_vec_pretty(&settings).expect("the settings encode"),
+    )
+    .expect("the settings can be written");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("web-themes")
+        .join(AUDIO_THEME);
+    let theme = app.data.join("Library").join(AUDIO_THEME);
+    fs::create_dir_all(&theme).expect("the theme folder can be made");
+    for entry in fs::read_dir(&fixture).expect("the fixture theme") {
+        let entry = entry.expect("a file of the fixture theme");
+        fs::copy(entry.path(), theme.join(entry.file_name())).expect("the fixture theme can be copied");
+    }
+    let wav = app.data.join("tone.wav");
+    write_tone_wav(&wav, 600);
+    (app, port, wav)
+}
+
+/// What the Audio group last handed to the page behind `port`, as soon as `wanted` holds for it.
+fn page_audio(port: u16, what: &str, seconds: u64, wanted: impl Fn(&Value) -> bool) -> Result<Value, String> {
+    wait_seen(what, seconds, || match page_value(port, LAST_AUDIO) {
+        Ok(audio) if !audio.is_null() && wanted(&audio) => Ok(audio),
+        Ok(audio) => Err(format!("the page holds {audio}")),
+        Err(problem) => Err(problem),
+    })
+}
+
+/// How many Audio groups the page was handed, by what [`page_audio`] read.
+fn calls(audio: &Value) -> u64 {
+    audio["calls"].as_u64().unwrap_or(0)
+}
+
+/// The highest band of the three spectra, -1 where the value does not say.
+fn highest(audio: &Value) -> f64 {
+    audio["highest"].as_f64().unwrap_or(-1.0)
+}
+
+/// Records a failure unless `audio` is silence with every key of the group: 128 zeros in each of the three spectra.
+fn check_silence(app: &mut AppUnderTest, audio: &Value) {
+    let keys: Vec<&str> = audio["keys"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let missing: Vec<&str> = MEDIA_KEYS.into_iter().filter(|key| !keys.contains(key)).collect();
+    println!(
+        "macos app: the refused page: calls={} lengths={} highest={} keys={} missing={missing:?}",
+        calls(audio),
+        audio["lengths"],
+        highest(audio),
+        keys.len()
+    );
+    app.check(audio["lengths"] == json!([128, 128, 128]), || {
+        format!("not 128 bands in each spectrum: {audio}")
+    });
+    app.check(highest(audio) == 0.0, || format!("the refused page hears: {audio}"));
+    app.check(missing.is_empty(), || format!("keys are missing: {missing:?}"));
+}
+
+/// Whether a view holds that the person refused the Mac's sound.
+fn says_refused(view: &PermissionsView) -> bool {
+    view.causes.contains(&PermissionCause::SystemAudioDenied)
+}
+
+/// Connects as the Portal, sends `request` and reads until a view of the permissions that `wanted` holds for; returns
+/// every view seen until then. The app's own Portal has to be ended first. Returns once the service saw the connection
+/// end.
+fn permission_views(
+    app: &mut AppUnderTest,
+    what: &str,
+    request: PortalRequest,
+    wanted: fn(&PermissionsView) -> bool,
+) -> Vec<PermissionsView> {
+    let seen = app.session(
+        what,
+        Some(request),
+        move |event| matches!(event, PortalEvent::Permissions(view) if wanted(view)),
+    );
+    let views: Vec<PermissionsView> = match seen {
+        Ok(events) => events
+            .into_iter()
+            .filter_map(|event| match event {
+                PortalEvent::Permissions(view) => Some(view),
+                _ => None,
+            })
+            .collect(),
+        Err(problem) => {
+            app.fail(problem);
+            Vec::new()
+        }
+    };
+    println!("macos app: {what}: the views of the permissions {views:?}");
+    app.wait_portal_left();
+    views
+}
+
+/// The stable id of the monitor that shows the audio theme, asked as the Portal.
+fn audio_monitor(app: &mut AppUnderTest) -> Option<String> {
+    let seen = app.session("the monitors", None, |_| true);
+    app.wait_portal_left();
+    let events = seen.map_err(|problem| app.fail(problem)).ok()?;
+    events.into_iter().find_map(|event| match event {
+        PortalEvent::Welcome { runtime, .. } => runtime
+            .displays
+            .into_iter()
+            .find(|display| display.theme.as_deref() == Some(AUDIO_THEME))
+            .map(|display| display.monitor_id),
+        _ => None,
+    })
+}
+
+/// The on-screen windows of the programs that show macOS's questions.
+fn question_windows() -> Vec<(String, WindowEntry)> {
+    process_table()
+        .into_iter()
+        .filter(|(_, _, program)| QUESTION_OWNERS.contains(&program_name(program)))
+        .flat_map(|(pid, _, program)| {
+            let name = program_name(&program).to_owned();
+            window_server_windows(pid)
+                .into_iter()
+                .filter(|window| window.onscreen)
+                .map(move |window| (name.clone(), window))
+        })
+        .collect()
+}
+
+/// Asks the running service to open the Portal on `page`, as a launcher does, and asks again for up to 10 s while the
+/// answer names a Portal that has left.
+fn open_portal_page(app: &mut AppUnderTest, page: PortalPage) {
+    let asked = wait_seen("Portal for the page", 10, || {
+        let endpoint = service_endpoint_for(None).map_err(|error| error.to_string())?.name;
+        let (sender, answer) = mpsc::channel();
+        thread::spawn(move || {
+            let reply = connect(&endpoint).and_then(|mut connection| {
+                connection.send(&ToService::Launch(Launch::OpenPortal { page: Some(page) }))?;
+                connection.recv::<LaunchReply>()
+            });
+            let _ = sender.send(reply.map_err(|error| error.to_string()));
+        });
+        let reply = answer.recv_timeout(Duration::from_secs(30));
+        println!("macos app: the request for the Portal's {page:?} page was answered {reply:?}");
+        match reply {
+            Ok(Ok(reply @ (LaunchReply::Opened | LaunchReply::PortalRunning { .. })))
+                if !names_a_portal_that_left(&reply, &app.pids(Program::Portal)) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    });
+    if let Err(problem) = asked {
+        app.fail(problem);
+    }
+}
+
+/// The real Portal, pictured on the Library as `library` and, where `general` names one, on the General page scrolled to
+/// its end, where the Sound group stands above the Library group; then the Portal is ended.
+fn picture_the_portal(app: &mut AppUnderTest, library: &str, general: Option<&str>) {
+    open_portal_page(app, PortalPage::Library);
+    let Some(portal) = app.portal_window(60) else {
+        app.fail("no Portal window to picture");
+        return;
+    };
+    // The window is there before the service has told it what it shows.
+    thread::sleep(Duration::from_secs(5));
+    app.screenshot(library);
+    if let Some(general) = general {
+        open_portal_page(app, PortalPage::General);
+        thread::sleep(Duration::from_secs(3));
+        let window = window_server_windows(portal).into_iter().find(|window| {
+            window.layer == 0 && window.onscreen && window.bounds[2] > 300.0 && window.bounds[3] > 200.0
+        });
+        match window {
+            Some(window) => {
+                let [left, top, width, height] = window.bounds;
+                let at = ((left + width * 0.65) as i32, (top + height * 0.6) as i32);
+                // Where macOS lets the fixture post no events (`access=false`), the picture shows the top of the page.
+                let mut fixture = Fixture::start();
+                let answer = fixture.expect(&format!("scroll {} {} -5000", at.0, at.1), "scrolled");
+                println!("macos app: the General page scrolled to its end: {answer}");
+                thread::sleep(Duration::from_secs(2));
+            }
+            None => app.fail("the Portal's window is gone from the General page"),
+        }
+        app.screenshot(general);
+    }
+    app.end_portal();
+}
+
+#[test]
+#[ignore = "needs a row that refuses Sucrose.app the Mac's sound; rust.yml writes it and runs this test by its exact name"]
+fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
+    const DENIED: &str = "permission system-audio state=denied";
+    let (mut app, port, wav) = audio_app("system_audio_refused_leaves_the_theme_silent_and_tells_the_portal");
+    let _tone = Tone::play(&wav);
+    let earlier: BTreeSet<u32> = question_windows().iter().map(|(_, window)| window.number).collect();
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, AUDIO_THEME);
+    if let Err(problem) = app.wait_service_log(DENIED, 60) {
+        app.fail(problem);
+    }
+    // The page is handed silence at every reading while the tone plays: two seconds of readings more say so.
+    let silent = page_audio(port, "an Audio group in the page", AUDIO_PAGE_LIMIT, |_| true).and_then(|first| {
+        let from = calls(&first);
+        page_audio(port, "20 more Audio groups", 60, |audio| calls(audio) >= from + 20)
+    });
+    match silent {
+        Ok(audio) => check_silence(&mut app, &audio),
+        Err(problem) => app.fail(problem),
+    }
+    // A question of macOS would be a window of another program. The window server has to list the renderer's own window,
+    // or an empty list would say nothing.
+    let renderer = connected_renderer(&app.service_log());
+    app.check(
+        renderer.is_some_and(|pid| !window_server_windows(pid).is_empty()),
+        || format!("the window server lists no window of the renderer {renderer:?}"),
+    );
+    let raised: Vec<(String, WindowEntry)> = question_windows()
+        .into_iter()
+        .filter(|(_, window)| !earlier.contains(&window.number))
+        .collect();
+    println!("macos app: questions of macOS since the app was opened: {raised:?}");
+    app.check(raised.is_empty(), || format!("macOS asks the person: {raised:?}"));
+
+    let views = permission_views(
+        &mut app,
+        "the cause while the theme runs",
+        PortalRequest::ReadPermissions,
+        says_refused,
+    );
+    app.check(views.iter().any(says_refused), || {
+        format!("the Portal is not told the refusal: {views:?}")
+    });
+    match audio_monitor(&mut app) {
+        Some(monitor) => {
+            let request = PortalRequest::RemoveWallpaper {
+                monitor_id: Some(monitor),
+            };
+            let views = permission_views(&mut app, "after the theme is removed", request, |view| {
+                !says_refused(view)
+            });
+            app.check(views.last().is_some_and(|view| !says_refused(view)), || {
+                format!("the cause stays without the theme: {views:?}")
+            });
+        }
+        None => app.fail("no monitor shows the audio theme"),
+    }
+
+    // The theme runs again, and the real Portal shows the banner and the note.
+    use_in_the_app(&mut app, AUDIO_THEME);
+    let views = permission_views(
+        &mut app,
+        "the cause when the theme runs again",
+        PortalRequest::ReadPermissions,
+        says_refused,
+    );
+    app.check(views.iter().any(says_refused), || {
+        format!("the refusal is not told again: {views:?}")
+    });
+    picture_the_portal(
+        &mut app,
+        "system-audio-refused-banner.png",
+        Some("system-audio-refused-note.png"),
+    );
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+    app.passed();
+    println!("macos app: system audio refused state=denied page=silent cause=SystemAudioDenied cleared=yes");
+}
+
+#[test]
+#[ignore = "needs a row that allows Sucrose.app the Mac's sound; rust.yml writes it and runs this test by its exact name"]
+fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
+    const GRANTED: &str = "permission system-audio state=granted";
+    let (mut app, port, wav) = audio_app("system_audio_allowed_moves_the_page_with_the_sound_of_the_mac");
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, AUDIO_THEME);
+    if let Err(problem) = app.wait_service_log(GRANTED, 60) {
+        app.fail(problem);
+    }
+    // The page is there before the tone starts, so that the time to the first band is the sound's, not the renderer's.
+    if let Err(problem) = page_audio(port, "an Audio group in the page", AUDIO_PAGE_LIMIT, |_| true) {
+        app.fail(problem);
+    }
+    let tone = Tone::play(&wav);
+    let started = Instant::now();
+    match page_audio(port, "a band above 0", 10, |audio| highest(audio) > 0.0) {
+        Ok(audio) => println!(
+            "macos app: the allowed page: highest={} after {} ms of the tone",
+            highest(&audio),
+            started.elapsed().as_millis()
+        ),
+        Err(problem) => app.fail(problem),
+    }
+    drop(tone);
+    let ended = Instant::now();
+    match page_audio(port, "the bands at rest", 5, |audio| highest(audio) == 0.0) {
+        Ok(_) => println!(
+            "macos app: the allowed page: at rest {} ms after the tone",
+            ended.elapsed().as_millis()
+        ),
+        Err(problem) => app.fail(problem),
+    }
+    let views = permission_views(
+        &mut app,
+        "the permissions while allowed",
+        PortalRequest::ReadPermissions,
+        |_| true,
+    );
+    app.check(!views.is_empty() && !views.iter().any(says_refused), || {
+        format!("an allowed Sucrose is told as refused, or nothing is told: {views:?}")
+    });
+    app.check(
+        !app.service_log().contains("permission system-audio state=denied"),
+        || "the service read a refusal".to_owned(),
+    );
+    picture_the_portal(&mut app, "system-audio-allowed.png", None);
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+
+    // Killed and opened again: the new processes read the row, and the tap of the old one is no obstacle.
+    app.end_all();
+    let _tone = Tone::play(&wav);
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    match page_audio(port, "a band above 0 after the kill", AUDIO_PAGE_LIMIT, |audio| {
+        highest(audio) > 0.0
+    }) {
+        Ok(audio) => println!(
+            "macos app: the allowed page after the kill: highest={}",
+            highest(&audio)
+        ),
+        Err(problem) => app.fail(problem),
+    }
+    // Only the lines of this start: the kill above can reach a renderer before its service, which then calls it crashed.
+    let log = app.service_log();
+    let crashed = crashes(
+        log.rfind("the service is starting")
+            .map_or(log.as_str(), |at| &log[at..]),
+    );
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+    app.passed();
+    println!("macos app: system audio allowed state=granted bands=move audio_cause=none after_kill=move");
+}
+
+/// What `plutil` reads from the property list at `path`, strings files among them.
+fn property_list(path: &Path) -> Result<Value, String> {
+    let file = path.to_string_lossy();
+    let (lint, said) = run_tool("/usr/bin/plutil", &["-lint", &file]);
+    if !lint {
+        return Err(format!("plutil -lint {file}: {said}"));
+    }
+    let (read, json) = run_tool("/usr/bin/plutil", &["-convert", "json", "-o", "-", &file]);
+    if !read {
+        return Err(format!("plutil -convert {file}: {json}"));
+    }
+    serde_json::from_str(&json).map_err(|error| format!("{file} as JSON: {error}: {json}"))
+}
+
+#[test]
+#[ignore = "reads the installed Sucrose.app; rust.yml runs it with the app tests on the macOS runners"]
+fn the_bundle_says_why_it_listens_in_25_languages() {
+    refuse_outside_ci();
+    let contents = Path::new(APP).join("Contents");
+    let info = property_list(&contents.join("Info.plist")).unwrap_or_else(|problem| panic!("{problem}"));
+    let usage: Vec<&String> = info
+        .as_object()
+        .into_iter()
+        .flat_map(|keys| keys.keys())
+        .filter(|key| key.ends_with("UsageDescription"))
+        .collect();
+    assert!(!usage.is_empty(), "Info.plist has no usage text: {info}");
+
+    let mut languages: Vec<PathBuf> = fs::read_dir(contents.join("Resources"))
+        .expect("the Resources of the app")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "lproj"))
+        .collect();
+    languages.sort();
+    let mut problems = Vec::new();
+    for folder in &languages {
+        match property_list(&folder.join("InfoPlist.strings")) {
+            Ok(strings) => {
+                for key in &usage {
+                    if strings[key.as_str()].as_str().is_none_or(str::is_empty) {
+                        problems.push(format!("{}: no {key}", folder.display()));
+                    }
+                }
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+    assert_eq!(languages.len(), 25, "{languages:?}");
+    println!(
+        "macos app: usage texts languages={} keys={}",
+        languages.len(),
+        usage.len()
+    );
 }
