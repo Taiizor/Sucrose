@@ -6104,19 +6104,6 @@ fn every_data_group_reaches_a_web_theme(test: &str, scratch: &str, engine_settin
         return;
     }
 
-    // Silence, a refusal and an open question give the page the same keys: only the service says what macOS answered.
-    #[cfg(target_os = "macos")]
-    {
-        const READ: &str = "permission system-audio state=";
-        let log = wait_for_service_log(&service, "the sound permission being read", |log| log.contains(READ));
-        let states: Vec<&str> = log.lines().filter(|line| line.contains(READ)).collect();
-        eprintln!("{test}: {states:?}");
-        assert!(
-            states.iter().all(|line| line.contains("state=granted")),
-            "the service does not read the row of the permission step: {states:?}"
-        );
-    }
-
     #[cfg(target_os = "macos")]
     if engine_name == "WebKit" {
         turns_green_on_every_display(test, &service);

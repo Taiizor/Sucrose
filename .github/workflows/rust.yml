@@ -1049,11 +1049,11 @@ jobs:
           sqlite3 -cmd ".timeout 10000" "$user" "$query"
       # The service tests of apps/sucrose that waited for the system data of macOS (Round D), and those that read every data
       # group in a page on CEF and on WKWebView (the CEF one also measures the service meanwhile: the line "macos system
-      # measurement service ..."), each by its exact name, with the checks of the step before. Those two listen to the
-      # Mac's sound, so they run behind the permission step above and only when that went well: without its row the service
-      # would ask macOS's question there, which nobody answers and which would stand over the steps after it (06-61).
-      # Three play on the legs with the full engine set only: the Heavy resume on mpv, the Heavy pause on the OS web view
-      # and the four-group page on CEF. They are in these two files and in no other.
+      # measurement service ..."), each by its exact name, with the checks of the step before. No page of these tests asks
+      # for the sound, so the service does not read that permission and none of them needs a row of the permission step
+      # above (run 52053885639); the app tests of system audio prove it. Three play on the legs with the full engine set
+      # only: the Heavy resume on mpv, the Heavy pause on the OS web view and the four-group page on CEF. They are in these
+      # two files and in no other.
       - name: macOS service tests on system data (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 40
@@ -1082,9 +1082,7 @@ jobs:
             a_download_threshold_pauses_the_wallpaper
             # The Remote and Virtual rules, with copies of the test fixture under the names of listed programs
             a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper
-          )
-          # The nine system groups in a page of both web engines
-          listening=(
+            # The nine system groups in a page of both web engines
             every_data_group_reaches_a_web_theme_on_cef
             every_data_group_reaches_a_web_theme_on_the_os_web_view
           )
@@ -1093,12 +1091,6 @@ jobs:
             a_heavy_pause_suspends_a_web_theme_on_webview2
             system_data_reaches_a_web_theme_on_cef
           )
-          rows="${{ steps.permission-rows.outcome }}"
-          if [ "$rows" = success ]; then
-            tests+=("${listening[@]}")
-          else
-            echo "macos system data: the two pages that listen are left out, the permission step before ended as '$rows'"
-          fi
           if [ "${{ matrix.engine_tests }}" = full ]; then
             tests+=("${full_only[@]}")
           fi
