@@ -5,13 +5,18 @@ mod common;
 
 use std::{cell::RefCell, collections::BTreeSet, path::Path, time::Duration};
 
-use common::readings::{
-    DriftSeek, FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS, STEPS_ONCE_SECONDS, STEPS_SECONDS,
-    clock_steps, clocks_in_step, devtools_end_problem, kept_its_time, launch_services_entries,
-    may_be_ended_for_the_desktop, names_a_portal_that_left, native_fullscreen_sticks, next_look,
-    no_portal_is_connected, nothing_started, programs_of_the_space_shown, queued_sync_problem, run_each, same_steps,
-    says_pause_changed, step_of, sync_problem, went_by,
+use common::{
+    log_instant,
+    readings::{
+        AFTER_FIRST_PICTURE, DriftSeek, FEW_FRAMES_FPS, LOOKS_APART, STEP_MS, STEPS, STEPS_LONG_SECONDS,
+        STEPS_ONCE_SECONDS, STEPS_SECONDS, clock_steps, clocks_in_step, devtools_end_problem, first_picture_line,
+        first_pictures, kept_its_time, launch_services_entries, looks_begin, may_be_ended_for_the_desktop,
+        names_a_portal_that_left, native_fullscreen_sticks, next_look, no_portal_is_connected, nothing_started,
+        programs_of_the_space_shown, queued_sync_problem, run_each, same_steps, says_pause_changed, step_of,
+        sync_problem, went_by,
+    },
 };
+use sucrose_core::settings::EngineType;
 use sucrose_engine::sync::{Follower, SyncAction, frame_period};
 use sucrose_ipc::{portal::LaunchReply, protocol::ClockTick};
 
@@ -250,6 +255,71 @@ fn ten_looks_cover_a_whole_step() {
 /// The step a picture shows `ms` after the steps began.
 fn step_at(ms: u64) -> usize {
     usize::try_from(ms / u64::from(STEP_MS)).expect("a small number") % STEPS.len()
+}
+
+#[test]
+fn each_first_picture_line_is_one_its_engine_logs() {
+    for (engine, source) in [
+        (EngineType::MpvPlayerLive, "sucrose-engine-mpv/src/macos.rs"),
+        (EngineType::VlcPlayerLive, "sucrose-engine-vlc/src/player.rs"),
+        (EngineType::NebulaLive, "sucrose-engine-avf/src/player/macos.rs"),
+        (EngineType::XavierLive, "sucrose-engine-gif/src/engine.rs"),
+        (EngineType::VexanaLive, "sucrose-engine-gif/src/engine.rs"),
+    ] {
+        let line = first_picture_line(engine).unwrap_or_else(|| panic!("no line for {engine:?}"));
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates").join(source);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {source}: {error}"));
+        assert!(
+            text.contains(&format!("\"{line}\"")),
+            "{source} no longer logs '{line}'"
+        );
+    }
+    // The web engines say when a page is loaded, which says nothing about a picture.
+    assert_eq!(first_picture_line(EngineType::CefSharpLive), None);
+    assert_eq!(first_picture_line(EngineType::WebViewLive), None);
+}
+
+#[test]
+fn the_first_pictures_are_read_from_each_renderers_log() {
+    // The two mpv renderers of run 52053885639, cut down; the theme was applied at 05:37:40.
+    let renderer = |first: &str| {
+        format!(
+            "2026-12-27T05:37:40.718908Z  INFO sucrose::render: engine started engine=\"Mpv\"\n\
+             2026-12-27T{first}Z  INFO sucrose_engine_mpv::macos: mpv rendered first frame width=1920\n\
+             2026-12-27T05:37:58.000000Z  INFO sucrose_engine_mpv::macos: mpv rendered first frame width=1920\n"
+        )
+    };
+    let logs = [renderer("05:37:46.745611"), renderer("05:37:47.327976")];
+    let applied = log_instant("2026-12-27T05:37:40.000000Z").expect("an instant");
+    let line = "mpv rendered first frame";
+    let found = first_pictures(&logs, line, applied).expect("both drew");
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (found, expected) in found.iter().zip([6.745_611, 7.327_976]) {
+        assert!((found - expected).abs() < 1e-6, "{found} for {expected}");
+    }
+    // One renderer that has drawn nothing yet, or has no log yet.
+    let silent = "2026-12-27T05:37:40.718908Z  INFO sucrose::render: engine started engine=\"Mpv\"\n".to_owned();
+    assert_eq!(first_pictures(&[logs[0].clone(), silent], line, applied), None);
+    assert_eq!(first_pictures(&[String::new(), logs[1].clone()], line, applied), None);
+    // Applied before midnight, drawn after it.
+    let late = log_instant("2026-12-27T23:59:58.000000Z").expect("an instant");
+    let next_day = ["2026-12-28T00:00:03.000000Z  INFO imp: mpv rendered first frame\n".to_owned()];
+    let found = first_pictures(&next_day, line, late).expect("drawn");
+    assert!((found[0] - 5.0).abs() < 1e-6, "{found:?}");
+}
+
+#[test]
+fn the_looks_wait_for_the_later_first_picture() {
+    let floor = Duration::from_secs(8);
+    // The floor where the first pictures came early, one even before the applying was answered, or no engine logs one.
+    assert_eq!(looks_begin(floor, &[]), floor);
+    assert_eq!(looks_begin(floor, &[-0.1, 1.8]), floor);
+    assert_eq!(looks_begin(floor, &[4.9, 5.0]), floor);
+    // Run 52053885639: the later picture came at 7.3 s, and a look at 8 s still showed it.
+    let later = Duration::from_secs_f64(7.3) + AFTER_FIRST_PICTURE;
+    assert_eq!(looks_begin(floor, &[6.7, 7.3]), later);
+    assert_eq!(looks_begin(floor, &[7.3, 6.7]), later);
+    assert!(AFTER_FIRST_PICTURE >= Duration::from_secs(3));
 }
 
 #[test]

@@ -56,8 +56,9 @@ use common::{
     },
     process_alive,
     readings::{
-        DriftSeek, LOOKS_APART, clock_steps, clocks_in_step, kept_its_time, names_a_portal_that_left, next_look,
-        queued_sync_problem, run_each, same_steps, says_pause_changed, sync_problem, went_by,
+        DriftSeek, LOOKS_APART, clock_steps, clocks_in_step, first_picture_line, first_pictures, kept_its_time,
+        looks_begin, names_a_portal_that_left, next_look, queued_sync_problem, run_each, same_steps,
+        says_pause_changed, sync_problem, went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
     wait_until_gone, write_video_theme,
@@ -3796,7 +3797,22 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
     let started_at = time_of_day();
     let shown = on_both_displays(fixture, &stage, engine);
     let folder = shot_folder(&stage.service.dir);
-    thread::sleep(Duration::from_secs(8).saturating_sub(started.elapsed()));
+    // The looks begin 8 s after the theme was applied, or later where a display drew its first picture late: in run
+    // 52053885639 on macos-15-intel mpv's software renderer drew it 0.7 s before sample 0, which still showed it.
+    let drawn = first_picture_line(engine.engine_type).map_or_else(Vec::new, |line| {
+        wait_until(
+            &format!("first picture of {name} on both displays ('{line}' in each renderer's log)"),
+            PICTURE_LIMIT,
+            || {
+                let logs: Vec<String> = shown
+                    .iter()
+                    .map(|(_, _, renderer)| stage.slot_log(renderer.slot))
+                    .collect();
+                first_pictures(&logs, line, started_at).ok_or_else(|| logs.join("\n"))
+            },
+        )
+    });
+    thread::sleep(looks_begin(Duration::from_secs(8), &drawn).saturating_sub(started.elapsed()));
 
     let mut samples: Vec<[usize; 2]> = Vec::new();
     let mut taken: Vec<[f64; 2]> = Vec::new();
@@ -3809,6 +3825,12 @@ fn shares_one_time_base(fixture: &mut Fixture, engine: &Engine) {
         let before = time_of_day();
         capture_both(&paths);
         taken.push([before, time_of_day()]);
+        if sample == 0 {
+            println!(
+                "macos engines: {name}: first pictures {drawn:.2?} s and sample 0 {:.2} s after the theme was applied",
+                log_span(started_at, before)
+            );
+        }
         samples.push([0, 1].map(|at| {
             step_seen(&paths[at], &shown[at].1)
                 .unwrap_or_else(|| panic!("{name}: sample {sample} shows no step, see {}", paths[at].display()))

@@ -9,9 +9,10 @@ use std::{
 };
 
 use serde_json::Value;
+use sucrose_core::settings::EngineType;
 use sucrose_ipc::portal::LaunchReply;
 
-use super::log_span;
+use super::{log_instant, log_span};
 
 /// The eight colours of the step videos and pictures, each shown for [`STEP_MS`]: the corners of the cube from 60 to 190,
 /// which no conversion of a video moves near another one or near black. `stepColours` of
@@ -123,6 +124,43 @@ pub fn next_look(last: Duration, now: Duration) -> Duration {
         due += step;
     }
     due
+}
+
+/// How long after the later first picture of two displays the looks at them may begin. A software renderer that has just
+/// begun to draw still shows the first step of its file and catches up: in run 52053885639 on macos-15-intel a look 0.7 s
+/// after mpv's later first picture showed step 0 on that display, beside step 5 on the other.
+pub const AFTER_FIRST_PICTURE: Duration = Duration::from_secs(3);
+
+/// The line a renderer of `engine` logs when it has drawn the first picture of a file, or `None` for the web engines,
+/// whose `page loaded` says nothing about a picture.
+pub fn first_picture_line(engine: EngineType) -> Option<&'static str> {
+    match engine {
+        EngineType::MpvPlayerLive => Some("mpv rendered first frame"),
+        EngineType::VlcPlayerLive => Some("vlc first frame"),
+        EngineType::NebulaLive => Some("avfoundation first frame"),
+        EngineType::XavierLive | EngineType::VexanaLive => Some("gif first frame presented"),
+        _ => None,
+    }
+}
+
+/// How many seconds after `applied`, a [`log_instant`], each renderer of `logs` first logged `line`; `None` while one of
+/// them has not.
+pub fn first_pictures(logs: &[String], line: &str, applied: f64) -> Option<Vec<f64>> {
+    logs.iter()
+        .map(|log| {
+            let first = log.lines().find(|text| text.contains(line)).and_then(log_instant)?;
+            Some(log_span(applied, first))
+        })
+        .collect()
+}
+
+/// When the looks at a theme on two displays begin, counted from when it was applied: `floor`, and no sooner than
+/// [`AFTER_FIRST_PICTURE`] after each of `drawn`, the seconds [`first_pictures`] gives.
+pub fn looks_begin(floor: Duration, drawn: &[f64]) -> Duration {
+    drawn
+        .iter()
+        .map(|at| Duration::from_secs_f64(at.max(0.0)) + AFTER_FIRST_PICTURE)
+        .fold(floor, Duration::max)
 }
 
 /// In how many of `samples` both displays show the same step.
