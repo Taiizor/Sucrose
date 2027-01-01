@@ -267,7 +267,7 @@ fn info_plist(version: &str, build: &str) -> String {
 
 /// The usage texts of `Info.plist`: the keys of `xtask/locales/infoplist.yml` this build has a feature for. A text for a
 /// permission nothing asks for is left out.
-const INFO_TEXTS: &[&str] = &["NSAudioCaptureUsageDescription"];
+pub(crate) const INFO_TEXTS: &[&str] = &["NSAudioCaptureUsageDescription"];
 
 /// Further folder names a language's texts are written under too, as (folder, locale), where macOS did not pick the
 /// folder of its code. None: 06-PROBE.md `d_lproj` has `de`, `zh-Hans` and `nb` picked on all four images.
@@ -1045,13 +1045,65 @@ mod tests {
         assert!(carries_identifier(plist));
     }
 
+    /// The ten questions macOS may put in Sucrose's name, each with its English words (06-UI-SPEC, D-65 (7)), in the
+    /// order of the file.
+    const QUESTIONS: [(&str, &str); 10] = [
+        (
+            "NSAudioCaptureUsageDescription",
+            "Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. It doesn't record or keep the sound.",
+        ),
+        (
+            "NSInputMonitoringUsageDescription",
+            "Sucrose passes your key presses to an interactive wallpaper that asks for them. Nothing you type is stored or sent.",
+        ),
+        (
+            "NSMicrophoneUsageDescription",
+            "Sucrose gives the microphone to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the sound.",
+        ),
+        (
+            "NSCameraUsageDescription",
+            "Sucrose gives the camera to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the picture.",
+        ),
+        (
+            "NSLocalNetworkUsageDescription",
+            "Sucrose opens web addresses on your local network, such as a home automation panel, when a wallpaper uses one.",
+        ),
+        (
+            "NSDesktopFolderUsageDescription",
+            "Sucrose reads the wallpapers in your library when you keep it in your Desktop folder.",
+        ),
+        (
+            "NSDocumentsFolderUsageDescription",
+            "Sucrose reads the wallpapers in your library when you keep it in your Documents folder.",
+        ),
+        (
+            "NSDownloadsFolderUsageDescription",
+            "Sucrose reads the wallpapers in your library when you keep it in your Downloads folder.",
+        ),
+        (
+            "NSRemovableVolumesUsageDescription",
+            "Sucrose reads the wallpapers in your library when you keep it on a removable drive.",
+        ),
+        (
+            "NSNetworkVolumesUsageDescription",
+            "Sucrose reads the wallpapers in your library when you keep it on a network drive.",
+        ),
+    ];
+
     #[test]
-    fn only_texts_with_a_feature_are_in_the_plist() {
-        let plist = info_plist("1.2.3", "1.2.3.4");
-        assert!(plist.contains("<key>NSAudioCaptureUsageDescription</key>"));
-        assert!(!plist.contains("NSMicrophoneUsageDescription"));
-        assert!(!plist.contains("NSCameraUsageDescription"));
+    fn every_text_has_its_feature_and_the_helper_has_none() {
+        assert_eq!(INFO_TEXTS, QUESTIONS.map(|(key, _)| key));
+
+        let plan = sample();
+        let plist = text_of(&plan, "Contents/Info.plist");
+        for key in INFO_TEXTS {
+            assert!(plist.contains(&format!("<key>{key}</key>")), "{key}");
+        }
         assert_eq!(plist.matches("UsageDescription</key>").count(), INFO_TEXTS.len());
+
+        // CEF's helper app asks nothing in its own name.
+        let helper = text_of(&plan, &format!("{HELPER_IN}/Contents/Info.plist"));
+        assert!(!helper.contains("UsageDescription"), "{helper}");
     }
 
     #[test]
@@ -1066,7 +1118,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bundle_says_in_every_language_why_it_listens() {
+    fn the_bundle_says_in_every_language_why_it_asks() {
         let plan = sample();
         let strings: Vec<&str> = plan
             .texts
@@ -1076,6 +1128,7 @@ mod tests {
             .collect();
         assert_eq!(strings.len(), 25 + FURTHER_FOLDERS.len(), "{strings:?}");
         let texts = info_texts();
+        let english = strings_file(&texts["en"]);
         for language in language::ALL {
             let folder = if language.locale() == "zh" {
                 "zh-Hans"
@@ -1084,7 +1137,18 @@ mod tests {
             };
             let file = text_of(&plan, &format!("Contents/Resources/{folder}.lproj/InfoPlist.strings"));
             assert_eq!(file, strings_file(&texts[language.locale()]), "{folder}");
-            assert!(file.contains("Sucrose"), "{folder}: {file}");
+            let lines: Vec<&str> = file.lines().collect();
+            assert_eq!(lines.len(), QUESTIONS.len(), "{folder}: {file}");
+            for (line, (key, _)) in lines.iter().zip(QUESTIONS) {
+                assert!(line.starts_with(&format!("\"{key}\" = \"")), "{folder}: {line}");
+                assert!(line.contains("Sucrose"), "{folder}: {line}");
+                if language.locale() != "en" {
+                    assert!(
+                        !english.lines().any(|other| other == *line),
+                        "{folder} is English: {line}"
+                    );
+                }
+            }
         }
         for (folder, locale) in FURTHER_FOLDERS {
             let file = text_of(&plan, &format!("Contents/Resources/{folder}.lproj/InfoPlist.strings"));
@@ -1095,13 +1159,9 @@ mod tests {
 
         let plist = text_of(&plan, "Contents/Info.plist");
         assert_eq!(value_of(plist, "CFBundleDevelopmentRegion"), Some("en"));
-        assert_eq!(
-            value_of(plist, "NSAudioCaptureUsageDescription"),
-            Some(
-                "Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. \
-It doesn't record or keep the sound."
-            )
-        );
+        for (key, words) in QUESTIONS {
+            assert_eq!(value_of(plist, key), Some(words), "{key}");
+        }
     }
 
     #[test]

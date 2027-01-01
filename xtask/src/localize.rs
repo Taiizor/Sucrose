@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use sha2::{Digest, Sha256};
 use sucrose_core::language;
 
+use crate::app_bundle::INFO_TEXTS;
 use crate::workspace_root;
 
 /// What one conversion target reads and writes: the legacy resource folders, the key filter and the output folder.
@@ -384,6 +385,11 @@ fn info_texts_of(text: &str) -> InfoTexts {
             (language.locale(), texts)
         })
         .collect()
+}
+
+/// What is wrong with the texts of the questions.
+fn info_problems(_text: &str) -> Vec<String> {
+    vec!["not looked at".to_owned()]
 }
 
 /// `--extract-branch-strings`: reads the lock screen texts of the 25 languages from the pinned commit and writes [`BRANCH_FILE`].
@@ -1864,6 +1870,99 @@ de:\n  \"NSFirst\": \"Das erste\"\n  \"NSSecond\": \"\"\n";
             assert_eq!(texts["NSFirst"], first, "{}", language.locale());
             assert_eq!(texts["NSSecond"], "Sucrose's second", "{}", language.locale());
         }
+    }
+
+    /// Whole texts for the questions, as the file writes them: every language of Sucrose with every key.
+    fn whole_info_texts() -> String {
+        language::ALL
+            .iter()
+            .map(|language| {
+                let lines: String = INFO_TEXTS
+                    .iter()
+                    .map(|key| format!("  \"{key}\": \"{} {key}\"\n", language.locale()))
+                    .collect();
+                format!("{}:\n{lines}", language.locale())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_info_texts_are_whole_in_every_language() {
+        assert_eq!(parse_branch_file(INFO_FILE).len(), language::ALL.len());
+        assert_eq!(info_problems(INFO_FILE), Vec::<String>::new());
+        assert_eq!(info_problems(&whole_info_texts()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_hole_in_the_info_texts_is_a_problem() {
+        let whole = whole_info_texts();
+        let line = |lang: &str, key: &str| format!("  \"{key}\": \"{lang} {key}\"\n");
+        let [first, second, third] = [
+            "NSAudioCaptureUsageDescription",
+            "NSInputMonitoringUsageDescription",
+            "NSMicrophoneUsageDescription",
+        ];
+        // Each hole alone, with the language and, where one is meant, the key that its report has to name.
+        let german = whole.find("de:\n").expect("German");
+        let greek = whole.find("el:\n").expect("Greek");
+        let cases: [(&str, String, &[&str]); 9] = [
+            (
+                "a missing language",
+                format!("{}{}", &whole[..german], &whole[greek..]),
+                &["de", "has no section"],
+            ),
+            (
+                "an unknown language",
+                format!("{whole}zh-Hans:\n{}", line("zh-Hans", first)),
+                &["zh-Hans", "not a language"],
+            ),
+            ("a language twice", format!("{whole}fr:\n"), &["fr", "twice"]),
+            (
+                "a key twice",
+                whole.replace(&line("fr", first), &line("fr", first).repeat(2)),
+                &["fr", first, "twice"],
+            ),
+            (
+                "a missing text",
+                whole.replace(&line("it", second), ""),
+                &["it", second, "is missing"],
+            ),
+            (
+                "an empty text",
+                whole.replace(&line("ja", third), &format!("  \"{third}\": \" \"\n")),
+                &["ja", third, "empty"],
+            ),
+            (
+                "an unknown key",
+                whole.replace("ko:\n", "ko:\n  \"NSNothingUsageDescription\": \"x\"\n"),
+                &["ko", "NSNothingUsageDescription", "not a key"],
+            ),
+            (
+                "a still English text",
+                whole.replace(&line("pl", first), &format!("  \"{first}\": \"en {first}\"\n")),
+                &["pl", first, "English"],
+            ),
+            (
+                "a quote that ends the text early",
+                whole.replace(&line("tr", first), &format!("  \"{first}\": \"say \"this\" now\"\n")),
+                &["line", "not understood"],
+            ),
+        ];
+        for (what, text, named) in cases {
+            assert_ne!(text, whole, "{what}: the hole is there");
+            let found = info_problems(&text);
+            assert!(
+                found
+                    .iter()
+                    .any(|problem| named.iter().all(|part| problem.contains(part))),
+                "{what}: {found:?}"
+            );
+        }
+        assert_eq!(
+            info_problems(&whole.replace("\n", "\r\n")),
+            Vec::<String>::new(),
+            "a CRLF checkout"
+        );
     }
 
     #[test]
