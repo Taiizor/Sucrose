@@ -388,6 +388,7 @@ The edge cases of the round, each with the test or the real-Mac row that covers 
 - wheel steps in line and pixel units: `slow_wheel_steps_add_up_to_whole_pixels`; RM-138.
 - a Finder not running or not answering: `without_finders_answer_the_close_guess_stays`, `a_finder_that_does_not_answer_is_left_alone_for_ten_seconds`; RM-153.
 - a page that asks twice before macOS answered: `two_requests_before_the_answer_ask_once_and_both_are_answered`.
+- a sound output with a microphone of its own: macOS asks for the microphone with the first sound, and the Mac is silent until the answer (D-093; 06-PROBE.md, "The sound output and the microphone (06-72)"); the app tests run with the question answered (rust.yml); RM-167.
 - a Mac with no microphone or no camera: the page gets the browser's answer for a missing device, `perm_allowed_capture_reaches_a_page_on_cef`, `capture_allowed_in_the_app_reaches_the_page`; RM-157.
 - a device that a page calls with its own scripts: flagged: not covered (a block of the home network cannot be told there and nothing is shown, D-65 (8)).
 - a folder with non-ASCII letters or a space: `the_arguments_keep_the_spaces_and_letters_of_a_path`; RM-134.

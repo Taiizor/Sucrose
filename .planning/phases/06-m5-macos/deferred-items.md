@@ -241,6 +241,10 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   status: open (RM-149)
   **What:** 06-67: read in the sources of both engines, not seen. While it is on, other programs' hot keys stop and Sucrose hears no key.
 
+- The built-in player gives up while macOS waits for an answer about the microphone
+  status: open (RM-167)
+  **What:** 06-72: while macOS's question of 06-CONTEXT D-67 stands, no sound output opens. mpv waits and goes on after the answer; AVFoundation shows no picture, so after 8 seconds Sucrose says that macOS's built-in player can't play the video and, after its further starts, leaves the wallpaper off. Seen in CI run 53189167584 (macos-15-intel), where nobody answered. A later round can hold that clock while `AVCaptureDevice` says "not asked" and the output device has an input.
+
 - The privacy policy does not speak of what Round D reads on macOS
   status: open (the maintainer's)
   **What:** the section of `.github/PRIVACY_POLICY.md` about the new app speaks of what is sent, not of what the app reads on the device. Section 2.3 is the C# app's and says the sound is captured through Windows loopback; no line names the tap of the Mac's sound, its process list and table of connections (06-58), or the keys, the microphone and the camera that a web wallpaper gets on macOS.

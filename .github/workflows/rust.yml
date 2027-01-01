@@ -703,6 +703,40 @@ jobs:
       # login items. The test refuses to run without CI=true (GitHub sets it) and SUCROSE_APP_TEST=1. The test that changes the
       # app itself has a step of its own below. A test with _refused_ or _allowed_ in its name needs a permission row and
       # runs in a step of Round D, so this run skips the two words.
+      # An app that may ask for the microphone makes macOS ask with its first sound where the output device has an input too,
+      # as on both Intel images, and no program of the Mac plays until somebody answers (06-PROBE.md, "The sound output and
+      # the microphone (06-72)"). Nobody answers here, so the row stands for a person who said no. Written for the installed
+      # app alone, by this workflow alone (D-62, D-66); the input step writes its own rows later.
+      - name: Answer the microphone question for Sucrose.app (macOS, D-62)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' && matrix.app_rows }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::macos permissions: this is no hosted runner, no row is written"
+            exit 1
+          fi
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          now=$(date +%s)
+          for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+            # A client with a slash is the path of a program, else a bundle id.
+            case "$client" in
+              */*) type=1 ;;
+              *) type=0 ;;
+            esac
+            row="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version,
+              csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+              indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+              VALUES ('kTCCServiceMicrophone', '$client', $type, 0, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now,
+              NULL, NULL, 'UNUSED', 0);"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$row"
+            sqlite3 -cmd ".timeout 10000" "$user" "$row"
+          done
+          sudo killall tccd || true
+          sleep 12
+          sqlite3 -cmd ".timeout 10000" "$user" "SELECT service, client, client_type, auth_value FROM access
+            WHERE service = 'kTCCServiceMicrophone' ORDER BY client;"
       - name: macOS app tests (Round B)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 40

@@ -1070,7 +1070,7 @@ mod tests {
         ),
         (
             "NSMicrophoneUsageDescription",
-            "Sucrose gives the microphone to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the sound.",
+            "Sucrose gives the microphone to a web wallpaper that asks for it. macOS also asks this when a wallpaper plays sound on a device with a microphone, such as a headset; the sound plays whatever you answer. Sucrose itself doesn't record or keep the sound.",
         ),
         (
             "NSCameraUsageDescription",

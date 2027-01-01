@@ -26,6 +26,10 @@ started: first seen in run 53174266354
   found: after `playback ended closing=true` come the join of the render thread, which frees mpv's render context with the GL context current, the join of the event thread and `mpv_terminate_destroy`; each has no limit
   implication: one of the three hung; the log does not say which
 
+- checked: CI run 53189167584, macos-15-intel and macos-26-intel: five renderers with mpv that `the engine did not let go in time` ended
+  found: macOS had a question for the microphone open, and no sound output of the Mac opened or closed (`.planning/phases/06-m5-macos/06-PROBE.md`, "The sound output and the microphone (06-72)"); one of them took a volume change eight minutes late, with `cannot get device latency` of mpv's Core Audio output before it
+  implication: an engine that waits for Core Audio hangs at its end, and the limit of 8 s does its work. Run 53174266354 had no text for that question, so its one hang is not explained by this; a Core Audio that stood still for another reason would look the same
+
 ## Resolution
 
 root_cause: not known

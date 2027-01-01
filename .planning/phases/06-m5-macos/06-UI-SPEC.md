@@ -305,7 +305,7 @@ Shown by macOS inside its own permission prompts, in the system language. **Not 
 |-----|-----------------------|
 | `NSAudioCaptureUsageDescription` | Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. It doesn't record or keep the sound. |
 | `NSInputMonitoringUsageDescription` | Sucrose passes your key presses to an interactive wallpaper that asks for them. Sucrose itself doesn't store or send what you type. |
-| `NSMicrophoneUsageDescription` | Sucrose gives the microphone to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the sound. |
+| `NSMicrophoneUsageDescription` | Sucrose gives the microphone to a web wallpaper that asks for it. macOS also asks this when a wallpaper plays sound on a device with a microphone, such as a headset; the sound plays whatever you answer. Sucrose itself doesn't record or keep the sound. |
 | `NSCameraUsageDescription` | Sucrose gives the camera to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the picture. |
 | `NSLocalNetworkUsageDescription` | Sucrose opens web addresses on your local network, such as a home automation panel, when a wallpaper uses one. |
 | `NSDesktopFolderUsageDescription` | Sucrose reads the wallpapers in your library when you keep it in your Desktop folder. |
