@@ -2,6 +2,8 @@
 //! host tests it. The OS side (`os_macos/foreground.rs`) reads the frontmost application, the window server's list of
 //! windows on screen and the displays; the choice is made here, for the fullscreen and focus rules.
 
+use std::time::{Duration, Instant};
+
 use crate::{
     ForegroundWindow, RectPx,
     geometry::mac::{DisplayGeom, PointRect, pixel_rect, virtual_factor},
@@ -51,6 +53,55 @@ const TOLERANCE: f64 = 1.0;
 /// The application whose windowless presence in front means the desktop is in front.
 const FINDER: &str = "com.apple.finder";
 
+/// What the Finder answered about its focused window, asked through Accessibility.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FinderAnswer {
+    Focused { role: String, subrole: Option<String> },
+    Error(i32),
+    TooLate,
+}
+
+/// What of the Finder has the focus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FinderFocus {
+    Desktop,
+    Window,
+}
+
+pub(crate) fn finder_focus(answer: &FinderAnswer) -> Option<FinderFocus> {
+    let _ = answer;
+    None
+}
+
+pub(crate) fn time_left(elapsed: Duration) -> Option<Duration> {
+    let _ = elapsed;
+    Some(Duration::ZERO)
+}
+
+pub(crate) fn finder_to_ask(front: Option<&Front>, windows: &[Listed], displays: &[DisplayGeom]) -> Option<u32> {
+    let _ = (front, windows, displays);
+    None
+}
+
+pub(crate) struct FinderWatch;
+
+impl FinderWatch {
+    pub(crate) const fn new() -> Self {
+        Self
+    }
+
+    pub(crate) fn look(
+        &mut self,
+        now: impl Fn() -> Instant,
+        ask: impl FnOnce() -> FinderAnswer,
+    ) -> Option<FinderFocus> {
+        let _ = now;
+        finder_focus(&ask())
+    }
+
+    pub(crate) fn elsewhere(&mut self) {}
+}
+
 /// The window in front, one of the frontmost application's own windows that can be seen: the front-most of those that
 /// cover a display, at the ordinary level (0) or above it, else the front-most one of level 0. A fullscreen game draws
 /// above the menu bar at a level of its own (GLFW one above the menu bar, SDL and winit in exclusive mode at the
@@ -64,7 +115,9 @@ pub(crate) fn foreground_of(
     front: Option<&Front>,
     windows: &[Listed],
     displays: &[DisplayGeom],
+    finder: Option<FinderFocus>,
 ) -> Option<ForegroundWindow> {
+    let _ = finder;
     let front = front?;
     let answer = |rect: RectPx, visible: bool| ForegroundWindow {
         rect,
@@ -142,6 +195,8 @@ fn union(one: PointRect, other: PointRect) -> PointRect {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::geometry::mac::monitors_from;
 
@@ -196,7 +251,7 @@ mod tests {
     }
 
     fn seen(windows: &[Listed], displays: &[DisplayGeom]) -> ForegroundWindow {
-        foreground_of(Some(&front("dev.test.app")), windows, displays).expect("an application is in front")
+        foreground_of(Some(&front("dev.test.app")), windows, displays, None).expect("an application is in front")
     }
 
     /// The display of the runners of run 51208480858.
@@ -334,7 +389,7 @@ mod tests {
         // Alone it is no window in front: the application has none.
         let alone = seen(&[panel], &displays);
         assert_eq!((alone.rect, alone.visible), (RectPx::default(), false));
-        assert_eq!(foreground_of(Some(&front(FINDER)), &[panel], &displays), None);
+        assert_eq!(foreground_of(Some(&front(FINDER)), &[panel], &displays, None), None);
     }
 
     #[test]
@@ -351,10 +406,10 @@ mod tests {
                 ..window(APP, 0, whole)
             },
         ];
-        assert_eq!(foreground_of(Some(&finder), &windows, &displays), None);
-        assert_eq!(foreground_of(None, &windows, &displays), None);
+        assert_eq!(foreground_of(Some(&finder), &windows, &displays, None), None);
+        assert_eq!(foreground_of(None, &windows, &displays, None), None);
         let folder = [window(APP, 0, points(100.0, 100.0, 300.0, 200.0))];
-        let open = foreground_of(Some(&finder), &folder, &displays).expect("a Finder window is in front");
+        let open = foreground_of(Some(&finder), &folder, &displays, None).expect("a Finder window is in front");
         assert_eq!((open.class_name.as_str(), open.visible), (FINDER, true));
     }
 
@@ -376,8 +431,260 @@ mod tests {
             pid: APP,
             bundle_id: None,
         };
-        let answer = foreground_of(Some(&unbundled), &windows, &runner()).expect("an application is in front");
+        let answer = foreground_of(Some(&unbundled), &windows, &runner(), None).expect("an application is in front");
         assert_eq!(answer.class_name, "");
+    }
+
+    /// A Finder window that is open on the display of the runners.
+    fn folder() -> [Listed; 1] {
+        [window(APP, 0, points(100.0, 100.0, 300.0, 200.0))]
+    }
+
+    /// The rectangle, visibility and class of what is in front.
+    fn shown(window: Option<ForegroundWindow>) -> Option<(RectPx, bool, String)> {
+        window.map(|window| (window.rect, window.visible, window.class_name))
+    }
+
+    #[test]
+    fn finder_says_itself_whether_the_desktop_has_the_focus() {
+        let displays = runner();
+        let finder = front(FINDER);
+        let its_window = Some((pixels(100, 100, 400, 300), true, FINDER.to_owned()));
+        // With a window open: the desktop with the focus is the desktop, a window with it is that window.
+        let said = |focus| shown(foreground_of(Some(&finder), &folder(), &displays, Some(focus)));
+        assert_eq!(said(FinderFocus::Desktop), None);
+        assert_eq!(said(FinderFocus::Window), its_window);
+        // A window that has the focus and is not listed is still not the desktop.
+        assert_eq!(
+            shown(foreground_of(Some(&finder), &[], &displays, Some(FinderFocus::Window))),
+            Some((RectPx::default(), false, FINDER.to_owned()))
+        );
+        assert_eq!(
+            foreground_of(Some(&finder), &[], &displays, Some(FinderFocus::Desktop)),
+            None
+        );
+        assert_eq!(finder_to_ask(Some(&finder), &folder(), &displays), Some(APP));
+        assert_eq!(finder_to_ask(Some(&finder), &[], &displays), Some(APP));
+
+        // A Finder window that covers a display is the window in front whatever the Finder would say, and is not asked
+        // about; nor is another application, or none at all.
+        let covering = [window(APP, 0, points(0.0, 0.0, 1024.0, 768.0))];
+        assert_eq!(finder_to_ask(Some(&finder), &covering, &displays), None);
+        assert_eq!(
+            shown(foreground_of(
+                Some(&finder),
+                &covering,
+                &displays,
+                Some(FinderFocus::Desktop)
+            )),
+            Some((pixels(0, 0, 1024, 768), true, FINDER.to_owned()))
+        );
+        let other = front("dev.test.app");
+        assert_eq!(finder_to_ask(Some(&other), &folder(), &displays), None);
+        assert_eq!(finder_to_ask(None, &folder(), &displays), None);
+        assert_eq!(
+            shown(foreground_of(
+                Some(&other),
+                &folder(),
+                &displays,
+                Some(FinderFocus::Desktop)
+            )),
+            Some((pixels(100, 100, 400, 300), true, "dev.test.app".to_owned()))
+        );
+    }
+
+    #[test]
+    fn without_finders_answer_the_close_guess_stays() {
+        let displays = runner();
+        let finder = front(FINDER);
+        let guess = |windows: &[Listed]| shown(foreground_of(Some(&finder), windows, &displays, None));
+        assert_eq!(guess(&[]), None, "Finder without a window is the desktop");
+        assert_eq!(
+            guess(&folder()),
+            Some((pixels(100, 100, 400, 300), true, FINDER.to_owned())),
+            "with one it is a window, also where the desktop has the focus"
+        );
+        let below = [window(APP, -2_147_483_603, points(0.0, 0.0, 1024.0, 768.0))];
+        assert_eq!(guess(&below), None, "the desktop's own windows do not count");
+    }
+
+    #[test]
+    fn the_finders_answers_are_read_as_the_probe_saw_them() {
+        let focused = |role: &str, subrole: Option<&str>| FinderAnswer::Focused {
+            role: role.to_owned(),
+            subrole: subrole.map(str::to_owned),
+        };
+        // d_focus_desktop and d_focus_window of 06-PROBE.md, the same on the four images.
+        assert_eq!(finder_focus(&focused("AXScrollArea", None)), Some(FinderFocus::Desktop));
+        assert_eq!(
+            finder_focus(&focused("AXWindow", Some("AXStandardWindow"))),
+            Some(FinderFocus::Window)
+        );
+        // A window of another kind is a window too.
+        assert_eq!(
+            finder_focus(&focused("AXWindow", Some("AXDialog"))),
+            Some(FinderFocus::Window)
+        );
+        // What was not seen says nothing, so the guess stays.
+        for unknown in [
+            focused("AXGroup", None),
+            focused("AXSheet", None),
+            // A refusal (kAXErrorAPIDisabled), a missing attribute (kAXErrorNoValue) and a call that was not answered.
+            FinderAnswer::Error(-25_211),
+            FinderAnswer::Error(-25_212),
+            FinderAnswer::TooLate,
+        ] {
+            assert_eq!(finder_focus(&unknown), None, "{unknown:?}");
+        }
+    }
+
+    #[test]
+    fn the_calls_of_one_look_share_a_quarter_second() {
+        let left = |ms| time_left(Duration::from_millis(ms));
+        assert_eq!(left(0), Some(Duration::from_millis(250)));
+        assert_eq!(left(100), Some(Duration::from_millis(150)));
+        assert_eq!(left(230), Some(Duration::from_millis(20)));
+        assert_eq!(left(231), None);
+        assert_eq!(left(250), None);
+        assert_eq!(left(9_000), None);
+        // Never 0, which macOS reads as its own limit of several seconds.
+        for ms in 0..400 {
+            assert!(left(ms).is_none_or(|left| left >= Duration::from_millis(20)), "{ms}");
+        }
+    }
+
+    /// A clock that the test and the questions move on.
+    struct Clock {
+        start: Instant,
+        passed: Cell<Duration>,
+    }
+
+    impl Clock {
+        fn new() -> Self {
+            Self {
+                start: Instant::now(),
+                passed: Cell::new(Duration::ZERO),
+            }
+        }
+
+        fn now(&self) -> Instant {
+            self.start + self.passed.get()
+        }
+
+        fn wait(&self, ms: u64) {
+            self.passed.set(self.passed.get() + Duration::from_millis(ms));
+        }
+
+        /// Reads the watch once; a question it asks takes `takes` milliseconds. Returns the answer and whether it asked.
+        fn look(&self, watch: &mut FinderWatch, takes: u64, answer: FinderAnswer) -> (Option<FinderFocus>, bool) {
+            let mut asked = false;
+            let focus = watch.look(
+                || self.now(),
+                || {
+                    asked = true;
+                    self.wait(takes);
+                    answer
+                },
+            );
+            (focus, asked)
+        }
+    }
+
+    fn desktop() -> FinderAnswer {
+        FinderAnswer::Focused {
+            role: "AXScrollArea".to_owned(),
+            subrole: None,
+        }
+    }
+
+    #[test]
+    fn a_finder_that_does_not_answer_is_left_alone_for_ten_seconds() {
+        let clock = Clock::new();
+        let mut watch = FinderWatch::new();
+        assert_eq!(clock.look(&mut watch, 250, FinderAnswer::TooLate), (None, true));
+        clock.wait(5_000);
+        assert_eq!(clock.look(&mut watch, 0, desktop()), (None, false));
+        // The Finder leaves the front and comes back: the rest goes on.
+        watch.elsewhere();
+        assert_eq!(clock.look(&mut watch, 0, desktop()), (None, false));
+        clock.wait(4_999);
+        assert_eq!(clock.look(&mut watch, 0, desktop()), (None, false));
+        clock.wait(1);
+        assert_eq!(clock.look(&mut watch, 0, desktop()), (Some(FinderFocus::Desktop), true));
+
+        // An answer is given again for a second after it came, and forgotten when the Finder leaves the front.
+        clock.wait(999);
+        assert_eq!(
+            clock.look(&mut watch, 0, FinderAnswer::TooLate),
+            (Some(FinderFocus::Desktop), false)
+        );
+        clock.wait(1);
+        assert_eq!(clock.look(&mut watch, 0, FinderAnswer::Error(-25_212)), (None, true));
+        assert_eq!(
+            clock.look(&mut watch, 0, desktop()),
+            (None, false),
+            "an error is an answer"
+        );
+        watch.elsewhere();
+        assert_eq!(clock.look(&mut watch, 0, desktop()), (Some(FinderFocus::Desktop), true));
+    }
+
+    /// When each reader of a service reads within a minute, in milliseconds: the sound timer once a second, the
+    /// governor tick 0.4 s after it and `follow_sound` three times within one second.
+    fn readers() -> Vec<u64> {
+        let mut at: Vec<u64> = (0..60)
+            .flat_map(|second| [second * 1_000, second * 1_000 + 400])
+            .collect();
+        at.extend([5_100, 5_500, 5_900]);
+        at.sort_unstable();
+        at
+    }
+
+    /// Runs the three readers over a Finder that takes `takes` milliseconds and answers `answer`; returns each question
+    /// as (start, end) in milliseconds and each answer a reader got.
+    fn a_minute(takes: u64, answer: &FinderAnswer) -> (Vec<(u128, u128)>, Vec<Option<FinderFocus>>) {
+        let clock = Clock::new();
+        let mut watch = FinderWatch::new();
+        let (mut questions, mut seen) = (Vec::new(), Vec::new());
+        for at in readers() {
+            // The readers run on one thread: one that comes while a question is out waits for it.
+            clock.passed.set(clock.passed.get().max(Duration::from_millis(at)));
+            let before = clock.passed.get().as_millis();
+            let (focus, asked) = clock.look(&mut watch, takes, answer.clone());
+            if asked {
+                questions.push((before, clock.passed.get().as_millis()));
+            }
+            seen.push(focus);
+        }
+        (questions, seen)
+    }
+
+    #[test]
+    fn three_readers_share_one_question_a_second_and_one_rest() {
+        let (questions, seen) = a_minute(200, &desktop());
+        // However the seconds are counted, no second holds more than a quarter second of waiting.
+        for &(from, _) in &questions {
+            for from in [from.saturating_sub(999), from, from + 199] {
+                let waited: u128 = questions
+                    .iter()
+                    .map(|&(start, end)| end.min(from + 1_000).saturating_sub(start.max(from)))
+                    .sum();
+                assert!(
+                    waited <= 250,
+                    "{waited} ms within the second from {from}: {questions:?}"
+                );
+            }
+        }
+        assert!((30..=60).contains(&questions.len()), "{questions:?}");
+        assert!(
+            seen.iter().all(|focus| *focus == Some(FinderFocus::Desktop)),
+            "the three see the same"
+        );
+
+        let (questions, seen) = a_minute(250, &FinderAnswer::TooLate);
+        assert!(questions.len() <= 6, "{questions:?}");
+        assert!(questions.iter().all(|&(start, end)| end - start == 250));
+        assert!(seen.iter().all(Option::is_none));
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub(super) fn foreground_window() -> Option<ForegroundWindow> {
     // Once a second while a rule is armed: the pool releases whatever AppKit hands out before the next read.
     autoreleasepool(|_| {
         let front = front()?;
-        foreground_of(Some(&front), &display::on_screen_windows(), &display::displays())
+        foreground_of(Some(&front), &display::on_screen_windows(), &display::displays(), None)
     })
 }
 
