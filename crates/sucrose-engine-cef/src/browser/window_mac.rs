@@ -8,19 +8,27 @@
 //! it the browser, alive.
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
 
+use block2::RcBlock;
 use cef::*;
 use objc2::{
     MainThreadMarker,
     rc::{Retained, autoreleasepool},
+    runtime::{NSObjectProtocol, ProtocolObject},
 };
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowWillCloseNotification};
+use objc2_foundation::{NSDate, NSNotification, NSNotificationCenter, NSPoint, NSRunLoop};
 use sucrose_platform::{
     input::{ClickCounter, HeldButtons, InputEvent, MouseButton},
     macos::wheel_event,
@@ -136,8 +144,9 @@ pub(super) fn start_step() {
 fn view_at(pointer: *mut c_void) -> Option<Retained<NSView>> {
     MainThreadMarker::new()?;
     // SAFETY: main thread (checked above), the only thread that may use a view. The pointer is null, which gives
-    // `None`, or names a live NSView: the surface's engine view, which the renderer keeps until the host is closed, or
-    // the browser's view, which its superview keeps until [`destroy`] removes it, after which nothing asks for it.
+    // `None`, or names a live NSView: the surface's engine view, which the renderer keeps until the host is closed, the
+    // browser's view, which its superview keeps until [`destroy`] removes it, after which nothing asks for it, or the
+    // content view of a DevTools window, which CEF reads from the window at the call and which goes with the window.
     unsafe { Retained::retain(pointer.cast::<NSView>()) }
 }
 
@@ -194,6 +203,50 @@ pub(super) fn devtools_window_info() -> WindowInfo {
         runtime_style: RuntimeStyle::ALLOY,
         window_name: CefString::from("Sucrose DevTools"),
         ..WindowInfo::default()
+    }
+}
+
+/// Tells when the window of a DevTools browser is gone. Chromium puts `-[NSWindow close]` into a task of its own
+/// (`NativeWidgetNSWindowBridge::CloseWindow`), and inside that call, where AppKit posts `NSWindowWillCloseNotification`,
+/// it takes the `Browser` of the window apart. So once a pump call has returned after the notification, both are gone.
+pub(super) struct WindowEnd(Arc<AtomicBool>);
+
+impl WindowEnd {
+    /// Watches the window `browser` lies in; `None` while it has none.
+    pub(super) fn of(browser: &Browser) -> Option<Self> {
+        pooled(|| {
+            // A DevTools browser gives the content view of its own window.
+            let window = browser_view(browser)?.window()?;
+            let closed = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&closed);
+            // The block takes its own observer out: a window closes once.
+            let observer = Rc::new(RefCell::new(None::<Retained<ProtocolObject<dyn NSObjectProtocol>>>));
+            let own = Rc::clone(&observer);
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                seen.store(true, Ordering::SeqCst);
+                if let Some(observer) = own.take() {
+                    // SAFETY: the token is the one `addObserverForName:object:queue:usingBlock:` gave for this block.
+                    unsafe { NSNotificationCenter::defaultCenter().removeObserver((*observer).as_ref()) };
+                }
+            });
+            // SAFETY: the sender is a window, which posts this notification. With no queue the block runs on the posting
+            // thread, which for a window is the main thread, the one this runs on ([`view_at`] gave the view). The center
+            // does not retain the window.
+            let token = unsafe {
+                NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                    Some(NSWindowWillCloseNotification),
+                    Some(&window),
+                    None,
+                    &block,
+                )
+            };
+            observer.replace(Some(token));
+            Some(Self(closed))
+        })
+    }
+
+    pub(super) fn gone(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 

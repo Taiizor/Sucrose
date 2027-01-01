@@ -10,9 +10,10 @@ use windows::Win32::{
     System::LibraryLoader::LoadLibraryW,
     UI::WindowsAndMessaging::{
         DestroyWindow, DispatchMessageW, FindWindowExW, GWL_STYLE, GetClientRect, GetWindowLongPtrW, GetWindowRect,
-        MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, SW_HIDE,
-        SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT, WS_EX_NOACTIVATE, WS_THICKFRAME, WS_VISIBLE,
+        IsWindow, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
+        SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_QUIT, WS_EX_NOACTIVATE, WS_THICKFRAME,
+        WS_VISIBLE,
     },
 };
 use windows::core::{PCWSTR, w};
@@ -114,6 +115,26 @@ pub(super) fn devtools_window_info() -> WindowInfo {
         ..WindowInfo::default()
     }
     .set_as_popup(cef::sys::HWND(std::ptr::null_mut()), "Sucrose DevTools")
+}
+
+/// Tells when the window of a DevTools browser is gone. Chromium destroys the window in a task of its own after the close
+/// (`HWNDMessageHandler::Close`) and takes the `Browser` of the window apart while it is destroyed.
+pub(super) struct WindowEnd {
+    /// The window's handle as a number: it is only asked about, from any thread.
+    window: usize,
+}
+
+impl WindowEnd {
+    /// Watches the window of `browser`; `None` while it has none.
+    pub(super) fn of(browser: &Browser) -> Option<Self> {
+        let window = browser.host()?.window_handle().0 as usize;
+        (window != 0).then_some(Self { window })
+    }
+
+    pub(super) fn gone(&self) -> bool {
+        // SAFETY: IsWindow takes any value and only says whether it names a window.
+        !unsafe { IsWindow(Some(HWND(self.window as *mut _))) }.as_bool()
+    }
 }
 
 /// The window info of the wallpaper browser: a child of the desktop surface at 0,0, `width` x `height`, created

@@ -7799,6 +7799,7 @@ dependencies = [
 name = "sucrose-engine-cef"
 version = "26.11.22+1"
 dependencies = [
+ "block2 0.6.2",
  "cef",
  "crossbeam-channel",
  "objc2 0.6.5",

@@ -422,7 +422,7 @@ pub enum CloseStep {
 /// How far the close of a [`CefHost`] has come.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CloseProgress {
-    /// How many DevTools windows of the page and of its popups are open.
+    /// How many DevTools windows of the page and of its popups are open ([`devtools_open`]).
     pub devtools: usize,
     /// CEF was asked to close the browser.
     pub asked: bool,
@@ -434,12 +434,22 @@ pub struct CloseProgress {
     pub closed: bool,
 }
 
+/// Whether a DevTools window still holds something of Chromium: its page, or the window after it. CEF says
+/// `OnBeforeClose` once the page is gone. The window closes in a task of its own, before or after that, and only its end
+/// takes Chrome's `Browser` apart (`BrowserWidget::OnNativeWidgetDestroyed`). `window_gone` is `None` for a window nobody
+/// watches; its page alone counts.
+#[must_use]
+pub fn devtools_open(page: bool, window_gone: Option<bool>) -> bool {
+    page || window_gone == Some(false)
+}
+
 /// The next step of the close loop, given how far the close has come and how long it has taken.
 ///
 /// DevTools go first, and CEF does not shut down while a window of them may still go. A DevTools window is a browser window
 /// of Chrome's own, and one that is left when CEF shuts down is taken apart after the services of Chromium it uses: the
-/// renderer crashed in `CefShutdown`, below `Browser::~Browser`, on every macOS leg of run 51877372415. Without DevTools
-/// the browser is closed at once, with no pump call before.
+/// renderer crashed in `CefShutdown`, below `Browser::~Browser`, on every macOS leg of run 51877372415, and once more in
+/// run 53119116036, where only the page was waited for ([`devtools_open`]). Without DevTools the browser is closed at once,
+/// with no pump call before.
 #[must_use]
 pub fn close_step(progress: CloseProgress, elapsed: Duration) -> CloseStep {
     let CloseProgress {
@@ -603,8 +613,8 @@ mod imp {
         Answers, CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, DocumentStart, FocusRequest, Freeze,
         IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, InputEvent, KeyAction, LoadedCallback, PageCallsCallback,
         ProfileLease, Pump, PumpGuard, Repainted, SCRIPT_TIMEOUT, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH,
-        close_step, do_close_answer, document_script, key_action, set_focus_answer, settings_values, utf8, wait_until,
-        window,
+        close_step, devtools_open, do_close_answer, document_script, key_action, set_focus_answer, settings_values,
+        utf8, wait_until, window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -746,40 +756,89 @@ mod imp {
         }
     }
 
+    /// One DevTools window.
+    struct DevToolsWindow {
+        id: i32,
+        /// The browser, until its page is gone.
+        page: Option<Browser>,
+        /// What tells that the window is gone too, once it has been looked up.
+        window: Option<window::WindowEnd>,
+    }
+
     /// The DevTools windows that are open: those of the page, of the popups it opened and of DevTools themselves.
     ///
     /// CEF's own calls do not reach them all. `CloseDevTools` closes the one window that inspects the browser it is called
     /// for, and `HasDevTools` cannot tell whether that window is gone: CEF forgets it in `CloseDevTools`, which only asks
     /// it to close (`CefDevToolsWindowRunner::CloseDevTools`).
     #[derive(Default)]
-    struct DevToolsWindows(Mutex<Vec<Browser>>);
+    struct DevToolsWindows(Mutex<Vec<DevToolsWindow>>);
 
     impl DevToolsWindows {
-        fn list(&self) -> MutexGuard<'_, Vec<Browser>> {
+        fn list(&self) -> MutexGuard<'_, Vec<DevToolsWindow>> {
             self.0.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
+        /// How many are open; those that are gone leave the list.
         fn open(&self) -> usize {
-            self.list().len()
+            let mut open = self.list();
+            open.retain(|one| devtools_open(one.page.is_some(), one.window.as_ref().map(window::WindowEnd::gone)));
+            open.len()
+        }
+
+        /// Whether every page is gone and a window of one is still there.
+        fn only_windows(&self) -> bool {
+            self.open() > 0 && self.list().iter().all(|one| one.page.is_none())
+        }
+
+        fn add(&self, browser: &Browser) {
+            self.list().push(DevToolsWindow {
+                id: browser.identifier(),
+                page: Some(browser.clone()),
+                window: None,
+            });
+        }
+
+        /// Looks up the windows that are not watched yet. CEF makes a DevTools window only after `OnAfterCreated`, so this
+        /// comes once the call that shows it has returned.
+        fn watch(&self) {
+            // Not under the lock, as in `close`.
+            let unwatched: Vec<Browser> = self
+                .list()
+                .iter()
+                .filter(|one| one.window.is_none())
+                .filter_map(|one| one.page.clone())
+                .collect();
+            for browser in unwatched {
+                let Some(end) = window::WindowEnd::of(&browser) else {
+                    tracing::debug!("a DevTools browser has no window yet, its end cannot be watched");
+                    continue;
+                };
+                let id = browser.identifier();
+                if let Some(one) = self.list().iter_mut().find(|one| one.id == id) {
+                    one.window = Some(end);
+                }
+            }
         }
 
         /// Asks every window to close, the way `CloseDevTools` asks the one it knows.
         fn close(&self) {
+            self.watch();
             // Not under the lock: CEF may call the handler from inside the call.
-            let open = self.list().clone();
+            let open: Vec<Browser> = self.list().iter().filter_map(|one| one.page.clone()).collect();
             for host in open.iter().filter_map(ImplBrowser::host) {
                 host.close_browser(0);
             }
         }
 
-        /// Takes the window with the browser `id` off the list, because it is gone.
-        fn remove(&self, id: i32) {
-            let mut open = self.list();
-            let at = open.iter().position(|browser| browser.identifier() == id);
-            let gone = at.map(|at| open.remove(at));
+        /// The page of the window with the browser `id` is gone; the window stays on the list until it is gone too.
+        fn page_gone(&self, id: i32) {
+            let page = self
+                .list()
+                .iter_mut()
+                .find(|one| one.id == id)
+                .and_then(|one| one.page.take());
             // The reference goes after the lock: it may be the last one, which ends the handler that holds this list.
-            drop(open);
-            drop(gone);
+            drop(page);
         }
 
         /// Lets go of the windows that are still open.
@@ -797,14 +856,14 @@ mod imp {
         impl LifeSpanHandler {
             fn on_after_created(&self, browser: Option<&mut Browser>) {
                 let Some(browser) = browser else { return };
-                self.windows.list().push(browser.clone());
+                self.windows.add(browser);
                 tracing::info!(windows = self.windows.open(), "DevTools window opened");
             }
 
-            // The page of the window is gone, and with it everything of the window that uses Chromium's services.
+            // The page of the window is gone; its window may still be there ([`devtools_open`]).
             fn on_before_close(&self, browser: Option<&mut Browser>) {
                 let Some(browser) = browser else { return };
-                self.windows.remove(browser.identifier());
+                self.windows.page_gone(browser.identifier());
             }
         }
     }
@@ -1095,6 +1154,7 @@ mod imp {
             None,
             inspect_at,
         );
+        windows.watch();
     }
 
     wrap_context_menu_handler! {
@@ -1784,7 +1844,12 @@ mod imp {
             }
             let mut asked = false;
             let mut torn_down = false;
+            let mut window_waited_for = false;
             loop {
+                if devtools > 0 && !window_waited_for && shared.devtools.only_windows() {
+                    window_waited_for = true;
+                    tracing::info!("the page of DevTools is gone, its window still closes");
+                }
                 let progress = CloseProgress {
                     devtools: shared.devtools.open(),
                     asked,
@@ -2286,6 +2351,26 @@ mod tests {
             "a popup of the page is a window of its own and keeps CEF's default"
         );
         assert_eq!(set_focus_answer(true, FocusRequest::System), 0);
+    }
+
+    // The state run 53119116036 crashed in: CEF had said `OnBeforeClose`, and the window was still there.
+    #[test]
+    fn a_devtools_window_is_open_until_its_page_and_its_window_are_gone() {
+        assert!(devtools_open(true, None));
+        assert!(devtools_open(true, Some(false)));
+        assert!(
+            devtools_open(true, Some(true)),
+            "the window can go first, CEF still holds the browser then"
+        );
+        assert!(
+            devtools_open(false, Some(false)),
+            "the window outlives its page and has Chrome's Browser with it"
+        );
+        assert!(!devtools_open(false, Some(true)));
+        assert!(
+            !devtools_open(false, None),
+            "nobody watches the window: the page alone counts"
+        );
     }
 
     #[test]

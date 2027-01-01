@@ -35,9 +35,18 @@ windows = { workspace = true, features = [
 
 # The view CEF's browser goes into, and the run loop the close loop turns.
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = { workspace = true }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["std", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
-objc2-foundation = { workspace = true, features = ["std", "NSDate", "NSRunLoop"] }
+objc2-foundation = { workspace = true, features = [
+    "std",
+    "NSDate",
+    "NSNotification",
+    "NSOperation",
+    "NSRunLoop",
+    "NSString",
+    "block2",
+] }
 
 # CEF starts its processes from the program that hosts it, which the default harness cannot be.
 [[test]]
