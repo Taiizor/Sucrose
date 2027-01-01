@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 13
+open_count: 14
 waived_count: 0
 fixed_count: 4
-total_count: 17
-last_updated: 2026-12-25T18:22:07.041Z
+total_count: 18
+last_updated: 2027-01-01T04:55:22.868Z
 ---
 
 # Broken Windows Ledger
@@ -32,6 +32,7 @@ last_updated: 2026-12-25T18:22:07.041Z
 | 15 | 06 | unrun-verify | crates/sucrose-engine-avf/tests/macos_player.rs |  | 06-42: the AVFoundation player and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T09:07:04.802Z |  |
 | 16 | 06 | unrun-verify | crates/sucrose-engine-gif/tests/macos_present.rs |  | 06-45: the Core Animation presenter and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T11:33:46.933Z |  |
 | 17 | 06 | unrun-verify | apps/sucrose/tests/macos_engines.rs |  | 06-47: the cover, sync and pause tests of the six engines, the activity checks of macos_main_thread.rs and steps.mp4 are macOS only and were not run; push 5 (06-48) runs them | open |  | 2026-12-25T18:22:07.041Z |  |
+| 18 | 06 | unrun-verify | crates/sucrose-sysinfo/tests/macos_media.rs |  | 06-64: the two reader tests, the player of macos_fixture, now_playing_reaches_a_web_theme and the step macOS media session (Round D) are macOS only and were not run; push 4 (06-66) runs them | open |  | 2027-01-01T04:55:22.868Z |  |
 
 ````json
 [
@@ -253,6 +254,19 @@ last_updated: 2026-12-25T18:22:07.041Z
     "status": "open",
     "reason": "",
     "recorded_at": "2026-12-25T18:22:07.041Z",
+    "resolved_at": null,
+    "milestone": null
+  },
+  {
+    "id": 18,
+    "kind": "unrun-verify",
+    "phase": "06",
+    "file": "crates/sucrose-sysinfo/tests/macos_media.rs",
+    "line": null,
+    "description": "06-64: the two reader tests, the player of macos_fixture, now_playing_reaches_a_web_theme and the step macOS media session (Round D) are macOS only and were not run; push 4 (06-66) runs them",
+    "status": "open",
+    "reason": "",
+    "recorded_at": "2027-01-01T04:55:22.868Z",
     "resolved_at": null,
     "milestone": null
   }

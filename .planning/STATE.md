@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-62-PLAN.md
-last_updated: "2027-01-01T04:04:31.104Z"
+stopped_at: Completed 06-64-PLAN.md
+last_updated: "2027-01-01T04:56:21.986Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 8f9b2e7b2d627b03839482106919de0a300cc2c0
+state_head: 4cda6be54d7c74aeb36217acff35f7911e14063e
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 355
+  completed_plans: 356
   percent: 73
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 63 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-63); Round D 06-64..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 64 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-64); Round D 06-65..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
 Last activity: 2027-01-01 - Completed 06-62: the permission note and banner, and the sound of the Mac on the three hosted Macs (run 53074863886)
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-64 (now playing on macOS); pushes 1 to 3 are done, push 4 is 06-66. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-65 (mouse input on macOS); pushes 1 to 3 are done, push 4 is 06-66. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [███████░░░] 73%
 
@@ -412,6 +412,7 @@ Progress: [███████░░░] 73%
 | Phase 06 P58 | 4h 50min | 3 tasks | 14 files |
 | Phase 06 P63 | 16 min | 2 tasks | 11 files |
 | Phase 06 P62 | 5 d, waiting for push 3 | 3 tasks | 26 files |
+| Phase 06 P64 | 40min | 3 tasks | 14 files |
 
 ## Accumulated Context
 
@@ -971,6 +972,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-58: open for the maintainer, nothing decided: RustDesk, AnyDesk, TeamViewer on the Remote list and vmware-vmx as a root process (06-58-SUMMARY)
 - [Phase 06]: 06-63: now playing on macOS is mediaremote-adapter alone, pinned by commit and SHA256, built by xtask on a Mac and bundled (D-091); clang and codesign first run at push 4
 - [Phase 06]: 06-62: a permission macOS has not given shows as one note with a button to its pane, as a banner and on the page it belongs to (D-090); the sound of Round D ran on the three hosted Macs in run 53074863886 (push 3)
+- [Phase 06]: 06-64: the media reader's test is asked a second time before the way counts as closed (D-091), and the hub then leaves it until the Audio group is released
+- [Phase 06]: 06-64: a TIFF cover of macOS is encoded anew as JPEG or PNG, and the app's helper bundle ids count as Sucrose itself (D-64 (8))
 
 ### Pending Todos
 
@@ -1096,6 +1099,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T04:03:59.787Z
-Stopped at: Completed 06-62-PLAN.md
+Last session: 2027-01-01T04:56:20.460Z
+Stopped at: Completed 06-64-PLAN.md
 Resume file: None
