@@ -39,7 +39,7 @@
 //!   16 ms from the point 200 points to the right and back, for that long
 //! - `player play <seconds> <title>` → `player playing`: publishes a track of that length as this program's now playing
 //!   information, the way a player does (and the way the now playing reader's own test client does), with
-//!   `Sucrose fixture` as the artist, `Round D` as the album and macOS's application icon as the cover. It plays no
+//!   `Sucrose fixture` as the artist, `Round D` as the album and a picture of one colour as the cover. It plays no
 //!   sound. The reader's stream leaves out what its own test client publishes and reads only a process that macOS lists
 //!   as an application, so the fixture is the player of the runner tests
 //! - `player pause` → `player paused`, `player clear` → `player cleared`
@@ -68,10 +68,13 @@ mod imp {
         ffi::{CStr, c_void},
         io::{self, BufRead, Write},
         path::Path,
-        process,
+        process::{self, Command},
         ptr::{self, NonNull},
         rc::Rc,
-        sync::mpsc::{self, TryRecvError},
+        sync::{
+            Arc, Mutex, PoisonError,
+            mpsc::{self, TryRecvError},
+        },
         thread,
         time::{Duration, Instant},
     };
@@ -79,15 +82,15 @@ mod imp {
     use block2::RcBlock;
     use dispatch2::DispatchQueue;
     use objc2::{
-        MainThreadMarker, MainThreadOnly, msg_send,
+        AnyThread, MainThreadMarker, MainThreadOnly, msg_send,
         rc::{Allocated, Retained, autoreleasepool},
         runtime::{AnyClass, AnyObject, Sel},
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSImage,
-        NSImageNameApplicationIcon, NSScreen, NSWindow, NSWindowCollectionBehavior,
-        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification, NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSImage, NSScreen,
+        NSWindow, NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification,
+        NSWindowDidExitFullScreenNotification, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect};
     use objc2_core_graphics::{
@@ -99,8 +102,8 @@ mod imp {
         kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
     };
     use objc2_foundation::{
-        NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
-        NSNotificationName, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue,
+        NSArray, NSData, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification,
+        NSNotificationCenter, NSNotificationName, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue,
     };
 
     // The keys of the now playing information. No crate of the workspace binds MediaPlayer, and only this example links
@@ -138,6 +141,8 @@ mod imp {
     const MILLIMETRES_A_POINT: f64 = 600.0 / 1920.0;
     /// How long the main thread has to end by itself after stdin ended.
     const EXIT_LIMIT: Duration = Duration::from_secs(20);
+    /// How long a command may take before its calls are written down.
+    const HANGS: Duration = Duration::from_secs(12);
 
     pub(super) fn run() {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -166,6 +171,11 @@ mod imp {
             process::exit(1);
         });
 
+        let begun = Arc::new(Mutex::new(None));
+        let watched = Arc::clone(&begun);
+        thread::spawn(move || say_where_it_hangs(&watched));
+        let now_busy = |since| *begun.lock().unwrap_or_else(PoisonError::into_inner) = since;
+
         let mut fixture = Fixture {
             mtm,
             app,
@@ -182,11 +192,13 @@ mod imp {
             };
             let words: Vec<&str> = line.split_whitespace().collect();
             let quit = words == ["quit"];
+            now_busy(Some(Instant::now()));
             let answer = if quit {
                 Ok("quitting".to_owned())
             } else {
                 fixture.carry_out(&words)
             };
+            now_busy(None);
             let answer = answer.unwrap_or_else(|reason| format!("error {reason}"));
             let mut out = io::stdout().lock();
             if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
@@ -201,6 +213,41 @@ mod imp {
             && let Err(reason) = fixture.remove_display()
         {
             eprintln!("macos_fixture: {reason}");
+        }
+    }
+
+    /// Writes the calls of this program to stderr, once for a command that began (`begun`) more than [`HANGS`] ago: a test
+    /// waits 30 s for an answer, and a log without them does not say what macOS was waited for.
+    fn say_where_it_hangs(begun: &Mutex<Option<Instant>>) {
+        let mut said = None;
+        loop {
+            thread::sleep(Duration::from_secs(1));
+            let since = *begun.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(since) = since.filter(|since| said != Some(*since) && since.elapsed() > HANGS) else {
+                continue;
+            };
+            said = Some(since);
+            let own = process::id().to_string();
+            match Command::new("/usr/bin/sample")
+                .args([&*own, "1", "-file", "/dev/stdout"])
+                .output()
+            {
+                Ok(sampled) => {
+                    eprintln!(
+                        "macos_fixture: no answer after {HANGS:?}, sample ended with {}",
+                        sampled.status
+                    );
+                    let calls = String::from_utf8_lossy(&sampled.stdout);
+                    for line in calls
+                        .lines()
+                        .skip_while(|line| !line.starts_with("Call graph"))
+                        .take(80)
+                    {
+                        eprintln!("macos_fixture: {line}");
+                    }
+                }
+                Err(error) => eprintln!("macos_fixture: no answer after {HANGS:?}, and sample cannot run: {error}"),
+            }
         }
     }
 
@@ -956,17 +1003,21 @@ mod imp {
         Ok(unsafe { msg_send![center, defaultCenter] })
     }
 
-    /// macOS's application icon as the cover of a track.
+    /// A picture of one colour as the cover of a track. Not macOS's application icon: with it no track was published
+    /// within 50 s on macos-26-intel (run 53096052018), where the probe's player with a picture of its own was heard.
     fn artwork() -> Result<Retained<AnyObject>, String> {
-        // SAFETY: a constant of AppKit that is never written.
-        let name = unsafe { NSImageNameApplicationIcon };
-        let icon = NSImage::imageNamed(name).ok_or("macOS has no application icon")?;
+        let mut png = io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(64, 64, image::Rgb([240, 140, 20]))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .map_err(|error| format!("the cover cannot be made: {error}"))?;
+        let cover = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png.get_ref()))
+            .ok_or("macOS does not read the cover")?;
         // The block keeps the image, so the pointer it hands out lasts as long as the block does.
-        let picture = RcBlock::new(move |_size: NSSize| -> *const NSImage { Retained::as_ptr(&icon) });
+        let picture = RcBlock::new(move |_size: NSSize| -> *const NSImage { Retained::as_ptr(&cover) });
         let item = class(c"MPMediaItemArtwork")?;
         // SAFETY: `+alloc` of a class found above; the initialiser below takes the reference.
         let allocated: Allocated<AnyObject> = unsafe { msg_send![item, alloc] };
-        let size = NSSize::new(512.0, 512.0);
+        let size = NSSize::new(64.0, 64.0);
         // SAFETY: the initialiser takes the size and a block that returns an NSImage for a size, which it copies.
         let artwork: Option<Retained<AnyObject>> =
             unsafe { msg_send![allocated, initWithBoundsSize: size, requestHandler: &*picture] };
