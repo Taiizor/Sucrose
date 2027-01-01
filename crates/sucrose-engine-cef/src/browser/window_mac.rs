@@ -296,9 +296,10 @@ fn wheel(browser: &NSView, place: NSPoint, delta: i32) {
     // SAFETY: `superview` is not retained by the view; main thread ([`view_at`] gave the view), and the superview is
     // the surface's engine view, which lives until the host is closed. The result is retained while it is used.
     let parent = unsafe { browser.superview() };
-    // `hitTest:` takes a point of the superview. It gives no view for a place beside the browser, which hears nothing.
+    // `hitTest:` takes a point of the superview and gives no view for a place beside the browser.
     let page = parent.and_then(|parent| browser.hitTest(parent.convertPoint_fromView(place, None)));
     let Some(page) = page else {
+        tracing::debug!("no view of the page is under the pointer, an input event is dropped");
         return;
     };
     match wheel_event(place, delta) {
