@@ -167,6 +167,7 @@
 "Portal.Permission.Accessibility.Grant": "Grant Accessibility for precise detection"
 "Portal.Permission.Accessibility.On": "Precise detection is on."
 "Portal.Permission.RevealDesktop.Info": "Your Mac is set to reveal the desktop when you click the wallpaper. A click on an interactive wallpaper also moves your windows aside. To stop that, set Click wallpaper to reveal desktop to Only in Stage Manager."
+"Portal.Permission.LocalNetwork.Denied": "macOS blocked Sucrose from reaching your local network, so this wallpaper may not load. Turn on Sucrose under Local Network in System Settings."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Title": "Menu Bar Icon"
 "Portal.GeneralSettingPage.NotifyIcon.Mac.Description": "Visibility in the menu bar. Sucrose will continue to run discreetly."
 "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit": "Close all Sucrose applications when the menu bar icon is closed"

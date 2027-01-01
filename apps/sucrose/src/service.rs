@@ -9619,6 +9619,35 @@ fn publish_permissions(
     true
 }
 
+/// The wallpapers of a home network address that were looked at for a block of macOS (06-71, D-65 (8)).
+#[derive(Debug, Default)]
+struct LocalNetworkLooks {
+    last: u64,
+}
+
+impl LocalNetworkLooks {
+    fn started(&mut self, slot: u8, pid: u32, source: &str) -> Option<(u64, String, u16)> {
+        let _ = (slot, pid, source, self.last);
+        None
+    }
+
+    fn answered(&mut self, look: u64, blocked: bool, portals: &mut PortalRegistry) {
+        let _ = (look, blocked, portals);
+    }
+
+    fn greet(&self, portals: &mut PortalRegistry) {
+        let _ = portals;
+    }
+
+    fn retain<'a>(&mut self, source_of: impl Fn(u8, u32) -> Option<&'a str>) {
+        let _ = source_of;
+    }
+
+    fn is_empty(&self) -> bool {
+        true
+    }
+}
+
 /// Tells the Portal the notices when they differ from what it was told last (SVC-05, D-31); `true` when they were sent. A Portal that
 /// registers starts from no notices, so the ones that wait reach it right after its Welcome.
 fn publish_notices(portals: &mut PortalRegistry, last: &mut NoticesView, view: NoticesView) -> bool {
@@ -18473,6 +18502,60 @@ mod tests {
         let mut last = None;
         assert!(!publish_permissions(&mut portals, &mut last, board.view(false)));
         assert_eq!(written_to(&written, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_blocked_wallpaper_is_told_once_and_to_a_portal_that_comes_later() {
+        const PANEL: &str = "http://192.168.1.10:8123/lovelace";
+        let welcome = PortalEvent::Focus { page: None };
+        let told = [welcome.clone(), PortalEvent::LocalNetworkBlocked];
+        let (mut portals, written) = registry_with_a_portal();
+        let mut looks = LocalNetworkLooks::default();
+
+        let (look, host, port) = looks
+            .started(0, 10, PANEL)
+            .expect("a home network address is looked at");
+        assert_eq!((host.as_str(), port), ("192.168.1.10", 8123));
+        assert_eq!(looks.started(0, 10, PANEL), None, "once for a start");
+        assert_eq!(
+            looks.started(1, 11, PANEL),
+            None,
+            "a second monitor waits for the same look"
+        );
+        assert_eq!(looks.started(2, 12, "https://example.com/"), None);
+        assert_eq!(looks.started(3, 13, "/themes/page/index.html"), None);
+        looks.greet(&mut portals);
+        looks.answered(look, true, &mut portals);
+        looks.answered(look, true, &mut portals);
+        assert_eq!(written_to(&written, 2), told);
+
+        // A Portal that comes later is told after its Welcome, while the wallpaper runs.
+        let (mut later, written) = registry_with_a_portal();
+        looks.retain(|slot, _| (slot <= 1).then_some(PANEL));
+        looks.greet(&mut later);
+        assert_eq!(written_to(&written, 2), told);
+
+        // The wallpaper changes: nothing is kept.
+        looks.retain(|_, _| Some("https://example.com/"));
+        assert!(looks.is_empty());
+        let (mut after, written) = registry_with_a_portal();
+        looks.greet(&mut after);
+        assert_eq!(written_to(&written, 1), [welcome.clone()]);
+
+        // A new start is looked at again. An answer for a wallpaper that is gone tells nobody, as "not blocked" does.
+        let (mut portals, written) = registry_with_a_portal();
+        let (gone, ..) = looks.started(0, 20, PANEL).expect("another start");
+        looks.retain(|_, _| None);
+        looks.answered(gone, true, &mut portals);
+        let (open, ..) = looks.started(0, 21, PANEL).expect("another start");
+        looks.answered(open, false, &mut portals);
+        looks.greet(&mut portals);
+        assert_eq!(written_to(&written, 1), [welcome.clone()]);
+
+        // The renderer of a slot that starts again is looked at again, whatever was said before.
+        let (again, ..) = looks.started(0, 22, PANEL).expect("the renderer started again");
+        looks.answered(again, true, &mut portals);
+        assert_eq!(written_to(&written, 2), told);
     }
 
     fn open_editor(monitor: &str) -> PortalEvent {

@@ -1311,6 +1311,7 @@ impl PortalApp {
                     self.permissions = Some(view);
                     cx.notify();
                 }
+                PortalEvent::LocalNetworkBlocked => {}
                 // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog counts down from it.
                 PortalEvent::Cycling(view) => {
                     tracing::debug!(
@@ -2679,6 +2680,67 @@ mod tests {
 
     /// The panes the permission banner asked for, in the test below alone.
     static BANNER_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// The panes the toast about the local network asked for, in the test below alone.
+    static LAN_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// macOS keeping the wallpaper from the local network is one warning toast with the way to the switch (06-71, D-18),
+    /// also where the service tells it with the Welcome, to a Portal that connects later.
+    #[gpui_kit::test]
+    fn the_blocked_network_toast_opens_its_pane(cx: &mut TestAppContext) {
+        crate::i18n::test_log::start();
+        let (app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome("", Vec::new())], cx);
+        let general = app.read_with(window, |app, _| app.general.clone());
+        general.update(window, |page, _| {
+            page.set_pane_opener(|pane| {
+                LAN_PANES.lock().expect("not poisoned").push(pane);
+                Ok(())
+            });
+        });
+        draw(window);
+        assert_eq!(toasts(window), 0);
+        let _ = requests.try_iter().count();
+
+        events
+            .try_send(LinkEvent::Event(PortalEvent::LocalNetworkBlocked))
+            .expect("the app takes the event");
+        draw(window);
+
+        assert_eq!(toasts(window), 1);
+        // The toast slides in before its button can be pressed.
+        window.executor().advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let drawn: Vec<String> = crate::i18n::test_log::take().into_iter().map(|(key, _)| key).collect();
+        for key in [
+            "Portal.Permission.LocalNetwork.Denied",
+            "Portal.Permission.OpenSettings",
+        ] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        let button = window.debug_bounds("toast-action-0").expect("Open System Settings");
+        window.simulate_click(button.center(), Modifiers::none());
+        window.run_until_parked();
+
+        assert_eq!(*LAN_PANES.lock().expect("not poisoned"), [SettingsPane::LocalNetwork]);
+        assert_eq!(requests.try_iter().count(), 0, "the service is asked nothing");
+    }
+
+    /// A Portal that connects while the blocked wallpaper runs is told with the events that follow its Welcome, before
+    /// its window can show a toast.
+    #[gpui_kit::test]
+    fn a_block_told_with_the_welcome_raises_its_toast_once_the_root_exists(cx: &mut TestAppContext) {
+        let early = vec![
+            LinkEvent::Connected,
+            welcome("", Vec::new()),
+            LinkEvent::Event(PortalEvent::LocalNetworkBlocked),
+        ];
+
+        let (_app, window, _events, _requests) = portal_started_with(early, cx);
+
+        assert_eq!(toasts(window), 1);
+    }
 
     /// The banner about the Mac's sound stays dismissed until a theme starts that did not run before; the note of the
     /// General page stays, also where the banner would be the third notice.

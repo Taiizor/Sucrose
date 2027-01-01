@@ -942,6 +942,10 @@ pub enum PortalEvent {
     /// only on an OS that asks a person for permissions, from the first state the service read on: once after the Welcome
     /// and at each change. Appended after [`PortalEvent::BackgroundImagePreviousUnknown`] (protocol 21).
     Permissions(PermissionsView),
+    /// macOS keeps the running wallpaper from a device of the home network that its own address names (06-71, D-18,
+    /// D-65 (8)): sent when a look finds it, and once after the Welcome while that wallpaper runs. The Portal says so.
+    /// No address goes with it. Appended after [`PortalEvent::Permissions`] (protocol 23).
+    LocalNetworkBlocked,
 }
 
 /// The causes of [`PortalEvent::Permissions`] that hold now.
@@ -2687,8 +2691,7 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_version_is_22_because_input_and_focus_have_causes_and_the_portal_can_ask() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 22);
+    fn input_and_focus_causes_and_the_requests_about_them_round_trip() {
         for (request, kind) in [
             (PortalRequest::ReadPermissions, "ReadPermissions"),
             (PortalRequest::AskAccessibility, "AskAccessibility"),
@@ -2711,6 +2714,19 @@ mod tests {
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
         }
+    }
+
+    #[test]
+    fn the_portal_protocol_version_is_23_because_a_blocked_network_and_a_refused_folder_are_told() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 23);
+        let bytes = postcard::to_stdvec(&PortalEvent::LocalNetworkBlocked).expect("encode");
+        assert_eq!(
+            postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"),
+            PortalEvent::LocalNetworkBlocked
+        );
+        // The last variant: the one before it keeps its place.
+        let before = postcard::to_stdvec(&PortalEvent::Permissions(PermissionsView::default())).expect("encode");
+        assert_eq!(bytes, [before[0] + 1]);
     }
 
     #[test]

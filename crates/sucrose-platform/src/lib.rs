@@ -68,6 +68,7 @@ pub mod icon;
 pub mod input;
 pub mod install;
 pub mod layout;
+pub mod local_net;
 mod local_time;
 pub mod lock_picture;
 pub mod lock_screen;
@@ -244,6 +245,11 @@ pub enum SettingsPane {
     Accessibility,
     /// macOS System Settings, Desktop & Dock, where "Click wallpaper to reveal desktop" stands (D-26).
     DesktopAndDock,
+    /// macOS System Settings, Privacy & Security, Local Network (macOS 15 and newer, D-18). Where macOS opens no page
+    /// of that name, Privacy & Security itself shows (06-PROBE.md d_panes).
+    LocalNetwork,
+    /// macOS System Settings, Privacy & Security, Files and Folders (D-18).
+    FilesAndFolders,
 }
 
 impl SettingsPane {
@@ -262,6 +268,7 @@ impl SettingsPane {
                 "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
             }
             Self::DesktopAndDock => "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
+            Self::LocalNetwork | Self::FilesAndFolders => "",
         }
     }
 
@@ -1233,6 +1240,14 @@ pub trait Platform: Send + Sync {
         done(true);
     }
 
+    /// Looks once whether the OS keeps Sucrose from `port` of `host`, a device of the home network
+    /// ([`local_net::lan_target`]), and hands `done` whether it does, on any thread and possibly before this returns.
+    /// macOS 15 and newer open one connection that carries no data and may wait for over 20 seconds; everything else
+    /// answers at once that nothing is blocked. Any thread.
+    fn look_at_local_network(&self, host: &str, port: u16, done: Box<dyn FnOnce(bool) + Send>) {
+        local_net::look(host, port, done);
+    }
+
     /// Whether a click on the wallpaper moves the other windows aside, `None` where the OS has no such setting (macOS:
     /// "Click wallpaper to reveal desktop" set to Always, D-26). It is read and never written. Any thread.
     fn click_reveals_desktop(&self) -> Option<bool> {
@@ -1602,6 +1617,26 @@ mod tests {
             (
                 SettingsPane::DesktopAndDock,
                 "x-apple.systempreferences:com.apple.Desktop-Settings.extension".to_owned(),
+            ),
+        ] {
+            assert_eq!(pane.url(), address);
+            assert_eq!(
+                pane.targets(),
+                [pane.url(), "file:///System/Applications/System%20Settings.app"]
+            );
+            assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
+        }
+    }
+
+    #[test]
+    fn the_network_and_folder_panes_have_addresses_and_a_fallback() {
+        use super::SettingsPane;
+        const PRIVACY: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?";
+        for (pane, address) in [
+            (SettingsPane::LocalNetwork, format!("{PRIVACY}Privacy_LocalNetwork")),
+            (
+                SettingsPane::FilesAndFolders,
+                format!("{PRIVACY}Privacy_FilesAndFolders"),
             ),
         ] {
             assert_eq!(pane.url(), address);
