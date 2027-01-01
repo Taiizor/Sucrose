@@ -30,8 +30,9 @@ use objc2::{
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowWillCloseNotification};
 use objc2_foundation::{NSDate, NSNotification, NSNotificationCenter, NSPoint, NSRunLoop};
 use sucrose_platform::{
-    input::{ClickCounter, HeldButtons, InputEvent, KeyModifiers, KeyStroke, MouseButton, StrokeKind},
-    macos::wheel_event,
+    DesktopSurface,
+    input::{ClickCounter, HeldButtons, InputEvent, KeyStroke, MouseButton, StrokeKind},
+    macos::{key_event, wheel_event},
 };
 
 use super::{CefError, CefStart, SettingsPaths, utf8};
@@ -361,62 +362,37 @@ fn wheel(browser: &NSView, place: NSPoint, delta: i32) {
     }
 }
 
-/// Whether the first responder of the window of `view`, the browser's view, is that view or one inside it: where
-/// Chromium's page view lies while it has the keyboard focus.
-fn holds_focus(view: &NSView) -> bool {
-    view.window()
-        .and_then(|window| window.firstResponder())
-        .and_then(|first| first.downcast::<NSView>().ok())
-        .is_some_and(|first| first.isDescendantOf(view))
+/// The view of the page inside `view`, the browser's view, while it has the keyboard focus: the first responder of the
+/// window, where it is that view or one inside it.
+fn focused_page(view: &NSView) -> Option<Retained<NSView>> {
+    view.window()?
+        .firstResponder()?
+        .downcast::<NSView>()
+        .ok()
+        .filter(|first| first.isDescendantOf(view))
 }
 
-/// The CEF event flags of the modifiers of a key.
-fn key_flags(held: KeyModifiers) -> u32 {
-    use cef::sys::cef_event_flags_t as Flags;
-    [
-        (held.shift, Flags::EVENTFLAG_SHIFT_DOWN),
-        (held.control, Flags::EVENTFLAG_CONTROL_DOWN),
-        (held.option, Flags::EVENTFLAG_ALT_DOWN),
-        (held.command, Flags::EVENTFLAG_COMMAND_DOWN),
-        (held.caps_lock, Flags::EVENTFLAG_CAPS_LOCK_ON),
-    ]
-    .into_iter()
-    .filter(|&(down, _)| down)
-    .fold(0, |flags, (_, flag)| flags | flag.0)
-}
-
-/// Gives the page one key of macOS. CEF makes an NSEvent of it (`TranslateWebKeyEvent` in
-/// `browser_platform_delegate_native_mac.mm`) from the Mac key code, the two characters and the modifiers, from which
-/// Chromium reads `key`, `code` and `keyCode`; two characters of 0 mean a modifier. Nothing of the key is logged
-/// (T-06-143).
-fn send_key(host: &BrowserHost, stroke: &KeyStroke) {
-    let (character, unmodified_character) = stroke.engine_characters();
-    let event = |type_, character| KeyEvent {
-        type_,
-        modifiers: key_flags(stroke.modifiers),
-        windows_key_code: i32::from(stroke.vk),
-        native_key_code: i32::from(stroke.code),
-        // Chromium's own events say it of a key with Command (`IsSystemKeyEvent`).
-        is_system_key: i32::from(stroke.modifiers.command),
-        character,
-        unmodified_character,
-        ..KeyEvent::default()
+/// Gives the page one key of macOS through its own view, as AppKit would. CEF's own way
+/// (`CefBrowserHost::SendKeyEvent`) reaches no page on a Mac: the pinned CEF hands the key to Chromium without the
+/// `BeginKeyboardEvent` that names the widget it is for, and Chromium drops it
+/// (`RenderWidgetHostViewMac::GetWidgetForKeyboardEvent`). The view also turns editing keys into their commands, which
+/// CEF's way would not. Nothing of the key is logged (T-06-143).
+fn give_key(page: &NSView, stroke: &KeyStroke) {
+    let window = page.window().map_or(0, |window| window.windowNumber());
+    let Some(event) = key_event(window, stroke) else {
+        tracing::debug!("macOS made no key event, an input event is dropped");
+        return;
     };
-    let down = matches!(stroke.kind, StrokeKind::Down | StrokeKind::Modifier { down: true });
-    let type_ = if down {
-        KeyEventType::KEYDOWN
-    } else {
-        KeyEventType::KEYUP
-    };
-    host.send_key_event(Some(&event(type_, character)));
-    if let (StrokeKind::Down, Some(typed)) = (stroke.kind, stroke.typed()) {
-        host.send_key_event(Some(&event(KeyEventType::CHAR, typed)));
+    match stroke.kind {
+        StrokeKind::Down => page.keyDown(&event),
+        StrokeKind::Up => page.keyUp(&event),
+        StrokeKind::Modifier { .. } => page.flagsChanged(&event),
     }
 }
 
 /// The forwarded input of a page: real events of Chromium, which reach the page's widget without the window taking part
-/// (the wallpaper's window lets the mouse through and never has the keyboard). Moves, buttons and keys go through the
-/// browser host, the wheel through the page's view ([`wheel`]).
+/// (the wallpaper's window lets the mouse through and never has the keyboard). Moves and buttons go through the browser
+/// host, the wheel and the keys through the page's view ([`wheel`], [`give_key`]).
 #[derive(Debug)]
 pub(super) struct Input {
     /// The buttons the page was told are down.
@@ -426,8 +402,8 @@ pub(super) struct Input {
     counts: Cell<[u8; 3]>,
     /// The clock of the click count.
     since: Instant,
-    /// Whether the browser was given the keyboard focus.
-    focused: Cell<bool>,
+    /// Whether the wallpaper's window was told to count as the key window.
+    counts_as_key: Cell<bool>,
 }
 
 impl Default for Input {
@@ -437,20 +413,35 @@ impl Default for Input {
             clicks: Cell::default(),
             counts: Cell::default(),
             since: Instant::now(),
-            focused: Cell::default(),
+            counts_as_key: Cell::default(),
         }
     }
 }
 
 impl Input {
-    /// The keyboard focus of the page, given inside CEF before its first key: the page's view becomes the first
-    /// responder of the wallpaper's window, which is never the key window, and Sucrose does not come to the front. Given
-    /// again when the view has lost it, as after a load that made the page's view anew.
-    fn focus(&self, browser: &Browser, host: &BrowserHost) {
-        if !self.focused.get() || !browser_view(browser).is_some_and(|view| holds_focus(&view)) {
-            host.set_focus(1);
-            self.focused.set(true);
+    /// Gives the page the keyboard focus inside CEF, before its first key, and returns the view that has it. The page's
+    /// view becomes the first responder of the wallpaper's window, which counts as the key window from then on
+    /// (`DesktopSurface::count_as_key`: else Chromium tells the page nothing of the focus) and never becomes it, so
+    /// Sucrose does not come to the front. Given again when the view has lost it, as after a load that made the page's
+    /// view anew.
+    fn focus(&self, browser: &Browser, host: &BrowserHost) -> Option<Retained<NSView>> {
+        let view = browser_view(browser)?;
+        if !self.counts_as_key.replace(true) {
+            // SAFETY: `superview` is not retained by the view; main thread ([`view_at`] gave the view), and the superview
+            // is the surface's engine view, which lives until the host is closed.
+            let surface = unsafe { view.superview() };
+            let told =
+                surface.is_some_and(|surface| DesktopSurface::count_as_key(Retained::as_ptr(&surface).addr() as u64));
+            if !told {
+                tracing::debug!(
+                    "the wallpaper's window does not count as the key window, the page may not get the focus"
+                );
+            }
         }
+        focused_page(&view).or_else(|| {
+            host.set_focus(1);
+            focused_page(&view)
+        })
     }
 
     /// Tells the page of one event of the mouse or the keyboard.
@@ -460,10 +451,15 @@ impl Input {
                 let Some(host) = browser.host() else {
                     return;
                 };
-                self.focus(browser, &host);
+                let page = self.focus(browser, &host);
                 // The focus click is the focus alone here: no click is made up.
                 if let InputEvent::KeyStroke(stroke) = event {
-                    send_key(&host, stroke);
+                    match page {
+                        Some(page) => give_key(&page, stroke),
+                        None => {
+                            tracing::debug!("no view of the page has the keyboard focus, an input event is dropped")
+                        }
+                    }
                 }
             });
             return;

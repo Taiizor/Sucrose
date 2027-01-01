@@ -4972,7 +4972,7 @@ fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
     // Every problem of one run is collected, and none of them names what was typed.
     let mut problems = differences(&heard, &wanted);
     // The field: the word, and after it the held key's four, the mark of Shift with 1 and the letter that followed the
-    // dead key, without its accent; nothing of Command with A. Where the arrow put the caret does not matter.
+    // dead key, without its accent; nothing of Command with A.
     let value = page["value"].as_str().unwrap_or_default();
     if !value.starts_with(WORD) {
         problems.push("the field does not begin with the word".to_owned());
@@ -4988,12 +4988,13 @@ fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
     if page["focus"] != true {
         problems.push("the document does not have the focus".to_owned());
     }
-    // Measured, not asserted: whether the left arrow moved the caret, which put the later letter before the mark. CEF
-    // is handed a key without AppKit's key bindings, so an editing key may not edit there.
-    println!(
-        "macos engines: {name}: the arrow moved the caret: {}",
-        value.ends_with("e!")
-    );
+    // The left arrow moved the caret, which put the later letter before the mark: an editing key edits. Both engines get
+    // a key through their page's view, where AppKit's key bindings make a command of it.
+    let moved = value.ends_with("e!");
+    println!("macos engines: {name}: the arrow moved the caret: {moved}");
+    if !moved {
+        problems.push("the arrow did not move the caret".to_owned());
+    }
     let after = front_application();
     println!(
         "macos engines: {name}: heard {} keys; in front before: {front}; after: {after}",

@@ -1647,8 +1647,8 @@ mod imp {
 
         /// Hands one input event to the page. On Windows the legacy messages go to Chromium's widget window, with
         /// positions relative to `origin` (the left and top of the wallpaper on the virtual screen), and the wheel through
-        /// the browser host, as in the legacy CefSharp engine. On macOS the mouse goes through the browser host, placed by
-        /// the browser's own view, and so does a key, once the page has the keyboard focus inside CEF.
+        /// the browser host, as in the legacy CefSharp engine. On macOS moves and buttons go through the browser host, placed
+        /// by the browser's own view; the wheel and a key go to the page's view, a key once that view has the focus.
         pub fn send_input(&self, event: &InputEvent, origin: (i32, i32)) {
             #[cfg(windows)]
             {

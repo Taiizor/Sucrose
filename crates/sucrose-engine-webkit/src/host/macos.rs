@@ -56,8 +56,8 @@ use sucrose_engine_web::{
 };
 use sucrose_platform::{
     DesktopSurface,
-    input::{ClickCounter, HeldButtons, InputEvent, KeyModifiers, KeyStroke, MouseButton, StrokeKind},
-    macos::{unwindowed, wheel_event},
+    input::{ClickCounter, HeldButtons, InputEvent, KeyStroke, MouseButton, StrokeKind},
+    macos::{key_event, unwindowed, wheel_event},
 };
 
 use super::{
@@ -899,32 +899,9 @@ fn focus(window: &NSWindow, web_view: &NSView) {
     }
 }
 
-/// Gives the page one key of macOS in the window of number `window`: WebKit reads `key`, `code` and `keyCode` from the
-/// NSEvent itself. A held key comes as repeated presses, none of them marked as a repeat, as a page gets it from CEF and
-/// on Windows. Nothing of the key is logged (T-06-143).
+/// Gives the page one key of macOS in the window of number `window`. Nothing of the key is logged (T-06-143).
 fn give_key(web_view: &NSView, window: NSInteger, stroke: &KeyStroke) {
-    let kind = match stroke.kind {
-        StrokeKind::Down => NSEventType::KeyDown,
-        StrokeKind::Up => NSEventType::KeyUp,
-        StrokeKind::Modifier { .. } => NSEventType::FlagsChanged,
-    };
-    let text = |unit: u16| match unit {
-        0 => NSString::new(),
-        unit => NSString::from_str(&String::from_utf16_lossy(&[unit])),
-    };
-    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-        kind,
-        NSPoint::new(0.0, 0.0),
-        key_flags(stroke.modifiers),
-        NSProcessInfo::processInfo().systemUptime(),
-        window,
-        None,
-        &text(stroke.character),
-        &text(stroke.unmodified),
-        false,
-        stroke.code,
-    );
-    let Some(event) = event else {
+    let Some(event) = key_event(window, stroke) else {
         tracing::debug!("macOS made no key event, an input event is dropped");
         return;
     };
@@ -933,23 +910,6 @@ fn give_key(web_view: &NSView, window: NSInteger, stroke: &KeyStroke) {
         StrokeKind::Up => web_view.keyUp(&event),
         StrokeKind::Modifier { .. } => web_view.flagsChanged(&event),
     }
-}
-
-/// The flags of an NSEvent that say which modifiers are held.
-fn key_flags(held: KeyModifiers) -> NSEventModifierFlags {
-    let mut flags = NSEventModifierFlags::empty();
-    for (down, flag) in [
-        (held.shift, NSEventModifierFlags::Shift),
-        (held.control, NSEventModifierFlags::Control),
-        (held.option, NSEventModifierFlags::Option),
-        (held.command, NSEventModifierFlags::Command),
-        (held.caps_lock, NSEventModifierFlags::CapsLock),
-        (held.numeric_pad, NSEventModifierFlags::NumericPad),
-        (held.function, NSEventModifierFlags::Function),
-    ] {
-        flags.set(flag, down);
-    }
-    flags
 }
 
 /// An event of the mouse for the window of number `window`, at `place` of that window.

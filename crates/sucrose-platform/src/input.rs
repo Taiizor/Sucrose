@@ -95,8 +95,6 @@ pub enum StrokeKind {
 pub struct KeyStroke {
     /// The key code of macOS (`kVK_…`), which says where the key lies.
     pub code: u16,
-    /// The Windows virtual-key code of that place, 0 where Windows has none.
-    pub vk: u16,
     /// The one UTF-16 unit the key types with the held modifiers, 0 where it types none or more than one.
     pub character: u16,
     /// As `character`, without what Control, Option and Command change.
@@ -106,40 +104,6 @@ pub struct KeyStroke {
     /// What the key did.
     pub kind: StrokeKind,
 }
-
-impl KeyStroke {
-    /// The UTF-16 unit a press of this key types into the page: none for a key without text (Escape, Tab, Delete, the
-    /// arrows and function keys, whose code points are AppKit's own), and none while Command or Control is held, which
-    /// makes it a shortcut. Return and the keypad's Enter type a carriage return.
-    #[must_use]
-    pub fn typed(&self) -> Option<u16> {
-        if self.modifiers.command || self.modifiers.control {
-            return None;
-        }
-        match self.character {
-            // Return, and what AppKit calls the keypad's Enter.
-            0x0D | 0x03 => Some(0x0D),
-            0..0x20 | 0x7F => None,
-            character if APPKIT_FUNCTION_KEYS.contains(&character) => None,
-            character => Some(character),
-        }
-    }
-
-    /// The two characters for an engine that takes a key with neither of them for a modifier (CEF). A key that went
-    /// down or up and types more than one unit gets one of AppKit's function code points, which types nothing.
-    #[must_use]
-    pub fn engine_characters(&self) -> (u16, u16) {
-        let modifier = matches!(self.kind, StrokeKind::Modifier { .. });
-        match (self.character, self.unmodified) {
-            // `NSModeSwitchFunctionKey`.
-            (0, 0) if !modifier => (0, 0xF747),
-            both => both,
-        }
-    }
-}
-
-/// The code points AppKit gives the keys that type nothing (arrows, function keys, Home and the like).
-const APPKIT_FUNCTION_KEYS: std::ops::RangeInclusive<u16> = 0xF700..=0xF8FF;
 
 /// A key stroke prints what the key did and nothing of the key: a log or a panic message must not carry what the user
 /// types (T-06-143).
@@ -874,7 +838,6 @@ mod tests {
 
     const STROKE_OF_A: KeyStroke = KeyStroke {
         code: 12,
-        vk: 0x41,
         character: b'a' as u16,
         unmodified: b'a' as u16,
         modifiers: KeyModifiers {
