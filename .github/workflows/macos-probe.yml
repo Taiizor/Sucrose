@@ -3045,14 +3045,24 @@ jobs:
           # Inside it stand two bundles of their own: one for web pages without that runtime, which answers for itself, and
           # its helper with the runtime and without the entitlement. macOS judges a program by the bundle it is in (run
           # 53206873127: a program beside the service was refused whatever its own signature said).
-          for name in InsideAsk InsideSound InsidePage InsideAllowed InsideRefused InsideOwn; do
+          # Run 53207558555: without the entitlement the inner bundle is refused too. Now it has it, with and without the
+          # runtime of its own.
+          cat > allow.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+          PLIST
+          for name in InsideAsk InsideAskHard InsideSound InsideSoundHard InsideAskChild OuterPlays; do
             bundle . "$name" yes
             bundle "$name.app/Contents/Frameworks" Web yes
             bundle "$name.app/Contents/Frameworks" Helper no
+            runtime=""
+            case "$name" in *Hard) runtime="--options runtime" ;; esac
             codesign --force --sign - --options runtime "$name.app/Contents/Frameworks/Helper.app"
-            codesign --force --sign - "$name.app/Contents/Frameworks/Web.app"
+            codesign --force --sign - $runtime --entitlements allow.plist "$name.app/Contents/Frameworks/Web.app"
             codesign --force --sign - --options runtime "$name.app"
             codesign --verify --strict --verbose=2 "$name.app"
+            codesign -d --entitlements - "$name.app/Contents/Frameworks/Web.app" 2>&1 | tail -4
           done
       - name: Play in every way
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3109,13 +3119,11 @@ jobs:
           system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
           other "before"
           play InsideAsk spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:alone
+          play InsideAskHard spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:alone
           play InsideSound spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
-          play InsidePage spawn:../Frameworks/Web.app/Contents/MacOS/Web:web:alone
-          play InsideOwn spawn:../Frameworks/Web.app/Contents/MacOS/Web:unit-off:alone
-          row dev.sucrose.sound.InsideAllowed 2
-          play InsideAllowed spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-ask:alone
-          row dev.sucrose.sound.InsideRefused 0
-          play InsideRefused spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
+          play InsideSoundHard spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
+          play InsideAskChild spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:child
+          play OuterPlays unit-mpv
           other "after"
           echo ----------
           grep -v " tcc " "$OUT/sound.log"
