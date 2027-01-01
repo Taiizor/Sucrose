@@ -4035,7 +4035,8 @@ fn listening_page(by_scale: bool) -> Vec<u8> {
         if(type==='mousemove'&&e.clientX>={from_x}&&e.clientX<{to_x}&&e.clientY>={from_y}&&e.clientY<{to_y}){{\
         dot.style.transform='translate('+e.clientX+'px,'+e.clientY+'px)';return;}}\
         heard.push({{type,trusted:e.isTrusted,button:e.button,buttons:e.buttons,\
-        detail:e.detail,x:e.clientX,y:e.clientY,deltaY:e.deltaY||0,hover:box.matches(':hover')}});tell();}},\
+        detail:e.detail,x:e.clientX,y:e.clientY,deltaY:e.deltaY||0,hover:box.matches(':hover'),\
+        late:Math.round(performance.now()-e.timeStamp)}});tell();}},\
         {{passive:true}});}}tell();{again}"
     );
     format!(
@@ -4260,14 +4261,20 @@ fn feels_the_mouse(engine: &Engine, name: &str, stage_name: &str) {
                 .ok_or_else(|| format!("the page heard {after:?}"))
         });
         thread::sleep(QUIET);
-        let sum: f64 = heard(&server)
+        let mut turned = heard(&server)
             .unwrap_or_else(|problem| panic!("{problem}"))
-            .split_off(from)
-            .iter()
-            .filter(|event| event["type"] == "wheel")
-            .filter_map(|event| event["deltaY"].as_f64())
-            .sum();
-        println!("macos engines: {name}: wheel {what}: deltaY {sum} in all");
+            .split_off(from);
+        turned.retain(|event| event["type"] == "wheel");
+        let sum: f64 = turned.iter().filter_map(|event| event["deltaY"].as_f64()).sum();
+        println!(
+            "macos engines: {name}: wheel {what}: deltaY {sum} in all, heard {} ms after its timeStamp",
+            turned[0]["late"]
+        );
+        assert!(
+            turned.iter().all(|event| off(event, step(10)) <= 1.0),
+            "{name}: the wheel is not turned where the pointer is, {:?}: {turned:?}",
+            step(10)
+        );
         assert_eq!(
             sum < 0.0,
             !what.contains('-'),
@@ -4555,7 +4562,8 @@ fn the_mouse_finds_its_place_on_a_2x_display_and_in_a_span() {
     );
     let union = union_bounds(&displays);
     for engine in [&CEF, &WEBKIT] {
-        for (mode, spans) in [("PerDisplay", false), ("SpanAcross", true)] {
+        // In Duplicate each display has a page of its own over the whole of it.
+        for (mode, spans) in [("SameDuplicate", false), ("SpanAcross", true)] {
             let what = format!("macos engines: {NAME}: {} {mode}", engine.short);
             let server = WebServer::start();
             server.put("/mouse", "text/html", listening_page(true));
