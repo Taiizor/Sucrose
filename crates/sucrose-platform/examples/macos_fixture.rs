@@ -30,6 +30,12 @@
 //!   and sends scroll wheel events of `points` in all, negative towards the end of a page, so that a test can picture a
 //!   part of the Portal below the window's edge. It synthesizes input, so it is refused unless `CI` is `true`: it never
 //!   moves a person's pointer. `access` says whether macOS lets this process post events
+//! - `player play <seconds> <title>` → `player playing`: publishes a track of that length as this program's now playing
+//!   information, the way a player does (and the way the now playing reader's own test client does), with
+//!   `Sucrose fixture` as the artist, `Round D` as the album and macOS's application icon as the cover. It plays no
+//!   sound. The reader's stream leaves out what its own test client publishes and reads only a process that macOS lists
+//!   as an application, so the fixture is the player of the runner tests
+//! - `player pause` → `player paused`, `player clear` → `player cleared`
 //! - `quit` → `quitting`
 //!
 //! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
@@ -72,9 +78,9 @@ mod imp {
         sel,
     };
     use objc2_app_kit::{
-        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSScreen, NSWindow,
-        NSWindowCollectionBehavior, NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-        NSWindowStyleMask,
+        NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEventMask, NSImage,
+        NSImageNameApplicationIcon, NSScreen, NSWindow, NSWindowCollectionBehavior,
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, CGPoint, CGRect};
     use objc2_core_graphics::{
@@ -89,6 +95,25 @@ mod imp {
         NSArray, NSDate, NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter,
         NSNotificationName, NSNumber, NSPoint, NSRect, NSSize, NSString, NSValue,
     };
+
+    // The keys of the now playing information. No crate of the workspace binds MediaPlayer, and only this example links
+    // it.
+    #[link(name = "MediaPlayer", kind = "framework")]
+    unsafe extern "C" {
+        static MPMediaItemPropertyTitle: &'static NSString;
+        static MPMediaItemPropertyArtist: &'static NSString;
+        static MPMediaItemPropertyAlbumTitle: &'static NSString;
+        static MPMediaItemPropertyPlaybackDuration: &'static NSString;
+        static MPMediaItemPropertyArtwork: &'static NSString;
+        static MPNowPlayingInfoPropertyElapsedPlaybackTime: &'static NSString;
+        static MPNowPlayingInfoPropertyPlaybackRate: &'static NSString;
+        static MPNowPlayingInfoPropertyMediaType: &'static NSString;
+    }
+
+    /// `MPNowPlayingPlaybackState`.
+    const PLAYING: usize = 1;
+    const PAUSED: usize = 2;
+    const STOPPED: usize = 3;
 
     /// How long a display may take to appear or to go, and a window to enter fullscreen.
     const LIMIT: Duration = Duration::from_secs(10);
@@ -131,6 +156,7 @@ mod imp {
             app,
             display: None,
             window: None,
+            player: None,
         };
         loop {
             pump(&fixture.app, Duration::from_millis(50));
@@ -200,6 +226,16 @@ mod imp {
         app: Retained<NSApplication>,
         display: Option<VirtualDisplay>,
         window: Option<Retained<NSWindow>>,
+        player: Option<Player>,
+    }
+
+    /// The now playing information of this program.
+    struct Player {
+        /// `MPNowPlayingInfoCenter`.
+        center: Retained<AnyObject>,
+        /// The `NSMutableDictionary` of the track that is published.
+        track: Option<Retained<AnyObject>>,
+        since: Instant,
     }
 
     /// A virtual display: it lasts as long as the last reference to it.
@@ -252,8 +288,74 @@ mod imp {
                     let number = |word: &str| word.parse::<i32>().map_err(|error| format!("{word}: {error}"));
                     self.scroll(number(x)?, number(y)?, number(points)?)
                 }
+                ["player", "play", seconds, title @ ..] if !title.is_empty() => {
+                    let seconds = seconds.parse().map_err(|error| format!("{seconds}: {error}"))?;
+                    self.play(seconds, &title.join(" "))?;
+                    Ok("player playing".to_owned())
+                }
+                ["player", "pause"] => {
+                    self.pause()?;
+                    Ok("player paused".to_owned())
+                }
+                ["player", "clear"] => {
+                    let player = self.player.as_mut().ok_or("nothing was played")?;
+                    player.track = None;
+                    publish(&player.center, None, STOPPED);
+                    Ok("player cleared".to_owned())
+                }
                 _ => Err("unknown command".to_owned()),
             }
+        }
+
+        /// Publishes a track of `seconds` that plays from its start.
+        fn play(&mut self, seconds: f64, title: &str) -> Result<(), String> {
+            let center = match &self.player {
+                Some(player) => player.center.clone(),
+                None => now_playing_center()?,
+            };
+            let track = new_object(class(c"NSMutableDictionary")?)?;
+            // SAFETY: constants of MediaPlayer that are never written.
+            unsafe {
+                put(&track, MPMediaItemPropertyTitle, &NSString::from_str(title));
+                put(
+                    &track,
+                    MPMediaItemPropertyArtist,
+                    &NSString::from_str("Sucrose fixture"),
+                );
+                put(&track, MPMediaItemPropertyAlbumTitle, &NSString::from_str("Round D"));
+                put(&track, MPMediaItemPropertyPlaybackDuration, &NSNumber::new_f64(seconds));
+                put(
+                    &track,
+                    MPNowPlayingInfoPropertyElapsedPlaybackTime,
+                    &NSNumber::new_f64(0.0),
+                );
+                put(&track, MPNowPlayingInfoPropertyPlaybackRate, &NSNumber::new_f64(1.0));
+                // `MPNowPlayingInfoMediaTypeAudio`.
+                put(&track, MPNowPlayingInfoPropertyMediaType, &NSNumber::new_u32(1));
+                put(&track, MPMediaItemPropertyArtwork, &*artwork()?);
+            }
+            publish(&center, Some(&track), PLAYING);
+            self.player = Some(Player {
+                center,
+                track: Some(track),
+                since: Instant::now(),
+            });
+            pump(&self.app, Duration::from_millis(200));
+            Ok(())
+        }
+
+        fn pause(&mut self) -> Result<(), String> {
+            let player = self.player.as_ref().ok_or("nothing was played")?;
+            let track = player.track.as_ref().ok_or("no track is published")?;
+            let elapsed = NSNumber::new_f64(player.since.elapsed().as_secs_f64());
+            // SAFETY: constants of MediaPlayer that are never written.
+            unsafe {
+                put(track, MPNowPlayingInfoPropertyElapsedPlaybackTime, &elapsed);
+                put(track, MPNowPlayingInfoPropertyPlaybackRate, &NSNumber::new_f64(0.0));
+            }
+            publish(&player.center, Some(track), PAUSED);
+            pump(&self.app, Duration::from_millis(200));
+            Ok(())
         }
 
         /// Scrolls by `points` at the point (`x`, `y`), in steps a window takes one by one. Only on a CI runner.
@@ -761,5 +863,57 @@ mod imp {
             .filter(|id| *id != 0)
             .ok_or("the display has no id")?;
         Ok(VirtualDisplay { id, display })
+    }
+
+    /// The now playing centre of this program, with an answer to play and to pause: macOS shows as the player a program
+    /// that takes commands.
+    fn now_playing_center() -> Result<Retained<AnyObject>, String> {
+        let commands = class(c"MPRemoteCommandCenter")?;
+        // SAFETY: a class method that returns the one shared object.
+        let commands: Retained<AnyObject> = unsafe { msg_send![commands, sharedCommandCenter] };
+        // `MPRemoteCommandHandlerStatusSuccess`.
+        let success = RcBlock::new(|_event: NonNull<AnyObject>| -> isize { 0 });
+        // SAFETY: a property of the command centre.
+        let play: Retained<AnyObject> = unsafe { msg_send![&*commands, playCommand] };
+        // SAFETY: a property of the command centre.
+        let pause: Retained<AnyObject> = unsafe { msg_send![&*commands, pauseCommand] };
+        for command in [play, pause] {
+            // SAFETY: the method takes a block of one event that returns the handler's status, copies it and returns
+            // the target it made.
+            let _: Retained<AnyObject> = unsafe { msg_send![&*command, addTargetWithHandler: &*success] };
+        }
+        let center = class(c"MPNowPlayingInfoCenter")?;
+        // SAFETY: a class method that returns the one shared object.
+        Ok(unsafe { msg_send![center, defaultCenter] })
+    }
+
+    /// macOS's application icon as the cover of a track.
+    fn artwork() -> Result<Retained<AnyObject>, String> {
+        // SAFETY: a constant of AppKit that is never written.
+        let name = unsafe { NSImageNameApplicationIcon };
+        let icon = NSImage::imageNamed(name).ok_or("macOS has no application icon")?;
+        // The block keeps the image, so the pointer it hands out lasts as long as the block does.
+        let picture = RcBlock::new(move |_size: NSSize| -> *const NSImage { Retained::as_ptr(&icon) });
+        let item = class(c"MPMediaItemArtwork")?;
+        // SAFETY: `+alloc` of a class found above; the initialiser below takes the reference.
+        let allocated: Allocated<AnyObject> = unsafe { msg_send![item, alloc] };
+        let size = NSSize::new(512.0, 512.0);
+        // SAFETY: the initialiser takes the size and a block that returns an NSImage for a size, which it copies.
+        let artwork: Option<Retained<AnyObject>> =
+            unsafe { msg_send![allocated, initWithBoundsSize: size, requestHandler: &*picture] };
+        artwork.ok_or_else(|| "MediaPlayer made no artwork".to_owned())
+    }
+
+    fn put(track: &AnyObject, key: &NSString, value: &AnyObject) {
+        // SAFETY: a mutable dictionary, which copies the key and keeps the value.
+        let () = unsafe { msg_send![track, setObject: value, forKey: key] };
+    }
+
+    /// Tells macOS what this program plays, or nothing.
+    fn publish(center: &AnyObject, track: Option<&AnyObject>, state: usize) {
+        // SAFETY: the setter takes a dictionary of these keys, which it copies, or nil.
+        let () = unsafe { msg_send![center, setNowPlayingInfo: track] };
+        // SAFETY: the setter takes an `MPNowPlayingPlaybackState`, an `NSUInteger`.
+        let () = unsafe { msg_send![center, setPlaybackState: state] };
     }
 }
