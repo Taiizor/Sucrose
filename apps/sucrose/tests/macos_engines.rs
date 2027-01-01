@@ -4985,6 +4985,12 @@ fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
     if page["focus"] != true {
         problems.push("the document does not have the focus".to_owned());
     }
+    // Measured, not asserted: whether the left arrow moved the caret, which put the later letter before the mark. CEF
+    // is handed a key without AppKit's key bindings, so an editing key may not edit there.
+    println!(
+        "macos engines: {name}: the arrow moved the caret: {}",
+        value.ends_with("e!")
+    );
     let after = front_application();
     println!(
         "macos engines: {name}: heard {} keys; in front before: {front}; after: {after}",
