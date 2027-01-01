@@ -21,6 +21,13 @@ pub fn current_uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// Ends this process with the exit code `code` and nothing else: no destructor, no handler of a library and no buffer
+/// of another thread is waited for. For a process that a library keeps from its ordinary end.
+pub fn end_process(code: i32) -> ! {
+    // SAFETY: _exit takes a number, touches no memory of the process and does not return.
+    unsafe { libc::_exit(code) }
+}
+
 /// The signals that ask a process to end.
 const TERMINATION_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
@@ -126,6 +133,22 @@ mod tests {
             current_uid().to_string(),
             String::from_utf8_lossy(&output.stdout).trim()
         );
+    }
+
+    /// The test program runs this test again in a process of its own, which ends before the harness can say anything.
+    #[test]
+    fn a_process_ends_at_once_with_its_code() {
+        const CHILD: &str = "SUCROSE_TEST_END_PROCESS";
+        if std::env::var_os(CHILD).is_some() {
+            end_process(21);
+        }
+        let status = Command::new(std::env::current_exe().expect("the test program"))
+            .args(["--exact", "unix::tests::a_process_ends_at_once_with_its_code"])
+            .env(CHILD, "1")
+            .output()
+            .expect("the test program runs")
+            .status;
+        assert_eq!(status.code(), Some(21));
     }
 
     #[test]

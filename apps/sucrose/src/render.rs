@@ -668,6 +668,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         | LoopEvent::Power(_)
         | LoopEvent::EndSession => Flow::Continue,
     });
+    end_at_the_latest(END_LIMIT);
     // Nothing moves from here on; the process's end would end the activity too.
     activity.note(Motion::Ended);
     let surface_lost = surface.destroyed_externally();
@@ -729,6 +730,26 @@ fn log_shell_press(press: ShellPress) {
 
 /// How long the answer to "is the desktop in front" is kept, as in the legacy app (it re-checks every second).
 const DESKTOP_RECHECK: Duration = Duration::from_secs(1);
+
+/// How long a renderer may take to let go of its engine and its surface. It takes a fraction of a second; a web engine
+/// writes its store first.
+const END_LIMIT: Duration = Duration::from_secs(8);
+
+/// Ends this process after `limit`, should it still be there. An engine's library can hang while it is let go of: in CI
+/// run 53174266354 (macos-15-intel) libmpv had ended its file, and the renderer stood ten seconds later. On Windows the
+/// job object ends such a renderer with its service; elsewhere it would stay, with its last picture over the desktop.
+fn end_at_the_latest(limit: Duration) {
+    let waits = thread::Builder::new().name("renderer-end".to_owned()).spawn(move || {
+        thread::sleep(limit);
+        tracing::warn!("the engine did not let go in time, the renderer ends without it");
+        // The log is written by a thread of its own.
+        thread::sleep(Duration::from_millis(200));
+        sucrose_platform::end_process(i32::from(EXIT_LOOP_FAILED));
+    });
+    if let Err(error) = waits {
+        tracing::warn!(%error, "the end of the renderer has no limit");
+    }
+}
 
 /// Whether the desktop is in front, for `InputDesktop`. A lookup reads the foreground window, so
 /// the answer is kept for [`DESKTOP_RECHECK`] instead of being asked for every mouse movement.
@@ -1550,6 +1571,27 @@ mod tests {
         assert_eq!(volume_at(EngineId::Cef, false, true), VolumeAt::Sessions);
         assert_eq!(volume_at(EngineId::OsWebView, true, true), VolumeAt::GeneratedPage);
         assert_eq!(volume_at(EngineId::Cef, true, true), VolumeAt::GeneratedPage);
+    }
+
+    /// The test program runs this test again in a process of its own, in which a minute of sleep stands for an
+    /// engine that hangs.
+    #[test]
+    fn a_renderer_that_does_not_end_is_ended() {
+        const CHILD: &str = "SUCROSE_TEST_RENDERER_END";
+        if std::env::var_os(CHILD).is_some() {
+            end_at_the_latest(Duration::from_millis(50));
+            thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let began = Instant::now();
+        let status = std::process::Command::new(std::env::current_exe().expect("the test program"))
+            .args(["--exact", "render::tests::a_renderer_that_does_not_end_is_ended"])
+            .env(CHILD, "1")
+            .output()
+            .expect("the test program runs")
+            .status;
+        assert_eq!(status.code(), Some(i32::from(EXIT_LOOP_FAILED)));
+        assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
     }
 
     #[test]

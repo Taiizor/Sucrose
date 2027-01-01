@@ -280,10 +280,23 @@ fn spawned(log: &str) -> Vec<u32> {
         .collect()
 }
 
-/// Waits until every process of `renderers` is gone; one that is not after [`END_LIMIT`] is ended and fails the test.
+/// Waits until every process of `renderers` is gone; one that is not after [`END_LIMIT`] is ended and fails the test. One
+/// that takes long shows what it does first: after 8 s it ends itself (`end_at_the_latest` of the renderer), and what
+/// kept it would not be known.
 fn all_end(renderers: &[u32]) {
     let mut left = Vec::new();
     for &renderer in renderers {
+        if wait_until_gone(renderer, 4.0).is_none() {
+            let (_, calls) = run_tool("/usr/bin/sample", &[&renderer.to_string(), "1", "-mayDie"]);
+            println!("macos desktop: renderer {renderer} still runs 4 s after the service stopped:");
+            for line in calls
+                .lines()
+                .skip_while(|line| !line.starts_with("Call graph"))
+                .take(400)
+            {
+                println!("  {line}");
+            }
+        }
         if wait_until_gone(renderer, END_LIMIT).is_none() {
             if process_alive(renderer) {
                 kill_process(renderer);
