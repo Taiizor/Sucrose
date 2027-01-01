@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     ptr,
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -31,11 +31,17 @@ use objc2::{
     runtime::{AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSView};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSResponder, NSView,
+};
+use objc2_core_graphics::{
+    CGDisplayBounds, CGEvent, CGEventField, CGEventType, CGMainDisplayID, CGMouseButton, CGScrollEventUnit,
+};
 use objc2_foundation::{
-    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSString, NSURL, NSURLAuthenticationChallenge,
-    NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain, NSURLErrorResourceUnavailable,
-    NSURLProtectionSpace, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID, ns_string,
+    NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSPoint, NSProcessInfo, NSRect, NSString, NSURL,
+    NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain,
+    NSURLErrorResourceUnavailable, NSURLProtectionSpace, NSURLRequest, NSURLSessionAuthChallengeDisposition, NSUUID,
+    ns_string,
 };
 use objc2_security::SecTrust;
 use objc2_web_kit::{
@@ -49,7 +55,10 @@ use sucrose_engine_web::{
     pages,
     serve::{self, Content, Reply},
 };
-use sucrose_platform::input::InputEvent;
+use sucrose_platform::{
+    DesktopSurface,
+    input::{ClickCounter, HeldButtons, InputEvent, MouseButton},
+};
 
 use super::{
     DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts, given_up,
@@ -776,10 +785,225 @@ fn add_script(controller: &WKUserContentController, script: &str, mtm: MainThrea
     }
 }
 
+define_class!(
+    // SAFETY: WKWebView may be subclassed; the class adds no state, answers one method of NSView and does not implement
+    // Drop.
+    #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SucrosePageView"]
+    struct PageView;
+
+    impl PageView {
+        /// No menu of WebKit: the page has its `contextmenu` event, and the menu of a right click on the desktop is the
+        /// Finder's (06-CONTEXT D-65 (9)). AppKit shows no menu without items.
+        #[unsafe(method(willOpenMenu:withEvent:))]
+        fn will_open_menu(&self, menu: &NSMenu, _event: &NSEvent) {
+            autoreleasepool(|_| menu.removeAllItems());
+        }
+    }
+);
+
+impl PageView {
+    fn new(mtm: MainThreadMarker, frame: NSRect, configuration: &WKWebViewConfiguration) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: main thread; the designated initialiser of WKWebView with its types.
+        unsafe { msg_send![super(this), initWithFrame: frame, configuration: configuration] }
+    }
+}
+
+/// What a button of the mouse does.
+#[derive(Debug, Clone, Copy)]
+enum Stroke {
+    Press,
+    Drag,
+    Release,
+}
+
+/// What the page was told of the mouse.
+struct Mouse {
+    /// The buttons the page holds. Nothing asks macOS for the buttons of the moment, which can be past the event in hand.
+    held: Cell<HeldButtons>,
+    clicks: Cell<ClickCounter>,
+    /// The click count of each button's latest press (left, right, middle), which its drag and release repeat.
+    counts: Cell<[u8; 3]>,
+    /// The clock of the click count.
+    since: Instant,
+}
+
+impl Mouse {
+    fn new() -> Self {
+        Self {
+            held: Cell::default(),
+            clicks: Cell::default(),
+            counts: Cell::default(),
+            since: Instant::now(),
+        }
+    }
+
+    /// Gives the web view one event at `place`, a point of its window, whose number is `window`. Keys and the focus click
+    /// are not passed on yet.
+    fn send(&self, view: &PageView, window: NSInteger, place: NSPoint, event: &InputEvent) {
+        let mut held = self.held.get();
+        match *event {
+            InputEvent::MouseMove { .. } => {
+                let buttons = [MouseButton::Left, MouseButton::Right, MouseButton::Middle];
+                match buttons.into_iter().zip(held.held()).find(|&(_, down)| down) {
+                    Some((button, _)) => {
+                        let clicks = self.counts.get()[button as usize];
+                        give_button(view, (button, Stroke::Drag), window, place, clicks);
+                    }
+                    None => hover(view, window, place),
+                }
+            }
+            InputEvent::Button { button, down: true, .. } => {
+                held.press(button);
+                let mut clicks = self.clicks.get();
+                let count = clicks.press(
+                    button,
+                    (place.x.round() as i32, place.y.round() as i32),
+                    self.since.elapsed().as_secs_f64(),
+                    sucrose_platform::macos::double_click_interval(),
+                );
+                self.clicks.set(clicks);
+                let mut counts = self.counts.get();
+                counts[button as usize] = count;
+                self.counts.set(counts);
+                give_button(view, (button, Stroke::Press), window, place, count);
+            }
+            InputEvent::Button {
+                button, down: false, ..
+            } => {
+                // A release of a button the page does not hold is dropped.
+                if held.release(button) {
+                    let clicks = self.counts.get()[button as usize];
+                    give_button(view, (button, Stroke::Release), window, place, clicks);
+                }
+            }
+            InputEvent::Wheel { delta, .. } => wheel(view, place, delta),
+            InputEvent::Key { .. } | InputEvent::FocusClick => {}
+        }
+        self.held.set(held);
+    }
+}
+
+/// An event of the mouse for the window of number `window`, at `place` of that window.
+fn mouse_event(
+    kind: NSEventType,
+    window: NSInteger,
+    place: NSPoint,
+    clicks: u8,
+    pressure: f32,
+) -> Option<Retained<NSEvent>> {
+    NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        place,
+        NSEventModifierFlags::empty(),
+        NSProcessInfo::processInfo().systemUptime(),
+        window,
+        None,
+        0,
+        NSInteger::from(clicks),
+        pressure,
+    )
+}
+
+/// Where a CoreGraphics event has to lie so that the NSEvent made of it, which has no window, has `place`, a point of our
+/// window, as its location: macOS gives such an event its place on the screen, counted from the bottom of the main
+/// display, and WebKit takes that location for one in the window of its view.
+fn unwindowed(place: NSPoint) -> NSPoint {
+    NSPoint::new(place.x, CGDisplayBounds(CGMainDisplayID()).size.height - place.y)
+}
+
+/// An event of the middle button. NSEvent's own constructor cannot say which of the other buttons it is, which a newer
+/// WebKit asks (`buttonNumber`), so this one is made as a CoreGraphics event.
+fn middle_event(kind: CGEventType, place: NSPoint, clicks: u8, pressure: f64) -> Option<Retained<NSEvent>> {
+    let event = CGEvent::new_mouse_event(None, kind, unwindowed(place), CGMouseButton::Center)?;
+    CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, i64::from(clicks));
+    CGEvent::set_double_value_field(Some(&event), CGEventField::MouseEventPressure, pressure);
+    NSEvent::eventWithCGEvent(&event)
+}
+
+/// Presses, drags or releases a button in the web view. These methods of WKWebView reach the page in a window that is not
+/// the key window too.
+fn give_button(view: &PageView, what: (MouseButton, Stroke), window: NSInteger, place: NSPoint, clicks: u8) {
+    use MouseButton::{Left, Middle, Right};
+    use Stroke::{Drag, Press, Release};
+
+    let pressure: u8 = match what.1 {
+        Press | Drag => 1,
+        Release => 0,
+    };
+    let made = |kind| mouse_event(kind, window, place, clicks, f32::from(pressure));
+    let other = |kind| middle_event(kind, place, clicks, f64::from(pressure));
+    let event = match what {
+        (Left, Press) => made(NSEventType::LeftMouseDown),
+        (Left, Drag) => made(NSEventType::LeftMouseDragged),
+        (Left, Release) => made(NSEventType::LeftMouseUp),
+        (Right, Press) => made(NSEventType::RightMouseDown),
+        (Right, Drag) => made(NSEventType::RightMouseDragged),
+        (Right, Release) => made(NSEventType::RightMouseUp),
+        (Middle, Press) => other(CGEventType::OtherMouseDown),
+        (Middle, Drag) => other(CGEventType::OtherMouseDragged),
+        (Middle, Release) => other(CGEventType::OtherMouseUp),
+    };
+    let Some(event) = event else {
+        tracing::debug!("macOS made no mouse event, an input event is dropped");
+        return;
+    };
+    match what {
+        (Left, Press) => view.mouseDown(&event),
+        (Left, Drag) => view.mouseDragged(&event),
+        (Left, Release) => view.mouseUp(&event),
+        (Right, Press) => view.rightMouseDown(&event),
+        (Right, Drag) => view.rightMouseDragged(&event),
+        (Right, Release) => view.rightMouseUp(&event),
+        (Middle, Press) => view.otherMouseDown(&event),
+        (Middle, Drag) => view.otherMouseDragged(&event),
+        (Middle, Release) => view.otherMouseUp(&event),
+    }
+}
+
+/// A move without a button. WKWebView hears such moves through a tracking area of its own, which a window that lets the
+/// mouse through gets none of, and its public `mouseMoved:` does not reach the page. `_simulateMouseMove:` does (macOS
+/// 13.0 and later); it is private, so it is looked up before it is sent.
+fn hover(view: &PageView, window: NSInteger, place: NSPoint) {
+    let Some(event) = mouse_event(NSEventType::MouseMoved, window, place, 0, 0.0) else {
+        tracing::debug!("macOS made no mouse event, an input event is dropped");
+        return;
+    };
+    if view.respondsToSelector(sel!(_simulateMouseMove:)) {
+        // SAFETY: main thread; the web view answers this message, looked up right above. It takes one NSEvent, which
+        // lives for the length of the call, and returns nothing.
+        let () = unsafe { msg_send![view, _simulateMouseMove: &*event] };
+    } else {
+        static SAID: Once = Once::new();
+        SAID.call_once(|| {
+            tracing::info!("this WebKit takes no move without a button, a page does not feel the mouse hover");
+        });
+        view.mouseMoved(&event);
+    }
+}
+
+/// Turns the wheel by `delta` whole pixels, positive away from the user. NSEvent has no constructor for the wheel.
+fn wheel(view: &PageView, place: NSPoint, delta: i32) {
+    let Some(scroll) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0) else {
+        tracing::debug!("macOS made no wheel event, an input event is dropped");
+        return;
+    };
+    CGEvent::set_location(Some(&scroll), unwindowed(place));
+    let Some(event) = NSEvent::eventWithCGEvent(&scroll) else {
+        tracing::debug!("macOS made no wheel event, an input event is dropped");
+        return;
+    };
+    view.scrollWheel(&event);
+}
+
 /// The web view of one wallpaper, a child of the surface's engine view that follows its size.
 pub struct Host {
     id: u64,
-    web_view: Retained<WKWebView>,
+    web_view: Retained<PageView>,
+    /// What the page was told of the mouse.
+    mouse: Mouse,
     /// The navigation and UI delegate, which the web view holds weakly.
     delegate: Retained<Delegate>,
     /// What is registered to run in every new document.
@@ -836,8 +1060,7 @@ impl Host {
                 for script in scripts.list() {
                     add_script(&controller, script, mtm);
                 }
-                let web_view =
-                    WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), parent.bounds(), &configuration);
+                let web_view = PageView::new(mtm, parent.bounds(), &configuration);
                 web_view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                 web_view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
                 if !start.user_agent.is_empty() {
@@ -853,11 +1076,17 @@ impl Host {
             web_view.setAutoresizingMask(
                 NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
             );
+            // Before the view goes in, so that WebKit computes its activity with it: a page that is not active gets no
+            // move without a button.
+            if !DesktopSurface::count_as_key(wid) {
+                tracing::warn!("the web view lies in no desktop surface, its page does not feel the mouse hover");
+            }
             parent.addSubview(&web_view);
             // From here on the host takes the view out again when the page cannot be loaded.
             let host = Self {
                 id,
                 web_view,
+                mouse: Mouse::new(),
                 delegate,
                 scripts: RefCell::new(scripts),
             };
@@ -941,8 +1170,26 @@ impl Host {
         });
     }
 
-    /// No input reaches a page on macOS yet (Round D), as with CEF.
-    pub fn send_input(&self, _event: &InputEvent) {}
+    /// Gives the page one event of the mouse as a real event of WebKit (06-CONTEXT D-11), which needs no permission and
+    /// leaves the window out of it: the surface lets the mouse through and never has the keyboard. Keys are not passed on
+    /// yet.
+    pub fn send_input(&self, event: &InputEvent) {
+        let Some(at) = event.position() else {
+            return;
+        };
+        autoreleasepool(|_| {
+            let Some(window) = self.web_view.window() else {
+                // Never the event's place or button (T-04-45).
+                tracing::debug!("the web view is in no window, an input event is dropped");
+                return;
+            };
+            // AppKit knows where the window lies, and the web view where it lies in the window: a 2x display beside a 1x
+            // one and one display's part of a Span need no arithmetic of their own.
+            let (x, y) = sucrose_platform::macos::screen_point(at);
+            let place = window.convertPointFromScreen(NSPoint::new(x, y));
+            self.mouse.send(&self.web_view, window.windowNumber(), place, event);
+        });
+    }
 
     /// Stops the page and takes the web view out of the surface.
     pub fn close(self) {

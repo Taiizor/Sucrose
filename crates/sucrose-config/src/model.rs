@@ -623,8 +623,12 @@ impl Default for Warehouse {
 /// The input forwarding a new installation starts with on the OS `os`, a value of [`std::env::consts::OS`].
 #[must_use]
 pub fn default_input_type(os: &str) -> InputType {
-    let _ = os;
-    InputType::default()
+    // Keys need a permission on macOS, which is asked for when the person turns them on (06-CONTEXT D-11, D-65 (3)).
+    if os == "macos" {
+        InputType::OnlyMouse
+    } else {
+        InputType::default()
+    }
 }
 
 impl Default for Engine {
@@ -645,7 +649,7 @@ impl Default for Engine {
             display_screen_type: DisplayScreenType::default(),
             screen_device: String::new(),
             display_assignments: None,
-            input_type: InputType::default(),
+            input_type: default_input_type(std::env::consts::OS),
             input_module_type: InputModuleType::default(),
             gif: EngineType::MpvPlayerLive,
             url: EngineType::CefSharpLive,
@@ -896,7 +900,11 @@ impl Settings {
                 ),
                 screen_device: engine.string("ScreenDevice", ""),
                 display_assignments: engine.display_assignments("DisplayAssignments"),
-                input_type: engine.name("InputType", InputType::default(), InputType::from_legacy_name),
+                input_type: engine.name(
+                    "InputType",
+                    default_input_type(std::env::consts::OS),
+                    InputType::from_legacy_name,
+                ),
                 input_module_type: engine.name(
                     "InputModuleType",
                     InputModuleType::default(),

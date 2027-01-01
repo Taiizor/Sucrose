@@ -23,14 +23,21 @@ dispatch2 = { workspace = true, features = ["objc2", "std"] }
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = [
     "NSColor",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSMenu",
     "NSResponder",
     "NSView",
     "NSWindow",
+    "objc2-core-graphics",
 ] }
+# The wheel and the middle button of a forwarded mouse, which NSEvent has no constructor for.
+objc2-core-graphics = { workspace = true, features = ["CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes"] }
 objc2-foundation = { workspace = true, features = [
     "NSData",
     "NSDictionary",
     "NSError",
+    "NSProcessInfo",
     "NSString",
     "NSURL",
     "NSURLAuthenticationChallenge",

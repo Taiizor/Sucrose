@@ -16378,7 +16378,7 @@ mod tests {
         fleet.restart_with(video, &renderers);
         let stored = lock_assignments(&fleet.assignments)[&slot].clone();
         assert_eq!(stored.arguments, None, "a video theme gets no Arguments");
-        assert_eq!(stored.input, new_installation_input(), "the video job's input settings");
+        assert_eq!(stored.input, InputSettings::default(), "the video job's input settings");
     }
 
     /// A Per display Use (and a display mode change that moves a theme onto a surface, which retargets the same way)

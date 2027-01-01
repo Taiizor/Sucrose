@@ -20,12 +20,13 @@ use std::{
 };
 
 use objc2::{
-    MainThreadMarker, MainThreadOnly,
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::{Retained, autoreleasepool},
+    runtime::NSObject,
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSColor, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
@@ -68,10 +69,47 @@ pub struct DesktopSurface {
     state: ManuallyDrop<Rc<State>>,
 }
 
+/// What a [`SurfaceWindow`] answers.
+#[derive(Debug)]
+struct Answers {
+    /// Set by [`DesktopSurface::count_as_key`].
+    counts_as_key: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSWindow may be subclassed; the methods below answer three of its getters with plain values, and the class
+    // does not implement Drop.
+    #[unsafe(super(NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SucroseSurfaceWindow"]
+    #[ivars = Answers]
+    #[derive(Debug)]
+    struct SurfaceWindow;
+
+    impl SurfaceWindow {
+        /// Whether the window counts as the key window for who asks it. AppKit goes on routing real keys to the real
+        /// key window (`NSApp.keyWindow`), which this one never is.
+        #[unsafe(method(isKeyWindow))]
+        fn is_key_window(&self) -> bool {
+            self.ivars().counts_as_key.get()
+        }
+
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key_window(&self) -> bool {
+            false
+        }
+
+        #[unsafe(method(canBecomeMainWindow))]
+        fn can_become_main_window(&self) -> bool {
+            false
+        }
+    }
+);
+
 /// What the surface and its observers share, on the main thread.
 #[derive(Debug)]
 struct State {
-    window: Retained<NSWindow>,
+    window: Retained<SurfaceWindow>,
     /// The view an engine draws into, a subview of the window's content view.
     view: Retained<NSView>,
     /// The rectangle of the window as last asked for, in CoreGraphics points: it stays what it is when the factor
@@ -164,17 +202,20 @@ fn collection_behavior() -> NSWindowCollectionBehavior {
 
 /// A black borderless window at the surface's level with the frame `frame`, which ignores the mouse and cannot become
 /// key. It is not on screen yet.
-fn wallpaper_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<NSWindow> {
-    // SAFETY: on the main thread. What AppKit asks of a window made in code is that it is not also released by
-    // `close`, which is turned off right below.
-    let window = unsafe {
-        NSWindow::initWithContentRect_styleMask_backing_defer(
-            NSWindow::alloc(mtm),
-            frame,
-            NSWindowStyleMask::Borderless,
-            NSBackingStoreType::Buffered,
-            false,
-        )
+fn wallpaper_window(mtm: MainThreadMarker, frame: NSRect) -> Retained<SurfaceWindow> {
+    let window = SurfaceWindow::alloc(mtm).set_ivars(Answers {
+        counts_as_key: Cell::new(false),
+    });
+    // SAFETY: on the main thread, with the designated initialiser of NSWindow and its types. What AppKit asks of a window
+    // made in code is that it is not also released by `close`, which is turned off right below.
+    let window: Retained<SurfaceWindow> = unsafe {
+        msg_send![
+            super(window),
+            initWithContentRect: frame,
+            styleMask: NSWindowStyleMask::Borderless,
+            backing: NSBackingStoreType::Buffered,
+            defer: false
+        ]
     };
     // SAFETY: the `Retained` owns the window, so closing it must not release it a second time.
     unsafe { window.setReleasedWhenClosed(false) };
@@ -363,6 +404,35 @@ impl DesktopSurface {
                 observers: ManuallyDrop::new(watch(&state)),
                 state: ManuallyDrop::new(state),
             })
+        })
+    }
+
+    /// Lets the window of `view`, a handle of [`DesktopSurface::native_handle`], answer that it is the key window. WebKit
+    /// takes a page for active only in a key window (or `NSApp.keyWindow`), and its test for an active page
+    /// (`WebFrame::handleMouseEvent`) keeps every move without a button from a page that is not: no hover. The window
+    /// still cannot become key, takes no key press, and AppKit routes real keys to the real key window. Call it before
+    /// the web view goes into the view. `false` when the view lies in no surface, and off the main thread.
+    pub fn count_as_key(view: u64) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return false;
+        };
+        autoreleasepool(|_| {
+            for window in NSApplication::sharedApplication(mtm).windows() {
+                let Ok(window) = window.downcast::<SurfaceWindow>() else {
+                    continue;
+                };
+                let holds = window.contentView().is_some_and(|content| {
+                    content
+                        .subviews()
+                        .iter()
+                        .any(|child| Retained::as_ptr(&child).addr() as u64 == view)
+                });
+                if holds {
+                    window.ivars().counts_as_key.set(true);
+                    return true;
+                }
+            }
+            false
         })
     }
 
