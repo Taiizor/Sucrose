@@ -3977,6 +3977,9 @@ const BESIDE: (f64, f64) = (150.0, 350.0);
 const BELOW: (f64, f64) = (150.0, 550.0);
 /// The Mac key code of Escape.
 const ESCAPE: u16 = 53;
+/// An area of the listening page where moves are drawn and not posted, for the measurement: left, top, width and height.
+/// It lies apart from every place the other checks move to.
+const PLAYED: [f64; 4] = [700.0, 450.0, 201.0, 150.0];
 
 /// Whether the mouse tests play on this image: rust.yml hands the matrix flag of the probe's answer in as
 /// `SUCROSE_TEST_MOUSE`. A closed image says so for the CI step, and the test returns.
@@ -4010,30 +4013,57 @@ fn on(display: &FixtureDisplay, (x, y): (f64, f64)) -> String {
 }
 
 /// The page of the mouse tests: a box, and a list of what the page hears, posted to the test's server after each event,
-/// one post at a time so that the last one received is the newest.
-fn listening_page() -> Vec<u8> {
+/// one post at a time so that the last one received is the newest. A move in [`PLAYED`] only moves a dot, as a page that is
+/// played with redraws; it is not listed. With `by_scale` the list is posted under [`scale_post`] of the display the page
+/// draws on, again every second, so that two pages of one address are told apart.
+fn listening_page(by_scale: bool) -> Vec<u8> {
     let [left, top, width, height] = BOX;
-    let script = "const heard=[],box=document.getElementById('box');let busy=false,again=false;\
-        function tell(){if(busy){again=true;return;}busy=true;\
-        fetch('/post/heard',{method:'POST',body:JSON.stringify(heard)})\
-        .finally(()=>{busy=false;if(again){again=false;tell();}});}\
-        for(const type of ['mousemove','mousedown','mouseup','click','dblclick','contextmenu','wheel']){\
-        addEventListener(type,e=>{heard.push({type,trusted:e.isTrusted,button:e.button,buttons:e.buttons,\
-        detail:e.detail,x:e.clientX,y:e.clientY,deltaY:e.deltaY||0,hover:box.matches(':hover')});tell();},\
-        {passive:true});}tell();";
+    let [from_x, from_y, across, down] = PLAYED;
+    let (to_x, to_y) = (from_x + across, from_y + down);
+    let (name, again) = if by_scale {
+        ("'heard-'+devicePixelRatio", "setInterval(tell,1000);")
+    } else {
+        ("'heard'", "")
+    };
+    let script = format!(
+        "const heard=[],box=document.getElementById('box'),dot=document.getElementById('dot');let busy=false,again=false;\
+        function tell(){{if(busy){{again=true;return;}}busy=true;\
+        fetch('/post/'+{name},{{method:'POST',body:JSON.stringify(heard)}})\
+        .finally(()=>{{busy=false;if(again){{again=false;tell();}}}});}}\
+        for(const type of ['mousemove','mousedown','mouseup','click','dblclick','contextmenu','wheel']){{\
+        addEventListener(type,e=>{{\
+        if(type==='mousemove'&&e.clientX>={from_x}&&e.clientX<{to_x}&&e.clientY>={from_y}&&e.clientY<{to_y}){{\
+        dot.style.transform='translate('+e.clientX+'px,'+e.clientY+'px)';return;}}\
+        heard.push({{type,trusted:e.isTrusted,button:e.button,buttons:e.buttons,\
+        detail:e.detail,x:e.clientX,y:e.clientY,deltaY:e.deltaY||0,hover:box.matches(':hover')}});tell();}},\
+        {{passive:true}});}}tell();{again}"
+    );
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle mouse</title>\
          <style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#204060;user-select:none}}\
-         #box{{position:absolute;left:{left}px;top:{top}px;width:{width}px;height:{height}px;background:#c0a000}}</style>\
-         </head><body><div id=\"box\"></div><script>{script}</script></body></html>"
+         #box{{position:absolute;left:{left}px;top:{top}px;width:{width}px;height:{height}px;background:#c0a000}}\
+         #dot{{position:absolute;left:0;top:0;width:12px;height:12px;background:#e04040;pointer-events:none}}</style>\
+         </head><body><div id=\"box\"></div><div id=\"dot\"></div><script>{script}</script></body></html>"
     )
     .into_bytes()
 }
 
+/// The name a listening page on a display of `scale` posts under, with `by_scale`.
+fn scale_post(scale: f64) -> String {
+    format!("heard-{scale}")
+}
+
+/// What the page that posts under `post` heard so far.
+fn heard_of(server: &WebServer, post: &str) -> Result<Vec<Value>, String> {
+    let body = server
+        .latest_post(post)
+        .ok_or_else(|| format!("the page posted nothing under {post}"))?;
+    serde_json::from_slice(&body).map_err(|error| format!("what the page heard: {error}"))
+}
+
 /// What the page heard so far.
 fn heard(server: &WebServer) -> Result<Vec<Value>, String> {
-    let body = server.latest_post("heard").ok_or("the page posted nothing")?;
-    serde_json::from_slice(&body).map_err(|error| format!("what the page heard: {error}"))
+    heard_of(server, "heard")
 }
 
 fn heard_so_far(server: &WebServer) -> usize {
@@ -4049,8 +4079,13 @@ fn off(event: &Value, (x, y): (f64, f64)) -> f64 {
 /// Waits until the page heard, after its first `from` events, one of `kind` within 1 point of `place`, and returns it and
 /// how far off it is.
 fn hears(server: &WebServer, from: usize, kind: &str, place: (f64, f64)) -> (Value, f64) {
-    wait_until(&format!("a {kind} at {place:?} in the page"), HEARD_LIMIT, || {
-        let heard = heard(server)?;
+    hears_of(server, "heard", from, kind, place)
+}
+
+/// [`hears`] for the page that posts under `post`.
+fn hears_of(server: &WebServer, post: &str, from: usize, kind: &str, place: (f64, f64)) -> (Value, f64) {
+    wait_until(&format!("a {kind} at {place:?} in {post}"), HEARD_LIMIT, || {
+        let heard = heard_of(server, post)?;
         let after = heard.get(from..).unwrap_or_default();
         after
             .iter()
@@ -4063,7 +4098,7 @@ fn hears(server: &WebServer, from: usize, kind: &str, place: (f64, f64)) -> (Val
 /// A scratch service that plays the listening page with `engine`, with the mouse as the only input, once the renderer
 /// reads the mouse and the page is heard from.
 fn listening(engine: &Engine, stage_name: &str, server: &WebServer, desktop_only: bool) -> (Stage, Renderer) {
-    server.put("/mouse", "text/html", listening_page());
+    server.put("/mouse", "text/html", listening_page(false));
     let input = json!({ "Engine": { "InputType": "OnlyMouse", "InputDesktop": desktop_only } });
     let mut stage = Stage::start(stage_name, engine, &input);
     needle_theme(&stage.library(), "needle-mouse", 1, &server.url("/mouse"));
@@ -4083,18 +4118,45 @@ fn listening(engine: &Engine, stage_name: &str, server: &WebServer, desktop_only
     (stage, renderer)
 }
 
-#[test]
-#[ignore = "moves the runner's pointer over a Url theme with CEF; rust.yml runs it on the macOS legs"]
-fn cef_feels_the_mouse_behind_the_desktop() {
-    const NAME: &str = "cef_feels_the_mouse_behind_the_desktop";
-    if !mouse_open(NAME) {
+/// Prints what a page that is played with costs: the processor use and the resident memory of `pids`, the renderer and its
+/// engine processes, over 5 s with a still pointer and over 5 s with a move every 16 ms in [`PLAYED`].
+fn measure_input(engine: &Engine, fixture: &mut Fixture, display: &FixtureDisplay, pids: &[u32]) {
+    let percent = |from: f64, to: f64, since: Instant| (to - from) / since.elapsed().as_secs_f64() * 100.0;
+    let (before, _) = usage(pids);
+    let since = Instant::now();
+    thread::sleep(Duration::from_secs(5));
+    let still = percent(before, usage(pids).0, since);
+
+    let from = (PLAYED[0], PLAYED[1] + PLAYED[3] / 2.0);
+    let (before, _) = usage(pids);
+    let since = Instant::now();
+    let moves = fixture.expect(
+        &format!("input sweep {} 5", on(display, from)),
+        "input access=true moves=",
+    );
+    let (after, memory) = usage(pids);
+    let moving = percent(before, after, since);
+    println!(
+        "macos engines: input measurement engine={} still_cpu={still:.1} moving_cpu={moving:.1} rss={memory:.0} \
+         moves={moves} processes={}",
+        engine.short,
+        pids.len()
+    );
+}
+
+/// The body of `<engine>_feels_the_mouse_behind_the_desktop` (D-11 on macOS): the page is given the mouse's moves, clicks,
+/// drag and wheel as real events, as the fixture posts them on the free desktop, and what it costs is measured. Nothing of
+/// the Mac's permissions is asked for.
+fn feels_the_mouse(engine: &Engine, name: &str, stage_name: &str) {
+    if !mouse_open(name) {
         return;
     }
-    desktop_in_front(NAME);
+    desktop_in_front(name);
     let mut fixture = Fixture::start();
     let display = main_display(&mut fixture);
     let server = WebServer::start();
-    let (stage, renderer) = listening(&CEF, "mouse", &server, false);
+    let before = webkit_processes();
+    let (stage, renderer) = listening(engine, stage_name, &server, false);
     let mut largest = 0.0_f64;
     let mut felt = |from: usize, kind: &str, place: (f64, f64)| {
         let (event, distance) = hears(&server, from, kind, place);
@@ -4107,8 +4169,8 @@ fn cef_feels_the_mouse_behind_the_desktop() {
         let from = heard_so_far(&server);
         post(&mut fixture, &format!("move {}", on(&display, place)));
         let moved = felt(from, "mousemove", place);
-        assert_eq!(moved["hover"], inside, "{NAME}: :hover at {place:?}: {moved}");
-        assert_eq!(moved["buttons"], 0, "{NAME}: a move without a button: {moved}");
+        assert_eq!(moved["hover"], inside, "{name}: :hover at {place:?}: {moved}");
+        assert_eq!(moved["buttons"], 0, "{name}: a move without a button: {moved}");
     }
 
     // A click.
@@ -4121,7 +4183,7 @@ fn cef_feels_the_mouse_behind_the_desktop() {
         assert_eq!(
             (&event["button"], &event["detail"]),
             (&json!(0), &json!(1)),
-            "{NAME}: {event}"
+            "{name}: {event}"
         );
     }
 
@@ -4134,7 +4196,7 @@ fn cef_feels_the_mouse_behind_the_desktop() {
         post_at_once(&mut fixture, &format!("release left {}", on(&display, twice)));
     }
     let event = felt(from, "dblclick", twice);
-    assert_eq!(event["detail"], 2, "{NAME}: {event}");
+    assert_eq!(event["detail"], 2, "{name}: {event}");
 
     // A drag of 200 points in ten steps.
     let begin = (320.0, 300.0);
@@ -4154,12 +4216,12 @@ fn cef_feels_the_mouse_behind_the_desktop() {
     let at = |kind: &str| dragged.iter().position(|event| event["type"] == kind);
     let (down, up) = (at("mousedown"), at("mouseup"));
     let (Some(down), Some(up)) = (down, up) else {
-        panic!("{NAME}: a drag without its press or release: {dragged:?}");
+        panic!("{name}: a drag without its press or release: {dragged:?}");
     };
     assert_eq!(
         dragged.iter().filter(|event| event["type"] == "mouseup").count(),
         1,
-        "{NAME}: {dragged:?}"
+        "{name}: {dragged:?}"
     );
     let moves: Vec<&Value> = dragged[down..up]
         .iter()
@@ -4167,14 +4229,14 @@ fn cef_feels_the_mouse_behind_the_desktop() {
         .collect();
     assert!(
         moves.iter().all(|event| event["buttons"] == 1),
-        "{NAME}: a move of the drag without its button: {moves:?}"
+        "{name}: a move of the drag without its button: {moves:?}"
     );
     for number in 1..=10 {
         let place = step(number);
         let nearest = moves.iter().map(|event| off(event, place)).fold(f64::MAX, f64::min);
         assert!(
             nearest <= 1.0,
-            "{NAME}: no move at step {number} of the drag: {moves:?}"
+            "{name}: no move at step {number} of the drag: {moves:?}"
         );
         largest = largest.max(nearest);
     }
@@ -4205,17 +4267,22 @@ fn cef_feels_the_mouse_behind_the_desktop() {
             .filter(|event| event["type"] == "wheel")
             .filter_map(|event| event["deltaY"].as_f64())
             .sum();
-        println!("macos engines: {NAME}: wheel {what}: deltaY {sum} in all");
+        println!("macos engines: {name}: wheel {what}: deltaY {sum} in all");
         assert_eq!(
             sum < 0.0,
             !what.contains('-'),
-            "{NAME}: deltaY is negative away from the user: wheel {what} gave {sum}"
+            "{name}: deltaY is negative away from the user: wheel {what} gave {sum}"
         );
         match pixels {
-            Some(pixels) => assert!((sum.abs() - pixels).abs() <= 1.0, "{NAME}: wheel {what} gave {sum}"),
-            None => assert!(sum.abs() > 25.0, "{NAME}: wheel {what} gave {sum}"),
+            Some(pixels) => assert!((sum.abs() - pixels).abs() <= 1.0, "{name}: wheel {what} gave {sum}"),
+            None => assert!(sum.abs() > 25.0, "{name}: wheel {what} gave {sum}"),
         }
     }
+
+    // What it costs while the page is played with.
+    let mut processes = engine_processes(engine, &mut fixture, renderer.pid, &before);
+    processes.push(renderer.pid);
+    measure_input(engine, &mut fixture, &display, &processes);
 
     // The right button last, and Escape so that the Finder's own menu closes.
     post(&mut fixture, &format!("move {}", on(&display, BELOW)));
@@ -4232,14 +4299,14 @@ fn cef_feels_the_mouse_behind_the_desktop() {
     post(&mut fixture, &format!("key {ESCAPE} up 0"));
     assert!(
         above.is_empty(),
-        "{NAME}: a window of the renderer lies above the desktop: {above:?}"
+        "{name}: a window of the renderer lies above the desktop: {above:?}"
     );
     largest = largest.max(menu.1);
 
     let all = heard(&server).unwrap_or_else(|problem| panic!("{problem}"));
     assert!(
         all.iter().all(|event| event["trusted"] == true),
-        "{NAME}: an event that is not trusted: {all:?}"
+        "{name}: an event that is not trusted: {all:?}"
     );
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for event in &all {
@@ -4247,9 +4314,25 @@ fn cef_feels_the_mouse_behind_the_desktop() {
             .entry(event["type"].as_str().unwrap_or_default().to_owned())
             .or_default() += 1;
     }
-    println!("macos engines: {NAME}: heard {counts:?}, the largest distance {largest} points");
+    println!("macos engines: {name}: heard {counts:?}, the largest distance {largest} points");
     stage.stop();
-    passed(NAME);
+    passed(name);
+}
+
+#[test]
+#[ignore = "moves the runner's pointer over a Url theme with CEF; rust.yml runs it on the macOS legs"]
+fn cef_feels_the_mouse_behind_the_desktop() {
+    feels_the_mouse(&CEF, "cef_feels_the_mouse_behind_the_desktop", "mouse");
+}
+
+#[test]
+#[ignore = "moves the runner's pointer over a Url theme with WKWebView; rust.yml runs it on the macOS legs"]
+fn wkwebview_feels_the_mouse_behind_the_desktop() {
+    feels_the_mouse(
+        &WEBKIT,
+        "wkwebview_feels_the_mouse_behind_the_desktop",
+        "mouse-wkwebview",
+    );
 }
 
 #[test]
@@ -4335,6 +4418,183 @@ fn a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option() {
     // The desktop stayed in front, so it was not that which kept them out.
     on_the_desktop(&mut fixture, (IN_BOX.0, IN_BOX.1 + 40.0));
     stage.stop();
+    passed(NAME);
+}
+
+/// The places of `display` a move is checked at, in points from its top-left corner: the centre, and 10 points in from two
+/// opposite corners.
+fn places(display: &FixtureDisplay) -> [(f64, f64); 3] {
+    let [_, _, width, height] = display.bounds;
+    [(width / 2.0, height / 2.0), (10.0, 10.0), (width - 10.0, height - 10.0)]
+}
+
+/// What the listening page on a display of `scale` heard so far.
+fn heard_at(server: &WebServer, scale: f64) -> Vec<Value> {
+    heard_of(server, &scale_post(scale)).unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+/// Moves to each of the [`places`] of each display: the page of that display hears the move where it has that place, and
+/// the page of the other display hears none of them. `page_at` turns a place of a display into the place of its page.
+fn moves_find_their_place(
+    fixture: &mut Fixture,
+    server: &WebServer,
+    displays: &[FixtureDisplay],
+    what: &str,
+    page_at: impl Fn(&FixtureDisplay, (f64, f64)) -> (f64, f64),
+) {
+    for display in displays {
+        let other = displays
+            .iter()
+            .find(|other| other.id != display.id)
+            .expect("two displays");
+        let elsewhere = heard_at(server, other.scale).len();
+        let mut largest = 0.0_f64;
+        for place in places(display) {
+            let from = heard_at(server, display.scale).len();
+            post(fixture, &format!("move {}", on(display, place)));
+            let wanted = page_at(display, place);
+            let (moved, distance) = hears_of(server, &scale_post(display.scale), from, "mousemove", wanted);
+            assert_eq!(moved["buttons"], 0, "{what}: a move without a button: {moved}");
+            largest = largest.max(distance);
+        }
+        thread::sleep(QUIET);
+        let heard_there = heard_at(server, other.scale).split_off(elsewhere);
+        assert!(
+            heard_there.is_empty(),
+            "{what}: the page of the other display heard the moves of this one: {heard_there:?}"
+        );
+        println!(
+            "{what}: at {}x the three places are felt, {largest} points off at most, and by no other page",
+            display.scale
+        );
+    }
+}
+
+/// A press on the first display, a drag onto the second one and the release there (06-CONTEXT D-65 (9)), in a Span: the
+/// first page hears no release until the pointer is over it again, then exactly one before that move, and no button from
+/// there on. The second page hears neither the press nor the release.
+fn a_release_elsewhere_comes_with_the_return(
+    fixture: &mut Fixture,
+    server: &WebServer,
+    displays: &[FixtureDisplay],
+    what: &str,
+    page_at: impl Fn(&FixtureDisplay, (f64, f64)) -> (f64, f64),
+) {
+    let (first, second) = (&displays[0], &displays[1]);
+    let (own, other) = (scale_post(first.scale), scale_post(second.scale));
+    let count = |events: &[Value], kind: &str| events.iter().filter(|event| event["type"] == kind).count();
+
+    let from = heard_at(server, first.scale).len();
+    post(fixture, &format!("move {}", on(first, IN_BOX)));
+    hears_of(server, &own, from, "mousemove", page_at(first, IN_BOX));
+    let pressed = heard_at(server, first.scale).len();
+    let there = heard_at(server, second.scale).len();
+    post(fixture, &format!("press left {} 1", on(first, IN_BOX)));
+    hears_of(server, &own, pressed, "mousedown", page_at(first, IN_BOX));
+
+    let [_, _, width, height] = second.bounds;
+    let far = (width / 2.0, height / 2.0);
+    post(
+        fixture,
+        &format!("drag left {}", on(first, (first.bounds[2] - 10.0, IN_BOX.1))),
+    );
+    post(fixture, &format!("drag left {}", on(second, far)));
+    post(fixture, &format!("release left {}", on(second, far)));
+    hears_of(server, &other, there, "mousemove", page_at(second, far));
+    thread::sleep(QUIET);
+    let away = heard_at(server, first.scale).split_off(pressed);
+    assert_eq!(
+        count(&away, "mouseup"),
+        0,
+        "{what}: a release before the return: {away:?}"
+    );
+
+    let returned = heard_at(server, first.scale).len();
+    post(fixture, &format!("move {}", on(first, BESIDE)));
+    hears_of(server, &own, returned, "mousemove", page_at(first, BESIDE));
+    post(fixture, &format!("move {}", on(first, IN_BOX)));
+    thread::sleep(QUIET);
+    let back = heard_at(server, first.scale).split_off(returned);
+    assert_eq!(
+        back[0]["type"], "mouseup",
+        "{what}: the release comes before the move: {back:?}"
+    );
+    assert!(
+        back.iter().all(|event| event["buttons"] == 0),
+        "{what}: a button is left: {back:?}"
+    );
+    let all = heard_at(server, first.scale).split_off(pressed);
+    assert_eq!(count(&all, "mouseup"), 1, "{what}: {all:?}");
+    let other_heard = heard_at(server, second.scale).split_off(there);
+    assert_eq!(
+        (count(&other_heard, "mousedown"), count(&other_heard, "mouseup")),
+        (0, 0),
+        "{what}: {other_heard:?}"
+    );
+    println!("{what}: the release on the other display came with the return, once");
+}
+
+/// D-11 on two displays of different scales: each web engine puts the pointer where the person sees it on the 2x display
+/// and in one display's part of a Span, and gives a page the release that ended on the other display (D-65 (9)).
+#[test]
+#[ignore = "moves the runner's pointer over two displays, one of them a virtual 2x one; rust.yml runs it on the macOS legs"]
+fn the_mouse_finds_its_place_on_a_2x_display_and_in_a_span() {
+    const NAME: &str = "the_mouse_finds_its_place_on_a_2x_display_and_in_a_span";
+    if !mouse_open(NAME) || !full_set(NAME) {
+        return;
+    }
+    desktop_in_front(NAME);
+    let mut fixture = Fixture::start();
+    add_display(&mut fixture, 2);
+    let displays = ordered(&mut fixture);
+    println!("macos engines: {NAME}: displays {displays:?}");
+    assert_eq!(displays.len(), 2, "{displays:?}");
+    assert!(
+        displays[0].scale != displays[1].scale,
+        "the pages are told apart by their scale: {displays:?}"
+    );
+    let union = union_bounds(&displays);
+    for engine in [&CEF, &WEBKIT] {
+        for (mode, spans) in [("PerDisplay", false), ("SpanAcross", true)] {
+            let what = format!("macos engines: {NAME}: {} {mode}", engine.short);
+            let server = WebServer::start();
+            server.put("/mouse", "text/html", listening_page(true));
+            let mut stage = Stage::start(
+                &format!("mouse-2x-{}-{mode}", engine.short),
+                engine,
+                &json!({ "Engine": { "InputType": "OnlyMouse", "InputDesktop": false, "DisplayScreenType": mode } }),
+            );
+            needle_theme(&stage.library(), "needle-mouse", 1, &server.url("/mouse"));
+            stage.apply("needle-mouse");
+            let renderers = stage.playing(2, engine);
+            wait_until("two renderers that read the mouse and two pages", PAGE_LIMIT, || {
+                for renderer in &renderers {
+                    let log = stage.slot_log(renderer.slot);
+                    if !log.contains("raw input registered") {
+                        return Err(log);
+                    }
+                }
+                for display in &displays {
+                    heard_of(&server, &scale_post(display.scale))?;
+                }
+                Ok(())
+            });
+            // The page of a Span lies over the box around both displays.
+            let page_at = |display: &FixtureDisplay, (x, y): (f64, f64)| {
+                if spans {
+                    (display.bounds[0] + x - union[0], display.bounds[1] + y - union[1])
+                } else {
+                    (x, y)
+                }
+            };
+            moves_find_their_place(&mut fixture, &server, &displays, &what, page_at);
+            if spans {
+                a_release_elsewhere_comes_with_the_return(&mut fixture, &server, &displays, &what, page_at);
+            }
+            stage.stop();
+        }
+    }
+    remove_display(&mut fixture);
     passed(NAME);
 }
 

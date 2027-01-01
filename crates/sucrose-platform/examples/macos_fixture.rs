@@ -35,6 +35,8 @@
 //!   `<clicks>` is the click state of the event, so a double click is two presses with 1 and 2;
 //!   `release left|right|middle x y`; `drag left x y`, one dragged event; `wheel pixels|lines <n>`, positive away from
 //!   the user; `key <code> down|up <flags>`, with a Mac key code and the event flags as a number
+//! - `input sweep x y <seconds>` → `input access=<true|false> moves=<n>`: a pointer that keeps moving, one move every
+//!   16 ms from the point 200 points to the right and back, for that long
 //! - `player play <seconds> <title>` → `player playing`: publishes a track of that length as this program's now playing
 //!   information, the way a player does (and the way the now playing reader's own test client does), with
 //!   `Sucrose fixture` as the artist, `Round D` as the album and macOS's application icon as the cover. It plays no
@@ -405,6 +407,7 @@ mod imp {
                 return Err("input is synthesized on a CI runner only".to_owned());
             }
             let event = match words {
+                ["sweep", x, y, seconds] => return sweep(point(x, y)?, seconds),
                 ["move", x, y] => mouse_event(CGEventType::MouseMoved, point(x, y)?, CGMouseButton::Left)?,
                 ["press", name, x, y, clicks] => {
                     let (button, down, _) = button(name)?;
@@ -990,6 +993,26 @@ mod imp {
             x: number(x)?,
             y: number(y)?,
         })
+    }
+
+    /// Moves the pointer for `seconds`, once every 16 ms, from `from` 200 points to the right and back, 4 points a move.
+    /// The caller has checked that this runs on a CI runner.
+    fn sweep(from: CGPoint, seconds: &str) -> Result<String, String> {
+        let seconds: f64 = seconds.parse().map_err(|error| format!("{seconds}: {error}"))?;
+        let started = Instant::now();
+        let mut moves = 0_u32;
+        while started.elapsed().as_secs_f64() < seconds {
+            let step = moves % 100;
+            let at = CGPoint {
+                x: from.x + f64::from(step.min(100 - step)) * 4.0,
+                y: from.y,
+            };
+            let event = mouse_event(CGEventType::MouseMoved, at, CGMouseButton::Left)?;
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            moves += 1;
+            thread::sleep(Duration::from_millis(16));
+        }
+        Ok(format!("input access={} moves={moves}", CGPreflightPostEventAccess()))
     }
 
     /// The button `name` names, with the event types of its press and its release.

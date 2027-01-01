@@ -83,6 +83,9 @@ jobs:
           # media_session: whether macOS lets the now playing reader ask, the d_media_test line of 06-PROBE.md (probe runs
           # 51989344290 and 51997365085): exit code 0 on all three (macos-26-intel answered 4 once and 0 the next time).
           # Where it is false the tests of the media session expect the way to be closed.
+          # mouse_events: whether macOS gives a program mouse events without a permission, the d_mouse_free line of
+          # 06-PROBE.md (probe run 51989344290): moves, presses and the wheel all arrived on the three, so it is `open`.
+          # Where it is `closed` the mouse tests of the web engines say that they are left out.
           - os: macos-latest
             arch: aarch64
             limit: 120
@@ -91,6 +94,7 @@ jobs:
             audio_tap: true
             app_rows: true
             media_session: true
+            mouse_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -105,6 +109,7 @@ jobs:
             audio_tap: true
             app_rows: true
             media_session: true
+            mouse_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -118,6 +123,7 @@ jobs:
             audio_tap: true
             app_rows: true
             media_session: true
+            mouse_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -531,6 +537,8 @@ jobs:
             'macos_page: player frame checks passed'
             # The properties of a YouTube theme, with a player frame the page can reach into and one it cannot.
             'macos_page: player property checks passed'
+            # The mouse reaches a page as real events of WebKit (06-66).
+            'macos_page: input checks passed'
           )
           status=0
           for line in "${lines[@]}"; do
@@ -824,6 +832,7 @@ jobs:
           SUCROSE_TEST_VIRTUAL_DISPLAY: ${{ matrix.virtual_display && '1' || '' }}
           SUCROSE_TEST_VIRTUAL_DISPLAY_2X: ${{ matrix.virtual_display_2x && '1' || '' }}
           SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
+          SUCROSE_TEST_MOUSE: ${{ matrix.mouse_events }}
           SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-engines
         run: |
@@ -844,6 +853,11 @@ jobs:
           untested=0
           real=0
           unsaid=0
+          # Only these may say that a closed image leaves them out (the flag mouse_events).
+          mouse_tests=' cef_feels_the_mouse_behind_the_desktop a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option '
+          mouse_tests+='wkwebview_feels_the_mouse_behind_the_desktop the_mouse_finds_its_place_on_a_2x_display_and_in_a_span '
+          left=0
+          left_names=''
           while IFS= read -r name; do
             total=$((total + 1))
             if grep -qF "macos engines: $name passed" "$log"; then
@@ -852,12 +866,16 @@ jobs:
               untested=$((untested + 1))
             elif [[ "$name" == *_plays_a_youtube_theme ]] && grep -qE "macos engines: $name real Mac only: youtube error [0-9]+" "$log"; then
               real=$((real + 1))
+            elif [ "$SUCROSE_TEST_MOUSE" = closed ] && [[ "$mouse_tests" == *" $name "* ]] \
+              && grep -qF "macos engines: $name left out on this image" "$log"; then
+              left=$((left + 1))
+              left_names+=" $name"
             else
               echo "::error::macos engine tests: $name has no line that says how it ended"
               unsaid=$((unsaid + 1))
             fi
           done < "$names"
-          echo "macos engine tests (Round C): $passed passed, $untested not tested on this leg, $real real Mac only, of $total"
+          echo "macos engine tests (Round C): $passed passed, $untested not tested on this leg, $real real Mac only, $left left out on this image${left_names:+ (${left_names# })}, of $total"
           if [ "$total" -eq 0 ] || [ "$unsaid" -ne 0 ] || [ "$status" -ne 0 ]; then
             exit 1
           fi
