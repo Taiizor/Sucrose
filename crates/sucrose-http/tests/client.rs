@@ -247,13 +247,11 @@ fn a_test_client_refuses_any_other_origin() {
 
 #[test]
 fn a_closed_port_is_unreachable() {
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-        listener.local_addr().expect("address").port()
-    };
-    let client = Client::for_test(&format!("http://127.0.0.1:{port}"));
+    // Port 1 is never handed out for a bind to port 0. A port that was bound and let go again is: the server of a test
+    // beside this one got it once (CI run 53096052018).
+    let client = Client::for_test("http://127.0.0.1:1");
     assert_eq!(
-        kind_of(client.get_bytes(&format!("http://127.0.0.1:{port}/x"), 16)),
+        kind_of(client.get_bytes("http://127.0.0.1:1/x", 16)),
         ErrorKind::Unreachable
     );
 }

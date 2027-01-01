@@ -288,13 +288,11 @@ fn a_fresh_cache_is_broken_when_the_host_does_not_resolve() {
 #[test]
 fn an_unreachable_host_is_broken() {
     let scratch = Scratch::new();
-    // A port nobody listens on: the listener is closed before the request.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
-    let origin = format!("http://{}", listener.local_addr().expect("the address"));
-    drop(listener);
-    let client = Client::for_test(&origin);
+    // A port nobody listens on. A port that was bound and let go again can go to the server of a test beside this one.
+    let origin = "http://127.0.0.1:1";
+    let client = Client::for_test(origin);
 
-    let outcome = fetch_index(&client, &origin, &scratch.layout(), 3, SystemTime::now());
+    let outcome = fetch_index(&client, origin, &scratch.layout(), 3, SystemTime::now());
 
     assert_eq!(
         (outcome.stage, outcome.shown, outcome.fetched),
