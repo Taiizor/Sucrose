@@ -54,15 +54,16 @@ use common::{
     ANSWER_TIMEOUT, Extras, PortalClient, TestService, copy_web_fixture, engine_ready, field_number, kill_process,
     log_instant, log_span,
     macos::{
-        APP, ARRIVED, AppUnderTest, Block, Fixture, FixtureDisplay, LogsOnFailure, MIDDLE, Program, ProgramCopy,
-        QUADRANTS, STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
-        changed_share, connected_renderer, crash_reports, crashes, desktop_in_front, differs, displays_rest, drawn_by,
-        end_problem, evidence_dir, free_developer_port, helpers_of, last_run, main_display, needle_apng, needle_gif,
-        needle_page, needle_theme, new_webkit_processes, ordered, page_value, page_value_at, picture_change, pid_of,
-        process_table, program_name, quadrant_blocks, region, remove_display, require_web_content, run_tool,
-        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video, steps_video,
-        steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration,
-        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        APP, ARRIVED, ASK_SCRIPT, AppUnderTest, Block, CAPTURE_SCRIPT, Fixture, FixtureDisplay, LogsOnFailure, MIDDLE,
+        Program, ProgramCopy, QUADRANTS, STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer,
+        add_display, blocks_problem, changed_share, connected_renderer, crash_reports, crashes, desktop_in_front,
+        differs, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port, helpers_of, last_run,
+        main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes, ordered, page_value,
+        page_value_at, picture_change, pid_of, process_table, program_name, quadrant_blocks, region, remove_display,
+        require_web_content, run_tool, screenshot_problem, sees_steps, send_signal, step_now, step_seen,
+        steps_few_frames_video, steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes,
+        webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme,
+        write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -5418,94 +5419,6 @@ fn perm_allowed_focus_tells_the_desktop_from_a_finder_window() {
     println!("macos engines: focus measurement look_ms={look_ms}");
     passed(NAME);
 }
-
-/// The script of the capture page and of its frames. `ask` gives the kinds of the tracks a request got, each with its
-/// state, or the name of its error, and never a label or an id of a device.
-const ASK_SCRIPT: &str = r#"
-async function ask(view, constraints) {
-  const media = view.navigator.mediaDevices;
-  if (!media) { return 'no mediaDevices'; }
-  try {
-    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
-    const stream = await Promise.race([media.getUserMedia(constraints), late]);
-    const tracks = stream.getTracks();
-    const got = tracks.map((track) => track.kind + '-' + track.readyState).sort().join('+');
-    tracks.forEach((track) => track.stop());
-    return got;
-  } catch (error) {
-    return error.message === 'no answer' ? 'no answer' : error.name;
-  }
-}
-"#;
-
-/// The page of the capture tests, a Url theme: it counts on, asks for the devices one request after another and posts each
-/// answer. Its query says how far it goes: `first` stops after the microphone and the camera, `visible` waits until the
-/// page is shown (WebKit keeps the request of a covered page waiting) and `screen` asks for the screen too. `OTHER` is
-/// the address of a frame of another origin.
-const CAPTURE_SCRIPT: &str = r#"
-function post(name, answer) { fetch('/post/' + name, { method: 'POST', body: answer }); }
-let count = 0;
-setInterval(() => post('count', String(++count)), 500);
-function framed(address, allow) {
-  return new Promise((done) => {
-    const frame = document.createElement('iframe');
-    if (allow) { frame.setAttribute('allow', allow); }
-    const late = setTimeout(() => done('no answer'), 20000);
-    addEventListener('message', function heard(event) {
-      if (event.source !== frame.contentWindow) { return; }
-      removeEventListener('message', heard);
-      clearTimeout(late);
-      done(String(event.data));
-    });
-    frame.src = address;
-    document.body.appendChild(frame);
-  });
-}
-function emptyFrame() {
-  const frame = document.createElement('iframe');
-  document.body.appendChild(frame);
-  return frame.contentWindow;
-}
-async function askScreen(view) {
-  try {
-    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
-    const stream = await Promise.race([view.navigator.mediaDevices.getDisplayMedia({ video: true }), late]);
-    stream.getTracks().forEach((track) => track.stop());
-    return 'granted';
-  } catch (error) {
-    return error.message === 'no answer' ? 'no answer' : error.name;
-  }
-}
-async function run() {
-  const query = new URLSearchParams(location.search);
-  while (query.has('visible') && document.visibilityState !== 'visible') {
-    await new Promise((done) => setTimeout(done, 200));
-  }
-  const microphone = await ask(window, { audio: true });
-  post('microphone', microphone);
-  const camera = await ask(window, { video: true });
-  post('camera', camera);
-  if (query.has('first')) { return; }
-  const has = { audio: microphone === 'audio-live', video: camera === 'video-live' };
-  if (has.audio || has.video) {
-    post('both', await ask(window, has));
-    const kinds = [has.audio ? { audio: true } : { video: true }, has.video ? { video: true } : { audio: true }];
-    post('two', (await Promise.all(kinds.map((kind) => ask(window, kind)))).join(' '));
-    const frame = '/frame?' + (has.audio ? 'audio&' : '') + (has.video ? 'video' : '');
-    post('same', await framed(frame, null));
-    post('other', await framed('OTHER' + frame, null));
-    post('allowed', await framed('OTHER' + frame, 'microphone; camera'));
-  }
-  if (query.has('screen')) {
-    const empty = emptyFrame();
-    const devices = empty.navigator.mediaDevices;
-    post('screen', [await askScreen(window), devices ? 'devices' : 'none', typeof devices?.getDisplayMedia].join(' '));
-  }
-  post('done', 'done');
-}
-document.getElementById('c').style.background = 'ARRIVED';
-run();
-"#;
 
 /// The page of a frame of the capture page: it asks for the devices its query names and tells the page around it.
 fn frame_page() -> Vec<u8> {

@@ -1701,6 +1701,93 @@ struct Site {
     posts: Vec<(String, Vec<u8>)>,
 }
 
+/// The script of the capture page of the engine and app tests (06-70, 06-72) and of its frames. `ask` gives the kinds of the tracks a request got, each with its
+/// state, or the name of its error, and never a label or an id of a device.
+pub const ASK_SCRIPT: &str = r#"
+async function ask(view, constraints) {
+  const media = view.navigator.mediaDevices;
+  if (!media) { return 'no mediaDevices'; }
+  try {
+    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
+    const stream = await Promise.race([media.getUserMedia(constraints), late]);
+    const tracks = stream.getTracks();
+    const got = tracks.map((track) => track.kind + '-' + track.readyState).sort().join('+');
+    tracks.forEach((track) => track.stop());
+    return got;
+  } catch (error) {
+    return error.message === 'no answer' ? 'no answer' : error.name;
+  }
+}
+"#;
+
+/// The page of the capture tests, a Url theme: it counts on, asks for the devices one request after another and posts each
+/// answer. Its query says what it does: `first` asks for nothing beyond the microphone and the camera, `visible` waits
+/// until the page is shown (WebKit keeps the request of a covered page waiting) and `screen` asks for the screen too.
+/// `OTHER` is the address of a frame of another origin, `ARRIVED` the colour of a page that runs.
+pub const CAPTURE_SCRIPT: &str = r#"
+function post(name, answer) { fetch('/post/' + name, { method: 'POST', body: answer }); }
+let count = 0;
+setInterval(() => post('count', String(++count)), 500);
+function framed(address, allow) {
+  return new Promise((done) => {
+    const frame = document.createElement('iframe');
+    if (allow) { frame.setAttribute('allow', allow); }
+    const late = setTimeout(() => done('no answer'), 20000);
+    addEventListener('message', function heard(event) {
+      if (event.source !== frame.contentWindow) { return; }
+      removeEventListener('message', heard);
+      clearTimeout(late);
+      done(String(event.data));
+    });
+    frame.src = address;
+    document.body.appendChild(frame);
+  });
+}
+function emptyFrame() {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  return frame.contentWindow;
+}
+async function askScreen(view) {
+  try {
+    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
+    const stream = await Promise.race([view.navigator.mediaDevices.getDisplayMedia({ video: true }), late]);
+    stream.getTracks().forEach((track) => track.stop());
+    return 'granted';
+  } catch (error) {
+    return error.message === 'no answer' ? 'no answer' : error.name;
+  }
+}
+async function run() {
+  const query = new URLSearchParams(location.search);
+  while (query.has('visible') && document.visibilityState !== 'visible') {
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  const microphone = await ask(window, { audio: true });
+  post('microphone', microphone);
+  const camera = await ask(window, { video: true });
+  post('camera', camera);
+  const has = { audio: microphone === 'audio-live', video: camera === 'video-live' };
+  if (!query.has('first') && (has.audio || has.video)) {
+    post('both', await ask(window, has));
+    const kinds = [has.audio ? { audio: true } : { video: true }, has.video ? { video: true } : { audio: true }];
+    post('two', (await Promise.all(kinds.map((kind) => ask(window, kind)))).join(' '));
+    const frame = '/frame?' + (has.audio ? 'audio&' : '') + (has.video ? 'video' : '');
+    post('same', await framed(frame, null));
+    post('other', await framed('OTHER' + frame, null));
+    post('allowed', await framed('OTHER' + frame, 'microphone; camera'));
+  }
+  if (query.has('screen')) {
+    const empty = emptyFrame();
+    const devices = empty.navigator.mediaDevices;
+    post('screen', [await askScreen(window), devices ? 'devices' : 'none', typeof devices?.getDisplayMedia].join(' '));
+  }
+  post('done', 'done');
+}
+document.getElementById('c').style.background = 'ARRIVED';
+run();
+"#;
+
 /// A loopback web server of the test process: it serves what [`WebServer::put`] gave it and keeps what a page posts to it.
 /// Its pages and their posts share one origin, so no rule of Chromium about local networks applies to them. It serves
 /// until the process ends.

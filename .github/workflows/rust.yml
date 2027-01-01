@@ -1462,21 +1462,22 @@ jobs:
           echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
       # The keys of the Mac with Input Monitoring refused and then granted (06-67), the desktop's focus with
       # Accessibility refused and then granted (06-68), the installed Sucrose.app with both refused and then both granted
-      # (06-69) and the microphone and the camera of the web engines refused and then granted (06-70); 06-71 and 06-72
-      # add their tests here. Each change of a row of the shell clients goes through `row`, which starts the permission
-      # service anew, because it keeps the answer it has read. Accessibility is refused together with Input Monitoring:
-      # the step that allows gave it to these clients, and a refusal that macOS overrides through it would prove nothing.
-      # The clicks of the focus tests go through the row of PostEvent, which stays. A test that fails is kept and ends
-      # the step after its last test, so that one run shows every failure; the row that follows is written either way,
-      # and Accessibility is allowed again for the steps behind this one. The two app tests have rows of their own, by
-      # the app's bundle id and the path of its program, written out there as in the step of system audio: with the
-      # keyboard in the Interaction Method and no row at all macOS would put a real question on the screen, so the rows
-      # come before the app is started, and both run only where matrix.app_rows holds. The app has no row of these two
-      # services before this step, and no later step starts it. The tests of the microphone and the camera come last and
-      # run only where matrix.shell_rows holds: without their rows macOS would put a real question there too.
+      # (06-69), the microphone and the camera of the web engines refused and then granted (06-70) and the installed app
+      # with the same two (06-72). Each change of a row of the shell clients goes through `row`, which starts the
+      # permission service anew, because it keeps the answer it has read. Accessibility is refused together with Input
+      # Monitoring: the step that allows gave it to these clients, and a refusal that macOS overrides through it would
+      # prove nothing. The clicks of the focus tests go through the row of PostEvent, which stays. A test that fails is
+      # kept and ends the step after its last test, so that one run shows every failure; the row that follows is written
+      # either way, and Accessibility is allowed again for the steps behind this one. The app tests, two of input and
+      # focus and two of the microphone and the camera, have rows of their own, by the app's bundle id and the path of its
+      # program, written out there as in the step of system audio: with no row at all macOS would put a real question on
+      # the screen, so the rows come before the app is started, and the app tests run only where matrix.app_rows holds.
+      # The app has no row of these four services before this step, and no later step starts it. The engine tests of the
+      # microphone and the camera run only where matrix.shell_rows holds: without their rows macOS would put a real
+      # question there too.
       - name: macOS input and capture tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 35
+        timeout-minutes: 40
         shell: bash
         env:
           SUCROSE_DESKTOP_CHECK: "1"
@@ -1693,6 +1694,83 @@ jobs:
             mkdir -p "$folder"
             cp -R "$log" "$folder/" || true
           done
+          # The installed app with the microphone and the camera, refused and then allowed (06-72), as with input and focus
+          # above and written out here too: the function row writes the clients of the shell, not the app. The app's rows
+          # of both devices stay allowed behind this step, as do those of Input Monitoring and Accessibility; no later step
+          # starts the app.
+          if [ "${{ matrix.app_rows }}" = true ]; then
+            now=$(date +%s)
+            for service in kTCCServiceMicrophone kTCCServiceCamera; do
+              for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+                # A client with a slash is the path of a program, else a bundle id.
+                case "$client" in
+                  */*) type=1 ;;
+                  *) type=0 ;;
+                esac
+                insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+                  auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                  indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                  VALUES ('$service', '$client', $type, 0, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                  'UNUSED', 0);"
+                sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+                sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+              done
+            done
+            sudo killall tccd || true
+            sleep 12
+            query="SELECT service, client, client_type, auth_value FROM access
+              WHERE service IN ('kTCCServiceMicrophone', 'kTCCServiceCamera')
+              AND client IN ('dev.sucrose.Sucrose', '/Applications/Sucrose.app/Contents/MacOS/sucrose')
+              ORDER BY service, client;"
+            echo "rows of the system database (service|client|client_type|auth_value):"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+            echo "rows of the user database (service|client|client_type|auth_value):"
+            sqlite3 -cmd ".timeout 10000" "$user" "$query"
+            log="$SUCROSE_DESKTOP_EVIDENCE/app-capture-refused.log"
+            cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture capture_refused_in_the_app_leaves_the_wallpaper_running 2>&1 | tee "$log" || status=1
+            passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+            if [ "$passed" -ne 1 ]; then
+              echo "::error::macos input tests: the app test of the refused devices has $passed passed, not 1"
+              status=1
+            fi
+            now=$(date +%s)
+            for service in kTCCServiceMicrophone kTCCServiceCamera; do
+              for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+                # A client with a slash is the path of a program, else a bundle id.
+                case "$client" in
+                  */*) type=1 ;;
+                  *) type=0 ;;
+                esac
+                insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+                  auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                  indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                  VALUES ('$service', '$client', $type, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                  'UNUSED', 0);"
+                sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+                sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+              done
+            done
+            sudo killall tccd || true
+            sleep 12
+            query="SELECT service, client, client_type, auth_value FROM access
+              WHERE service IN ('kTCCServiceMicrophone', 'kTCCServiceCamera')
+              AND client IN ('dev.sucrose.Sucrose', '/Applications/Sucrose.app/Contents/MacOS/sucrose')
+              ORDER BY service, client;"
+            echo "rows of the system database (service|client|client_type|auth_value):"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+            echo "rows of the user database (service|client|client_type|auth_value):"
+            sqlite3 -cmd ".timeout 10000" "$user" "$query"
+            log="$SUCROSE_DESKTOP_EVIDENCE/app-capture-allowed.log"
+            cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture capture_allowed_in_the_app_reaches_the_page 2>&1 | tee "$log" || status=1
+            passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+            if [ "$passed" -ne 1 ]; then
+              echo "::error::macos input tests: the app test of the allowed devices has $passed passed, not 1"
+              status=1
+            fi
+          else
+            echo "macos app: capture refused left out on this image"
+            echo "macos app: capture allowed left out on this image"
+          fi
           exit "$status"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

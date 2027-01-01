@@ -16,7 +16,7 @@
 //! system audio tests of 06-62) and checks that the unchanged one is installed before it runs them.
 //!
 //! A test with `_refused_` or `_allowed_` in its name needs a row in macOS's permission database that only rust.yml
-//! writes, on a hosted runner; the run above skips these two words.
+//! writes, on a hosted runner, before the app is started; the run above skips these two words.
 
 #![cfg(target_os = "macos")]
 // What they saw is printed for the CI log (`--nocapture`).
@@ -38,14 +38,17 @@ use std::{
 use common::{
     log_instant, log_span,
     macos::{
-        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, Tone, bundle_processes,
-        connected_renderer, crashes, evidence_dir, free_developer_port, launch_services, page_value, picture_change,
-        process_table, program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
+        APP, APP_THEME, ARRIVED, ASK_SCRIPT, AppUnderTest, CAPTURE_SCRIPT, Fixture, LSREGISTER, Program, TIMED_OUT,
+        Tone, WebServer, bundle_processes, connected_renderer, crashes, evidence_dir, free_developer_port,
+        launch_services, needle_page, needle_theme, page_value, page_value_at, picture_change, process_table,
+        program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
     readings::names_a_portal_that_left,
     write_tone_wav,
 };
 use serde_json::{Value, json};
+use sucrose_core::settings::EngineType;
+use sucrose_engine_web::args::legacy_defaults_cef;
 use sucrose_ipc::{
     connect,
     portal::{
@@ -1625,9 +1628,8 @@ const AUDIO_PAGE_LIMIT: u64 = 120;
 /// The programs that show macOS's questions (as `macos_engines.rs` looks for them).
 const QUESTION_OWNERS: [&str; 3] = ["SecurityAgent", "CoreAuthUI", "UserNotificationCenter"];
 
-/// The app with the Web theme `theme` of the fixtures in its library and `engine` as the Engine settings.
-fn web_theme_app(test: &'static str, theme: &str, engine: Value) -> AppUnderTest {
-    let app = AppUnderTest::new(test, evidence_dir());
+/// Writes `engine` as the Engine settings of the app, which is not running yet.
+fn set_engine(app: &AppUnderTest, engine: Value) {
     let path = app.data.join("Setting").join("Sucrose.json");
     let mut settings: Value =
         serde_json::from_slice(&fs::read(&path).expect("the seeded settings")).expect("the settings are JSON");
@@ -1637,6 +1639,12 @@ fn web_theme_app(test: &'static str, theme: &str, engine: Value) -> AppUnderTest
         serde_json::to_vec_pretty(&settings).expect("the settings encode"),
     )
     .expect("the settings can be written");
+}
+
+/// The app with the Web theme `theme` of the fixtures in its library and `engine` as the Engine settings.
+fn web_theme_app(test: &'static str, theme: &str, engine: Value) -> AppUnderTest {
+    let app = AppUnderTest::new(test, evidence_dir());
+    set_engine(&app, engine);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
@@ -2280,6 +2288,20 @@ fn input_and_focus_allowed_show_the_granted_line() {
     );
 }
 
+/// The texts of macOS's questions the installed app has to carry, one for each question it may raise (06-72).
+const USAGE_KEYS: [&str; 10] = [
+    "NSAudioCaptureUsageDescription",
+    "NSInputMonitoringUsageDescription",
+    "NSMicrophoneUsageDescription",
+    "NSCameraUsageDescription",
+    "NSLocalNetworkUsageDescription",
+    "NSDesktopFolderUsageDescription",
+    "NSDocumentsFolderUsageDescription",
+    "NSDownloadsFolderUsageDescription",
+    "NSRemovableVolumesUsageDescription",
+    "NSNetworkVolumesUsageDescription",
+];
+
 /// What `plutil` reads from the property list at `path`, strings files among them.
 fn property_list(path: &Path) -> Result<Value, String> {
     let file = path.to_string_lossy();
@@ -2300,13 +2322,14 @@ fn the_bundle_says_why_it_listens_in_25_languages() {
     refuse_outside_ci();
     let contents = Path::new(APP).join("Contents");
     let info = property_list(&contents.join("Info.plist")).unwrap_or_else(|problem| panic!("{problem}"));
-    let usage: Vec<&String> = info
+    let usage: BTreeSet<&str> = info
         .as_object()
         .into_iter()
         .flat_map(|keys| keys.keys())
+        .map(String::as_str)
         .filter(|key| key.ends_with("UsageDescription"))
         .collect();
-    assert!(!usage.is_empty(), "Info.plist has no usage text: {info}");
+    assert_eq!(usage, BTreeSet::from(USAGE_KEYS), "the usage texts of Info.plist");
 
     let mut languages: Vec<PathBuf> = fs::read_dir(contents.join("Resources"))
         .expect("the Resources of the app")
@@ -2319,8 +2342,8 @@ fn the_bundle_says_why_it_listens_in_25_languages() {
     for folder in &languages {
         match property_list(&folder.join("InfoPlist.strings")) {
             Ok(strings) => {
-                for key in &usage {
-                    if strings[key.as_str()].as_str().is_none_or(str::is_empty) {
+                for key in USAGE_KEYS {
+                    if strings[key].as_str().is_none_or(str::is_empty) {
                         problems.push(format!("{}: no {key}", folder.display()));
                     }
                 }
@@ -2334,5 +2357,293 @@ fn the_bundle_says_why_it_listens_in_25_languages() {
         "macos app: usage texts languages={} keys={}",
         languages.len(),
         usage.len()
+    );
+}
+
+// The microphone and the camera in the installed app (06-72, D-61, D-65 (1)), refused first and allowed then. rust.yml
+// writes the app's rows of both and starts the permission service anew before each of the two. The page is the one of
+// the engine tests, a Url theme under the host name `localhost`, which CEF and WKWebView count as a secure context
+// without a certificate. Both engines start with one app: Url themes play with CEF, then the setting is changed to
+// WKWebView, which a short leg does not ask.
+
+/// The capture page's theme for CEF and the one for WKWebView, in the app's library.
+const CAPTURE_CEF: &str = "capture-cef";
+const CAPTURE_WEBKIT: &str = "capture-wkwebview";
+
+/// The two devices, as the page posts their answers.
+const DEVICES: [&str; 2] = ["microphone", "camera"];
+
+/// Whether this leg asks WKWebView too.
+fn asks_wkwebview() -> bool {
+    !env::var("SUCROSE_ENGINE_TESTS").is_ok_and(|value| value == "short")
+}
+
+/// The address of the capture page with the query `query`, served by `server` under the host name `localhost`.
+fn capture_url(server: &WebServer, query: &str) -> String {
+    let script = format!("{ASK_SCRIPT}{CAPTURE_SCRIPT}")
+        .replace("ARRIVED", &format!("rgb({},{},{})", ARRIVED[0], ARRIVED[1], ARRIVED[2]));
+    server.put(
+        "/capture",
+        "text/html",
+        needle_page("needle capture", &script).into_bytes(),
+    );
+    server
+        .url(&format!("/capture{query}"))
+        .replace("//127.0.0.1:", "//localhost:")
+}
+
+/// The app with a capture page for each engine in its library, set to play Url themes with CEF behind the developer
+/// port `port`. CEF gets Chromium's made-up microphone and camera beside the legacy default switches, which a dictionary
+/// of this one key would drop (06-70), because an image may have no camera. The switch stands without a value.
+fn capture_app(test: &'static str, port: u16, cef_page: &str, webkit_page: &str) -> AppUnderTest {
+    let app = AppUnderTest::new(test, evidence_dir());
+    let mut switches = legacy_defaults_cef();
+    switches.insert("use-fake-device-for-media-stream".to_owned(), String::new());
+    let engine = json!({ "Url": "CefSharpLive", "DeveloperPort": port, "CefArguments": switches });
+    set_engine(&app, engine);
+    let library = app.data.join("Library");
+    needle_theme(&library, CAPTURE_CEF, 1, cef_page);
+    needle_theme(&library, CAPTURE_WEBKIT, 1, webkit_page);
+    app
+}
+
+/// Changes the engine of Url themes to WKWebView and makes the theme of its capture page the wallpaper.
+fn use_with_wkwebview(app: &mut AppUnderTest) {
+    let wanted = SettingChange::UrlEngine(EngineType::WebViewLive);
+    let answer = app.session(
+        "Url themes with WKWebView",
+        Some(PortalRequest::Change(wanted)),
+        |event| {
+            matches!(
+                event,
+                PortalEvent::Changed(SettingChange::UrlEngine(_)) | PortalEvent::Rejected { .. }
+            )
+        },
+    );
+    match answer {
+        Ok(events) => {
+            let taken = matches!(
+                events.last(),
+                Some(PortalEvent::Changed(SettingChange::UrlEngine(EngineType::WebViewLive)))
+            );
+            app.check(taken, || {
+                format!("WKWebView for Url themes answered {:?}", events.last())
+            });
+        }
+        Err(problem) => app.fail(problem),
+    }
+    app.wait_portal_left();
+    use_in_the_app(app, CAPTURE_WEBKIT);
+}
+
+/// How long the capture page may take for what follows its first answer, in seconds: the page is there by then and gives
+/// a request up after 15 s itself. Short, so that a run that fails stays within the step's time.
+const NEXT_ANSWER_LIMIT: u64 = 30;
+
+/// What the capture page posted to `server` under `name`, once it has, within `seconds`.
+fn posted_answer(server: &WebServer, name: &str, seconds: u64) -> Result<String, String> {
+    wait_seen(&format!("the answer `{name}` of the capture page"), seconds, || {
+        server
+            .latest_post(name)
+            .map(|body| String::from_utf8_lossy(&body).into_owned())
+            .ok_or_else(|| "nothing posted yet".to_owned())
+    })
+}
+
+/// The word of the record for the page's answer to a request for one device: `track` for a live track,
+/// `NotAllowedError`, and `no-device` for any other error. None for what proves nothing: no answer within 15 s, a page
+/// without `mediaDevices` (the app has its usage texts) and a track that is not live.
+fn device_word(answer: &str) -> Option<&'static str> {
+    match answer {
+        "audio-live" | "video-live" => Some("track"),
+        "NotAllowedError" => Some("NotAllowedError"),
+        "" | "no answer" | "no mediaDevices" => None,
+        other if other.starts_with("audio-") || other.starts_with("video-") => None,
+        _ => Some("no-device"),
+    }
+}
+
+/// The words for the microphone and the camera of the page that posts to `server`, `none` where there is none, which is
+/// recorded as a failure.
+fn device_words(app: &mut AppUnderTest, server: &WebServer, engine: &str) -> [&'static str; 2] {
+    let mut limit = AUDIO_PAGE_LIMIT;
+    DEVICES.map(
+        |device| match posted_answer(server, device, std::mem::replace(&mut limit, NEXT_ANSWER_LIMIT)) {
+            Ok(answer) => {
+                println!("macos app: {}: engine={engine} {device}={answer}", app.test);
+                device_word(&answer).unwrap_or_else(|| {
+                    app.fail(format!("{engine}: the {device} is answered {answer:?}"));
+                    "none"
+                })
+            }
+            Err(problem) => {
+                app.fail(format!("{engine}: {problem}"));
+                "none"
+            }
+        },
+    )
+}
+
+/// Records a failure unless the capture page that posts to `server` counts on: the wallpaper runs.
+fn page_counts_on(app: &mut AppUnderTest, server: &WebServer, engine: &str) {
+    let count = || {
+        server
+            .latest_post("count")
+            .and_then(|body| String::from_utf8(body).ok()?.parse::<u64>().ok())
+            .ok_or_else(|| "no count yet".to_owned())
+    };
+    let counted = wait_seen("the count of the capture page", NEXT_ANSWER_LIMIT, count).and_then(|before| {
+        wait_seen("the capture page counting on", 20, || {
+            let now = count()?;
+            (now > before + 1)
+                .then_some(())
+                .ok_or_else(|| format!("{before} then {now}"))
+        })
+    });
+    if let Err(problem) = counted {
+        app.fail(format!("{engine}: {problem}"));
+    }
+}
+
+/// Records a failure where macOS put a question on the screen since `earlier` was read. The window server has to list
+/// the renderer's own window, or an empty list of questions would say nothing.
+fn check_no_question(app: &mut AppUnderTest, earlier: &BTreeSet<u32>, engine: &str) {
+    let renderer = connected_renderer(&app.service_log());
+    app.check(
+        renderer.is_some_and(|pid| !window_server_windows(pid).is_empty()),
+        || format!("{engine}: the window server lists no window of the renderer {renderer:?}"),
+    );
+    let raised: Vec<(String, WindowEntry)> = question_windows()
+        .into_iter()
+        .filter(|(_, window)| !earlier.contains(&window.number))
+        .collect();
+    println!("macos app: {engine}: questions of macOS since the app was opened: {raised:?}");
+    app.check(raised.is_empty(), || {
+        format!("{engine}: macOS asks the person: {raised:?}")
+    });
+}
+
+/// The end of a capture test: no renderer crashed, every proof held, and the logs say what each engine was asked.
+fn capture_passed(app: &mut AppUnderTest) {
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+    app.passed();
+}
+
+/// The words of the record for each engine that was asked, as `cef=<microphone>+<camera> wkwebview=<...>`.
+fn engine_words(cef: [&str; 2], webkit: Option<[&str; 2]>) -> String {
+    let cef = format!("cef={}", cef.join("+"));
+    webkit.map_or_else(|| cef.clone(), |words| format!("{cef} wkwebview={}", words.join("+")))
+}
+
+#[test]
+#[ignore = "needs rows that refuse Sucrose.app the microphone and the camera; rust.yml writes them and runs this test by its exact name"]
+fn capture_refused_in_the_app_leaves_the_wallpaper_running() {
+    let (server, webkit_server) = (WebServer::start(), WebServer::start());
+    let port = free_developer_port();
+    let mut app = capture_app(
+        "capture_refused_in_the_app_leaves_the_wallpaper_running",
+        port,
+        &capture_url(&server, "?first"),
+        &capture_url(&webkit_server, "?first&visible"),
+    );
+    let earlier: BTreeSet<u32> = question_windows().iter().map(|(_, window)| window.number).collect();
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, CAPTURE_CEF);
+    let cef = device_words(&mut app, &server, "cef");
+    app.check(cef == ["NotAllowedError"; 2], || {
+        format!("CEF was not refused both devices: {cef:?}")
+    });
+    page_counts_on(&mut app, &server, "cef");
+    check_no_question(&mut app, &earlier, "cef");
+    app.screenshot("capture-refused-cef.png");
+
+    let webkit = asks_wkwebview().then(|| {
+        use_with_wkwebview(&mut app);
+        let words = device_words(&mut app, &webkit_server, "wkwebview");
+        // Every image has a microphone (06-PROBE.md d_wk_media); a camera it lacks is not refused but not found.
+        let [microphone, camera] = words;
+        app.check(
+            microphone == "NotAllowedError" && ["NotAllowedError", "no-device"].contains(&camera),
+            || format!("WKWebView was not refused: {words:?}"),
+        );
+        page_counts_on(&mut app, &webkit_server, "wkwebview");
+        check_no_question(&mut app, &earlier, "wkwebview");
+        app.screenshot("capture-refused-wkwebview.png");
+        words
+    });
+    capture_passed(&mut app);
+    println!(
+        "macos app: capture refused {} page=runs questions=none",
+        engine_words(cef, webkit)
+    );
+}
+
+#[test]
+#[ignore = "needs rows that allow Sucrose.app the microphone and the camera; rust.yml writes them and runs this test by its exact name"]
+fn capture_allowed_in_the_app_reaches_the_page() {
+    let (server, webkit_server) = (WebServer::start(), WebServer::start());
+    let port = free_developer_port();
+    let page = capture_url(&server, "?first");
+    let mut app = capture_app(
+        "capture_allowed_in_the_app_reaches_the_page",
+        port,
+        &page,
+        &capture_url(&webkit_server, "?first&visible&screen"),
+    );
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, CAPTURE_CEF);
+    let cef = device_words(&mut app, &server, "cef");
+    app.check(cef == ["track"; 2], || {
+        format!("CEF did not get both made-up devices: {cef:?}")
+    });
+    page_counts_on(&mut app, &server, "cef");
+    // The screen, although the developer port gives the page its gesture: in the page, and from the empty document of a
+    // new frame, which is made before the call that asks so that the gesture reaches it.
+    let screens = page_value_at(port, &page, "window.empty = emptyFrame(), true").and_then(|_| {
+        page_value_at(
+            port,
+            &page,
+            "(async () => [await askScreen(window), await askScreen(window.empty)])()",
+        )
+    });
+    match screens {
+        Ok(screens) => {
+            println!("macos app: cef: the screen in the page and in an empty frame: {screens}");
+            app.check(
+                screens[0] == "NotAllowedError"
+                    && (screens[1] == "NotAllowedError" || screens[1] == "InvalidStateError"),
+                || format!("CEF did not refuse the screen: {screens}"),
+            );
+        }
+        Err(problem) => app.fail(problem),
+    }
+    app.screenshot("capture-allowed-cef.png");
+
+    let webkit = asks_wkwebview().then(|| {
+        use_with_wkwebview(&mut app);
+        let words = device_words(&mut app, &webkit_server, "wkwebview");
+        app.check(words.iter().all(|word| ["track", "no-device"].contains(word)), || {
+            format!("WKWebView did not get the image's devices: {words:?}")
+        });
+        match posted_answer(&webkit_server, "screen", NEXT_ANSWER_LIMIT) {
+            Ok(screen) => {
+                println!("macos app: wkwebview: the screen in the page, then an empty frame: {screen}");
+                app.check(screen == "NotAllowedError devices undefined", || {
+                    format!("WKWebView did not keep the screen closed: {screen}")
+                });
+            }
+            Err(problem) => app.fail(problem),
+        }
+        page_counts_on(&mut app, &webkit_server, "wkwebview");
+        app.screenshot("capture-allowed-wkwebview.png");
+        words
+    });
+    capture_passed(&mut app);
+    println!(
+        "macos app: capture allowed {} screen=refused",
+        engine_words(cef, webkit)
     );
 }
