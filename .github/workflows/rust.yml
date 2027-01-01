@@ -71,7 +71,9 @@ jobs:
           # limit: the job's time limit in minutes. engine_tests: the engine tests of 06-37 on run with every variant on a
           # `full` leg; a `short` leg runs them once per engine and type, without the two-display variants (06-CONTEXT D-57
           # (10)). macos-26-intel was the slowest leg (49 minutes in run 51606664000). An Intel leg with a cold Rust cache
-          # needed 102 and 118 minutes in run 51847276534, so these two have 150.
+          # needed 102 and 118 minutes in run 51847276534. In run 53119116036 macos-latest took 103 minutes,
+          # macos-15-intel 132 and macos-26-intel 97, before the steps of Round D grew by the input and capture tests, so
+          # the three have room above that: a job that reaches its limit loses its logs and one of the three runs of a push.
           # gpu_load: whether the image's GPU driver reports a utilization, the d_gpu line of 06-PROBE.md (probe run
           # 51989344290): `none` on all three, so the graphics tests accept there that no load can be read.
           # audio_tap: the image's Core Audio tap has its proof, the d_tcc_client, d_tap_hears and d_tap_pids lines of
@@ -98,7 +100,7 @@ jobs:
           # that it is left out.
           - os: macos-latest
             arch: aarch64
-            limit: 120
+            limit: 170
             engine_tests: full
             gpu_load: none
             audio_tap: true
@@ -116,7 +118,7 @@ jobs:
           - os: macos-15-intel
             arch: x86_64
             cache_key: macos-15-intel
-            limit: 150
+            limit: 200
             engine_tests: full
             gpu_load: none
             audio_tap: true
@@ -133,7 +135,7 @@ jobs:
           - os: macos-26-intel
             arch: x86_64
             cache_key: macos-26-intel
-            limit: 150
+            limit: 180
             engine_tests: short
             gpu_load: none
             audio_tap: true
