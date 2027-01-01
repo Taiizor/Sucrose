@@ -55,42 +55,64 @@ pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   refuse('getDisplayMedia', 'picture of the screen');
 })();";
 
-/// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and when AVFoundation
-/// reports the end of the clip only after that seek, the player stands still at the start while the element still says
-/// that it plays: nothing in WebKit starts it again (CI run 53146296465, macos-26-intel: a looping tone stood at 0.000
-/// after its first round). `play()` on an element that plays changes nothing for the page, fires no event and starts
-/// such a player, so an element that has not moved a quarter of a second after the jump gets one. The elements of the
-/// page are heard on the document, those outside it from their first `play()` on; one that is never in the document and
-/// starts by its `autoplay` alone is not heard.
+/// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and when what its player
+/// says of the end of the clip crosses that seek, the player stands still while the element still says that it plays:
+/// nothing in WebKit starts it again (CI run 53146296465, macos-26-intel: a looping tone stood at 0.000 after its first
+/// round; run 53161041161: others a few millionths of a second after it). The script looks at every looping element that plays twice a second. One that stands still is given a `play()`,
+/// which changes nothing for an element that plays and fires no event; one that still stands two seconds later is paused
+/// and started again, from its start where it stands at its end, and after that at ever longer distances. An element that
+/// has not moved since it was started is left alone: it may be loading, or the sound device may be opening. The elements
+/// of the page are heard on the document, those outside it from their first `play()` on.
 pub const LOOP_GOES_ON: &str = r"(function () {
   'use strict';
   var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
   if (!media) { return; }
   var play = media.play;
+  var pause = media.pause;
+  var later = window.setTimeout;
   var heard = new WeakSet();
   var watched = new WeakSet();
-  function look(element, position, looks) {
-    setTimeout(function () {
-      if (looks === 0 || !element.loop || element.paused || element.seeking || element.currentTime !== position) {
+  function start(element) {
+    play.call(element).catch(function () {});
+  }
+  function look(element, position, moved, stood) {
+    later(function () {
+      if (!element.loop || element.paused) {
         watched.delete(element);
         return;
       }
-      play.call(element).catch(function () {});
-      look(element, position, looks - 1);
-    }, 250);
+      var now = element.currentTime;
+      if (now !== position || !moved || element.playbackRate === 0) {
+        look(element, now, moved || now !== position, 0);
+        return;
+      }
+      stood += 1;
+      if (stood < 4) {
+        start(element);
+      } else if ((stood & (stood - 1)) === 0 && !element.seeking) {
+        var ended = now >= element.duration - 0.25;
+        if (ended || element.readyState >= 3) {
+          pause.call(element);
+          if (ended) { element.currentTime = 0; }
+          start(element);
+        }
+      }
+      look(element, now, true, stood);
+    }, 500);
   }
-  function jumped(event) {
+  function plays(event) {
     var element = event.target;
     if (element instanceof HTMLMediaElement && element.loop && !element.paused && !watched.has(element)) {
       watched.add(element);
-      look(element, element.currentTime, 8);
+      look(element, element.currentTime, false, 0);
     }
   }
-  document.addEventListener('seeked', jumped, true);
+  ['playing', 'timeupdate'].forEach(function (name) { document.addEventListener(name, plays, true); });
   media.play = function () {
     if (!heard.has(this)) {
       heard.add(this);
-      this.addEventListener('seeked', jumped);
+      this.addEventListener('playing', plays);
+      this.addEventListener('timeupdate', plays);
     }
     return play.apply(this, arguments);
   };
