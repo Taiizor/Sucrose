@@ -2849,9 +2849,11 @@ fn the_app_opens_an_http_address_in_wkwebview() {
 
 /// How far the Wallpaper page of the Portal is scrolled, in points, to show the engine rows, and the Web Engine Settings
 /// group below them: its WKWebView row with the note and the disabled SmartScreen row under it. From the pictures of CI
-/// run 51744907037, where 2080 had passed the WKWebView row.
-const TO_ENGINE_ROWS: i32 = 1330;
-const TO_WEB_ENGINE_GROUP: i32 = 1760;
+/// run 51744907037, where 2080 had passed the WKWebView row, and 140 more for the two notes that stand under Interaction
+/// Method on a runner since 06-69: the installed app has no Accessibility there, and the setting about a click on the
+/// wallpaper has no value, which counts as `Always`.
+const TO_ENGINE_ROWS: i32 = 1470;
+const TO_WEB_ENGINE_GROUP: i32 = 1900;
 
 /// The pictures the maintainer looks at (evidence V5): the Wallpaper page of the Portal of this Mac, in the light theme.
 #[test]
