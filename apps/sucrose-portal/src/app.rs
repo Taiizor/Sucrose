@@ -1531,7 +1531,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
     use sucrose_core::{
         language::{Language, Source},
-        settings::EngineType,
+        settings::{EngineType, InputType},
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
@@ -2692,6 +2692,117 @@ mod tests {
         send(welcome("", rain()), window);
         assert!(!banner(window));
         assert!(window.debug_bounds("sound-audio-note").is_none());
+    }
+
+    /// The panes the buttons of the notes asked for, in the test below alone.
+    static NOTE_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// The button of the offer about Accessibility is one for the three pages: its first press with a connected service
+    /// raises macOS's question through the service, every other one opens the pane. A press without the service opens
+    /// the pane and is not the first.
+    #[gpui_kit::test]
+    fn the_first_press_asks_macos_and_the_next_opens_the_pane(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", Vec::new())];
+        let (app, window, events, requests) = portal_started_with(early, cx);
+        window.simulate_resize(size(px(1200.), px(4000.)));
+        app.update_in(window, |app, _, cx| {
+            app.general.update(cx, |page, _| {
+                page.as_on("macos");
+                page.set_pane_opener(|pane| {
+                    NOTE_PANES.lock().expect("not poisoned").push(pane);
+                    Ok(())
+                });
+            });
+            app.wallpaper.update(cx, |page, _| page.as_on("macos"));
+            app.performance.update(cx, |page, _| page.as_on("macos"));
+        });
+        let send = |event: LinkEvent, window: &mut VisualTestContext| {
+            events.try_send(event).expect("the app takes the event");
+            draw(window);
+        };
+        // Opens the page of `tab`, presses the button marked `name` and returns what was opened and asked by that.
+        let press = |tab: SettingsTab, name: &'static str, window: &mut VisualTestContext| {
+            app.update_in(window, |app, window, cx| app.set_mode(Mode::Settings(tab), window, cx));
+            draw(window);
+            let at = bounds_of(name, window).center();
+            NOTE_PANES.lock().expect("not poisoned").clear();
+            let _ = requests.try_iter().count();
+            window.simulate_click(at, Modifiers::none());
+            draw(window);
+            let asked = requests
+                .try_iter()
+                .filter(|request| *request == PortalRequest::AskAccessibility)
+                .count();
+            (NOTE_PANES.lock().expect("not poisoned").clone(), asked)
+        };
+        let general = (SettingsTab::General, "general-accessibility-note-button");
+        let wallpaper = (SettingsTab::Wallpaper, "wallpaper-accessibility-note-button");
+        let performance = (SettingsTab::Performance, "performance-accessibility-note-button");
+        let opened = (vec![SettingsPane::Accessibility], 0);
+
+        let missing = [PermissionCause::AccessibilityMissing];
+        send(permissions(&missing), window);
+        send(LinkEvent::Lost { attempt: 1 }, window);
+        assert_eq!(press(general.0, general.1, window), opened, "without the service");
+        send(LinkEvent::Connected, window);
+        assert_eq!(
+            press(wallpaper.0, wallpaper.1, window),
+            (vec![], 1),
+            "the first with it asks"
+        );
+        for (tab, name) in [wallpaper, general, performance] {
+            assert_eq!(press(tab, name, window), opened, "{tab:?}: every later one");
+        }
+        // A new connection in the same run asks no second time.
+        send(welcome("", Vec::new()), window);
+        send(permissions(&missing), window);
+        assert_eq!(press(performance.0, performance.1, window), opened);
+
+        // The other notes' buttons open their panes and ask nothing.
+        send(
+            LinkEvent::Event(PortalEvent::Changed(SettingChange::InputType(InputType::MouseKeyboard))),
+            window,
+        );
+        send(
+            permissions(&[PermissionCause::InputMonitoringDenied, PermissionCause::RevealDesktop]),
+            window,
+        );
+        assert_eq!(
+            press(SettingsTab::Wallpaper, "wallpaper-input-monitoring-note-button", window),
+            (vec![SettingsPane::InputMonitoring], 0)
+        );
+        assert_eq!(
+            press(SettingsTab::Wallpaper, "wallpaper-reveal-note-button", window),
+            (vec![SettingsPane::DesktopAndDock], 0)
+        );
+    }
+
+    /// A method that brings the keyboard in has the permissions read again once the service answered the change, where
+    /// it tells them at all (macOS); nothing else of a change does, and nothing polls.
+    #[gpui_kit::test]
+    fn a_method_that_brings_the_keyboard_in_reads_the_permissions_again(cx: &mut TestAppContext) {
+        let early = vec![LinkEvent::Connected, welcome("", Vec::new())];
+        let (_app, window, events, requests) = portal_started_with(early, cx);
+        let choose = |method: InputType, window: &mut VisualTestContext| {
+            events
+                .try_send(LinkEvent::Event(PortalEvent::Changed(SettingChange::InputType(method))))
+                .expect("the app takes the event");
+            window.run_until_parked();
+            requests
+                .try_iter()
+                .filter(|request| *request == PortalRequest::ReadPermissions)
+                .count()
+        };
+        let _ = choose(InputType::OnlyMouse, window);
+        assert_eq!(choose(InputType::MouseKeyboard, window), 0, "nothing was told");
+        let _ = choose(InputType::OnlyMouse, window);
+        events.try_send(permissions(&[])).expect("the app takes the event");
+        window.run_until_parked();
+        assert_eq!(choose(InputType::MouseKeyboard, window), 1);
+        assert_eq!(choose(InputType::OnlyKeyboard, window), 0, "it was in already");
+        assert_eq!(choose(InputType::Close, window), 0);
+        assert_eq!(choose(InputType::OnlyKeyboard, window), 1);
+        assert_eq!(choose(InputType::OnlyMouse, window), 0);
     }
 
     /// Once the service has told the permissions (macOS alone does), each activation of the window asks for a new look,

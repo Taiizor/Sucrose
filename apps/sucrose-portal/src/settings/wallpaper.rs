@@ -16,15 +16,15 @@ use sucrose_core::{
     theme::WallpaperType,
 };
 use sucrose_ipc::portal::{
-    EngineReportView, EngineState, FallbackCauseView, HintView, PortalRequest, PortalSettings, PrerequisiteView,
-    RuntimeState, SettingChange, SwitchView,
+    EngineReportView, EngineState, FallbackCauseView, HintView, PermissionsView, PortalRequest, PortalSettings,
+    PrerequisiteView, RuntimeState, SettingChange, SwitchView,
 };
 
 use super::arguments::{ArgumentsEditor, saved_list};
 use super::general::os_display;
 use super::row::{
-    Choice, ChoiceSelect, ControlState, SELECT_WIDTH, SettingRow, choice_select, control_state, footer_line,
-    label_text, named, not_supported_text, on_choice, select_box, set_choices, show_choice,
+    Choice, ChoiceSelect, ControlState, NoteButton, SELECT_WIDTH, SettingRow, choice_select, control_state,
+    footer_line, label_text, named, not_supported_text, on_choice, select_box, set_choices, show_choice,
 };
 use crate::{
     dialogs::{
@@ -701,6 +701,8 @@ fn refreshes_own_switches(change: &SettingChange) -> bool {
     )
 }
 
+impl EventEmitter<NoteButton> for WallpaperPage {}
+
 /// The Wallpaper settings page.
 pub struct WallpaperPage {
     link: ServiceLink,
@@ -909,6 +911,9 @@ impl WallpaperPage {
             editor.update(cx, |editor, cx| editor.on_rejected(cx));
         }
     }
+
+    /// What the service told the OS has not allowed; the notes under Interaction Method follow it.
+    pub fn set_permissions(&mut self, _view: &PermissionsView, _cx: &mut Context<Self>) {}
 
     /// The service reported every setting (Welcome): every select shows its engine.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -1124,6 +1129,8 @@ impl WallpaperPage {
         .footer(named(
             &input_desktop,
             Checkbox::new("wallpaper-input-desktop")
+                // The mark is for the view tests, which look where the box stands.
+                .debug_selector(|| "wallpaper-input-desktop".to_owned())
                 .label(input_desktop.clone())
                 .checked(settings.as_ref().is_some_and(|s| s.input_desktop))
                 .disabled(state.disabled())
@@ -2797,12 +2804,14 @@ mod desktop_tests {
     };
     use sucrose_core::{
         language::{Language, Source},
-        settings::EngineType,
+        settings::{EngineType, InputType},
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        EngineReportView, EngineState, EngineStateView, OfferedView, PortalRequest, PortalSettings, SettingChange,
+        EngineReportView, EngineState, EngineStateView, OfferedView, PermissionCause, PermissionsView, PortalRequest,
+        PortalSettings, SettingChange,
     };
+    use sucrose_platform::SettingsPane;
 
     use super::{
         EngineRow, StatusLine, WallpaperPage, architecture_hint, engine_choices, engine_label_key, icons_hint_key,
@@ -2811,6 +2820,7 @@ mod desktop_tests {
     use crate::{
         i18n::{self, test_log},
         ipc::ServiceLink,
+        settings::row::NoteButton,
     };
 
     const CONFIRM: &str = "Portal.WallpaperSettingPage.DesktopIcons.Confirm.";
@@ -3001,6 +3011,276 @@ mod desktop_tests {
 
         assert_eq!(sent(&queue), [PortalRequest::SetDesktopIcons(false)]);
         assert!(!dialog_open(window), "no question on Windows");
+    }
+
+    /// Tells the page, as on `os`, the causes that hold and draws it.
+    fn told(
+        page: &Entity<WallpaperPage>,
+        os: &'static str,
+        causes: &[PermissionCause],
+        window: &mut VisualTestContext,
+    ) {
+        page.update_in(window, |page, _, cx| {
+            page.as_on(os);
+            page.set_permissions(
+                &PermissionsView {
+                    causes: causes.to_vec(),
+                },
+                cx,
+            );
+            cx.notify();
+        });
+        frame(window);
+    }
+
+    /// The buttons of the page's notes that are pressed from now on.
+    fn pressed_buttons(page: &Entity<WallpaperPage>, window: &mut VisualTestContext) -> Rc<RefCell<Vec<NoteButton>>> {
+        let pressed: Rc<RefCell<Vec<NoteButton>>> = Rc::default();
+        let seen = pressed.clone();
+        window.update(|_, cx| {
+            cx.subscribe(page, move |_, button: &NoteButton, _| seen.borrow_mut().push(*button))
+                .detach();
+        });
+        pressed
+    }
+
+    fn part(window: &mut VisualTestContext, selector: &'static str) -> gpui_kit::Bounds<Pixels> {
+        window
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element marked {selector}"))
+    }
+
+    /// Whether `one` and `other` are the same length, to the pixel.
+    fn same(one: Pixels, other: Pixels) -> bool {
+        (one - other).abs() < px(1.)
+    }
+
+    const INPUT_NOTE: &str = "wallpaper-input-monitoring-note";
+    const OFFER: &str = "wallpaper-accessibility-note";
+    const GRANTED: &str = "permission-granted";
+    const REVEAL: &str = "wallpaper-reveal-note";
+
+    /// The selectors of the notes under Interaction Method that the last frame drew.
+    fn notes(window: &mut VisualTestContext) -> Vec<&'static str> {
+        [INPUT_NOTE, OFFER, GRANTED, REVEAL]
+            .into_iter()
+            .filter(|selector| window.debug_bounds(selector).is_some())
+            .collect()
+    }
+
+    fn with_method(input_type: InputType) -> PortalSettings {
+        PortalSettings {
+            input_type,
+            ..PortalSettings::default()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_interaction_row_explains_what_macos_does(cx: &mut TestAppContext) {
+        use PermissionCause::{
+            AccessibilityGranted, AccessibilityMissing, InputMonitoringDenied, InputMonitoringNotAsked, RevealDesktop,
+        };
+        let (page, window, queue) = page_on("macos", cx);
+        load(&page, window, with_method(InputType::MouseKeyboard), &queue);
+        let pressed = pressed_buttons(&page, window);
+        // Presses the button of the note `selector` and returns what the page said.
+        let press = |window: &mut VisualTestContext, selector: &'static str| {
+            pressed.borrow_mut().clear();
+            click(window, selector);
+            pressed.borrow().clone()
+        };
+        told(&page, "macos", &[], window);
+        assert_eq!(notes(window), Vec::<&str>::new());
+        assert!(window.debug_bounds("note-stack").is_none(), "no cause, no stack");
+
+        // Each cause alone.
+        test_log::start();
+        told(&page, "macos", &[InputMonitoringNotAsked], window);
+        assert!(keys().contains(&"Portal.Permission.InputMonitoring.Info".to_owned()));
+        assert_eq!(notes(window), [INPUT_NOTE]);
+        assert!(
+            window.debug_bounds("wallpaper-input-monitoring-note-button").is_none(),
+            "the explanation has no button"
+        );
+        test_log::start();
+        told(&page, "macos", &[InputMonitoringDenied], window);
+        assert!(keys().contains(&"Portal.Permission.InputMonitoring.Denied".to_owned()));
+        assert_eq!(notes(window), [INPUT_NOTE]);
+        assert_eq!(
+            press(window, "wallpaper-input-monitoring-note-button"),
+            [NoteButton(SettingsPane::InputMonitoring)]
+        );
+        told(&page, "macos", &[AccessibilityMissing], window);
+        assert_eq!(notes(window), [OFFER]);
+        assert_eq!(
+            press(window, "wallpaper-accessibility-note-button"),
+            [NoteButton(SettingsPane::Accessibility)]
+        );
+        told(&page, "macos", &[AccessibilityGranted], window);
+        assert_eq!(notes(window), [GRANTED]);
+        told(&page, "macos", &[RevealDesktop], window);
+        assert_eq!(notes(window), [REVEAL]);
+        assert_eq!(
+            press(window, "wallpaper-reveal-note-button"),
+            [NoteButton(SettingsPane::DesktopAndDock)]
+        );
+        assert!(sent(&queue).is_empty(), "the page itself asks nothing");
+
+        // All of them, in the order of the table, 8 px apart, directly under the checkbox about the desktop.
+        for (causes, middle) in [
+            ([InputMonitoringDenied, AccessibilityMissing, RevealDesktop], OFFER),
+            ([InputMonitoringNotAsked, AccessibilityGranted, RevealDesktop], GRANTED),
+        ] {
+            told(&page, "macos", &causes, window);
+            assert_eq!(notes(window), [INPUT_NOTE, middle, REVEAL]);
+            let checkbox = part(window, "wallpaper-input-desktop");
+            let (first, second, third) = (part(window, INPUT_NOTE), part(window, middle), part(window, REVEAL));
+            assert!(same(first.top() - checkbox.bottom(), px(8.)), "{checkbox:?} {first:?}");
+            assert!(same(second.top() - first.bottom(), px(8.)), "{first:?} {second:?}");
+            assert!(same(third.top() - second.bottom(), px(8.)), "{second:?} {third:?}");
+            assert!(third.bottom() <= part(window, "wallpaper-desktop-icons").top());
+        }
+
+        // The keyboard's and the mouse's note only with that part of the method the page shows; the desktop's rule hangs
+        // on neither. The method the service broadcast counts at once, before it tells the causes again.
+        let all = [InputMonitoringDenied, AccessibilityMissing, RevealDesktop];
+        told(&page, "macos", &all, window);
+        for (method, shown) in [
+            (InputType::OnlyMouse, vec![OFFER, REVEAL]),
+            (InputType::OnlyKeyboard, vec![INPUT_NOTE, OFFER]),
+            (InputType::Close, vec![OFFER]),
+            (InputType::MouseKeyboard, vec![INPUT_NOTE, OFFER, REVEAL]),
+        ] {
+            page.update_in(window, |page, window, cx| {
+                page.on_setting(&with_method(method), &SettingChange::InputType(method), window, cx);
+            });
+            frame(window);
+            assert_eq!(notes(window), shown, "{method:?}");
+        }
+
+        // The notes stay and their buttons work without the service.
+        page.update(window, |page, cx| page.set_connected(false, cx));
+        frame(window);
+        assert_eq!(notes(window), [INPUT_NOTE, OFFER, REVEAL]);
+        assert_eq!(
+            press(window, "wallpaper-reveal-note-button"),
+            [NoteButton(SettingsPane::DesktopAndDock)]
+        );
+
+        for os in ["windows", "linux"] {
+            told(&page, os, &all, window);
+            assert_eq!(notes(window), Vec::<&str>::new(), "{os}");
+            assert!(window.debug_bounds("note-stack").is_none(), "{os}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_offer_and_the_granted_line_never_show_together_on_wallpaper(cx: &mut TestAppContext) {
+        use PermissionCause::{AccessibilityGranted, AccessibilityMissing};
+        let (page, window, _queue) = page_on("macos", cx);
+        frame(window);
+        assert_eq!(notes(window), Vec::<&str>::new(), "nothing before the service told");
+        for (causes, shown) in [
+            (vec![AccessibilityMissing], vec![OFFER]),
+            (vec![AccessibilityGranted], vec![GRANTED]),
+            (vec![AccessibilityMissing, AccessibilityGranted], vec![OFFER]),
+            (vec![], vec![]),
+        ] {
+            told(&page, "macos", &causes, window);
+            assert_eq!(notes(window), shown, "{causes:?}");
+        }
+        for os in ["windows", "linux"] {
+            for cause in [AccessibilityMissing, AccessibilityGranted] {
+                told(&page, os, &[cause], window);
+                assert_eq!(notes(window), Vec::<&str>::new(), "{os} {cause:?}");
+            }
+        }
+    }
+
+    /// The notes wrap, mirror and follow a switch of the language: nothing of them is cut at 480 px or at 300 px.
+    #[gpui_kit::test]
+    fn the_notes_follow_a_language_switch_and_mirror(cx: &mut TestAppContext) {
+        use PermissionCause::{AccessibilityGranted, AccessibilityMissing, InputMonitoringDenied, RevealDesktop};
+        let (page, window, queue) = page_on("macos", cx);
+        load(&page, window, with_method(InputType::MouseKeyboard), &queue);
+        // Each note with its button and the button's label.
+        let parts = [
+            [
+                INPUT_NOTE,
+                "wallpaper-input-monitoring-note-text",
+                "wallpaper-input-monitoring-note-button",
+                "wallpaper-input-monitoring-note-button-label",
+            ],
+            [
+                OFFER,
+                "wallpaper-accessibility-note-text",
+                "wallpaper-accessibility-note-button",
+                "wallpaper-accessibility-note-button-label",
+            ],
+            [
+                REVEAL,
+                "wallpaper-reveal-note-text",
+                "wallpaper-reveal-note-button",
+                "wallpaper-reveal-note-button-label",
+            ],
+        ];
+        // The texts the page draws with `causes`, by key.
+        let texts = |window: &mut VisualTestContext, causes: &[PermissionCause]| {
+            test_log::start();
+            told(&page, "macos", causes, window);
+            test_log::take()
+                .into_iter()
+                .filter(|(key, _)| key.starts_with("Portal.Permission."))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let causes = [InputMonitoringDenied, AccessibilityMissing, RevealDesktop];
+        let mut english = None;
+        for code in ["EN", "AR", "EN"] {
+            window.update(|_, cx| {
+                let language = Language::from_code(code).expect("one of the 25 languages");
+                i18n::apply_language(language, Source::Settings, cx);
+            });
+            for width in [480.0, 300.0] {
+                window.simulate_resize(size(px(width), px(3000.)));
+                let drawn = texts(window, &causes);
+                assert_eq!(drawn.len(), 5, "{code}: three texts and two button texts: {drawn:?}");
+                let english = english.get_or_insert_with(|| drawn.clone());
+                for (key, text) in &drawn {
+                    assert_eq!(code == "EN", *text == english[key], "{code}: {key} is {text:?}");
+                }
+                for [note, text, button, label] in parts {
+                    let which = format!("{code} {width} {note}");
+                    let (note, text, button, label) = (
+                        part(window, note),
+                        part(window, text),
+                        part(window, button),
+                        part(window, label),
+                    );
+                    let inside = |inner: gpui_kit::Bounds<Pixels>, outer: gpui_kit::Bounds<Pixels>| {
+                        inner.left() >= outer.left() - px(0.5)
+                            && inner.right() <= outer.right() + px(0.5)
+                            && inner.top() >= outer.top() - px(0.5)
+                            && inner.bottom() <= outer.bottom() + px(0.5)
+                    };
+                    assert!(note.left() >= px(0.) && note.right() <= px(width), "{which}: {note:?}");
+                    assert!(inside(text, note), "{which}: the text {text:?} in {note:?}");
+                    assert!(inside(button, note), "{which}: the button {button:?} in {note:?}");
+                    assert!(inside(label, button), "{which}: the label {label:?} in {button:?}");
+                    // The icon stands at the start edge of the note and the button at its end edge.
+                    if code == "AR" {
+                        assert!(same(button.left() - note.left(), px(17.)), "{which}: {button:?}");
+                    } else {
+                        assert!(same(note.right() - button.right(), px(17.)), "{which}: {button:?}");
+                    }
+                }
+                told(&page, "macos", &[AccessibilityGranted], window);
+                let granted = part(window, GRANTED);
+                assert!(
+                    granted.left() >= px(0.) && granted.right() <= px(width),
+                    "{code} {width}: {granted:?}"
+                );
+            }
+        }
     }
 
     /// The change a switch of the Wallpaper group sends.

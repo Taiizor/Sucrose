@@ -24,9 +24,10 @@ use sucrose_ipc::portal::{
 use sucrose_platform::{PlatformError, SettingsPane};
 
 use super::row::{
-    Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteLook, NumberField, SELECT_WIDTH, SLIDER_WIDTH, SettingRow,
-    choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice, permission_note,
-    permission_note_below_banner, select_box, select_box_visible, set_choices, show_choice, slider_percent,
+    Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteButton, NoteLook, NumberField, SELECT_WIDTH, SLIDER_WIDTH,
+    SettingRow, choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice,
+    permission_note, permission_note_below_banner, select_box, select_box_visible, set_choices, show_choice,
+    slider_percent,
 };
 use crate::{
     background::{self, BackgroundError, BackgroundImage},
@@ -1209,6 +1210,8 @@ impl GeneralPage {
         named(
             &label,
             Checkbox::new(id)
+                // The mark is for the view tests, which look where the box stands.
+                .debug_selector(move || id.to_owned())
                 .label(label.clone())
                 .checked(checked)
                 .disabled(disabled)
@@ -1234,6 +1237,8 @@ fn path_text(id: &'static str, path: &str, width: Option<f32>, cx: &App) -> AnyE
     };
     text.tooltip(own_direction_tooltip(&full)).into_any_element()
 }
+
+impl EventEmitter<NoteButton> for GeneralPage {}
 
 impl Render for GeneralPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2363,7 +2368,9 @@ mod sound_tests {
     use super::{
         GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, notify_keys, startup_note, volume_icon,
     };
-    use crate::{background::BackgroundImage, banner::permission_text, i18n::tr, ipc::ServiceLink};
+    use crate::{
+        background::BackgroundImage, banner::permission_text, i18n::tr, ipc::ServiceLink, settings::row::NoteButton,
+    };
 
     fn settings() -> PortalSettings {
         PortalSettings {
@@ -2833,6 +2840,91 @@ mod sound_tests {
         // And it goes with its cause.
         assert!(!audio_note_drawn(&page, "macos", &[], window));
         let _ = requests(&queue);
+    }
+
+    /// Tells the page, as on `os`, the causes that hold and draws it.
+    fn told(
+        page: &gpui_kit::Entity<GeneralPage>,
+        os: &'static str,
+        causes: &[PermissionCause],
+        window: &mut gpui_kit::VisualTestContext,
+    ) {
+        page.update_in(window, |page, _, cx| {
+            page.as_on(os);
+            page.set_permissions(
+                &PermissionsView {
+                    causes: causes.to_vec(),
+                },
+                cx,
+            );
+        });
+        draw(window);
+    }
+
+    #[gpui_kit::test]
+    fn the_offer_and_the_granted_line_never_show_together_on_general(cx: &mut TestAppContext) {
+        use PermissionCause::{AccessibilityGranted, AccessibilityMissing};
+        const OFFER: &str = "general-accessibility-note";
+        const GRANTED: &str = "permission-granted";
+
+        let (page, window, queue) = page(cx, &settings(), true);
+        window.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(2400.)));
+        let pressed = pressed_buttons(&page, window);
+        page.update(window, |page, _| page.as_on("macos"));
+        draw(window);
+        let shown = |window: &mut gpui_kit::VisualTestContext| {
+            (
+                window.debug_bounds(OFFER).is_some(),
+                window.debug_bounds(GRANTED).is_some(),
+            )
+        };
+        assert_eq!(shown(window), (false, false), "nothing before the service told");
+
+        told(&page, "macos", &[AccessibilityMissing], window);
+        assert_eq!(shown(window), (true, false));
+        // Under the checkbox about the desktop, above the next one.
+        let offer = window.debug_bounds(OFFER).expect("drawn");
+        let desktop = window.debug_bounds("volume-desktop").expect("the checkbox");
+        let silent = window.debug_bounds("volume-silent").expect("the next checkbox");
+        assert!(
+            desktop.bottom() <= offer.top() && offer.bottom() <= silent.top(),
+            "{offer:?}"
+        );
+        let _ = requests(&queue);
+        let button = window
+            .debug_bounds("general-accessibility-note-button")
+            .expect("the offer has its button");
+        window.simulate_click(button.center(), gpui_kit::Modifiers::none());
+        draw(window);
+        assert_eq!(*pressed.borrow(), [NoteButton(SettingsPane::Accessibility)]);
+        assert!(requests(&queue).is_empty(), "the page itself asks nothing");
+
+        told(&page, "macos", &[AccessibilityGranted], window);
+        assert_eq!(shown(window), (false, true));
+        told(&page, "macos", &[AccessibilityMissing, AccessibilityGranted], window);
+        assert_eq!(shown(window), (true, false), "never both");
+        told(&page, "macos", &[PermissionCause::RevealDesktop], window);
+        assert_eq!(shown(window), (false, false));
+        for os in ["windows", "linux"] {
+            for cause in [AccessibilityMissing, AccessibilityGranted] {
+                told(&page, os, &[cause], window);
+                assert_eq!(shown(window), (false, false), "{os} {cause:?}");
+            }
+        }
+    }
+
+    /// The buttons of the page's notes that are pressed from now on.
+    fn pressed_buttons(
+        page: &gpui_kit::Entity<GeneralPage>,
+        window: &mut gpui_kit::VisualTestContext,
+    ) -> std::rc::Rc<std::cell::RefCell<Vec<NoteButton>>> {
+        let pressed: std::rc::Rc<std::cell::RefCell<Vec<NoteButton>>> = std::rc::Rc::default();
+        let seen = pressed.clone();
+        window.update(|_, cx| {
+            cx.subscribe(page, move |_, button: &NoteButton, _| seen.borrow_mut().push(*button))
+                .detach();
+        });
+        pressed
     }
 
     /// The panes the audio note's button asked for, in the test below alone.

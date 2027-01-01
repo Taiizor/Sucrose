@@ -11,12 +11,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 use sucrose_core::settings::{FullScreenAction, FullScreenScope, PauseKind, RuleCondition};
-use sucrose_ipc::portal::{PING_HOSTS, PortalRequest, PortalSettings, STORAGE_UNITS, SettingChange};
+use sucrose_ipc::portal::{PING_HOSTS, PermissionsView, PortalRequest, PortalSettings, STORAGE_UNITS, SettingChange};
 
 use super::{
     row::{
-        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NumberField, SELECT_WIDTH, SettingRow, choice_select,
-        control_state, footer_line, label_text, on_choice, select_box, show_choice,
+        Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteButton, NumberField, SELECT_WIDTH, SettingRow,
+        choice_select, control_state, footer_line, label_text, on_choice, select_box, show_choice,
     },
     wallpaper::info_alert,
 };
@@ -389,6 +389,8 @@ impl Field {
     }
 }
 
+impl EventEmitter<NoteButton> for PerformancePage {}
+
 /// The Performance settings page.
 pub struct PerformancePage {
     link: ServiceLink,
@@ -502,6 +504,13 @@ impl PerformancePage {
             cx.notify();
         }
     }
+
+    /// What the service told the OS has not allowed; the note of the Focus Mode row follows it.
+    pub fn set_permissions(&mut self, _view: &PermissionsView, _cx: &mut Context<Self>) {}
+
+    /// The page as it is on the OS `os`, whatever machine the test runs on.
+    #[cfg(test)]
+    pub(crate) fn as_on(&mut self, _os: &'static str) {}
 
     /// The service reported every setting (Welcome): every control shows its value.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -1212,5 +1221,111 @@ mod tests {
         assert_eq!(super::battery_icon(60), IconName::BatteryMedium);
         assert_eq!(super::battery_icon(61), IconName::BatteryFull);
         assert_eq!(super::battery_icon(100), IconName::BatteryFull);
+    }
+}
+
+/// The note of the Focus Mode row on a Mac (06-69). The page is put on an OS with `as_on`.
+#[cfg(test)]
+mod note_tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use gpui_kit::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+    use sucrose_ipc::portal::{PermissionCause, PermissionsView, PortalRequest, PortalSettings};
+    use sucrose_platform::SettingsPane;
+
+    use super::PerformancePage;
+    use crate::{ipc::ServiceLink, settings::row::NoteButton};
+
+    fn draw(window: &mut VisualTestContext) {
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_offer_and_the_granted_line_never_show_together_on_performance(cx: &mut TestAppContext) {
+        use PermissionCause::{AccessibilityGranted, AccessibilityMissing};
+        const OFFER: &str = "performance-accessibility-note";
+        const GRANTED: &str = "permission-granted";
+
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (link, queue) = ServiceLink::recording();
+        let slot: Rc<RefCell<Option<Entity<PerformancePage>>>> = Rc::default();
+        let handed = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let page = cx.new(|cx| PerformancePage::new(link, window, cx));
+            *handed.borrow_mut() = Some(page.clone());
+            gpui_kit::base::Root::new(page, window, cx)
+        });
+        let page = slot.borrow().clone().expect("the page was built with the window");
+        page.update_in(window, |page, window, cx| {
+            page.as_on("macos");
+            page.set_connected(true, cx);
+            page.load(&PortalSettings::default(), window, cx);
+        });
+        window.simulate_resize(size(px(1200.), px(4000.)));
+        let pressed: Rc<RefCell<Vec<NoteButton>>> = Rc::default();
+        let seen = pressed.clone();
+        window.update(|_, cx| {
+            cx.subscribe(&page, move |_, button: &NoteButton, _| seen.borrow_mut().push(*button))
+                .detach();
+        });
+        let told = |os: &'static str, causes: &[PermissionCause], window: &mut VisualTestContext| {
+            page.update_in(window, |page, _, cx| {
+                page.as_on(os);
+                page.set_permissions(
+                    &PermissionsView {
+                        causes: causes.to_vec(),
+                    },
+                    cx,
+                );
+                cx.notify();
+            });
+            draw(window);
+            (
+                window.debug_bounds(OFFER).is_some(),
+                window.debug_bounds(GRANTED).is_some(),
+            )
+        };
+
+        assert_eq!(
+            told("macos", &[], window),
+            (false, false),
+            "nothing before the service told"
+        );
+        assert_eq!(told("macos", &[AccessibilityMissing], window), (true, false));
+        // The Focus Mode row is the last of the page, and the mark of a row is that of the one drawn last.
+        let row = window.debug_bounds("setting-row").expect("a row");
+        let offer = window.debug_bounds(OFFER).expect("drawn");
+        assert!(
+            row.top() < offer.top() && offer.bottom() < row.bottom(),
+            "{offer:?} in {row:?}"
+        );
+        let _ = queue.try_iter().count();
+        let button = window
+            .debug_bounds("performance-accessibility-note-button")
+            .expect("the offer has its button");
+        window.simulate_click(button.center(), Modifiers::none());
+        draw(window);
+        assert_eq!(*pressed.borrow(), [NoteButton(SettingsPane::Accessibility)]);
+        assert_eq!(
+            queue.try_iter().collect::<Vec<PortalRequest>>(),
+            [],
+            "the page itself asks nothing"
+        );
+
+        assert_eq!(told("macos", &[AccessibilityGranted], window), (false, true));
+        assert_eq!(
+            told("macos", &[AccessibilityMissing, AccessibilityGranted], window),
+            (true, false),
+            "never both"
+        );
+        assert_eq!(told("macos", &[PermissionCause::RevealDesktop], window), (false, false));
+        for os in ["windows", "linux"] {
+            for cause in [AccessibilityMissing, AccessibilityGranted] {
+                assert_eq!(told(os, &[cause], window), (false, false), "{os} {cause:?}");
+            }
+        }
     }
 }

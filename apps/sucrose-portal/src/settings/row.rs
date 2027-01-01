@@ -14,6 +14,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use sucrose_ipc::portal::PermissionCause;
+use sucrose_platform::SettingsPane;
 
 use crate::{
     i18n::tr_label,
@@ -308,6 +310,32 @@ const NOTE_ICON_GAP: f32 = 8.0;
 
 /// What a button of a permission note does when it is pressed.
 pub type NoteClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+
+/// What a button of a permission note leads to: the pane it is about. A page only says which; the Portal decides what a
+/// press does (the button about Accessibility asks macOS at its first press, D-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoteButton(pub SettingsPane);
+
+/// The line that stands in place of the offer about Accessibility while macOS has allowed it.
+pub fn granted_line(_text: SharedString, _cx: &App) -> AnyElement {
+    div().into_any_element()
+}
+
+/// Several notes under one row as one footer line.
+pub fn note_stack(_notes: Vec<AnyElement>) -> Option<AnyElement> {
+    None
+}
+
+/// The footer line about Accessibility of a row whose rule asks whether the desktop has the focus (D-13).
+pub fn accessibility_line(
+    _id: &'static str,
+    _causes: &[PermissionCause],
+    _on_grant: NoteClick,
+    _window: &mut Window,
+    _cx: &mut App,
+) -> Option<AnyElement> {
+    None
+}
 
 /// The two looks of a [`permission_note`] (UI-SPEC "Permission note").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -858,7 +886,7 @@ mod tests {
 
     use super::{
         Choice, ChoiceSelect, ControlState, NoteClick, NoteLook, SELECT_WIDTH, SettingRow, choice_select,
-        commit_number, commit_port, control_state, footer_line, label_text, permission_note, select_box,
+        commit_number, commit_port, control_state, footer_line, label_text, note_stack, permission_note, select_box,
         slider_percent,
     };
     use crate::i18n::{self, test_log};
@@ -1090,6 +1118,61 @@ mod tests {
             "sample-note-button",
         ]
         .map(|selector| part(window, selector))
+    }
+
+    /// A row whose footer holds a line of its own and then `notes` permission notes in one stack.
+    struct Stacked {
+        notes: usize,
+    }
+
+    impl Render for Stacked {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut row = SettingRow::new(SharedString::from("Title"), None).footer(div().h(px(20.)));
+            let notes = ["first-note", "second-note"]
+                .into_iter()
+                .take(self.notes)
+                .map(|id| {
+                    let text = SharedString::from("Something the system does not allow yet.");
+                    permission_note(id, NoteLook::Info, text, None, window, cx)
+                })
+                .collect();
+            if let Some(stack) = note_stack(notes) {
+                row = row.footer(stack);
+            }
+            div().w(px(480.)).child(row.build(cx))
+        }
+    }
+
+    /// Notes under one row stand 8 px apart, and one that goes takes its room with it; a row without a note has no room
+    /// for one.
+    #[gpui_kit::test]
+    fn a_note_that_goes_leaves_no_space(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(crate::theme::install);
+        let (view, window) = cx.add_window_view(|_, _| Stacked { notes: 0 });
+        let height = |notes: usize, window: &mut VisualTestContext| {
+            view.update(window, |view, cx| {
+                view.notes = notes;
+                cx.notify();
+            });
+            draw(window);
+            part(window, "setting-row").size.height
+        };
+        let none = height(0, window);
+        assert!(window.debug_bounds("note-stack").is_none(), "no note, no stack");
+        let two = height(2, window);
+        let (first, second) = (part(window, "first-note"), part(window, "second-note"));
+        assert!(same(second.top() - first.bottom(), px(8.)), "{first:?} and {second:?}");
+        let one = height(1, window);
+        assert!(window.debug_bounds("second-note").is_none());
+        assert!(
+            same(two - one, second.size.height + px(8.)),
+            "{two:?} and {one:?}: the room of the second note is gone with it"
+        );
+        // The last note takes the room between it and the line above it too.
+        assert!(same(one - none, first.size.height + px(8.)), "{one:?} and {none:?}");
+        assert!(same(height(0, window), none));
+        assert!(window.debug_bounds("first-note").is_none());
     }
 
     #[gpui_kit::test]
