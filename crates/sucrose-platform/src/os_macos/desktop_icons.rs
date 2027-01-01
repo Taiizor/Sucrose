@@ -48,7 +48,7 @@ pub(super) fn setting() -> IconsSetting {
 }
 
 /// A property list value as [`icons_mac`] reads it.
-fn preference_value(value: &CFType) -> PreferenceValue {
+pub(super) fn preference_value(value: &CFType) -> PreferenceValue {
     if let Some(flag) = value.downcast_ref::<CFBoolean>() {
         PreferenceValue::Bool(flag.as_bool())
     } else if let Some(number) = value.downcast_ref::<CFNumber>() {

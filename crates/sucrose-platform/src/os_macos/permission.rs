@@ -6,6 +6,8 @@
 //! Input Monitoring has public functions: `IOHIDCheckAccess` reads it and `CGRequestListenEventAccess` asks. Whether an
 //! event tap can be made is never taken for the answer: macOS makes a tap for a process it has not allowed and hands it
 //! nothing. Nor is Accessibility asked for in its place. Nothing here writes a permission.
+//!
+//! Accessibility has two states only (`accessibility.rs`): macOS does not tell a refusal from a question nobody got.
 
 use std::{
     ffi::{CStr, c_int, c_void},
@@ -21,6 +23,7 @@ use objc2_core_foundation::{CFDictionary, CFString};
 use objc2_core_graphics::CGRequestListenEventAccess;
 use objc2_io_kit::{IOHIDAccessType, IOHIDCheckAccess, IOHIDRequestType};
 
+use super::accessibility;
 use crate::{Permission, PermissionState, permission::wait_for_answer};
 
 /// How long the person's answer about Input Monitoring is looked for.
@@ -90,6 +93,16 @@ pub(super) fn state(permission: Permission) -> Option<PermissionState> {
     match permission {
         Permission::SystemAudio => audio_state(),
         Permission::InputMonitoring => Some(input_state()),
+        Permission::Accessibility => Some(accessibility_state()),
+    }
+}
+
+/// What macOS says about Accessibility for this process. It tells no third state.
+fn accessibility_state() -> PermissionState {
+    if accessibility::trusted() {
+        PermissionState::Granted
+    } else {
+        PermissionState::Denied
     }
 }
 
@@ -123,6 +136,11 @@ pub(super) fn request(permission: Permission, done: Box<dyn FnOnce(bool) + Send>
     match permission {
         Permission::SystemAudio => request_audio(done),
         Permission::InputMonitoring => request_input(done),
+        Permission::Accessibility => {
+            accessibility::ask();
+            // The person answers later, in System Settings: the caller hears what holds now and looks again later.
+            done(accessibility::trusted());
+        }
     }
 }
 

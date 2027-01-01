@@ -807,12 +807,14 @@ impl PortalClient {
     /// On macOS the startup state is skipped too. There the service puts its start entry right and reads it at every start,
     /// and tells the Portal that is registered when the answer comes, which is the client of a test that says hello right
     /// after the start. No other OS reads the entry unasked, so there a Startup nobody asked for still reaches the test.
+    /// So is [`PortalEvent::Permissions`]: on macOS the service tells every Portal what is not allowed after its Welcome
+    /// and at each change, and no other OS sends it.
     pub fn next_event(&self) -> Option<PortalEvent> {
         let deadline = Instant::now() + EVENT_TIMEOUT;
         loop {
             match self.next_event_before(deadline)? {
                 PortalEvent::Engines(_) | PortalEvent::Memory(_) | PortalEvent::Cycling(_) => {}
-                PortalEvent::Startup(_) if cfg!(target_os = "macos") => {}
+                PortalEvent::Startup(_) | PortalEvent::Permissions(_) if cfg!(target_os = "macos") => {}
                 event => return Some(event),
             }
         }

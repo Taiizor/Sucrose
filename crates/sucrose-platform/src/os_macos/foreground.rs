@@ -4,12 +4,26 @@
 
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSWorkspace;
+use objc2_core_foundation::{CFPreferencesAppSynchronize, CFPreferencesCopyAppValue, CFString};
 
-use super::display;
+use super::{desktop_icons, display};
 use crate::{
     ForegroundWindow,
-    foreground_mac::{Front, foreground_of},
+    foreground_mac::{Front, foreground_of, reveals},
 };
+
+/// The domain of the preference about a click on the wallpaper, and its key ("Click wallpaper to reveal desktop").
+const WINDOW_MANAGER: &str = "com.apple.WindowManager";
+const REVEAL_KEY: &str = "EnableStandardClickToShowDesktop";
+
+/// Whether macOS moves the windows aside at a click on the wallpaper. Its preference is read and never written (D-26).
+pub(super) fn click_reveals_desktop() -> bool {
+    let application = CFString::from_static_str(WINDOW_MANAGER);
+    // Takes over what System Settings wrote since this process last read the domain.
+    CFPreferencesAppSynchronize(&application);
+    let value = CFPreferencesCopyAppValue(&CFString::from_static_str(REVEAL_KEY), &application);
+    reveals(value.as_deref().map(desktop_icons::preference_value))
+}
 
 /// The window of the application in front; `None` when the desktop is in front.
 pub(super) fn foreground_window() -> Option<ForegroundWindow> {

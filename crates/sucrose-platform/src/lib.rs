@@ -255,7 +255,13 @@ impl SettingsPane {
             Self::SystemAudio => {
                 "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture"
             }
-            Self::InputMonitoring | Self::Accessibility | Self::DesktopAndDock => "",
+            Self::InputMonitoring => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_ListenEvent"
+            }
+            Self::Accessibility => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
+            }
+            Self::DesktopAndDock => "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
         }
     }
 
@@ -1225,6 +1231,12 @@ pub trait Platform: Send + Sync {
     fn request_permission(&self, permission: Permission, done: Box<dyn FnOnce(bool) + Send>) {
         let _ = permission;
         done(true);
+    }
+
+    /// Whether a click on the wallpaper moves the other windows aside, `None` where the OS has no such setting (macOS:
+    /// "Click wallpaper to reveal desktop" set to Always, D-26). It is read and never written. Any thread.
+    fn click_reveals_desktop(&self) -> Option<bool> {
+        None
     }
 
     /// Runs the installer at `path` with `args` through the OS shell, so the OS shows its own elevation prompt where

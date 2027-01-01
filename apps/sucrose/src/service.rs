@@ -85,7 +85,10 @@ use crate::{
     },
     notices::{self, Marker, Notices},
     os_wallpaper::{self, Driver as OsPicture, Hold, PlanTarget, Wanted as OsPictureWanted},
-    permissions::{PermissionBoard, PermissionSource, state_word},
+    permissions::{
+        KeyboardAsk, KeysNow, Looks, PermissionBoard, PermissionReading, PermissionSource, follow_method, has_keyboard,
+        spawn_look, state_word, takes_keys,
+    },
     placement::{self, Placement, PlacementAction, SPAN_TARGET, Target},
     portal_link::{
         PortalAdmission, PortalLink, PortalRegistry, ask_service_to_open_portal, clip, editor_only_args, portal_args,
@@ -216,6 +219,11 @@ enum Event {
     /// The data hub read what the OS says about the sound permission, or the person answered its question (06-61).
     /// `None` when the OS gives no answer.
     Permission(Option<PermissionState>),
+    /// The thread `permission-read` read Input Monitoring, Accessibility and the setting about a click on the wallpaper
+    /// (D-11, D-13, D-26).
+    PermissionRead(PermissionReading),
+    /// The request for Input Monitoring ended: what holds is read again, the request's own answer is not taken for it.
+    PermissionAnswered,
     /// The worker that imports the C# property caches (D-20) finished: how many files it copied, or why it stopped.
     PropertiesImported(Result<usize, String>),
     /// The desktop icons keeper finished a change the Portal asked for (macOS, D-23): the answer, with the state read back
@@ -3219,7 +3227,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     // The data hub exists only while a running page needs system data (D-24): nothing runs until one asks.
     let data_settings = DataSettings::default();
     // The Audio group asks the person before its first capture (D-10). The board holds what macOS has not allowed and
-    // the Portal is told from it; this thread never asks macOS for a permission itself.
+    // the Portal is told from it; this thread never reads a permission of macOS itself.
     let (data_sample, data_release, data_take, look_at_permissions) = system_sampling_with_thumbnails(
         data_settings.clone(),
         PermissionSource::platform(Permission::SystemAudio),
@@ -3234,6 +3242,18 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut permissions = PermissionBoard::default();
     // What the Portal was told last; `None` while nothing was, and again when a Portal registers.
     let mut last_permissions: Option<PermissionsView> = None;
+    // Input Monitoring, Accessibility and the setting about a click on the wallpaper (D-11, D-13, D-26): what the last
+    // look found, the looks that are wanted, and when the keyboard is asked for. All stay empty where the OS asks nothing.
+    let mut reading = PermissionReading::default();
+    let mut looks = Looks::default();
+    let mut keys = KeyboardAsk::default();
+    let mut last_method = None;
+    follow_method(
+        &mut keys,
+        &mut looks,
+        &mut last_method,
+        host.settings().engine.input_type,
+    );
     // The stored graphics adapter the Graphic rule last resolved its adapter for (see `sync_graphic_adapter`).
     let mut graphic_resolved: Option<String> = None;
     // What the Network rule last resolved its adapter and ping for (see `sync_network_adapter`).
@@ -3319,6 +3339,16 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         // A renderer that reconnects asks for its data again once its page has loaded.
                         data.release(slot, None);
                         fleet.catch_up_renderer(slot, &renderers);
+                        // A page that takes input starts: a keyboard that is on already is asked about now (D-65 (4)),
+                        // and a permission given meanwhile is seen.
+                        let takes_input = fleet
+                            .job_of_slot(slot)
+                            .is_some_and(|job| takes_keys(job.kind, job.engine));
+                        let method = host.settings().engine.input_type;
+                        keys.page_starts(takes_input, method);
+                        if takes_input && has_keyboard(method) {
+                            looks.want();
+                        }
                     }
                     Event::Renderer {
                         slot,
@@ -3550,6 +3580,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 last_engines = None;
                                 last_notices = NoticesView::default();
                                 last_permissions = None;
+                                looks.want();
                                 last_cycling = None;
                                 portal_spawned = None;
                                 tracing::info!(pid, "portal registered");
@@ -4149,8 +4180,12 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 }
                                 // The Portal's window became active: the person may have been in the system settings (06-61). The
                                 // next reading of a listening page looks; without one no cause can hold.
-                                PortalRequest::ReadPermissions => look_at_permissions(),
-                                PortalRequest::AskAccessibility => {}
+                                PortalRequest::ReadPermissions => {
+                                    look_at_permissions();
+                                    looks.want();
+                                }
+                                // The button for Accessibility, the one thing that ever asks for it (D-13).
+                                PortalRequest::AskAccessibility => looks.want_with_question(),
                                 // Start Wallpaper Again (SVC-05, D-31): every monitor of the renderer notice gets its renderer back with a
                                 // fresh budget, and the notice is gone.
                                 PortalRequest::StartWallpaperAgain => {
@@ -4841,6 +4876,48 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             tracing::info!("permission system-audio state={}", state_word(state));
                         }
                     }
+                    Event::PermissionRead(read) => {
+                        looks.done();
+                        if read.input != reading.input {
+                            tracing::info!("permission input-monitoring state={}", state_word(read.input));
+                        }
+                        if read.accessibility != reading.accessibility {
+                            tracing::info!("permission accessibility state={}", state_word(read.accessibility));
+                        }
+                        reading = read;
+                        // Every state goes the same way, so no look can miss a grant (D-65 (5)).
+                        match keys.answered(read.input, host.settings().engine.input_type) {
+                            KeysNow::Ask if !quitting => {
+                                let notifier = notifier.clone();
+                                platform.request_permission(
+                                    Permission::InputMonitoring,
+                                    Box::new(move |_| {
+                                        notifier.send(Event::PermissionAnswered);
+                                    }),
+                                );
+                            }
+                            KeysNow::Restart if !quitting => {
+                                // A library move or a clear refuses, and nothing is lost: it brings every renderer back
+                                // as a new process.
+                                match restart_wallpapers(
+                                    takes_keys,
+                                    &host,
+                                    &mut fleet,
+                                    data_root.as_deref(),
+                                    &renderers,
+                                ) {
+                                    Ok(closed) => {
+                                        tracing::info!(renderers = closed, "a permission started wallpapers again");
+                                    }
+                                    Err(reason) => {
+                                        tracing::info!(%reason, "no wallpaper was started again for a permission");
+                                    }
+                                }
+                            }
+                            KeysNow::Ask | KeysNow::Restart | KeysNow::Nothing => {}
+                        }
+                    }
+                    Event::PermissionAnswered => looks.want(),
                     Event::SoundOthers(playing) => {
                         sound.set_others(playing);
                         sync_sound(&sound, &mut fleet, &renderers);
@@ -5364,6 +5441,25 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
             }
             publish_notices(&mut portals, &mut last_notices, notices.view());
+            // The select, a restore and a reset all pass here: a changed Interaction Method wants a look (D-11).
+            let method = host.settings().engine.input_type;
+            follow_method(&mut keys, &mut looks, &mut last_method, method);
+            if has_permissions
+                && !quitting
+                && let Some(question) = looks.start()
+            {
+                let notifier = notifier.clone();
+                let told = move |read| {
+                    notifier.send(Event::PermissionRead(read));
+                };
+                if let Err(error) = spawn_look(question, told) {
+                    looks.done();
+                    tracing::warn!(%error, "cannot read the permissions");
+                }
+            }
+            permissions.set_keyboard(reading.input, method);
+            permissions.set_accessibility(reading.accessibility);
+            permissions.set_reveal(reading.reveal, method);
             // A cause holds only while a listening page runs (06-61); the end of a pass knows whether one does.
             permissions.set_listening(data.wants(DataGroup::Audio));
             publish_permissions(&mut portals, &mut last_permissions, permissions.view(has_permissions));

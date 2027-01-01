@@ -24,7 +24,7 @@ use sucrose_core::{
 };
 
 /// Version of the Portal protocol, sent in `PortalHello` so the service can refuse a Portal it cannot talk to.
-pub const PORTAL_PROTOCOL_VERSION: u16 = 21;
+pub const PORTAL_PROTOCOL_VERSION: u16 = 22;
 
 /// The longest path text, in bytes, the service accepts from a Portal and puts into a message it sends. It keeps the
 /// largest possible [`PortalEvent::Welcome`] far below [`crate::frame::MAX_FRAME`].
@@ -937,7 +937,8 @@ pub enum PortalEvent {
     /// file is gone), so the picture Sucrose set stays (DESK-09, D-25). Sent once for each time the setting is turned off.
     /// The Portal says so. Appended after [`PortalEvent::LockScreenApplied`] (protocol 19).
     BackgroundImagePreviousUnknown,
-    /// What the OS has not allowed that Sucrose would use now (06-61, D-10), an empty list when nothing is missing. Sent
+    /// What the OS has not allowed that Sucrose would use now (06-61, D-10, D-11, D-13, D-26), an empty list when there
+    /// is nothing to say. Sent
     /// only on an OS that asks a person for permissions, from the first state the service read on: once after the Welcome
     /// and at each change. Appended after [`PortalEvent::BackgroundImagePreviousUnknown`] (protocol 21).
     Permissions(PermissionsView),

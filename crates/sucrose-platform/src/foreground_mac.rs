@@ -5,14 +5,15 @@
 use crate::{
     ForegroundWindow, RectPx,
     geometry::mac::{DisplayGeom, PointRect, pixel_rect, virtual_factor},
-    icons_mac::PreferenceValue,
+    icons_mac::{self, PreferenceValue},
 };
 
 /// Whether macOS moves the windows aside at a click on the wallpaper, as the value of its preference
-/// `EnableStandardClickToShowDesktop` says.
+/// `EnableStandardClickToShowDesktop` says ("Always"; false is "Only in Stage Manager"). An absent value is macOS's own
+/// default, Always, and one that says neither yes nor no is read as absent.
 pub(crate) fn reveals(value: Option<PreferenceValue>) -> bool {
-    let _ = value;
-    false
+    // The same words for yes and no as for Finder's preference.
+    icons_mac::visible(icons_mac::setting_of(value))
 }
 
 /// One window on screen, as far as the choice needs it.

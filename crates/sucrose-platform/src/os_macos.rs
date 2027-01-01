@@ -3,8 +3,10 @@
 //! Awake, the activity of a playing wallpaper, the GPUs, the language, addresses, known folders, device name and clock
 //! (shell.rs), the save panel, the thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon
 //! and start at login, which processes have sound (audio.rs), what macOS says of a permission and its question
-//! (permission.rs) and the mouse a web wallpaper is played with (input.rs); the rest is still unsupported.rs.
+//! (permission.rs, accessibility.rs) and the mouse a web wallpaper is played with (input.rs); the rest is still
+//! unsupported.rs.
 
+mod accessibility;
 mod activity;
 mod application;
 mod audio;
@@ -167,6 +169,10 @@ impl Platform for Current {
 
     fn request_permission(&self, permission: Permission, done: Box<dyn FnOnce(bool) + Send>) {
         permission::request(permission, done);
+    }
+
+    fn click_reveals_desktop(&self) -> Option<bool> {
+        Some(foreground::click_reveals_desktop())
     }
 
     fn known_folders(&self) -> KnownFolders {

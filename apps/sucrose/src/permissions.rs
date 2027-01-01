@@ -1,10 +1,16 @@
-//! What the OS has not allowed (06-61, D-10): the gate the Audio group asks before it captures, and the board the
-//! service tells the Portal from. Both are pure over a [`PermissionSource`], so a test asks no OS. The gate is asked on
-//! the data hub's thread, under the sampler's lock, so nothing here waits: the question's answer is one stored value.
+//! What the OS has not allowed (06-61, D-10, D-11, D-13): the gate the Audio group asks before it captures, when the
+//! keyboard is asked for, and the board the service tells the Portal from. The gate is pure over a [`PermissionSource`]
+//! and the rest over values it is handed, so a test asks no OS. The gate is asked on the data hub's thread, under the
+//! sampler's lock, so nothing here waits: the question's answer is one stored value. The states of Input Monitoring and
+//! Accessibility are read on a thread of their own, never on the service's main thread ([`spawn_look`]).
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicU8, Ordering},
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
+    thread,
 };
 
 use sucrose_core::{
@@ -152,10 +158,21 @@ impl AudioGate {
     }
 }
 
-/// Whether a wallpaper takes the keys typed: a Web or Url page on a web engine.
+/// Whether a wallpaper takes the keys typed: a Web or Url page on a web engine. Sucrose's own Gif, Video and YouTube
+/// pages take none (legacy).
 pub fn takes_keys(kind: WallpaperType, engine: EngineType) -> bool {
-    let _ = (kind, engine);
-    false
+    matches!(kind, WallpaperType::Web | WallpaperType::Url)
+        && matches!(engine, EngineType::CefSharpLive | EngineType::WebViewLive)
+}
+
+/// Whether the keyboard is part of the Interaction Method `method`.
+pub fn has_keyboard(method: InputType) -> bool {
+    matches!(method, InputType::OnlyKeyboard | InputType::MouseKeyboard)
+}
+
+/// Whether the mouse is part of the Interaction Method `method`.
+fn has_mouse(method: InputType) -> bool {
+    matches!(method, InputType::OnlyMouse | InputType::MouseKeyboard)
 }
 
 /// What a state of Input Monitoring calls for.
@@ -163,31 +180,149 @@ pub fn takes_keys(kind: WallpaperType, engine: EngineType) -> bool {
 pub enum KeysNow {
     /// Ask the person.
     Ask,
-    /// Start the pages that take keys again.
+    /// Start the pages that take keys again: only a new process is sure to hear them (D-65 (5)).
     Restart,
     /// Nothing.
     Nothing,
 }
 
-/// When the keyboard is asked for.
+/// When the keyboard is asked for (D-11, D-65 (4)): when the person turns it on, or, where it is on already, when a page
+/// that takes input starts; once in a process. The service keeps one and hands it every state of Input Monitoring that
+/// was read, whoever asked for the reading.
 #[derive(Debug, Default)]
-pub struct KeyboardAsk;
+pub struct KeyboardAsk {
+    /// A look that may ask is due.
+    due: bool,
+    asked: bool,
+    /// The state as it was read last.
+    last: Option<PermissionState>,
+}
 
 impl KeyboardAsk {
+    /// The Interaction Method is `after` and was `before`, `None` on the first pass of a service, which only learns it.
+    /// Returns whether a look that may ask is due.
     pub fn method_changed(&mut self, before: Option<InputType>, after: InputType) -> bool {
-        let _ = (before, after);
-        false
+        if !has_keyboard(after) {
+            self.due = false;
+        } else if before.is_some_and(|before| !has_keyboard(before)) {
+            self.due = !self.asked;
+        }
+        self.due
     }
 
+    /// A page starts, one that takes input or not, while the Interaction Method is `method`. Returns whether a look that
+    /// may ask is due.
     pub fn page_starts(&mut self, takes_input: bool, method: InputType) -> bool {
-        let _ = (takes_input, method);
-        false
+        if takes_input && has_keyboard(method) && !self.asked {
+            self.due = true;
+        }
+        self.due
     }
 
+    /// A state of Input Monitoring was read; `None` when the OS gave no answer.
     pub fn answered(&mut self, state: Option<PermissionState>, method: InputType) -> KeysNow {
-        let _ = (state, method);
-        KeysNow::Nothing
+        let Some(state) = state else {
+            return KeysNow::Nothing;
+        };
+        let before = self.last.replace(state);
+        let due = std::mem::take(&mut self.due);
+        if !has_keyboard(method) {
+            return KeysNow::Nothing;
+        }
+        match state {
+            PermissionState::Granted if before.is_some_and(|before| before != PermissionState::Granted) => {
+                KeysNow::Restart
+            }
+            PermissionState::NotAsked if due && !self.asked => {
+                self.asked = true;
+                KeysNow::Ask
+            }
+            _ => KeysNow::Nothing,
+        }
     }
+}
+
+/// What one look of the thread `permission-read` found; a value nobody read is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PermissionReading {
+    /// Input Monitoring.
+    pub input: Option<PermissionState>,
+    /// Accessibility.
+    pub accessibility: Option<PermissionState>,
+    /// Whether a click on the wallpaper moves the windows aside too.
+    pub reveal: Option<bool>,
+}
+
+/// The looks of the thread `permission-read`: one at a time, and what is asked for while one is out is done after it.
+/// No thread runs while nobody wants a look (D-008).
+#[derive(Debug, Default)]
+pub struct Looks {
+    wanted: bool,
+    /// The look that is wanted first shows macOS's question about Accessibility.
+    question: bool,
+    out: bool,
+}
+
+impl Looks {
+    /// A look is wanted.
+    pub fn want(&mut self) {
+        self.wanted = true;
+    }
+
+    /// The person pressed the button for Accessibility: the next look asks, then reads.
+    pub fn want_with_question(&mut self) {
+        self.question = true;
+        self.wanted = true;
+    }
+
+    /// The look that is to start now, with whether it asks for Accessibility; `None` while one is out or none is wanted.
+    pub fn start(&mut self) -> Option<bool> {
+        if self.out || !self.wanted {
+            return None;
+        }
+        self.wanted = false;
+        self.out = true;
+        Some(std::mem::take(&mut self.question))
+    }
+
+    /// The look that was out ended, or could not be started.
+    pub fn done(&mut self) {
+        self.out = false;
+    }
+}
+
+/// What a pass of the service does with the Interaction Method it ends with: a change wants a look. `last` is `None`
+/// before the first pass, which only remembers the method, so a start of Sucrose asks nothing by itself (D-11).
+pub fn follow_method(keys: &mut KeyboardAsk, looks: &mut Looks, last: &mut Option<InputType>, now: InputType) {
+    let before = last.replace(now);
+    if before.is_some_and(|before| before != now) {
+        looks.want();
+    }
+    keys.method_changed(before, now);
+}
+
+/// Starts the thread `permission-read` for one look: where `question` it first asks for Accessibility, then it reads both
+/// permissions and the setting about a click on the wallpaper, hands them to `done` and ends. Only for an OS that asks a
+/// person ([`sucrose_platform::Platform::has_permissions`]).
+///
+/// # Errors
+/// When the thread cannot be started.
+pub fn spawn_look(question: bool, done: impl FnOnce(PermissionReading) + Send + 'static) -> io::Result<()> {
+    thread::Builder::new()
+        .name("permission-read".to_owned())
+        .spawn(move || {
+            let platform = sucrose_platform::current();
+            if question {
+                // The person decides later in System Settings, so the answer of the call says nothing.
+                platform.request_permission(Permission::Accessibility, Box::new(|_| {}));
+            }
+            done(PermissionReading {
+                input: platform.permission_state(Permission::InputMonitoring),
+                accessibility: platform.permission_state(Permission::Accessibility),
+                reveal: platform.click_reveals_desktop(),
+            });
+        })
+        .map(drop)
 }
 
 /// What holds now of the causes the Portal is told about. The service keeps one on its main thread.
@@ -196,6 +331,11 @@ pub struct PermissionBoard {
     /// Whether a page of a running theme wants the Audio group.
     listening: bool,
     audio: Option<PermissionState>,
+    input: Option<PermissionState>,
+    accessibility: Option<PermissionState>,
+    reveal: Option<bool>,
+    /// The saved Interaction Method, which the causes of the keyboard and the mouse hang on.
+    method: Option<InputType>,
     told: bool,
 }
 
@@ -215,25 +355,59 @@ impl PermissionBoard {
         self.told = true;
     }
 
+    /// The state of Input Monitoring as it was read last, `None` before that, and the saved Interaction Method.
     pub fn set_keyboard(&mut self, state: Option<PermissionState>, method: InputType) {
-        let _ = (state, method);
+        self.input = state;
+        self.method = Some(method);
+        self.told |= state.is_some();
     }
 
+    /// The state of Accessibility as it was read last, `None` before that.
     pub fn set_accessibility(&mut self, state: Option<PermissionState>) {
-        let _ = state;
+        self.accessibility = state;
+        self.told |= state.is_some();
     }
 
+    /// Whether a click on the wallpaper moves the windows aside, `None` before that was read, and the saved Interaction
+    /// Method.
     pub fn set_reveal(&mut self, on: Option<bool>, method: InputType) {
-        let _ = (on, method);
+        self.reveal = on;
+        self.method = Some(method);
+        self.told |= on.is_some();
     }
 
-    /// The causes that hold now.
+    /// The causes that hold now, in the order of the table of the UI-SPEC.
     pub fn causes(&self) -> PermissionsView {
-        let refused = self.listening && self.audio == Some(PermissionState::Denied);
+        let keyboard = self.method.is_some_and(has_keyboard);
+        let mouse = self.method.is_some_and(has_mouse);
+        let holds = [
+            (
+                self.listening && self.audio == Some(PermissionState::Denied),
+                PermissionCause::SystemAudioDenied,
+            ),
+            (
+                keyboard && self.input == Some(PermissionState::NotAsked),
+                PermissionCause::InputMonitoringNotAsked,
+            ),
+            (
+                keyboard && self.input == Some(PermissionState::Denied),
+                PermissionCause::InputMonitoringDenied,
+            ),
+            (
+                self.accessibility
+                    .is_some_and(|state| state != PermissionState::Granted),
+                PermissionCause::AccessibilityMissing,
+            ),
+            (
+                self.accessibility == Some(PermissionState::Granted),
+                PermissionCause::AccessibilityGranted,
+            ),
+            (mouse && self.reveal == Some(true), PermissionCause::RevealDesktop),
+        ];
         PermissionsView {
-            causes: refused
-                .then_some(PermissionCause::SystemAudioDenied)
+            causes: holds
                 .into_iter()
+                .filter_map(|(holds, cause)| holds.then_some(cause))
                 .collect(),
         }
     }
@@ -363,7 +537,10 @@ mod tests {
     };
     use sucrose_platform::PermissionState::{self, Denied, Granted, NotAsked};
 
-    use super::{AudioGate, GateStep, KeyboardAsk, KeysNow, PermissionBoard, fake::FakePermission, takes_keys};
+    use super::{
+        AudioGate, GateStep, KeyboardAsk, KeysNow, Looks, PermissionBoard, fake::FakePermission, follow_method,
+        takes_keys,
+    };
 
     /// A page that takes the keys, as the service asks about the job of a renderer that connects.
     fn a_page_starts(keys: &mut KeyboardAsk, method: InputType) -> bool {
@@ -615,6 +792,36 @@ mod tests {
         told[1].set_accessibility(Some(Denied));
         told[2].set_reveal(Some(false), OnlyMouse);
         assert!(told.iter().all(|board| board.view(true).is_some()));
+    }
+
+    #[test]
+    fn a_look_asked_for_while_one_is_out_is_done_after_it() {
+        let mut looks = Looks::default();
+        assert_eq!(looks.start(), None, "nobody wants one");
+        looks.want();
+        looks.want();
+        assert_eq!(looks.start(), Some(false));
+        assert_eq!(looks.start(), None, "one at a time");
+        looks.want_with_question();
+        looks.want();
+        assert_eq!(looks.start(), None);
+        looks.done();
+        assert_eq!(looks.start(), Some(true), "the question is not lost");
+        looks.done();
+        assert_eq!(looks.start(), None);
+
+        // The first pass of a service only remembers the method; a change wants a look.
+        let (mut keys, mut last) = (KeyboardAsk::default(), None);
+        follow_method(&mut keys, &mut looks, &mut last, MouseKeyboard);
+        assert_eq!(looks.start(), None);
+        follow_method(&mut keys, &mut looks, &mut last, MouseKeyboard);
+        assert_eq!(looks.start(), None);
+        follow_method(&mut keys, &mut looks, &mut last, OnlyMouse);
+        assert_eq!(looks.start(), Some(false));
+        looks.done();
+        follow_method(&mut keys, &mut looks, &mut last, MouseKeyboard);
+        assert_eq!(looks.start(), Some(false));
+        assert_eq!(keys.answered(Some(NotAsked), MouseKeyboard), KeysNow::Ask);
     }
 
     #[test]
