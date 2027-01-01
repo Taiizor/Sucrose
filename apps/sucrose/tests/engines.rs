@@ -13,7 +13,7 @@ use common::{
     wait_for_service_log, wait_for_window_rect, wait_until_gone, write_app_theme, write_video_theme,
 };
 #[cfg(target_os = "macos")]
-use common::{read_tone, read_tree_audio};
+use common::{read_tone, read_tree_audio, wait_for_quieter};
 use serde_json::json;
 use sucrose_core::{
     settings::{EngineType, FullScreenAction, RuleCondition},
@@ -663,8 +663,9 @@ fn a_volume_change_is_heard_on_a_running_libvlc_video() {
         control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
     });
     wait_for_renderer_log(&service, "property applied key=volume", os_secs(10, 30));
-    // libVLC hands its audio output buffers that were filled before the change.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // libVLC hands its audio output buffers that were filled before the change, and a busy Mac can play nothing for a
+    // while (macos-15-intel in run 53096052018).
+    wait_for_quieter(&service, before.max_peak / 2.0);
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
 
     let ratio = after.max_peak / before.max_peak;
