@@ -558,6 +558,8 @@ jobs:
             'macos_page: player frame checks passed'
             # The properties of a YouTube theme, with a player frame the page can reach into and one it cannot.
             'macos_page: player property checks passed'
+            # A looping sound goes on where WebKit leaves its player standing at the start.
+            'macos_page: loop checks passed'
             # The mouse reaches a page as real events of WebKit (06-66).
             'macos_page: input checks passed'
           )

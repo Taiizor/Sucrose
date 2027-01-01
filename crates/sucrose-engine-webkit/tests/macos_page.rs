@@ -182,6 +182,7 @@ window.addEventListener('load', async function () {
         player_property_checks();
         pause_checks();
         volume_checks();
+        loop_checks();
         input_checks();
         crash_checks(&before);
     }
@@ -1515,6 +1516,94 @@ document.getElementById('video').play().then(
         drop(web_view);
         pump.close();
         eprintln!("macos_page: volume checks passed");
+    }
+
+    /// The page of the loop check: twelve quiet tones of one second, each of which starts over at its end, half of them
+    /// outside the document. Every start over is looked at after 200 ms, before `LOOP_GOES_ON` looks for the first time:
+    /// a tone that stands still there is one WebKit left standing, and it is looked at again 1.5 s later.
+    const LOOP_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>starting</title>
+<body>
+<script>
+const rate = 22050;
+const view = new DataView(new ArrayBuffer(44 + rate * 2));
+const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+text(0, 'RIFF'); view.setUint32(4, 36 + rate * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true);
+view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+text(36, 'data'); view.setUint32(40, rate * 2, true);
+for (let n = 0; n < rate; n += 1) {
+  view.setInt16(44 + n * 2, Math.round(Math.sin(2 * Math.PI * 440 * n / rate) * 0.002 * 32767), true);
+}
+const source = URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
+window.seen = { rounds: 0, stood: 0, went_on: 0 };
+window.tones = [];
+for (let n = 0; n < 12; n += 1) {
+  const tone = new Audio(source);
+  tone.loop = true;
+  if (n % 2 === 0) { document.body.appendChild(tone); }
+  tone.addEventListener('seeked', () => {
+    window.seen.rounds += 1;
+    const at = tone.currentTime;
+    setTimeout(() => {
+      if (tone.currentTime !== at) { return; }
+      window.seen.stood += 1;
+      setTimeout(() => { if (tone.currentTime !== at) { window.seen.went_on += 1; } }, 1500);
+    }, 200);
+  });
+  window.tones.push(tone);
+}
+Promise.all(window.tones.map(tone => tone.play())).then(
+  () => { document.title = 'ready'; },
+  error => { document.title = 'refused: ' + error.name; });
+</script>
+"#;
+
+    /// A looping sound goes on after its end, also where WebKit leaves the player standing at the start (the page script
+    /// `LOOP_GOES_ON`). How often that happens is WebKit's: the line says it, and no count of it is asked for.
+    fn loop_checks() {
+        begin("loop");
+        let scratch = Scratch::new("loop");
+        fs::write(scratch.0.join("index.html"), LOOP_PAGE).expect("write the page");
+        let surface = desktop();
+        let (_engine, mut pump) = start_engine(&surface, &scratch.0, ProfileKind::Ephemeral);
+        let web_view = web_view_of(&surface);
+        wait_for("the loop page", || {
+            pump.on_wake();
+            let title = title_of(&web_view);
+            (title != "starting" && !title.is_empty(), title)
+        });
+        assert_eq!(title_of(&web_view), "ready", "the tones play");
+        settle(Duration::from_secs(20));
+        let numbers = |script: &str| -> Vec<f64> {
+            evaluate(&web_view, script)
+                .split(' ')
+                .map(|number| number.parse().expect("a number of the page"))
+                .collect()
+        };
+        // Starts over, those that stood still after it, and those of them that went on.
+        let seen = numbers("[window.seen.rounds, window.seen.stood, window.seen.went_on].join(' ')");
+        // Where every tone is, three times: one that stands is at the same place each time.
+        let places: Vec<Vec<f64>> = (0..3)
+            .map(|_| {
+                settle(Duration::from_millis(700));
+                numbers("window.tones.map(tone => tone.currentTime).join(' ')")
+            })
+            .collect();
+        let standing = (0..12)
+            .filter(|&tone| places.iter().all(|at| at[tone] == places[0][tone]))
+            .count();
+        eprintln!(
+            "macos_page: loop: {} starts over of twelve tones in 20 s, {} stood still after it, {} of them went on, \
+             {standing} stand still at the end",
+            seen[0], seen[1], seen[2],
+        );
+        assert!(seen[0] >= 60.0, "the tones play their rounds: {seen:?}");
+        assert_eq!(standing, 0, "{seen:?} {places:?}");
+        drop(web_view);
+        pump.close();
+        eprintln!("macos_page: loop checks passed");
     }
 
     /// The page of the input check: a box that changes under `:hover`, and every mouse event the page received, each as

@@ -55,6 +55,47 @@ pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   refuse('getDisplayMedia', 'picture of the screen');
 })();";
 
+/// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and when AVFoundation
+/// reports the end of the clip only after that seek, the player stands still at the start while the element still says
+/// that it plays: nothing in WebKit starts it again (CI run 53146296465, macos-26-intel: a looping tone stood at 0.000
+/// after its first round). `play()` on an element that plays changes nothing for the page, fires no event and starts
+/// such a player, so an element that has not moved a quarter of a second after the jump gets one. The elements of the
+/// page are heard on the document, those outside it from their first `play()` on; one that is never in the document and
+/// starts by its `autoplay` alone is not heard.
+pub const LOOP_GOES_ON: &str = r"(function () {
+  'use strict';
+  var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+  if (!media) { return; }
+  var play = media.play;
+  var heard = new WeakSet();
+  var watched = new WeakSet();
+  function look(element, position, looks) {
+    setTimeout(function () {
+      if (looks === 0 || !element.loop || element.paused || element.seeking || element.currentTime !== position) {
+        watched.delete(element);
+        return;
+      }
+      play.call(element).catch(function () {});
+      look(element, position, looks - 1);
+    }, 250);
+  }
+  function jumped(event) {
+    var element = event.target;
+    if (element instanceof HTMLMediaElement && element.loop && !element.paused && !watched.has(element)) {
+      watched.add(element);
+      look(element, element.currentTime, 8);
+    }
+  }
+  document.addEventListener('seeked', jumped, true);
+  media.play = function () {
+    if (!heard.has(this)) {
+      heard.add(this);
+      this.addEventListener('seeked', jumped);
+    }
+    return play.apply(this, arguments);
+  };
+})();";
+
 /// Whether a page may navigate to an address of `scheme`: the web, the documents a page makes itself and Sucrose's own
 /// scheme. Every other scheme would hand the address to another program.
 #[must_use]
@@ -111,8 +152,8 @@ impl Restarts {
 }
 
 /// What is registered to run in every new document and frame, before the page's own scripts, in this order: the refusal of
-/// every capture, the time base shim of a page in a theme group, the volume script of a theme page or website, and what
-/// hides YouTube's controls in the player's frame.
+/// every capture, what keeps a looping sound or video going, the time base shim of a page in a theme group, the volume
+/// script of a theme page or website, and what hides YouTube's controls in the player's frame.
 #[derive(Debug, Clone)]
 pub struct DocumentScripts {
     start: Option<String>,
@@ -136,6 +177,7 @@ impl DocumentScripts {
     pub fn list(&self) -> Vec<&str> {
         [
             Some(NO_SCREEN_CAPTURE),
+            Some(LOOP_GOES_ON),
             self.start.as_deref(),
             self.volume.as_deref(),
             self.player_frame.as_deref(),
@@ -300,7 +342,10 @@ mod tests {
     /// The text only: what the script does in a page is checked by `tests/macos_page.rs` on a Mac.
     #[test]
     fn the_first_script_takes_the_camera_the_microphone_and_the_screen_away() {
-        assert_eq!(DocumentScripts::new(None, None, None).list(), [NO_SCREEN_CAPTURE]);
+        assert_eq!(
+            DocumentScripts::new(None, None, None).list(),
+            [NO_SCREEN_CAPTURE, LOOP_GOES_ON]
+        );
         for taken in ["refuse('getUserMedia',", "refuse('getDisplayMedia',"] {
             assert_eq!(NO_SCREEN_CAPTURE.matches(taken).count(), 1, "{taken}");
         }
@@ -318,19 +363,29 @@ mod tests {
     fn a_level_change_replaces_the_registered_volume_script() {
         let (at_50, at_30) = (pages::page_volume_shim(50), pages::page_volume_shim(30));
         let mut scripts = DocumentScripts::new(Some("time();".to_owned()), Some(at_50.clone()), None);
-        assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_50.as_str()]);
+        assert_eq!(
+            scripts.list(),
+            [NO_SCREEN_CAPTURE, LOOP_GOES_ON, "time();", at_50.as_str()]
+        );
 
-        assert_eq!(scripts.set_volume(30), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()]);
-        assert_eq!(scripts.list(), [NO_SCREEN_CAPTURE, "time();", at_30.as_str()], "kept");
+        assert_eq!(
+            scripts.set_volume(30),
+            [NO_SCREEN_CAPTURE, LOOP_GOES_ON, "time();", at_30.as_str()]
+        );
+        assert_eq!(
+            scripts.list(),
+            [NO_SCREEN_CAPTURE, LOOP_GOES_ON, "time();", at_30.as_str()],
+            "kept"
+        );
 
         // A generated page registers no volume script and gets none.
         let mut generated = DocumentScripts::new(None, None, None);
-        assert_eq!(generated.set_volume(30), [NO_SCREEN_CAPTURE]);
+        assert_eq!(generated.set_volume(30), [NO_SCREEN_CAPTURE, LOOP_GOES_ON]);
 
         // Every script is registered again, so what hides YouTube's controls stays.
         let mut youtube = DocumentScripts::new(None, None, Some("hide();".to_owned()));
-        assert_eq!(youtube.list(), [NO_SCREEN_CAPTURE, "hide();"]);
-        assert_eq!(youtube.set_volume(30), [NO_SCREEN_CAPTURE, "hide();"]);
+        assert_eq!(youtube.list(), [NO_SCREEN_CAPTURE, LOOP_GOES_ON, "hide();"]);
+        assert_eq!(youtube.set_volume(30), [NO_SCREEN_CAPTURE, LOOP_GOES_ON, "hide();"]);
     }
 
     #[test]
