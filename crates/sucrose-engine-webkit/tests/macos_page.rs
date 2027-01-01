@@ -633,7 +633,7 @@ async function track(kind) {
   }
 }
 window.addEventListener('load', async function () {
-  // The empty document of a new frame: nothing is loaded in it and no script of Sucrose ran there.
+  // The empty document of a new frame, in which nothing is loaded.
   const frame = document.createElement('iframe');
   document.body.appendChild(frame);
   const inner = frame.contentWindow;
@@ -645,16 +645,18 @@ window.addEventListener('load', async function () {
   ];
   words.push('audio=' + await track('audio'));
   words.push('video=' + await track('video'));
-  document.title = 'capture done ' + words.join(' ');
+  document.title = (location.search ? 'without scripts ' : 'capture done ') + words.join(' ');
 });
 </script>
 "#;
 
-    /// A view whose pages have media devices: the screen function is Sucrose's refusing one in the page and does not
-    /// exist in the empty document of a new frame, and the microphone and the camera reach the page. WebKit's own made-up
-    /// devices stand in, for which it asks macOS nothing and then asks the delegate, so the check needs no permission row,
-    /// no device and no person and is the same on every image. Where WebKit lacks the screen capture switch the host
-    /// takes the devices from the view, and the check asks for that instead.
+    /// A view whose pages have media devices: the screen function is Sucrose's refusing one in the page and never WebKit's
+    /// own in the empty document of a new frame, and the microphone and the camera reach the page. The page is then loaded
+    /// once more without Sucrose's scripts, which would hide what the switch of the view does by itself: with it alone
+    /// neither document has the function. WebKit's own made-up devices stand in, for which it asks macOS nothing and then
+    /// asks the delegate, so the check needs no permission row, no device and no person and is the same on every image.
+    /// Where WebKit lacks the screen capture switch the host takes the devices from the view, and the check asks for that
+    /// instead.
     fn capture_checks(log: &Log) {
         begin("capture");
         let scratch = Scratch::new("capture");
@@ -693,10 +695,15 @@ window.addEventListener('load', async function () {
         eprintln!("macos_page: {title}");
         let words: Vec<&str> = title.split(' ').collect();
         if devices_stay {
-            for word in ["screen=refusing", "frame=gone", "devices=there", "framedevices=there"] {
+            for word in ["screen=refusing", "devices=there", "framedevices=there"] {
                 assert!(words.contains(&word), "not {word}: {title}");
             }
-            eprintln!("macos_page: capture screen page=refusing frame=gone mediaDevices=there");
+            // Whether a script of an application runs in that document too is WebKit's choice.
+            let frame = ["refusing", "gone"]
+                .into_iter()
+                .find(|word| words.contains(&format!("frame={word}").as_str()))
+                .unwrap_or_else(|| panic!("an empty frame has the screen: {title}"));
+            eprintln!("macos_page: capture screen page=refusing frame={frame} mediaDevices=there");
             for word in ["audio=live", "video=live"] {
                 assert!(words.contains(&word), "not {word}: {title}");
             }
@@ -705,6 +712,28 @@ window.addEventListener('load', async function () {
                 (said.contains("a page gets the camera or the microphone"), said)
             });
             eprintln!("macos_page: capture made-up devices audio=live video=live delegate=asked");
+            // SAFETY: main thread; the configuration is a copy that shares the controller of the live view, and the
+            // documents loaded after this get none of its scripts.
+            unsafe {
+                shown
+                    .web_view
+                    .configuration()
+                    .userContentController()
+                    .removeAllUserScripts();
+            }
+            evaluate(&shown.web_view, "location.href = 'capture.html?bare'");
+            let bare = wait_for("the answers of the capture page without Sucrose's scripts", || {
+                let title = title_of(&shown.web_view);
+                (title.starts_with("without scripts "), title)
+            });
+            eprintln!("macos_page: {bare}");
+            for word in ["screen=gone", "frame=gone", "devices=there", "framedevices=there"] {
+                assert!(
+                    bare.split(' ').any(|said| said == word),
+                    "the switch alone, not {word}: {bare}"
+                );
+            }
+            eprintln!("macos_page: capture screen by the switch alone page=gone frame=gone mediaDevices=there");
         } else {
             for word in ["devices=missing", "framedevices=missing"] {
                 assert!(words.contains(&word), "not {word}: {title}");

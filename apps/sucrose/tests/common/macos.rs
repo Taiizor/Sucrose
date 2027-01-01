@@ -1780,13 +1780,24 @@ async function run() {
   if (query.has('screen')) {
     const empty = emptyFrame();
     const devices = empty.navigator.mediaDevices;
-    post('screen', [await askScreen(window), devices ? 'devices' : 'none', typeof devices?.getDisplayMedia].join(' '));
+    post('screen', [await askScreen(window), devices ? 'devices' : 'none', await askScreen(empty)].join(' '));
   }
   post('done', 'done');
 }
 document.getElementById('c').style.background = 'ARRIVED';
 run();
 "#;
+
+/// Whether what WKWebView's page posts as `screen` says that the screen is closed: refused in the page, and in the empty
+/// document of a new frame, which has media devices, refused by Sucrose's script or without the function (a TypeError).
+/// WebKit's own function would answer a page without a click with an InvalidAccessError.
+pub fn screen_closed(answer: &str) -> bool {
+    [
+        "NotAllowedError devices NotAllowedError",
+        "NotAllowedError devices TypeError",
+    ]
+    .contains(&answer)
+}
 
 /// A loopback web server of the test process: it serves what [`WebServer::put`] gave it and keeps what a page posts to it.
 /// Its pages and their posts share one origin, so no rule of Chromium about local networks applies to them. It serves

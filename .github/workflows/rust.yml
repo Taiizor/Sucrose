@@ -562,9 +562,11 @@ jobs:
             'macos_page: loop checks passed'
             # The mouse reaches a page as real events of WebKit (06-66).
             'macos_page: input checks passed'
-            # A view whose pages have media devices: the screen stays closed, also in the empty document of a new frame,
-            # and the made-up microphone and camera of WebKit reach the page through Sucrose's delegate (06-70).
-            'macos_page: capture screen page=refusing frame=gone mediaDevices=there'
+            # A view whose pages have media devices: the screen stays closed, also in the empty document of a new frame and
+            # also by the switch of the view alone, and the made-up microphone and camera of WebKit reach the page through
+            # Sucrose's delegate (06-70).
+            'macos_page: capture screen page=refusing frame='
+            'macos_page: capture screen by the switch alone page=gone frame=gone mediaDevices=there'
             'macos_page: capture made-up devices audio=live video=live delegate=asked'
             'macos_page: capture checks passed'
           )

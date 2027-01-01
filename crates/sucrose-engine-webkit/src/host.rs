@@ -31,9 +31,10 @@ pub type FailedHook = Arc<dyn Fn(&str) + Send + Sync>;
 /// camera stay: every page may ask for them, and macOS asks the person (D-65 (1)).
 ///
 /// Three layers stand against the screen. The switch of WebKit's preferences ([`capture_switch`]) takes the function from
-/// every document of the view, also the empty one a new frame starts with, in which no script of an application runs. The
-/// delegate (`host/macos.rs`) refuses a request that reaches WebKit all the same, which WebKit would else answer with its
-/// own choice of a screen. This script refuses inside every document it runs in, whatever a WebKit has of the other two.
+/// every document of the view, also the empty one a new frame starts with. The delegate (`host/macos.rs`) refuses a request
+/// that reaches WebKit all the same, which WebKit would else answer with its own choice of a screen. This script refuses
+/// inside every document it runs in, whatever a WebKit has of the other two; the empty document of a new frame is one of
+/// them (CI run 53189167584), but that is not written down anywhere.
 pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   'use strict';
   var devices = window.MediaDevices && window.MediaDevices.prototype;

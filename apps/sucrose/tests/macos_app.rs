@@ -41,7 +41,7 @@ use common::{
         APP, APP_THEME, ARRIVED, ASK_SCRIPT, AppUnderTest, CAPTURE_SCRIPT, Fixture, LSREGISTER, Program, TIMED_OUT,
         Tone, WebServer, bundle_processes, connected_renderer, crashes, evidence_dir, free_developer_port,
         launch_services, needle_page, needle_theme, page_value, page_value_at, picture_change, process_table,
-        program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
+        program_name, refuse_outside_ci, run_tool, screen_closed, send_signal, wait_seen,
     },
     readings::names_a_portal_that_left,
     write_tone_wav,
@@ -2679,7 +2679,7 @@ fn capture_allowed_in_the_app_reaches_the_page() {
         match posted_answer(&webkit_server, "screen", NEXT_ANSWER_LIMIT) {
             Ok(screen) => {
                 println!("macos app: wkwebview: the screen in the page, then an empty frame: {screen}");
-                app.check(screen == "NotAllowedError devices undefined", || {
+                app.check(screen_closed(&screen), || {
                     format!("WKWebView did not keep the screen closed: {screen}")
                 });
             }

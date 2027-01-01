@@ -60,7 +60,7 @@ use common::{
         differs, displays_rest, drawn_by, end_problem, evidence_dir, free_developer_port, helpers_of, last_run,
         main_display, needle_apng, needle_gif, needle_page, needle_theme, new_webkit_processes, ordered, page_value,
         page_value_at, picture_change, pid_of, process_table, program_name, quadrant_blocks, region, remove_display,
-        require_web_content, run_tool, screenshot_problem, sees_steps, send_signal, step_now, step_seen,
+        require_web_content, run_tool, screen_closed, screenshot_problem, sees_steps, send_signal, step_now, step_seen,
         steps_few_frames_video, steps_video, steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes,
         webm_fixture, with_duration, write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme,
         write_steps_gif_theme, wrong_blocks,
@@ -5724,9 +5724,9 @@ fn perm_allowed_capture_reaches_a_page_on_wkwebview() {
     }
     let screen = answered(&server, "screen");
     println!("macos engines: {NAME}: the screen in the page, then an empty frame: {screen}");
-    assert_eq!(
-        screen, "NotAllowedError devices undefined",
-        "{NAME}: the screen is refused in the page and an empty frame has no such function"
+    assert!(
+        screen_closed(&screen),
+        "{NAME}: the screen is not refused in the page and an empty frame: {screen}"
     );
     let questions = questions_raised(renderer.pid, &folder);
     assert!(questions.is_empty(), "{NAME}: macOS asks the person: {questions:?}");
