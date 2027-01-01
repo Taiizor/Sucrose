@@ -1802,10 +1802,13 @@ mod tests {
         assert!(legacy("Property.RestoreTip").contains("デフォルト"));
         assert!(legacy("Portal.PersonalSettingPage.Delete").contains("壊れた"));
         // ロック画面 and サインイン画面 are the names Windows itself gives its lock and sign-in screens (the Round F
-        // texts), not a monitor, so those two words are taken out before the check.
+        // texts) and 画面共有 is the name macOS gives Screen Sharing; none of them is a monitor, so those words are taken
+        // out before the check.
         for key in keys(NEW) {
             let text = rust_i18n::t!(key, locale = "ja").into_owned();
-            let text = text.replace("ロック画面", "").replace("サインイン画面", "");
+            let text = ["ロック画面", "サインイン画面", "画面共有"]
+                .iter()
+                .fold(text, |text, name| text.replace(name, ""));
             assert!(
                 !["画面", "既定", "破損"].iter().any(|word| text.contains(word)),
                 "ja {key}: {text}"
