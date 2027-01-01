@@ -524,6 +524,74 @@ impl KeyboardBack {
     }
 }
 
+/// Which mouse buttons are down, as far as the presses and releases seen so far say. Nothing asks the OS for the buttons
+/// of the moment, which can be past the event in hand (D-65 (9)).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HeldButtons([bool; 3]);
+
+impl HeldButtons {
+    /// Notes a press of `button`.
+    pub fn press(&mut self, _button: MouseButton) {}
+
+    /// Notes the release of `button`; `false` when it was not held.
+    pub fn release(&mut self, _button: MouseButton) -> bool {
+        false
+    }
+
+    /// Whether the left, the right and the middle button are held.
+    #[must_use]
+    pub fn held(&self) -> [bool; 3] {
+        [false; 3]
+    }
+}
+
+/// Counts the presses of a double or triple click for an OS whose events do not carry the count to the engine.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ClickCounter;
+
+impl ClickCounter {
+    /// The click count of a press of `button` at `at`, `seconds` on a clock that never goes back.
+    pub fn press(&mut self, _button: MouseButton, _at: (i32, i32), _seconds: f64, _interval: f64) -> u8 {
+        0
+    }
+}
+
+/// The releases a page was not told.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LateReleases {
+    on: bool,
+}
+
+impl LateReleases {
+    /// Gives the late releases when `on`, else never one.
+    #[must_use]
+    pub fn new(_on: bool) -> Self {
+        Self { on: false }
+    }
+
+    /// The releases as this OS owes them.
+    #[must_use]
+    pub fn for_this_os() -> Self {
+        Self::new(false)
+    }
+
+    /// The releases that go to the page before `event`.
+    pub fn due(&mut self, _event: &InputEvent, _posted: bool) -> Vec<InputEvent> {
+        Vec::new()
+    }
+}
+
+/// Whether the desktop is in front.
+#[must_use]
+pub fn desktop_in_front(_foreground: Option<&str>, _none_is_desktop: bool) -> bool {
+    false
+}
+
+/// The Windows messages of one input event.
+pub fn legacy_messages(_event: &InputEvent, _origin: (i32, i32)) -> impl Iterator<Item = (u32, usize, isize)> {
+    std::iter::empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1205,5 +1273,181 @@ mod tests {
             );
         }
         assert!(release(&mut back, MouseButton::Left, true), "the click is still on");
+    }
+
+    fn button_at(button: MouseButton, down: bool, x: i32, y: i32) -> InputEvent {
+        InputEvent::Button { button, down, x, y }
+    }
+
+    const fn moved(x: i32, y: i32) -> InputEvent {
+        InputEvent::MouseMove { x, y }
+    }
+
+    #[test]
+    fn a_press_whose_release_ended_elsewhere_is_released_with_the_next_move() {
+        let press = button_at(MouseButton::Left, true, 10, 10);
+        let release = button_at(MouseButton::Left, false, 5000, 10);
+        let late = |x, y| vec![button_at(MouseButton::Left, false, x, y)];
+        let wheel = InputEvent::Wheel {
+            delta: 40,
+            x: 30,
+            y: 31,
+        };
+        for next in [moved(20, 21), wheel, button_at(MouseButton::Right, true, 40, 41)] {
+            let mut late_releases = LateReleases::new(true);
+            assert!(late_releases.due(&press, true).is_empty());
+            assert!(
+                late_releases.due(&release, false).is_empty(),
+                "the pointer had left the display"
+            );
+            assert!(
+                late_releases.due(&next, false).is_empty(),
+                "an event that is not posted gives none"
+            );
+            assert!(late_releases.due(&KEY_EVENT, true).is_empty(), "a key has no place");
+
+            let (x, y) = next.position().expect("a mouse event has a place");
+            assert_eq!(late_releases.due(&next, true), late(x, y), "{next:?}");
+            assert!(late_releases.due(&moved(22, 23), true).is_empty(), "once");
+        }
+
+        // A press of the same button comes after the release it is owed.
+        let mut late_releases = LateReleases::new(true);
+        let _ = late_releases.due(&press, true);
+        let _ = late_releases.due(&release, false);
+        let again = button_at(MouseButton::Left, true, 50, 51);
+        assert_eq!(late_releases.due(&again, true), late(50, 51));
+        assert!(
+            late_releases
+                .due(&button_at(MouseButton::Left, false, 50, 51), true)
+                .is_empty()
+        );
+        assert!(late_releases.due(&moved(52, 53), true).is_empty());
+
+        // A press the page never got owes nothing, and neither does a release it got.
+        for (pressed, released) in [(false, false), (true, true), (false, true)] {
+            let mut late_releases = LateReleases::new(true);
+            let _ = late_releases.due(&press, pressed);
+            let _ = late_releases.due(&release, released);
+            assert!(late_releases.due(&moved(1, 2), true).is_empty(), "{pressed} {released}");
+        }
+
+        // Windows and Linux drop such a release, as the legacy app does.
+        let mut off = LateReleases::new(false);
+        let _ = off.due(&press, true);
+        let _ = off.due(&release, false);
+        assert!(off.due(&moved(1, 2), true).is_empty());
+        assert_eq!(
+            LateReleases::for_this_os().on,
+            cfg!(target_os = "macos"),
+            "only macOS releases late"
+        );
+    }
+
+    #[test]
+    fn a_drag_names_its_button_and_a_move_after_the_release_none() {
+        let mut held = HeldButtons::default();
+        assert_eq!(held.held(), [false; 3]);
+
+        held.press(MouseButton::Right);
+        assert_eq!(held.held(), [false, true, false]);
+        held.press(MouseButton::Middle);
+        assert_eq!(held.held(), [false, true, true]);
+
+        assert!(held.release(MouseButton::Right));
+        assert!(held.release(MouseButton::Middle));
+        assert_eq!(held.held(), [false; 3]);
+        held.press(MouseButton::Left);
+        assert_eq!(held.held(), [true, false, false]);
+    }
+
+    #[test]
+    fn a_release_without_a_press_is_dropped() {
+        let mut held = HeldButtons::default();
+        assert!(!held.release(MouseButton::Left));
+
+        held.press(MouseButton::Left);
+        assert!(!held.release(MouseButton::Right), "another button is held");
+        assert!(held.release(MouseButton::Left));
+        assert!(!held.release(MouseButton::Left), "it was released already");
+    }
+
+    #[test]
+    fn two_quick_presses_at_one_place_are_a_double_click() {
+        const INTERVAL: f64 = 0.5;
+        let mut clicks = ClickCounter::default();
+        assert_eq!(clicks.press(MouseButton::Left, (100, 100), 10.0, INTERVAL), 1);
+        assert_eq!(clicks.press(MouseButton::Left, (104, 96), 10.5, INTERVAL), 2);
+        assert_eq!(
+            clicks.press(MouseButton::Left, (104, 96), 10.75, INTERVAL),
+            3,
+            "a triple"
+        );
+
+        assert_eq!(
+            clicks.press(MouseButton::Right, (104, 96), 10.8, INTERVAL),
+            1,
+            "another button"
+        );
+        assert_eq!(
+            clicks.press(MouseButton::Right, (109, 96), 10.9, INTERVAL),
+            1,
+            "5 points away"
+        );
+        assert_eq!(
+            clicks.press(MouseButton::Right, (109, 101), 11.0, INTERVAL),
+            1,
+            "5 points down"
+        );
+        assert_eq!(
+            clicks.press(MouseButton::Right, (109, 101), 11.6, INTERVAL),
+            1,
+            "too late"
+        );
+        assert_eq!(clicks.press(MouseButton::Right, (109, 101), 11.7, INTERVAL), 2);
+    }
+
+    #[test]
+    fn no_window_in_front_is_the_desktop_on_macos_only() {
+        assert!(desktop_in_front(None, true), "macOS: no window in front");
+        assert!(!desktop_in_front(None, false), "Windows: only the shell's windows are");
+        for none_is_desktop in [false, true] {
+            for class in ["Progman", "WorkerW", "SHELLDLL_DefView"] {
+                assert!(desktop_in_front(Some(class), none_is_desktop), "{class}");
+            }
+            for class in ["Shell_TrayWnd", "com.apple.finder", ""] {
+                assert!(!desktop_in_front(Some(class), none_is_desktop), "{class}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_windows_messages_of_an_event_are_the_legacy_ones() {
+        let origin = (1920, 0);
+        let messages = |event| legacy_messages(&event, origin).collect::<Vec<_>>();
+
+        let mut events = vec![moved(2100, 300)];
+        for which in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            events.push(button_at(which, true, 2100, 300));
+            events.push(button_at(which, false, 2100, 300));
+        }
+        for event in events {
+            let legacy = mouse_message(&event, origin).expect("a mouse message");
+            assert_eq!(messages(event), [legacy], "{event:?}");
+        }
+        for down in [true, false] {
+            let key = InputEvent::Key {
+                vk: 0x41,
+                scan: 0x1E,
+                down,
+                extended: false,
+            };
+            assert_eq!(messages(key), [key_message(&key).expect("a key message")]);
+        }
+        let click = focus_click_messages();
+        assert_eq!(click[0].0, WM_LBUTTONDOWN);
+        assert_eq!(click[1].0, WM_LBUTTONUP);
+        assert_eq!(messages(InputEvent::FocusClick), click);
+        assert_eq!(messages(WHEEL_EVENT), [], "the wheel goes through the browser");
     }
 }

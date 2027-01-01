@@ -2184,13 +2184,30 @@ mod macos {
         eprintln!("macos_main_thread: application checks passed");
     }
 
+    /// The mouse is read through monitors of NSEvent: for the mouse alone, for both devices (keys are not read yet) and
+    /// for none, which takes the monitors away again. Then one line says what the gate of `InputDesktop` answers for the
+    /// middle of the main display and for its menu bar; what covers an image's screen then is not known, so both
+    /// answers are expected.
+    fn raw_input_checks(event_loop: &EventLoop) {
+        for (mouse, keyboard) in [(true, false), (true, true), (false, false)] {
+            event_loop
+                .register_raw_input(mouse, keyboard)
+                .unwrap_or_else(|error| panic!("raw input (mouse {mouse}, keyboard {keyboard}): {error}"));
+        }
+        let monitors = sucrose_platform::current().monitors();
+        let main = monitors.first().expect("a main display").rect;
+        let across = main.left + (main.right - main.left) / 2;
+        eprintln!(
+            "macos_main_thread: press lands on the desktop: middle {}, menu bar {}",
+            sucrose_platform::press_lands_on_desktop((across, main.top + (main.bottom - main.top) / 2)),
+            sucrose_platform::press_lands_on_desktop((across, main.top + 5)),
+        );
+    }
+
     fn event_loop_checks() {
         let event_loop = EventLoop::new().unwrap_or_else(|error| panic!("the loop cannot start: {error}"));
         application_checks();
-        assert!(matches!(
-            event_loop.register_raw_input(true, true),
-            Err(PlatformError::Unsupported("raw input"))
-        ));
+        raw_input_checks(&event_loop);
 
         let proxy = event_loop.proxy();
         // Sent before the loop runs.
