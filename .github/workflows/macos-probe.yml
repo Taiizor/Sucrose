@@ -2718,7 +2718,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+        # The images whose sound device has an input too. The others showed no question in run 53203555317.
+        os: [macos-15-intel, macos-26-intel]
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 40
@@ -2774,7 +2775,10 @@ jobs:
             AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
           }
 
+          // The device every way plays on, when it is not the Mac's default one.
+          var chosen: AudioDeviceID?
           func output() -> AudioDeviceID {
+            if let chosen { return chosen }
             var device = AudioDeviceID(0), size = UInt32(4), at = address(kAudioHardwarePropertyDefaultOutputDevice)
             AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, 0, nil, &size, &device)
             return device
@@ -2863,7 +2867,44 @@ jobs:
           let text = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
           steps.append("text=\(text) bundle=\(Bundle.main.bundleIdentifier ?? "none") authorization=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
 
-          switch way {
+          // The public switch of a process that wants no sound to come in (macOS 14).
+          func mute_the_input() {
+            var yes = UInt32(1), at = address(kAudioHardwarePropertyProcessInputMute)
+            step("mute-input") { AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, 0, nil, 4, &yes) }
+          }
+
+          // A private aggregate device of the default output that takes no channel of its input.
+          func output_alone() {
+            let device = output()
+            var name: Unmanaged<CFString>?, size = UInt32(8), at = address(kAudioDevicePropertyDeviceUID)
+            step("uid") { AudioObjectGetPropertyData(device, &at, 0, nil, &size, &name) }
+            let uid = name!.takeRetainedValue() as String
+            let part: [String: Any] = [kAudioSubDeviceUIDKey: uid, kAudioSubDeviceInputChannelsKey: 0]
+            let parts: [String: Any] = [
+              kAudioAggregateDeviceNameKey: "Sucrose output", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+              kAudioAggregateDeviceIsPrivateKey: 1, kAudioAggregateDeviceMainSubDeviceKey: uid,
+              kAudioAggregateDeviceSubDeviceListKey: [part],
+            ]
+            var made = AudioDeviceID(0)
+            step("aggregate") { AudioHardwareCreateAggregateDevice(parts as CFDictionary, &made) }
+            Thread.sleep(forTimeInterval: 0.5)
+            chosen = made
+            steps.append("aggregate=\(made) out=\(streams(made, kAudioObjectPropertyScopeOutput)) in=\(streams(made, kAudioObjectPropertyScopeInput))")
+          }
+
+          var played = way
+          if way.hasPrefix("muted-") { mute_the_input(); played = String(way.dropFirst(6)) }
+          if way == "aggregate" { output_alone(); played = "unit-vlc" }
+
+          switch played {
+          case "ask":
+            // A page that asks for the microphone ends here: Sucrose asks macOS.
+            lock.lock(); current = "request-access"; lock.unlock()
+            var answer: Bool?
+            AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { answer = granted } }
+            turn(8) { answer != nil }
+            steps.append("granted=\(answer.map { String($0) } ?? "no answer")")
+            if answer == nil { finish("waits") }
           case "unit-mpv": unit(kAudioUnitSubType_DefaultOutput, "mpv")
           case "unit-vlc": unit(kAudioUnitSubType_HALOutput, "vlc")
           case "unit-off": unit(kAudioUnitSubType_HALOutput, "off")
@@ -2949,9 +2990,9 @@ jobs:
             turn(10) { time() > 1 }
             steps.append("title=\(view.title ?? "none")")
             if time() < 1 { finish("stands") }
-          case "child", "child-alone":
+          case "child", "child-alone", "sibling":
             // The program of the bundle inside this one, which has no usage text: as this one's child, and answering for itself.
-            let path = Bundle.main.bundlePath + "/Contents/Helpers/Player.app/Contents/MacOS/Player"
+            let path = Bundle.main.bundlePath + (way == "sibling" ? "/Contents/MacOS/player" : "/Contents/Helpers/Player.app/Contents/MacOS/Player")
             var attributes: posix_spawnattr_t?
             posix_spawnattr_init(&attributes)
             if way == "child-alone" {
@@ -2996,16 +3037,24 @@ jobs:
             plutil -lint "$at/Info.plist"
           }
           cd "$RUNNER_TEMP/apps"
-          for name in MpvNone:no Mpv:yes Vlc:yes Off:yes Queue:yes Player:yes Samples:yes Device:yes DeviceOff:yes Web:yes \
-            Child:yes ChildAlone:yes Refused:yes Allowed:yes; do
-            bundle . "${name%:*}" "${name#*:}"
+          for name in Mpv Muted MutedQueue MutedPlayer Aggregate Hard HardAllowed HardAsk HardAllowedAsk Sibling SiblingAsk; do
+            bundle . "$name" yes
           done
-          for parent in Child ChildAlone; do
-            bundle "$parent.app/Contents/Helpers" Player no
-            plutil -replace CFBundleIdentifier -string "dev.sucrose.sound.inside.$parent" "$parent.app/Contents/Helpers/Player.app/Contents/Info.plist"
-            codesign --force --sign - "$parent.app/Contents/Helpers/Player.app"
+          cat > allow.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+          PLIST
+          # A second program of the same bundle under the hardened runtime without the entitlement: a player beside a service.
+          cp "$RUNNER_TEMP/sound-out" Sibling.app/Contents/MacOS/player
+          codesign --force --sign - --options runtime Sibling.app/Contents/MacOS/player
+          for name in Mpv Muted MutedQueue MutedPlayer Aggregate Sibling SiblingAsk; do codesign --force --sign - "$name.app"; done
+          for name in Hard HardAsk; do codesign --force --sign - --options runtime "$name.app"; done
+          for name in HardAllowed HardAllowedAsk; do
+            codesign --force --sign - --options runtime --entitlements allow.plist "$name.app"
           done
-          for app in *.app; do codesign --force --sign - "$app"; done
+          codesign -dv --entitlements - HardAllowed.app 2>&1 | head -20
+          codesign -dv Sibling.app/Contents/MacOS/player 2>&1 | head -20
       - name: Play in every way
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -3053,29 +3102,24 @@ jobs:
             say_it "$app question window: $(pgrep -x UserNotificationCenter > /dev/null && echo a program of it runs || echo none)"
             within 60 log show --start "$since" --info --debug --style compact --predicate \
               'subsystem == "com.apple.TCC" AND (eventMessage CONTAINS "kTCCServiceMicrophone" OR eventMessage CONTAINS "AUTHREQ_PROMPTING")' \
-              2> /dev/null | grep -v "^Timestamp" | grep -i "sound\|PROMPT\|microphone" | cut -c1-600 | tail -n 14 | sed "s/^/sound: $app tcc /" | tee -a "$OUT/sound.log"
+              2> /dev/null | grep -v "^Timestamp" | grep -i "dev.sucrose.sound\|PROMPT\|hardened" | cut -c1-600 | tail -n 14 | sed "s/^/sound: $app tcc /" | tee -a "$OUT/sound.log"
             say_it "$app rows: $(sqlite3 -cmd '.timeout 10000' "$user" "SELECT service, client, auth_value, auth_reason FROM access WHERE client LIKE 'dev.sucrose.sound%';" | tr '\n' ' ')"
             pkill -9 -f "$RUNNER_TEMP/apps/" || true
             clean
           }
           system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
           other "before"
-          play MpvNone unit-mpv
           play Mpv unit-mpv
-          play Vlc unit-vlc
-          play Off unit-off
-          play Queue queue
-          play Player player
-          play Samples samples
-          play Device device
-          play DeviceOff device-off
-          play Web web
-          play Child child
-          play ChildAlone child-alone
-          row dev.sucrose.sound.Refused 0
-          play Refused unit-mpv
-          row dev.sucrose.sound.Allowed 2
-          play Allowed unit-mpv
+          play Muted muted-unit-mpv
+          play MutedQueue muted-queue
+          play MutedPlayer muted-player
+          play Aggregate aggregate
+          play Hard unit-mpv
+          play HardAllowed unit-mpv
+          play Sibling sibling
+          play HardAsk ask
+          play HardAllowedAsk ask
+          play SiblingAsk ask
           other "after"
           echo ----------
           grep -v " tcc " "$OUT/sound.log"
