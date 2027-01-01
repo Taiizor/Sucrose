@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-63-PLAN.md
-last_updated: "2027-01-01T00:07:50.491Z"
-last_activity: 2026-12-26
+stopped_at: Completed 06-62-PLAN.md
+last_updated: "2027-01-01T04:04:31.104Z"
+last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 3fd664b6a0f2aeca4ebf0e5a96530151e1568151
+state_head: 8f9b2e7b2d627b03839482106919de0a300cc2c0
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 354
+  completed_plans: 355
   percent: 73
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 62 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
-Status: Ready to execute Round D
-Last activity: 2027-01-01 - Completed quick task 261231-xbv: zbus and zvariant updated, the cargo deny job is clear again
-Next step: `/gsd-execute-phase 6` for Round D, starting with the probe 06-52 to 06-54 (push 1). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. 06-54 stops for the maintainer when the probe meets one of its stops (M, S, T). MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Plan: 63 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-63); Round D 06-64..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Status: Executing Round D
+Last activity: 2027-01-01 - Completed 06-62: the permission note and banner, and the sound of the Mac on the three hosted Macs (run 53074863886)
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-64 (now playing on macOS); pushes 1 to 3 are done, push 4 is 06-66. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [███████░░░] 73%
 
@@ -411,6 +411,7 @@ Progress: [███████░░░] 73%
 | Phase 06 P61 | 45 min | 2 tasks | 15 files |
 | Phase 06 P58 | 4h 50min | 3 tasks | 14 files |
 | Phase 06 P63 | 16 min | 2 tasks | 11 files |
+| Phase 06 P62 | 5 d, waiting for push 3 | 3 tasks | 26 files |
 
 ## Accumulated Context
 
@@ -969,6 +970,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-58: the log names a session 'incoming Screen Sharing session', apart from the list entry of Apple's viewer; an unreadable connection table is 'not known', never 'no session'
 - [Phase 06]: 06-58: open for the maintainer, nothing decided: RustDesk, AnyDesk, TeamViewer on the Remote list and vmware-vmx as a root process (06-58-SUMMARY)
 - [Phase 06]: 06-63: now playing on macOS is mediaremote-adapter alone, pinned by commit and SHA256, built by xtask on a Mac and bundled (D-091); clang and codesign first run at push 4
+- [Phase 06]: 06-62: a permission macOS has not given shows as one note with a button to its pane, as a banner and on the page it belongs to (D-090); the sound of Round D ran on the three hosted Macs in run 53074863886 (push 3)
 
 ### Pending Todos
 
@@ -1039,6 +1041,7 @@ Recent decisions affecting current work:
 - [Phase 6]: OPEN, watched (the maintainer's decision, 2026-12-23): launchd sometimes does not start the login item inside Sucrose.app on the hosted Intel images (7 of 16 attempts over four runs, 0 of 8 on macos-latest; seen again in run 51434798707 with the item's new label). Cause not known; the LaunchAgent file takes over and stays. Next look: a real Intel Mac (RM-35)
 - [Phase 6]: FIXED 2026-12-24 (/gsd-debug, `.planning/debug/resolved/http-upload-conn-reset-flaky.md`; 8f13541e, tests only): `upload_refuses_what_the_server_refuses` failed once on macos-15-intel, most likely because the test server closed a connection that was silent for 5 s (the server's part is proven, the stall on the runner is not). The macOS confirmation comes with push 5 (06-29). Known limitation accepted by the maintainer: an upload that the server refuses before it has read the whole file loses the refusal (06 deferred-items.md)
 - [Phase 6]: the next push also starts macos-probe.yml once (xtask/data/macos-probe/RoundBApp.swift is in its path filter); it is no gate, but it takes macOS runners beside push 5
+- Open, not explained (06-62): in CI run 53057872477 on macos-26-intel one WKWebView page went silent when its volume went from 100 to 30; the next run heard it without a fix, so it can return. If it does: /gsd-debug with the lines "macos audio: never at" and "silent at 30, at 100 again" that 8f9b2e7b prints (06-62-SUMMARY, RM-130)
 
 ### Quick Tasks Completed
 
@@ -1093,6 +1096,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2026-12-27T03:45:14.044Z
-Stopped at: Completed 06-63-PLAN.md
+Last session: 2027-01-01T04:03:59.787Z
+Stopped at: Completed 06-62-PLAN.md
 Resume file: None

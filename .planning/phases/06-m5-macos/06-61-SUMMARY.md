@@ -173,7 +173,7 @@ Cargo failed several times with os error 1455 and LLVM out of memory (the machin
 
 ## What differs on a Mac
 
-- A page that listens now reads the permission first. On the hosted runners the row of the runner agent answers `granted`; without it the service would call `TCCAccessRequest` and leave a question on the screen. `every_data_group_reaches_a_web_theme_on_cef` and `..._on_the_os_web_view` listen, and their step ran before the permission step.
+- A page that listens now reads the permission first. On the hosted runners the row of the runner agent answers `granted`; without it the service would call `TCCAccessRequest` and leave a question on the screen. `every_data_group_reaches_a_web_theme_on_cef` and `..._on_the_os_web_view` listen, and their step ran before the permission step. (Wrong, see the correction under "Post-execution review": they do not listen.)
 - A Portal client of a macOS app test now gets `PortalEvent::Permissions` once a theme listens (also an empty view); `PortalClient::next_event` does not skip it, and 06-68 is planned to.
 - The unit tests of the sampler hand in a source that says `denied` on macOS, so no unit test there builds a tap or raises a question.
 
@@ -247,7 +247,7 @@ Looked at: the locked block2 0.6.2 and objc2-core-foundation 0.3.2 sources, the 
 
 No blocker, two warnings, six minor findings; all held. Nothing of the fixes has run on a Mac.
 
-- `d91fa8586` (findings 1 and 4): the two data group tests were green with a refused, open or unread permission; they now need `permission system-audio state=granted` in the service log, and rust.yml leaves them out when the permission step did not go well.
+- `d91fa8586` (findings 1 and 4): the two data group tests were green with a refused, open or unread permission; they now need `permission system-audio state=granted` in the service log, and rust.yml leaves them out when the permission step did not go well. **Corrected on 2026-12-31 (`a85114a5`, 06-62):** neither page listens. Both ask for the nine system groups and not for `Audio`, so the service never reads the permission for them (D-008), the awaited line never came and both tests failed in run 52053885639. The wait and the condition in rust.yml are gone; the two `system_audio_*` tests of `macos_app.rs` prove the permission (run 53074863886).
 - `0023a078c`, `31514f2bf` (finding 2): macos-26-intel never showed macOS's question in three runs; 06-PROBE.md and D-090 say so. The refused app test of 06-62 also asks the log for a request that was made (`b986a05fe`).
 - `6f6499561` (findings 3 and 5): the media session is opened after the capture again, as before this plan, so a system without a capture opens none (`a_system_without_a_capture_opens_no_media_session`, seen failing without the fix); `a_new_look_reaches_the_gate_of_the_sampler` covers the look closure.
 - Findings 6, 7 and 8 ask for no code. For the rows of 06-62 in 06-REAL-MAC.md: close the question with Escape, see whether Sucrose stands in the list and whether the next start asks again (macOS may answer "false" there too); start a build folder's `sucrose` from Terminal with a listening theme (expected: not-asked, then denied, the service lives); what the preflight says on macOS 14.2 and 14.3.
