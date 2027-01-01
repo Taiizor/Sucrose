@@ -437,3 +437,24 @@ d_apple_names: macos-latest=ScreensharingAgent+remotemanagementd+screensharingd 
 - **d_apple_names:** 06-58: `remotemanagementd` and `ScreenSharingSubscriber` run on a Mac where nobody shares, so neither may mark a session; D-64 (3) settles the lists.
 
 No stop is met: stop M (d_mouse_free has events on every image), stop S (d_wk_screen is `gone` everywhere and d_cef_media says `screen:refused`) and stop T (d_tap_hears is a number everywhere).
+
+## The sound output and the microphone (06-72)
+
+CI run 53189167584 (push 6, run 1) was the first with a usage text for the microphone in `Sucrose.app`. On both Intel images macOS then asked for the microphone while a Video wallpaper with sound played in mpv and no page asked for anything, and from then on no program of the Mac could open its sound output, `afplay` among them, until the end of the job. These images have one sound device, with an output and an input. The arm64 images have a device for each and showed nothing.
+
+Six probe runs followed (job `sound_output`, small programs in bundles of their own; macos-15-intel and macos-26-intel agree in all of them). "Asks" means that macOS's log names the question (`AUTHREQ_PROMPTING`, `kTCCServiceMicrophone`) and that `afplay`, started meanwhile, stood still.
+
+| Run | What played or asked | Result |
+|-----|----------------------|--------|
+| 53203555317 | no usage text, a unit opened as mpv does | plays, no question |
+| 53203555317 | usage text, never answered: an output unit as in mpv, as in libVLC, with the input switched off by name, an audio queue, AVPlayer, AVSampleBufferAudioRenderer, an IO procedure, the same with its input streams off | asks, each of them, before the first sound; the call itself stands still (macos-26-intel was read for the first five) |
+| 53203555317 | usage text, sound of a page in WKWebView | plays, no question |
+| 53203555317 | usage text, the microphone refused or allowed before | plays, no question |
+| 53205498749 | `kAudioHardwarePropertyProcessInputMute` set first; a private aggregate device with no input channel of its part | asks |
+| 53205498749 | the bundle under the hardened runtime, without `com.apple.security.device.audio-input` | plays, no question; asking for the microphone is refused at once, without a question |
+| 53205498749 | the same with the entitlement | asks |
+| 53205498749 | the microphone asked for by name (`AVCaptureDevice`), the question on the screen | the other program plays: only a question that a sound output raised holds the sound up |
+| 53206254458, 53206873127 | a bundle under that runtime without the entitlement, and beside its program another one, without the runtime or with the entitlement, as its child or answering for itself | no question for a sound, and none for the microphone either |
+| 53207558555, 53208047526 | the other program in a bundle of its own inside the first, without and with the entitlement | the same: macOS judges by the outer bundle |
+
+Meaning: in one app it is all or nothing. Either `Sucrose.app` may ask for the microphone, and then the first sound of mpv, libVLC, the built-in player or CEF raises the question on a Mac whose sound output has an input too, or it may not, and then no page gets the microphone. Only WKWebView's own sound raises nothing. Which real devices count is not measured: one Core Audio device with both directions, as USB headsets and audio interfaces often are. The camera has nothing to do with it.

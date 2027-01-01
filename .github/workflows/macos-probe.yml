@@ -26,7 +26,11 @@ name: macOS probe
 # once more without opening it. It prints no serial number, UUID or hardware address.
 # No job is a gate: each continues on error and its verdicts are read from probe.json, round-b.json, round-c.jsonl and
 # round-d.jsonl.
-# `probe`, `round_b` and `round_c` no longer run: their verdicts are written down in 06-PROBE.md.
+# Job `sound_output` (plan 06-72): which way of playing a sound makes macOS ask for the microphone when the output device
+# has an input too, as on the hosted Intel images. From the day Sucrose.app had a usage text for the microphone, a Video
+# wallpaper with sound raised that question there and every sound of the Mac stood still until it was answered
+# (CI run 53189167584).
+# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -1202,6 +1206,8 @@ jobs:
 
   round_d:
     name: round D (${{ matrix.os }})
+    # Off since plan 06-72: the answers are in 06-PROBE.md, as those of the jobs above.
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -2706,3 +2712,425 @@ jobs:
             round-d-out/*.jsonl
             round-d-out/*.log
             round-d-out/*.png
+
+  sound_output:
+    name: sound output (${{ matrix.os }})
+    # Off: the answers are in 06-PROBE.md, "The sound output and the microphone (06-72)".
+    if: false
+    strategy:
+      fail-fast: false
+      matrix:
+        # The images whose sound device has an input too. The others showed no question in run 53203555317.
+        os: [macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 40
+    env:
+      OUT: ${{ github.workspace }}/sound-out
+    steps:
+      # The program is written here and not in a file of its own: a file below xtask/ would start the whole Rust workflow.
+      - name: Build the program and its bundles
+        id: build
+        shell: bash
+        run: |
+          mkdir -p "$OUT" "$RUNNER_TEMP/apps"
+          cat > "$RUNNER_TEMP/SoundOut.swift" <<'SWIFT'
+          // SoundOut <way> <result file> [seconds]: plays a quiet tone in one way and writes what each call gave and how long it took.
+          // A call that hangs is named by the watchdog. "child" and "child-alone" start the program of another bundle instead.
+          import AppKit
+          import AudioToolbox
+          import AVFoundation
+          import CoreAudio
+          import Foundation
+          import WebKit
+
+          let way = CommandLine.arguments[1]
+          let result = CommandLine.arguments[2]
+          let seconds = CommandLine.arguments.count > 3 ? Double(CommandLine.arguments[3]) ?? 2 : 2
+          let began = Date()
+          var steps: [String] = []
+          var current = "start"
+          let lock = NSLock()
+
+          func finish(_ end: String) -> Never {
+            lock.lock()
+            let text = "way=\(way) end=\(end) steps=[\(steps.joined(separator: " "))]\n"
+            try? text.write(toFile: result, atomically: true, encoding: .utf8)
+            _exit(end == "played" ? 0 : 3)
+          }
+
+          func step(_ name: String, _ body: () -> OSStatus) {
+            lock.lock(); current = name; lock.unlock()
+            let since = Date()
+            let status = body()
+            lock.lock(); steps.append("\(name)=\(status)/\(Int(Date().timeIntervalSince(since) * 1000))ms"); lock.unlock()
+          }
+
+          Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 14)
+            lock.lock(); let at = current; lock.unlock()
+            finish("hung:\(at)")
+          }
+
+          func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal)
+            -> AudioObjectPropertyAddress {
+            AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+          }
+
+          // The device every way plays on, when it is not the Mac's default one.
+          var chosen: AudioDeviceID?
+          func output() -> AudioDeviceID {
+            if let chosen { return chosen }
+            var device = AudioDeviceID(0), size = UInt32(4), at = address(kAudioHardwarePropertyDefaultOutputDevice)
+            AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, 0, nil, &size, &device)
+            return device
+          }
+
+          func streams(_ device: AudioDeviceID, _ scope: AudioObjectPropertyScope) -> Int {
+            var size = UInt32(0), at = address(kAudioDevicePropertyStreams, scope)
+            AudioObjectGetPropertyDataSize(device, &at, 0, nil, &size)
+            return Int(size) / 4
+          }
+
+          // A tone of 440 Hz at a hundredth of full scale.
+          var phase = 0.0
+          func fill(_ buffers: UnsafeMutablePointer<AudioBufferList>, _ frames: Int) {
+            for buffer in UnsafeMutableAudioBufferListPointer(buffers) {
+              guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+              let channels = max(1, Int(buffer.mNumberChannels))
+              var at = phase
+              for frame in 0..<min(frames, Int(buffer.mDataByteSize) / 4 / channels) {
+                for channel in 0..<channels { data[frame * channels + channel] = Float(sin(at) * 0.01) }
+                at += 2 * Double.pi * 440 / 48000
+              }
+            }
+            phase += 2 * Double.pi * 440 / 48000 * Double(frames)
+          }
+
+          var format = AudioStreamBasicDescription(
+            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+
+          let render: AURenderCallback = { _, _, _, _, frames, buffers in
+            if let buffers { fill(buffers, Int(frames)) }
+            return noErr
+          }
+
+          // order: "mpv" initializes first and then names format and device; "vlc" names the device and initializes last; "off" is
+          // "vlc" with the input of the unit switched off and its output on by name.
+          func unit(_ subtype: OSType, _ order: String) {
+            var wanted = AudioComponentDescription(
+              componentType: kAudioUnitType_Output, componentSubType: subtype,
+              componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+            var made: AudioUnit?
+            step("new") { AudioComponentInstanceNew(AudioComponentFindNext(nil, &wanted)!, &made) }
+            let unit = made!
+            var device = output()
+            if order == "mpv" { step("initialize") { AudioUnitInitialize(unit) } }
+            if order == "off" {
+              var no = UInt32(0), yes = UInt32(1)
+              step("input-off") { AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Input, 1, &no, 4) }
+              step("output-on") { AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO, kAudioUnitScope_Output, 0, &yes, 4) }
+            }
+            step("format") {
+              AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, UInt32(MemoryLayout.size(ofValue: format)))
+            }
+            step("device") { AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &device, 4) }
+            var callback = AURenderCallbackStruct(inputProc: render, inputProcRefCon: nil)
+            step("callback") {
+              AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, UInt32(MemoryLayout.size(ofValue: callback)))
+            }
+            if order != "mpv" { step("initialize") { AudioUnitInitialize(unit) } }
+            step("start") { AudioOutputUnitStart(unit) }
+            Thread.sleep(forTimeInterval: seconds)
+            step("stop") { AudioOutputUnitStop(unit) }
+            step("uninitialize") { AudioUnitUninitialize(unit) }
+            step("dispose") { AudioComponentInstanceDispose(unit) }
+          }
+
+          func wav() -> URL {
+            let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("tone-\(getpid()).wav")
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: 2,
+              AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false]
+            let file = try! AVAudioFile(forWriting: url, settings: settings)
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 96000)!
+            buffer.frameLength = 96000
+            for channel in 0..<2 { for frame in 0..<96000 { buffer.floatChannelData![channel][frame] = Float(sin(Double(frame) * 2 * .pi * 440 / 48000) * 0.01) } }
+            try! file.write(from: buffer)
+            return url
+          }
+
+          func turn(_ limit: Double, until done: () -> Bool = { false }) {
+            let end = Date().addingTimeInterval(limit)
+            while Date() < end && !done() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+          }
+
+          steps.append("device=\(output()) out=\(streams(output(), kAudioObjectPropertyScopeOutput)) in=\(streams(output(), kAudioObjectPropertyScopeInput))")
+          let text = Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") != nil
+          steps.append("text=\(text) bundle=\(Bundle.main.bundleIdentifier ?? "none") authorization=\(AVCaptureDevice.authorizationStatus(for: .audio).rawValue)")
+
+          // The public switch of a process that wants no sound to come in (macOS 14).
+          func mute_the_input() {
+            var yes = UInt32(1), at = address(kAudioHardwarePropertyProcessInputMute)
+            step("mute-input") { AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &at, 0, nil, 4, &yes) }
+          }
+
+          // A private aggregate device of the default output that takes no channel of its input.
+          func output_alone() {
+            let device = output()
+            var name: Unmanaged<CFString>?, size = UInt32(8), at = address(kAudioDevicePropertyDeviceUID)
+            step("uid") { AudioObjectGetPropertyData(device, &at, 0, nil, &size, &name) }
+            let uid = name!.takeRetainedValue() as String
+            let part: [String: Any] = [kAudioSubDeviceUIDKey: uid, kAudioSubDeviceInputChannelsKey: 0]
+            let parts: [String: Any] = [
+              kAudioAggregateDeviceNameKey: "Sucrose output", kAudioAggregateDeviceUIDKey: UUID().uuidString,
+              kAudioAggregateDeviceIsPrivateKey: 1, kAudioAggregateDeviceMainSubDeviceKey: uid,
+              kAudioAggregateDeviceSubDeviceListKey: [part],
+            ]
+            var made = AudioDeviceID(0)
+            step("aggregate") { AudioHardwareCreateAggregateDevice(parts as CFDictionary, &made) }
+            Thread.sleep(forTimeInterval: 0.5)
+            chosen = made
+            steps.append("aggregate=\(made) out=\(streams(made, kAudioObjectPropertyScopeOutput)) in=\(streams(made, kAudioObjectPropertyScopeInput))")
+          }
+
+          // "spawn:<program>:<way>:<child|alone>" starts a program beside this one, as its child or answering for itself.
+          // "relay-<way>" is what CEF does: a program without the entitlement plays for the web program.
+          var parts = way.split(separator: ":").map(String.init)
+          if way.hasPrefix("relay-") { parts = ["spawn", "../../../Helper.app/Contents/MacOS/Helper", String(way.dropFirst(6)), "child"] }
+          var played = parts[0]
+          if way.hasPrefix("muted-") { mute_the_input(); played = String(way.dropFirst(6)) }
+          if way == "aggregate" { output_alone(); played = "unit-vlc" }
+
+          switch played {
+          case "ask":
+            // A page that asks for the microphone ends here: Sucrose asks macOS.
+            lock.lock(); current = "request-access"; lock.unlock()
+            var answer: Bool?
+            AVCaptureDevice.requestAccess(for: .audio) { granted in DispatchQueue.main.async { answer = granted } }
+            turn(8) { answer != nil }
+            steps.append("granted=\(answer.map { String($0) } ?? "no answer")")
+            if answer == nil { finish("waits") }
+          case "unit-mpv": unit(kAudioUnitSubType_DefaultOutput, "mpv")
+          case "unit-vlc": unit(kAudioUnitSubType_HALOutput, "vlc")
+          case "unit-off": unit(kAudioUnitSubType_HALOutput, "off")
+          case "queue":
+            var queue: AudioQueueRef?
+            let more: AudioQueueOutputCallback = { _, queue, buffer in
+              buffer.pointee.mAudioDataByteSize = buffer.pointee.mAudioDataBytesCapacity
+              memset(buffer.pointee.mAudioData, 0, Int(buffer.pointee.mAudioDataByteSize))
+              AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
+            }
+            step("new") { AudioQueueNewOutput(&format, more, nil, nil, nil, 0, &queue) }
+            for _ in 0..<3 {
+              var buffer: AudioQueueBufferRef?
+              step("buffer") { AudioQueueAllocateBuffer(queue!, 16384, &buffer) }
+              more(nil, queue!, buffer!)
+            }
+            step("start") { AudioQueueStart(queue!, nil) }
+            Thread.sleep(forTimeInterval: seconds)
+            step("stop") { AudioQueueStop(queue!, true) }
+            step("dispose") { AudioQueueDispose(queue!, true) }
+          case "player":
+            let player = AVPlayer(url: wav())
+            step("play") { player.play(); return 0 }
+            turn(8) { player.currentTime().seconds > 1 }
+            steps.append("time=\(player.currentTime().seconds)")
+            if player.currentTime().seconds < 1 { finish("stands") }
+          case "samples":
+            let url = wav(), asset = AVURLAsset(url: url)
+            let track = asset.tracks(withMediaType: .audio)[0]
+            let reader = try! AVAssetReader(asset: asset)
+            let samples = AVAssetReaderTrackOutput(track: track, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM])
+            reader.add(samples)
+            reader.startReading()
+            let renderer = AVSampleBufferAudioRenderer(), clock = AVSampleBufferRenderSynchronizer()
+            clock.addRenderer(renderer)
+            renderer.requestMediaDataWhenReady(on: .main) {
+              while renderer.isReadyForMoreMediaData {
+                guard let sample = samples.copyNextSampleBuffer() else { renderer.stopRequestingMediaData(); break }
+                renderer.enqueue(sample)
+              }
+            }
+            step("rate") { clock.setRate(1, time: .zero); return 0 }
+            turn(8) { clock.currentTime().seconds > 1 }
+            steps.append("time=\(clock.currentTime().seconds) status=\(renderer.status.rawValue)")
+            if clock.currentTime().seconds < 1 { finish("stands") }
+          case "device", "device-off":
+            let device = output()
+            var procedure: AudioDeviceIOProcID?
+            step("create") { AudioDeviceCreateIOProcIDWithBlock(&procedure, device, nil) { _, _, _, out, _ in
+              for buffer in UnsafeMutableAudioBufferListPointer(out) { memset(buffer.mData, 0, Int(buffer.mDataByteSize)) }
+            } }
+            if way == "device-off" {
+              let count = streams(device, kAudioObjectPropertyScopeInput)
+              let size = MemoryLayout<AudioHardwareIOProcStreamUsage>.size + 4 * max(0, count - 1)
+              let usage = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 8)
+              memset(usage, 0, size)
+              let typed = usage.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
+              typed.pointee.mIOProc = unsafeBitCast(procedure, to: UnsafeMutableRawPointer.self)
+              typed.pointee.mNumberStreams = UInt32(count)
+              var at = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
+              if count > 0 { step("streams-off") { AudioObjectSetPropertyData(device, &at, 0, nil, UInt32(size), usage) } }
+            }
+            step("start") { AudioDeviceStart(device, procedure) }
+            Thread.sleep(forTimeInterval: seconds)
+            step("stop") { AudioDeviceStop(device, procedure) }
+            step("destroy") { AudioDeviceDestroyIOProcID(device, procedure!) }
+          case "web":
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            let settings = WKWebViewConfiguration()
+            settings.mediaTypesRequiringUserActionForPlayback = []
+            let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 200, height: 100), configuration: settings)
+            let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = view
+            window.orderFrontRegardless()
+            let sound = try! Data(contentsOf: wav()).base64EncodedString()
+            view.loadHTMLString("""
+              <script>const a=new Audio('data:audio/wav;base64,\(sound)');a.loop=true;
+              a.play().catch(e=>document.title='refused '+e.name);
+              setInterval(()=>{ if(!document.title.startsWith('refused')) document.title='at '+a.currentTime; },100);</script>
+              """, baseURL: URL(string: "https://sound.invalid/"))
+            let time = { Double((view.title ?? "").replacingOccurrences(of: "at ", with: "")) ?? 0 }
+            turn(10) { time() > 1 }
+            steps.append("title=\(view.title ?? "none")")
+            if time() < 1 { finish("stands") }
+          case "spawn":
+            // The program of the bundle inside this one, which has no usage text: as this one's child, and answering for itself.
+            let path = Bundle.main.bundlePath + "/Contents/MacOS/" + parts[1]
+            var attributes: posix_spawnattr_t?
+            posix_spawnattr_init(&attributes)
+            if parts[3] == "alone" {
+              typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
+              guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { finish("no-disclaim") }
+              step("disclaim") { unsafeBitCast(found, to: Disclaim.self)(&attributes, 1) }
+            }
+            var child = pid_t(0)
+            let words: [String] = [path, parts[2], result + ".child"]
+            var arguments: [UnsafeMutablePointer<CChar>?] = words.map { (word: String) -> UnsafeMutablePointer<CChar>? in strdup(word) }
+            arguments.append(nil)
+            step("spawn") { posix_spawn(&child, path, nil, &attributes, arguments, environ) }
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+            steps.append("child=\((try? String(contentsOfFile: result + ".child", encoding: .utf8))?.trimmingCharacters(in: .newlines) ?? "no result") exit=\(status >> 8)")
+          default: finish("unknown")
+          }
+          finish("played")
+          SWIFT
+          swiftc --version
+          swiftc -swift-version 5 -O "$RUNNER_TEMP/SoundOut.swift" -o "$RUNNER_TEMP/sound-out" -framework AppKit \
+            -framework AVFoundation -framework AudioToolbox -framework CoreAudio -framework WebKit
+          # bundle <folder> <name> <yes|no: a usage text for the microphone>
+          bundle() {
+            local at="$1/$2.app/Contents"
+            mkdir -p "$at/MacOS"
+            cp "$RUNNER_TEMP/sound-out" "$at/MacOS/$2"
+            {
+              echo '<?xml version="1.0" encoding="UTF-8"?>'
+              echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+              echo "<plist version=\"1.0\"><dict>"
+              echo "<key>CFBundleExecutable</key><string>$2</string>"
+              echo "<key>CFBundleIdentifier</key><string>dev.sucrose.sound.$2</string>"
+              echo "<key>CFBundleName</key><string>$2</string>"
+              echo "<key>CFBundlePackageType</key><string>APPL</string>"
+              echo "<key>LSUIElement</key><true/>"
+              if [ "$3" = yes ]; then
+                echo "<key>NSMicrophoneUsageDescription</key><string>The sound probe of Sucrose.</string>"
+              fi
+              echo "</dict></plist>"
+            } > "$at/Info.plist"
+            plutil -lint "$at/Info.plist"
+          }
+          cd "$RUNNER_TEMP/apps"
+          # The program of the bundle, a service, is under the hardened runtime without the entitlement for a sound input.
+          # Inside it stand two bundles of their own: one for web pages without that runtime, which answers for itself, and
+          # its helper with the runtime and without the entitlement. macOS judges a program by the bundle it is in (run
+          # 53206873127: a program beside the service was refused whatever its own signature said).
+          # Run 53207558555: without the entitlement the inner bundle is refused too. Now it has it, with and without the
+          # runtime of its own.
+          cat > allow.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+          PLIST
+          for name in InsideAsk InsideAskHard InsideSound InsideSoundHard InsideAskChild OuterPlays; do
+            bundle . "$name" yes
+            bundle "$name.app/Contents/Frameworks" Web yes
+            bundle "$name.app/Contents/Frameworks" Helper no
+            runtime=""
+            case "$name" in *Hard) runtime="--options runtime" ;; esac
+            codesign --force --sign - --options runtime "$name.app/Contents/Frameworks/Helper.app"
+            codesign --force --sign - $runtime --entitlements allow.plist "$name.app/Contents/Frameworks/Web.app"
+            codesign --force --sign - --options runtime "$name.app"
+            codesign --verify --strict --verbose=2 "$name.app"
+            codesign -d --entitlements - "$name.app/Contents/Frameworks/Web.app" 2>&1 | tail -4
+          done
+      - name: Play in every way
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          # Every command may fail; what it gave is printed.
+          set +e +o pipefail
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          say_it() { echo "sound: $*" | tee -a "$OUT/sound.log"; }
+          # within <seconds> <program>...: its exit code, 142 when the time was over.
+          within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          other() {
+            within 8 afplay -t 1 /System/Library/Sounds/Ping.aiff > /dev/null 2>&1
+            say_it "$1 another program plays, exit $?"
+          }
+          row() {
+            local now
+            now=$(date +%s)
+            local insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+              auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+              indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+              VALUES ('kTCCServiceMicrophone', '$1', 0, $2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+              'UNUSED', 0);"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+            sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+            sudo killall tccd || true
+            sleep 12
+          }
+          # clean: no question and no waiting Core Audio is left for the next way.
+          clean() {
+            killall UserNotificationCenter > /dev/null 2>&1
+            sudo killall tccd coreaudiod > /dev/null 2>&1
+            sleep 12
+          }
+          play() {
+            local app=$1 way=$2 result="$OUT/$1.txt" since
+            since=$(date '+%Y-%m-%d %H:%M:%S')
+            rm -f "$result"
+            within 20 open -n -g "$RUNNER_TEMP/apps/$app.app" --args "$way" "$result"
+            sleep 4
+            within 20 screencapture -x "$OUT/$app.png"
+            other "$app"
+            for _ in $(seq 20); do [ -s "$result" ] && break; sleep 1; done
+            say_it "$app $(cat "$result" 2> /dev/null || echo 'way='"$way"' no result')"
+            say_it "$app question window: $(pgrep -x UserNotificationCenter > /dev/null && echo a program of it runs || echo none)"
+            within 60 log show --start "$since" --info --debug --style compact --predicate \
+              'subsystem == "com.apple.TCC" AND (eventMessage CONTAINS "kTCCServiceMicrophone" OR eventMessage CONTAINS "AUTHREQ_PROMPTING")' \
+              2> /dev/null | grep -v "^Timestamp" | grep -i "dev.sucrose.sound\|PROMPT\|hardened" | cut -c1-600 | tail -n 14 | sed "s/^/sound: $app tcc /" | tee -a "$OUT/sound.log"
+            say_it "$app rows: $(sqlite3 -cmd '.timeout 10000' "$user" "SELECT service, client, auth_value, auth_reason FROM access WHERE client LIKE 'dev.sucrose.sound%';" | tr '\n' ' ')"
+            pkill -9 -f "$RUNNER_TEMP/apps/" || true
+            clean
+          }
+          system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
+          other "before"
+          play InsideAsk spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:alone
+          play InsideAskHard spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:alone
+          play InsideSound spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
+          play InsideSoundHard spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
+          play InsideAskChild spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:child
+          play OuterPlays unit-mpv
+          other "after"
+          echo ----------
+          grep -v " tcc " "$OUT/sound.log"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sound-output-${{ matrix.os }}
+          path: sound-out/
