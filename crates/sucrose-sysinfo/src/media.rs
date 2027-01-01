@@ -21,6 +21,10 @@ use serde_json::{Map, Value, json};
 
 use crate::SysInfoError;
 
+// The reader of macOS. A Windows or Linux program does not hold it; its tests run there.
+#[cfg(any(target_os = "macos", test))]
+mod adapter;
+
 /// How long the session is asked again when no change event arrived: the legacy "session init re-checked every 2 s".
 #[cfg_attr(not(windows), allow(dead_code))]
 const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
@@ -28,7 +32,7 @@ const RECHECK: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg_attr(not(windows), allow(dead_code))]
 const COBALT_BUILD: u32 = 22000;
 /// The crop of the legacy thumbnail: left, top, width, height.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const CROP: (u32, u32, u32, u32) = (34, 1, 233, 233);
 /// The largest album art that is read: bigger is ignored, so a misbehaving player cannot make the service hold megabytes.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -40,19 +44,19 @@ const ART_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 /// hub checks at compile time that this is not above that blob cap, and art that would be longer is made smaller to fit.
 pub const THUMBNAIL_TEXT_MAX: usize = 2 * 1024 * 1024;
 /// The JPEG quality of opaque art that is made smaller.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const ART_JPEG_QUALITY: u8 = 90;
 /// Art is never scaled down below this many pixels on its longer side.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const ART_MIN_SIDE: u32 = 64;
 /// How many times art is encoded while it is made to fit.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const ART_ATTEMPTS: u32 = 8;
 /// The most pixels a side of the art may have for it to be decoded.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const ART_DECODE_SIDE: u32 = 8192;
 /// The most memory the decoder may allocate for one art.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 const ART_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
 /// What the worker thread is told.
@@ -212,7 +216,7 @@ pub fn media_unavailable() -> Map<String, Value> {
 }
 
 /// Standard base64 with padding, as .NET's `Convert.ToBase64String`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -236,7 +240,7 @@ fn base64(bytes: &[u8]) -> String {
 
 /// The crop of the legacy `Thumbnail.CropImage`: the rectangle of `CROP` as a PNG of exactly that size, transparent where the
 /// source does not reach (what GDI+ draws).
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn crop_png(source: &image::RgbaImage) -> Option<Vec<u8>> {
     let (left, top, width, height) = CROP;
     let mut canvas = image::RgbaImage::new(width, height);
@@ -255,7 +259,7 @@ fn crop_png(source: &image::RgbaImage) -> Option<Vec<u8>> {
 }
 
 /// Decodes untrusted art within `ART_DECODE_SIDE` and `ART_DECODE_ALLOC`; art beyond them, or that cannot be read, gives `None`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn decode_art(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -269,13 +273,13 @@ fn decode_art(bytes: &[u8]) -> Option<image::DynamicImage> {
 }
 
 /// The length of the base64 text of `bytes` encoded bytes.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn text_len(bytes: usize) -> usize {
     bytes.div_ceil(3) * 4
 }
 
 /// Art made to fit: the encoded bytes, the sides and how many encodes it took.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 struct Fitted {
     bytes: Vec<u8>,
     width: u32,
@@ -284,7 +288,7 @@ struct Fitted {
 }
 
 /// Encodes `image` as a JPEG of `ART_JPEG_QUALITY`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn encode_jpeg(image: &image::DynamicImage) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, ART_JPEG_QUALITY);
@@ -293,7 +297,7 @@ fn encode_jpeg(image: &image::DynamicImage) -> Option<Vec<u8>> {
 }
 
 /// Encodes `image` as a PNG that keeps its alpha, as small as the encoder can make it.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let encoder = image::codecs::png::PngEncoder::new_with_quality(
@@ -308,7 +312,7 @@ fn encode_png(image: &image::DynamicImage) -> Option<Vec<u8>> {
 /// Re-encodes the art until its base64 text is at most `max_text` long: first at its own size, then with both sides scaled
 /// down together (always from the decoded original, so the aspect ratio holds). `None` when the art cannot be decoded, or does
 /// not fit within `ART_ATTEMPTS` encodes and `ART_MIN_SIDE`.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 fn fit_art(payload: &[u8], max_text: usize) -> Option<Fitted> {
     use image::GenericImageView;
 
@@ -356,14 +360,14 @@ fn fit_art(payload: &[u8], max_text: usize) -> Option<Fitted> {
 /// The legacy `Thumbnail.Create`: the base64 of the art. Unless the system is Cobalt, art whose pixel (0, 0) is transparent is
 /// cropped to 233 x 233 at (34, 1) and re-encoded as PNG first. Art that cannot be decoded goes out as it is. Art whose text
 /// would be over `THUMBNAIL_TEXT_MAX` is made smaller to fit.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn thumbnail_text(bytes: &[u8], cobalt: bool) -> String {
     thumbnail_text_within(bytes, cobalt, THUMBNAIL_TEXT_MAX)
 }
 
 /// `thumbnail_text` with its own text limit: the legacy text when it fits, the art made to fit when it does not, and an
 /// empty text (with a warning) when it cannot be made to fit.
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) fn thumbnail_text_within(bytes: &[u8], cobalt: bool, max_text: usize) -> String {
     let mut cropped = None;
     if !cobalt && let Some(decoded) = decode_art(bytes) {
@@ -408,6 +412,8 @@ struct Shared {
     record: Option<SessionRecord>,
     /// The art text of the track that changed, until the reader takes it.
     thumbnail: Option<String>,
+    /// Why the way to the session turned out to be closed.
+    closed: Option<String>,
 }
 
 /// The current media session, followed by a worker thread of its own while it exists.
@@ -416,6 +422,9 @@ pub struct MediaSession {
     /// Told to stop when the session is dropped.
     stop: Option<mpsc::Sender<Msg>>,
     worker: Option<JoinHandle<()>>,
+    /// Asks the running reader to end (macOS): with it the drop waits for no worker.
+    #[cfg(any(target_os = "macos", test))]
+    stopper: Option<Box<dyn Fn() + Send>>,
 }
 
 impl MediaSession {
@@ -434,6 +443,8 @@ impl MediaSession {
                 shared,
                 stop: Some(stop),
                 worker: Some(worker),
+                #[cfg(any(target_os = "macos", test))]
+                stopper: None,
             }),
             Ok(Err(error)) => {
                 let _ = worker.join();
@@ -448,6 +459,45 @@ impl MediaSession {
                 })
             }
         }
+    }
+
+    /// A session that follows `way` on a worker of its own. Nothing here waits for the way.
+    #[cfg(any(target_os = "macos", test))]
+    fn over(
+        way: impl adapter::Way,
+        is_own: Arc<dyn Fn(u32, &str) -> bool + Send + Sync>,
+        waits: adapter::Waits,
+    ) -> Result<Self, SysInfoError> {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (stop, messages) = mpsc::channel::<Msg>();
+        let stopper = way.stopper();
+        let worker = {
+            let shared = Arc::clone(&shared);
+            std::thread::Builder::new()
+                .name("media-session".to_owned())
+                .spawn(move || adapter::follow(way, &shared, &messages, &*is_own, waits))
+                .map_err(|error| SysInfoError::Os {
+                    call: "spawn the media session thread",
+                    message: error.to_string(),
+                })?
+        };
+        Ok(Self {
+            shared,
+            stop: Some(stop),
+            worker: Some(worker),
+            stopper: Some(stopper),
+        })
+    }
+
+    /// Why the way to the media session turned out to be closed, once it did: the page then gets the legacy defaults
+    /// and asking again is pointless. Always `None` on Windows.
+    #[must_use]
+    pub fn closed(&self) -> Option<String> {
+        self.shared
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closed
+            .clone()
     }
 
     /// The media keys of the Audio group for the current session (the legacy defaults when there is none).
@@ -473,6 +523,12 @@ impl Drop for MediaSession {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(Msg::Stop);
+        }
+        // A session over a reader asks it to end and waits for nothing: its worker ends the reader and then itself.
+        #[cfg(any(target_os = "macos", test))]
+        if let Some(ask) = self.stopper.take() {
+            ask();
+            return;
         }
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
@@ -866,8 +922,34 @@ mod platform {
     }
 }
 
+/// The reverse of `base64`, for the tests of this module and of the reader.
+#[cfg(test)]
+fn unbase64_for_tests(text: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut bits = 0_u32;
+    let mut count = 0;
+    for character in text.bytes().filter(|byte| *byte != b'=') {
+        let value = match character {
+            b'A'..=b'Z' => character - b'A',
+            b'a'..=b'z' => character - b'a' + 26,
+            b'0'..=b'9' => character - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        bits = (bits << 6) | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            bytes.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    bytes
+}
+
 #[cfg(test)]
 mod tests {
+    use super::unbase64_for_tests as unbase64;
     use super::*;
 
     const KEYS: [&str; 23] = [
@@ -1029,30 +1111,6 @@ mod tests {
 
     fn decode(text: &str) -> image::RgbaImage {
         image::load_from_memory(&unbase64(text)).expect("a PNG").to_rgba8()
-    }
-
-    /// The reverse of base64 for the test only.
-    fn unbase64(text: &str) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let mut bits = 0_u32;
-        let mut count = 0;
-        for character in text.bytes().filter(|byte| *byte != b'=') {
-            let value = match character {
-                b'A'..=b'Z' => character - b'A',
-                b'a'..=b'z' => character - b'a' + 26,
-                b'0'..=b'9' => character - b'0' + 52,
-                b'+' => 62,
-                _ => 63,
-            };
-            bits = (bits << 6) | u32::from(value);
-            count += 6;
-            if count >= 8 {
-                count -= 8;
-                bytes.push((bits >> count) as u8);
-                bits &= (1 << count) - 1;
-            }
-        }
-        bytes
     }
 
     /// A fixed-seed linear congruential generator: the same noise on every run, with no extra crate.
