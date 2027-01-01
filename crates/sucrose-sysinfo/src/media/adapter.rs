@@ -566,8 +566,9 @@ fn read(
     }
 }
 
-/// The worker of a session: asks whether the way is open, then reads until the session ends. A reader that ends by
-/// itself is started again after the waits of `waits`; after the last one the way is closed.
+/// The worker of a session: asks whether the way is open, a second time when it says no (`test` has answered so once
+/// while the reader worked, docs/DECISIONS D-091), then reads until the session ends. A reader that ends by itself is
+/// started again after the waits of `waits`; after the last one the way is closed.
 pub(super) fn follow(
     mut way: impl Way,
     shared: &Mutex<Shared>,
@@ -579,7 +580,14 @@ pub(super) fn follow(
     if over(stop) {
         return;
     }
-    let tested = way.test();
+    let mut tested = way.test();
+    if let Err(reason) = &tested {
+        if over(stop) {
+            return;
+        }
+        tracing::debug!(reason, "the media reader's test is asked a second time");
+        tested = way.test();
+    }
     if over(stop) {
         return;
     }
@@ -1394,7 +1402,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         test_takes: Duration,
-        refuses: Option<&'static str>,
+        /// What the next `test` commands answer; with none left, they end well.
+        refusals: VecDeque<&'static str>,
+        tests: Arc<AtomicUsize>,
         /// The readers `open` hands out, one each; without one left, a reader that has ended.
         readers: VecDeque<Receiver<Vec<u8>>>,
         opens: Arc<AtomicUsize>,
@@ -1405,13 +1415,16 @@ mod tests {
 
     impl Way for Fake {
         fn test(&mut self) -> Result<(), String> {
+            self.tests.fetch_add(1, Ordering::SeqCst);
             self.testing.store(true, Ordering::SeqCst);
             let started = Instant::now();
             while started.elapsed() < self.test_takes && !self.asked_to_end.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(5));
             }
             // Also a test that was asked to end can end well: the session must see that it is over.
-            self.refuses.map_or(Ok(()), |reason| Err(reason.to_owned()))
+            self.refusals
+                .pop_front()
+                .map_or(Ok(()), |reason| Err(reason.to_owned()))
         }
 
         fn open(&mut self) -> Result<Receiver<Vec<u8>>, String> {
@@ -1497,21 +1510,34 @@ mod tests {
     #[test]
     fn a_closed_way_gives_its_reason_and_starts_nothing() {
         let fake = Fake {
-            refuses: Some("the test command ended with exit status: 4"),
+            refusals: ["exit status: 1", "exit status: 4"].into(),
             ..Fake::default()
         };
-        let opens = Arc::clone(&fake.opens);
+        let (opens, tests) = (Arc::clone(&fake.opens), Arc::clone(&fake.tests));
 
         let session = session(fake);
         until("closed", || session.closed().is_some());
 
-        assert_eq!(
-            session.closed().as_deref(),
-            Some("the test command ended with exit status: 4")
-        );
+        assert_eq!(session.closed().as_deref(), Some("exit status: 4"), "the last answer");
         assert_eq!(session.fields(), media_unavailable());
         thread::sleep(Duration::from_millis(100));
+        assert_eq!(tests.load(Ordering::SeqCst), 2, "asked twice, and no more (D-091)");
         assert_eq!(opens.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_test_that_fails_once_is_asked_a_second_time() {
+        let mut fake = Fake {
+            refusals: ["exit status: 4"].into(),
+            ..Fake::default()
+        };
+        let lines = a_reader(&mut fake);
+        let session = session(fake);
+
+        lines.send(line(false, song(7, "Song"))).expect("a reader");
+        until("the song", || session.fields()["Title"] == "Song");
+
+        assert_eq!(session.closed(), None);
     }
 
     #[test]
