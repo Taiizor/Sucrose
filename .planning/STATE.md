@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-66-PLAN.md
-last_updated: "2027-01-01T11:43:09.739Z"
+stopped_at: Completed 06-67-PLAN.md
+last_updated: "2027-01-01T12:21:48.498Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: fdaec3cfc0e04fc1f9fb24592ee68b161a201e17
+state_head: 6538f9ae066c430ea8394afc52c9a50053c73a64
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 358
+  completed_plans: 359
   percent: 74
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 66 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-66); Round D 06-67..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 67 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-67); Round D 06-68..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
-Last activity: 2027-01-01 - Completed 06-66: the mouse in both web engines and now playing on the three hosted Macs (run 53119116036, two legs red for other failures)
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-67 (the keyboard); pushes 1 to 4 are done, push 4 with two red legs whose three failures are fixed before push 5 (06-66-SUMMARY, Remaining failures). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2027-01-01 - Completed 06-67: the keys of the Mac in both web engines, built and linted, not yet run on a Mac
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-68 (asking for Input Monitoring); pushes 1 to 4 are done, push 4 with two red legs whose three failures are fixed before push 5 (06-66-SUMMARY, Remaining failures). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [███████░░░] 74%
 
@@ -415,6 +415,7 @@ Progress: [███████░░░] 74%
 | Phase 06 P64 | 40min | 3 tasks | 14 files |
 | Phase 06 P65 | 20 min | 2 tasks | 17 files |
 | Phase 06 P66 | 390 min, three CI runs | 3 tasks | 21 files |
+| Phase 06 P67 | 25min | 2 tasks | 19 files |
 
 ## Accumulated Context
 
@@ -980,6 +981,11 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-65: a release repeats the click count of its press, so the CEF host keeps each button's count beside HeldButtons and ClickCounter
 - [Phase 06]: 06-66: the wheel of a CEF page on macOS goes through the page's own view as an NSEvent, because the pinned CEF loses what its browser host is given
 - [Phase 06]: 06-66: each package is checked by itself for both Apple targets before a push, because the workspace build hides a dependency feature that only another package turns on
+- [Phase 06]: 06-67: a held key arrives as repeated presses with event.repeat false on both engines, as on Windows
+- [Phase 06]: 06-67: the page's keyboard focus is given again whenever its view is no longer the first responder, checked at each key
+- [Phase 06]: 06-67: the wait for macOS's answer about Input Monitoring ends early on a grant only
+- [Phase 06]: 06-67: the surface window takes a key the page did not take, so WebKit's resend of it sounds no alert
+- [Phase 06]: 06-67: a focused password field of a wallpaper page is expected to turn macOS's secure input on; no small fix, a real-Mac row of 06-69 looks at it
 
 ### Pending Todos
 
@@ -1106,6 +1112,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T11:43:08.160Z
-Stopped at: Completed 06-66-PLAN.md
+Last session: 2027-01-01T12:21:46.900Z
+Stopped at: Completed 06-67-PLAN.md
 Resume file: None
