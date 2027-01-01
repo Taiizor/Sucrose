@@ -34,9 +34,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSResponder, NSView,
 };
-use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventField, CGEventType, CGMainDisplayID, CGMouseButton, CGScrollEventUnit,
-};
+use objc2_core_graphics::{CGEvent, CGEventField, CGEventType, CGMouseButton};
 use objc2_foundation::{
     NSData, NSDictionary, NSError, NSHTTPURLResponse, NSInteger, NSPoint, NSProcessInfo, NSRect, NSString, NSURL,
     NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential, NSURLErrorDomain,
@@ -58,6 +56,7 @@ use sucrose_engine_web::{
 use sucrose_platform::{
     DesktopSurface,
     input::{ClickCounter, HeldButtons, InputEvent, MouseButton},
+    macos::{unwindowed, wheel_event},
 };
 
 use super::{
@@ -907,13 +906,6 @@ fn mouse_event(
     )
 }
 
-/// Where a CoreGraphics event has to lie so that the NSEvent made of it, which has no window, has `place`, a point of our
-/// window, as its location: macOS gives such an event its place on the screen, counted from the bottom of the main
-/// display, and WebKit takes that location for one in the window of its view.
-fn unwindowed(place: NSPoint) -> NSPoint {
-    NSPoint::new(place.x, CGDisplayBounds(CGMainDisplayID()).size.height - place.y)
-}
-
 /// An event of the middle button. NSEvent's own constructor cannot say which of the other buttons it is, which a newer
 /// WebKit asks (`buttonNumber`), so this one is made as a CoreGraphics event.
 fn middle_event(kind: CGEventType, place: NSPoint, clicks: u8, pressure: f64) -> Option<Retained<NSEvent>> {
@@ -984,14 +976,9 @@ fn hover(view: &PageView, window: NSInteger, place: NSPoint) {
     }
 }
 
-/// Turns the wheel by `delta` whole pixels, positive away from the user. NSEvent has no constructor for the wheel.
+/// Turns the wheel by `delta` whole pixels, positive away from the user.
 fn wheel(view: &PageView, place: NSPoint, delta: i32) {
-    let Some(scroll) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0) else {
-        tracing::debug!("macOS made no wheel event, an input event is dropped");
-        return;
-    };
-    CGEvent::set_location(Some(&scroll), unwindowed(place));
-    let Some(event) = NSEvent::eventWithCGEvent(&scroll) else {
+    let Some(event) = wheel_event(place, delta) else {
         tracing::debug!("macOS made no wheel event, an input event is dropped");
         return;
     };

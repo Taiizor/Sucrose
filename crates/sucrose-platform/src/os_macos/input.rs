@@ -16,8 +16,10 @@ use objc2::{
     runtime::AnyObject,
 };
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
-use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
-use objc2_foundation::NSPoint;
+use objc2_core_graphics::{
+    CGDisplayBounds, CGEvent, CGEventFlags, CGMainDisplayID, CGScrollEventUnit, CGWindowLevelForKey, CGWindowLevelKey,
+};
+use objc2_foundation::{NSPoint, NSProcessInfo};
 
 use super::{display, event_loop};
 use crate::{
@@ -85,6 +87,29 @@ pub fn screen_point(at: (i32, i32)) -> (f64, f64) {
 #[must_use]
 pub fn double_click_interval() -> f64 {
     NSEvent::doubleClickInterval()
+}
+
+/// Where a CoreGraphics event has to lie so that the NSEvent made of it, which has no window, has `place`, a point of
+/// one of our windows, as its location: macOS gives such an event its place on the screen, counted from the bottom of
+/// the main display, and WebKit and Chromium take that location for one in the window of their view.
+#[must_use]
+pub fn unwindowed(place: NSPoint) -> NSPoint {
+    NSPoint::new(place.x, CGDisplayBounds(CGMainDisplayID()).size.height - place.y)
+}
+
+/// A turn of the wheel by `delta` whole pixels, positive away from the user, for a view to scroll with: at `place`, a
+/// point of the view's window, now and with no key held. NSEvent has no constructor for the wheel. `None` when macOS
+/// makes no event.
+#[must_use]
+pub fn wheel_event(place: NSPoint, delta: i32) -> Option<Retained<NSEvent>> {
+    let scroll = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 1, delta, 0, 0)?;
+    CGEvent::set_location(Some(&scroll), unwindowed(place));
+    // Else the keys held at the moment (Chromium's cocoa_test_event_utils.mm).
+    CGEvent::set_flags(Some(&scroll), CGEventFlags::empty());
+    // Nanoseconds since the start of the system. `as` saturates.
+    let now = NSProcessInfo::processInfo().systemUptime() * 1e9;
+    CGEvent::set_timestamp(Some(&scroll), now as u64);
+    NSEvent::eventWithCGEvent(&scroll)
 }
 
 /// Whether a press at the pixel `at` goes to the desktop: the window that would get it, and not the front one of the

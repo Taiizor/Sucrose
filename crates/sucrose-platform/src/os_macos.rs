@@ -55,7 +55,7 @@ pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
 pub(crate) use input::{cursor_position, press_lands_on_desktop};
-pub use input::{double_click_interval, screen_point};
+pub use input::{double_click_interval, screen_point, unwindowed, wheel_event};
 pub(crate) use login_item::{
     autostart_state, disable_autostart, enable_autostart, repair_autostart, replace_item_with_file, take_new_login_item,
 };

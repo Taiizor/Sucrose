@@ -90,7 +90,7 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 pub mod macos {
     pub use crate::imp::{
         WindowEntry, double_click_interval, foreground_description, playing_activity, screen_point, surface_level,
-        window_server_windows,
+        unwindowed, wheel_event, window_server_windows,
     };
 }
 pub use local_time::{LocalStamp, local_date_time, local_stamp};

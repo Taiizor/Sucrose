@@ -21,7 +21,10 @@ use objc2::{
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
-use sucrose_platform::input::{ClickCounter, HeldButtons, InputEvent, MouseButton};
+use sucrose_platform::{
+    input::{ClickCounter, HeldButtons, InputEvent, MouseButton},
+    macos::wheel_event,
+};
 
 use super::{CefError, CefStart, SettingsPaths, utf8};
 use crate::loader::{self, Place};
@@ -264,13 +267,16 @@ fn flags(held: HeldButtons) -> u32 {
         .fold(0, |flags, (button, _)| flags | cef_button(button).1)
 }
 
-/// The pixel `at` of the virtual screen as CEF counts in `view`: points from its top-left corner. The view knows where it
-/// is, so a 2x display beside a 1x one and one display's part of a Span need no arithmetic of their own. `None` for a
-/// view in no window.
-fn place_in(view: &NSView, at: (i32, i32)) -> Option<(i32, i32)> {
-    let window = view.window()?;
+/// The pixel `at` of the virtual screen as a point of `view`'s window. `None` for a view in no window.
+fn window_point(view: &NSView, at: (i32, i32)) -> Option<NSPoint> {
     let (x, y) = sucrose_platform::macos::screen_point(at);
-    let point = view.convertPoint_fromView(window.convertPointFromScreen(NSPoint::new(x, y)), None);
+    Some(view.window()?.convertPointFromScreen(NSPoint::new(x, y)))
+}
+
+/// `place`, a point of the window of `view`, as CEF counts in `view`: points from its top-left corner. The view knows
+/// where it is, so a 2x display beside a 1x one and one display's part of a Span need no arithmetic of their own.
+fn place_in(view: &NSView, place: NSPoint) -> (i32, i32) {
+    let point = view.convertPoint_fromView(place, None);
     let bounds = view.bounds();
     let down = if view.isFlipped() {
         point.y - bounds.origin.y
@@ -278,11 +284,32 @@ fn place_in(view: &NSView, at: (i32, i32)) -> Option<(i32, i32)> {
         bounds.origin.y + bounds.size.height - point.y
     };
     // `as` saturates.
-    Some(((point.x - bounds.origin.x).floor() as i32, down.floor() as i32))
+    ((point.x - bounds.origin.x).floor() as i32, down.floor() as i32)
 }
 
-/// The forwarded input of a page: real events of Chromium through the browser host, which reach the page's widget without
-/// the window taking part (the wallpaper's window lets the mouse through and never has the keyboard).
+/// Turns the wheel by `delta` whole pixels, positive away from the user, at `place`, a point of the window of `browser`,
+/// the browser's view. Not through `send_mouse_wheel_event`: the pinned CEF hands a wheel to Chromium as an event of the
+/// buttons (`SendMouseWheelEvent` in `browser_platform_delegate_native_mac.mm` calls `RouteOrProcessMouseEvent`), which
+/// cuts the amount off, and the page hears nothing (run 53096052018). So the page's own view gets the event AppKit would
+/// give it. CEF's master has the call right; a pin that has it too can go back to the browser host.
+fn wheel(browser: &NSView, place: NSPoint, delta: i32) {
+    // SAFETY: `superview` is not retained by the view; main thread ([`view_at`] gave the view), and the superview is
+    // the surface's engine view, which lives until the host is closed. The result is retained while it is used.
+    let parent = unsafe { browser.superview() };
+    // `hitTest:` takes a point of the superview. It gives no view for a place beside the browser, which hears nothing.
+    let page = parent.and_then(|parent| browser.hitTest(parent.convertPoint_fromView(place, None)));
+    let Some(page) = page else {
+        return;
+    };
+    match wheel_event(place, delta) {
+        Some(event) => page.scrollWheel(&event),
+        None => tracing::debug!("macOS made no wheel event, an input event is dropped"),
+    }
+}
+
+/// The forwarded input of a page: real events of Chromium, which reach the page's widget without the window taking part
+/// (the wallpaper's window lets the mouse through and never has the keyboard). Moves and buttons go through the browser
+/// host, the wheel through the page's view ([`wheel`]).
 #[derive(Debug)]
 pub(super) struct Input {
     /// The buttons the page was told are down.
@@ -315,11 +342,13 @@ impl Input {
             let Some(host) = browser.host() else {
                 return;
             };
-            let Some((x, y)) = browser_view(browser).and_then(|view| place_in(&view, at)) else {
+            let found = browser_view(browser).and_then(|view| window_point(&view, at).map(|place| (view, place)));
+            let Some((view, place)) = found else {
                 // Never the event's place or button (T-04-45).
                 tracing::debug!("the browser view is in no window, an input event is dropped");
                 return;
             };
+            let (x, y) = place_in(&view, place);
             let mouse = |held| MouseEvent {
                 x,
                 y,
@@ -352,8 +381,7 @@ impl Input {
                         host.send_mouse_click_event(Some(&mouse(held)), cef_button(button).0, 1, i32::from(count));
                     }
                 }
-                // Whole pixels already; 40 of them are one tick of Chromium's wheel.
-                InputEvent::Wheel { delta, .. } => host.send_mouse_wheel_event(Some(&mouse(held)), 0, delta),
+                InputEvent::Wheel { delta, .. } => wheel(&view, place, delta),
                 InputEvent::Key { .. } | InputEvent::FocusClick => {}
             }
             self.held.set(held);
