@@ -1,10 +1,10 @@
 ---
 schema_version: 1
-open_count: 15
+open_count: 13
 waived_count: 0
-fixed_count: 4
+fixed_count: 6
 total_count: 19
-last_updated: 2027-01-01T05:15:08.958Z
+last_updated: 2027-01-01T11:43:17.650Z
 ---
 
 # Broken Windows Ledger
@@ -32,8 +32,8 @@ last_updated: 2027-01-01T05:15:08.958Z
 | 15 | 06 | unrun-verify | crates/sucrose-engine-avf/tests/macos_player.rs |  | 06-42: the AVFoundation player and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T09:07:04.802Z |  |
 | 16 | 06 | unrun-verify | crates/sucrose-engine-gif/tests/macos_present.rs |  | 06-45: the Core Animation presenter and its test program have not run; its CI step is 06-46's (push 4) | open |  | 2026-12-25T11:33:46.933Z |  |
 | 17 | 06 | unrun-verify | apps/sucrose/tests/macos_engines.rs |  | 06-47: the cover, sync and pause tests of the six engines, the activity checks of macos_main_thread.rs and steps.mp4 are macOS only and were not run; push 5 (06-48) runs them | open |  | 2026-12-25T18:22:07.041Z |  |
-| 18 | 06 | unrun-verify | crates/sucrose-sysinfo/tests/macos_media.rs |  | 06-64: the two reader tests, the player of macos_fixture, now_playing_reaches_a_web_theme and the step macOS media session (Round D) are macOS only and were not run; push 4 (06-66) runs them | open |  | 2027-01-01T04:55:22.868Z |  |
-| 19 | 06 | unrun-verify | apps/sucrose/tests/macos_engines.rs |  | 06-65: the mouse monitors, the CEF mouse calls, cef_feels_the_mouse_behind_the_desktop, a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option and the raw input checks of macos_main_thread are macOS only and were not run; push 4 (06-66) runs them | open |  | 2027-01-01T05:15:08.958Z |  |
+| 18 | 06 | unrun-verify | crates/sucrose-sysinfo/tests/macos_media.rs |  | 06-64: the two reader tests, the player of macos_fixture, now_playing_reaches_a_web_theme and the step macOS media session (Round D) are macOS only and were not run; push 4 (06-66) runs them | fixed |  | 2027-01-01T04:55:22.868Z | 2027-01-01T11:43:17.577Z |
+| 19 | 06 | unrun-verify | apps/sucrose/tests/macos_engines.rs |  | 06-65: the mouse monitors, the CEF mouse calls, cef_feels_the_mouse_behind_the_desktop, a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option and the raw input checks of macos_main_thread are macOS only and were not run; push 4 (06-66) runs them | fixed |  | 2027-01-01T05:15:08.958Z | 2027-01-01T11:43:17.650Z |
 
 ````json
 [
@@ -265,10 +265,10 @@ last_updated: 2027-01-01T05:15:08.958Z
     "file": "crates/sucrose-sysinfo/tests/macos_media.rs",
     "line": null,
     "description": "06-64: the two reader tests, the player of macos_fixture, now_playing_reaches_a_web_theme and the step macOS media session (Round D) are macOS only and were not run; push 4 (06-66) runs them",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2027-01-01T04:55:22.868Z",
-    "resolved_at": null,
+    "resolved_at": "2027-01-01T11:43:17.577Z",
     "milestone": null
   },
   {
@@ -278,10 +278,10 @@ last_updated: 2027-01-01T05:15:08.958Z
     "file": "apps/sucrose/tests/macos_engines.rs",
     "line": null,
     "description": "06-65: the mouse monitors, the CEF mouse calls, cef_feels_the_mouse_behind_the_desktop, a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option and the raw input checks of macos_main_thread are macOS only and were not run; push 4 (06-66) runs them",
-    "status": "open",
+    "status": "fixed",
     "reason": "",
     "recorded_at": "2027-01-01T05:15:08.958Z",
-    "resolved_at": null,
+    "resolved_at": "2027-01-01T11:43:17.650Z",
     "milestone": null
   }
 ]

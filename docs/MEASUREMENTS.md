@@ -267,3 +267,22 @@ The run before it (53057872477, commit 37ad5cf5) read 25.7, 13.8 and 15.0 % with
 |---|---|---|---|
 | One look at the programs that play (the rule "Play sound only when all applications are silent"), 13 programs (ms) | 4 | 9 | 16 |
 | libVLC's peak at volume 30, as a share of its peak at 100 (D-047: the cube root gives 0.30) | 0.31 | 0.31 | 0.31 |
+
+## The mouse on macOS (06-66)
+
+**CI runner, debug build.** Run 53119116036 (commit fdaec3cf), on the three hosted Macs, which are virtual machines without a GPU. A release build on a real Mac will read other figures.
+
+What a web page costs while the pointer plays with it: the renderer and its engine processes together (`measure_input` of `apps/sucrose/tests/macos_engines.rs`). First 5 s with a still pointer, then 5 s in which the pointer moves at every 16 ms the runner keeps up with. Processor time in percent of one core, memory as the sum of the resident sizes, in which pages that processes share count more than once. The page listens to every mouse event and draws nothing.
+
+| Engine | Figure | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|---|
+| CEF | CPU, pointer still (% of one core) | 0.8 | 2.9 | 1.6 |
+| CEF | CPU, pointer moving (% of one core) | 13.4 | 20.7 | 14.4 |
+| CEF | Memory (MB, 5 processes) | 505 | 340 | 337 |
+| WKWebView | CPU, pointer still (% of one core) | 0.0 | 0.0 | 0.0 |
+| WKWebView | CPU, pointer moving (% of one core) | 12.2 | 25.8 | 22.8 |
+| WKWebView | Memory (MB, 3 or 4 processes) | 151 | 92 | 85 |
+
+In the 5 s the pointer was moved 100, 145 and 154 times over the CEF page and 95, 134 and 120 times over the WKWebView page, so the images moved it at different rates and the processor figures compare the engines only roughly. The WKWebView figures with a moving pointer read 12.1, 16.5 and 15.2 % in run 53096052018 and 18.5 and 16.4 % on the two Intel images in run 53109695936.
+
+How long a page hears the wheel after the event was made (`performance.now()` less the event's `timeStamp`): 1 to 40 ms in CEF, 0 to 9 ms in WKWebView.

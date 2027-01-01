@@ -3,17 +3,17 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-65-PLAN.md
-last_updated: "2027-01-01T05:15:23.797Z"
+stopped_at: Completed 06-66-PLAN.md
+last_updated: "2027-01-01T11:43:09.739Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 2ac9837e457a290f8a6e3a512ce48cc6def22c58
+state_head: fdaec3cfc0e04fc1f9fb24592ee68b161a201e17
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 357
-  percent: 73
+  completed_plans: 358
+  percent: 74
 ---
 
 # Project State
@@ -28,12 +28,12 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 65 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-65); Round D 06-66..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 66 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-66); Round D 06-67..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
-Last activity: 2027-01-01 - Completed 06-62: the permission note and banner, and the sound of the Mac on the three hosted Macs (run 53074863886)
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-66 (the mouse in WKWebView, and push 4, which first runs 06-63 to 06-66 on the hosted Macs); pushes 1 to 3 are done. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2027-01-01 - Completed 06-66: the mouse in both web engines and now playing on the three hosted Macs (run 53119116036, two legs red for other failures)
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-67 (the keyboard); pushes 1 to 4 are done, push 4 with two red legs whose three failures are fixed before push 5 (06-66-SUMMARY, Remaining failures). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
-Progress: [███████░░░] 73%
+Progress: [███████░░░] 74%
 
 ## Performance Metrics
 
@@ -414,6 +414,7 @@ Progress: [███████░░░] 73%
 | Phase 06 P62 | 5 d, waiting for push 3 | 3 tasks | 26 files |
 | Phase 06 P64 | 40min | 3 tasks | 14 files |
 | Phase 06 P65 | 20 min | 2 tasks | 17 files |
+| Phase 06 P66 | 390 min, three CI runs | 3 tasks | 21 files |
 
 ## Accumulated Context
 
@@ -977,6 +978,8 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-64: a TIFF cover of macOS is encoded anew as JPEG or PNG, and the app's helper bundle ids count as Sucrose itself (D-64 (8))
 - [Phase 06]: 06-65: the place of a mouse event on macOS is the pointer when the monitor handles it (NSEvent.mouseLocation), as on Windows; whether a button is held comes from the events alone
 - [Phase 06]: 06-65: a release repeats the click count of its press, so the CEF host keeps each button's count beside HeldButtons and ClickCounter
+- [Phase 06]: 06-66: the wheel of a CEF page on macOS goes through the page's own view as an NSEvent, because the pinned CEF loses what its browser host is given
+- [Phase 06]: 06-66: each package is checked by itself for both Apple targets before a push, because the workspace build hides a dependency feature that only another package turns on
 
 ### Pending Todos
 
@@ -1048,6 +1051,7 @@ Recent decisions affecting current work:
 - [Phase 6]: FIXED 2026-12-24 (/gsd-debug, `.planning/debug/resolved/http-upload-conn-reset-flaky.md`; 8f13541e, tests only): `upload_refuses_what_the_server_refuses` failed once on macos-15-intel, most likely because the test server closed a connection that was silent for 5 s (the server's part is proven, the stall on the runner is not). The macOS confirmation comes with push 5 (06-29). Known limitation accepted by the maintainer: an upload that the server refuses before it has read the whole file loses the refusal (06 deferred-items.md)
 - [Phase 6]: the next push also starts macos-probe.yml once (xtask/data/macos-probe/RoundBApp.swift is in its path filter); it is no gate, but it takes macOS runners beside push 5
 - Open, not explained (06-62): in CI run 53057872477 on macos-26-intel one WKWebView page went silent when its volume went from 100 to 30; the next run heard it without a fix, so it can return. If it does: /gsd-debug with the lines "macos audio: never at" and "silent at 30, at 100 again" that 8f9b2e7b prints (06-62-SUMMARY, RM-130)
+- Push 4 of Round D ended red on two legs after its three allowed runs (run 53119116036; 06-66-SUMMARY "Remaining failures"): a CEF renderer with DevTools open crashed while it ended (macos-26-intel), and the test player afplay was not heard twice (macos-26-intel, macos-latest). To be fixed before push 5 (06-69).
 
 ### Quick Tasks Completed
 
@@ -1102,6 +1106,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T05:15:22.283Z
-Stopped at: Completed 06-65-PLAN.md
+Last session: 2027-01-01T11:43:08.160Z
+Stopped at: Completed 06-66-PLAN.md
 Resume file: None
