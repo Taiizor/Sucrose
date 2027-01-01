@@ -248,9 +248,9 @@ sv:
   "NSNetworkVolumesUsageDescription": "Sucrose läser bakgrunderna i ditt bibliotek när du har det på en nätverksenhet."
 tr:
   "NSAudioCaptureUsageDescription": "Sucrose, sese tepki veren duvar kağıtları müzikle birlikte hareket edebilsin diye Mac'inizin sesini dinler. Sucrose sesi kaydetmez ve saklamaz."
-  "NSInputMonitoringUsageDescription": "Sucrose, tuş basışlarınızı bunları isteyen etkileşimli bir duvar kağıdına iletir. Sucrose'un kendisi yazdıklarınızı saklamaz ve göndermez."
-  "NSMicrophoneUsageDescription": "Sucrose, mikrofonu onu isteyen bir web duvar kağıdına verir. Sucrose'un kendisi sesi kaydetmez ve saklamaz."
-  "NSCameraUsageDescription": "Sucrose, kamerayı onu isteyen bir web duvar kağıdına verir. Sucrose'un kendisi görüntüyü kaydetmez ve saklamaz."
+  "NSInputMonitoringUsageDescription": "Sucrose, tuş basışlarınızı bunları isteyen etkileşimli bir duvar kağıdına iletir. Sucrose'nin kendisi yazdıklarınızı saklamaz ve göndermez."
+  "NSMicrophoneUsageDescription": "Sucrose, mikrofonu onu isteyen bir web duvar kağıdına verir. Sucrose'nin kendisi sesi kaydetmez ve saklamaz."
+  "NSCameraUsageDescription": "Sucrose, kamerayı onu isteyen bir web duvar kağıdına verir. Sucrose'nin kendisi görüntüyü kaydetmez ve saklamaz."
   "NSLocalNetworkUsageDescription": "Sucrose, bir duvar kağıdı kullandığında ev otomasyonu paneli gibi yerel ağınızdaki web adreslerini açar."
   "NSDesktopFolderUsageDescription": "Sucrose, kütüphanenizi Masaüstü klasörünüzde tuttuğunuzda içindeki duvar kağıtlarını okur."
   "NSDocumentsFolderUsageDescription": "Sucrose, kütüphanenizi Belgeler klasörünüzde tuttuğunuzda içindeki duvar kağıtlarını okur."
