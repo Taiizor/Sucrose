@@ -478,6 +478,37 @@ pub type StartCapture = Box<dyn FnMut() -> Result<AudioCapture, SysInfoError> + 
 /// gives no answer. It must not wait: it is called under the sampler's lock.
 pub type TellPermission = Box<dyn Fn(Option<PermissionState>) + Send>;
 
+/// What the hub asks of a media session.
+trait Media: Send {
+    fn fields(&self) -> serde_json::Map<String, Value>;
+    fn thumbnail_if_changed(&self) -> Option<String>;
+    /// Why the way to the session turned out to be closed, once it did.
+    fn closed(&self) -> Option<String>;
+}
+
+impl Media for MediaSession {
+    fn fields(&self) -> serde_json::Map<String, Value> {
+        MediaSession::fields(self)
+    }
+
+    fn thumbnail_if_changed(&self) -> Option<String> {
+        MediaSession::thumbnail_if_changed(self)
+    }
+
+    fn closed(&self) -> Option<String> {
+        MediaSession::closed(self)
+    }
+}
+
+/// Starts the media session of the Audio group: [`start_media`], or a fake in a test.
+type StartMedia = Box<dyn FnMut() -> Result<Box<dyn Media>, SysInfoError> + Send>;
+
+/// Whether the player of the process `pid` that macOS names with the app `bundle` is Sucrose itself.
+#[cfg(any(target_os = "macos", test))]
+fn is_own_player(_pid: u32, _bundle: &str, _own_processes: impl FnOnce() -> Vec<u32>) -> bool {
+    false
+}
+
 /// What the sampler holds for one group that needs more than a single call.
 enum Held<T> {
     /// Nothing yet: the next reading creates it.
@@ -485,6 +516,8 @@ enum Held<T> {
     Ready(T),
     /// The source failed at this time; the group reports its legacy default until the retry.
     Failed(Instant),
+    /// The way to the source does not exist here: nothing is tried again until the group is released.
+    Off,
 }
 
 impl<T> Held<T> {
@@ -492,7 +525,7 @@ impl<T> Held<T> {
     fn may_try(&self) -> bool {
         match self {
             Self::Empty => true,
-            Self::Ready(_) => false,
+            Self::Ready(_) | Self::Off => false,
             Self::Failed(at) => at.elapsed() >= RETRY_AFTER,
         }
     }
@@ -500,20 +533,19 @@ impl<T> Held<T> {
 
 /// Starts the media session of the Audio group. Windows asks its session manager and waits for it; every other system
 /// starts a worker and waits for nothing.
-fn start_media() -> Result<MediaSession, SysInfoError> {
+fn start_media() -> Result<Box<dyn Media>, SysInfoError> {
     #[cfg(windows)]
-    {
-        MediaSession::start()
-    }
+    let session = MediaSession::start()?;
     #[cfg(not(windows))]
-    {
+    let session = {
         let program = std::env::current_exe().map_err(|error| SysInfoError::Os {
             call: "current_exe",
             message: error.to_string(),
         })?;
         let folder = program.parent().unwrap_or(Path::new("."));
-        MediaSession::start_following(folder, Arc::new(|_, _| false))
-    }
+        MediaSession::start_following(folder, Arc::new(|_, _| false))?
+    };
+    Ok(Box::new(session))
 }
 
 /// What the Network group holds while a page wants it: the selected adapter with its throughput counters, and the pinger of
@@ -552,7 +584,8 @@ struct SystemState {
     tell: TellPermission,
     start_capture: StartCapture,
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
-    media: Held<MediaSession>,
+    media: Held<Box<dyn Media>>,
+    start_media: StartMedia,
     bios: Held<Value>,
     motherboard: Held<Value>,
     logged: HashSet<DataGroup>,
@@ -583,6 +616,7 @@ impl SystemState {
             tell,
             start_capture: Box::new(AudioCapture::start),
             media: Held::Empty,
+            start_media: Box::new(start_media),
             bios: Held::Empty,
             motherboard: Held::Empty,
             logged: HashSet::new(),
@@ -911,7 +945,7 @@ impl SystemState {
     /// released. `None` when there is no session manager (the group then keeps its legacy defaults for those keys).
     fn media_fields(&mut self) -> Option<serde_json::Map<String, Value>> {
         if self.media.may_try() {
-            match start_media() {
+            match (self.start_media)() {
                 Ok(session) => {
                     tracing::info!("media session followed");
                     self.media = Held::Ready(session);
@@ -1655,11 +1689,16 @@ mod tests {
 
     /// Collects the warnings logged on the thread that runs [`warnings_during`], one `name=value` line each.
     #[derive(Default)]
-    struct WarningCollector(Arc<Mutex<Vec<String>>>);
+    struct WarningCollector(Arc<Mutex<Vec<String>>>, bool /* debug lines too */);
 
     impl tracing::Subscriber for WarningCollector {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            *metadata.level() <= tracing::Level::WARN
+            let most = if self.1 {
+                tracing::Level::DEBUG
+            } else {
+                tracing::Level::WARN
+            };
+            *metadata.level() <= most
         }
 
         fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -1672,7 +1711,7 @@ mod tests {
 
         fn event(&self, event: &tracing::Event<'_>) {
             use std::fmt::Write as _;
-            let mut line = String::new();
+            let mut line = format!("{} ", event.metadata().level());
             event.record(&mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
                 let _ = write!(line, "{}={value:?} ", field.name());
             });
@@ -2054,6 +2093,153 @@ mod tests {
             matches!(state.media, Held::Empty),
             "a session was opened for a group that sends nothing"
         );
+    }
+
+    /// A media session of a test, closed from the third time the hub asks whether it is; the closing leaves an empty
+    /// cover to be handed over.
+    struct FakeMedia {
+        asked: AtomicUsize,
+        cover: Mutex<Option<String>>,
+    }
+
+    const CLOSED_REASON: &str = "the test command ended with exit status: 4";
+
+    impl Media for FakeMedia {
+        fn fields(&self) -> serde_json::Map<String, Value> {
+            let mut fields = sucrose_sysinfo::media_unavailable();
+            fields["State"] = serde_json::json!(true);
+            fields
+        }
+
+        fn thumbnail_if_changed(&self) -> Option<String> {
+            self.cover.lock().expect("cover").take()
+        }
+
+        fn closed(&self) -> Option<String> {
+            if self.asked.fetch_add(1, Ordering::SeqCst) < 2 {
+                return None;
+            }
+            *self.cover.lock().expect("cover") = Some(String::new());
+            Some(CLOSED_REASON.to_owned())
+        }
+    }
+
+    /// A sampler state whose media way is closed, as an OS without one (`unsupported`) or as a session that says so
+    /// later; also the number of starts. The sound is `permission`.
+    fn closed_media_state(unsupported: bool, permission: PermissionState) -> (SystemState, Arc<AtomicUsize>) {
+        let (mut state, _captures, _told) = audio_state(&FakePermission::new(Some(permission)));
+        let starts = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&starts);
+        state.start_media = Box::new(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            if unsupported {
+                return Err(SysInfoError::Unsupported("the media session"));
+            }
+            Ok(Box::new(FakeMedia {
+                asked: AtomicUsize::new(0),
+                cover: Mutex::new(None),
+            }))
+        });
+        (state, starts)
+    }
+
+    #[test]
+    fn a_closed_media_way_is_not_tried_again_until_a_page_asks_anew() {
+        for unsupported in [true, false] {
+            let (mut state, starts) = closed_media_state(unsupported, PermissionState::Denied);
+            let collector = WarningCollector(Arc::default(), true);
+            let lines = Arc::clone(&collector.0);
+
+            crate::test_log::with_subscriber(collector, || {
+                for _ in 0..200 {
+                    state.read(DataGroup::Audio).expect("the group reads");
+                }
+            });
+
+            assert_eq!(starts.load(Ordering::SeqCst), 1, "unsupported={unsupported}");
+            let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
+            let said: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.contains("the media session is not available"))
+                .collect();
+            assert_eq!(said.len(), 1, "one line, unsupported={unsupported}: {lines:?}");
+            // A way that is closed is a warning; an OS without one is not.
+            let level = if unsupported { "DEBUG " } else { "WARN " };
+            assert!(said[0].starts_with(level), "{said:?}");
+            assert_eq!(said[0].contains(CLOSED_REASON), !unsupported, "{said:?}");
+            // The cover a closing session left is handed over once.
+            let left = (!unsupported).then(String::new);
+            assert_eq!(state.take_thumbnail(), left);
+            assert_eq!(state.take_thumbnail(), None);
+
+            state.release(DataGroup::Audio);
+            state.read(DataGroup::Audio).expect("the group reads");
+            assert_eq!(starts.load(Ordering::SeqCst), 2, "a new wish tries anew");
+        }
+    }
+
+    #[test]
+    fn the_spectrum_flows_while_the_media_way_is_closed() {
+        let nothing = sucrose_sysinfo::media_unavailable();
+        for unsupported in [true, false] {
+            let (mut state, _starts) = closed_media_state(unsupported, PermissionState::Denied);
+            // A session that closes later says what plays before: read past that.
+            for _ in 0..3 {
+                state.read(DataGroup::Audio).expect("the group reads");
+            }
+            for _ in 0..5 {
+                let audio = state.read(DataGroup::Audio).expect("the group reads");
+                for bands in ["Data", "DataLeft", "DataRight"] {
+                    assert_eq!(audio[bands].as_array().map(Vec::len), Some(128), "{bands}");
+                }
+                for (key, value) in &nothing {
+                    assert_eq!(&audio[key], value, "{key}, unsupported={unsupported}");
+                }
+            }
+
+            // With the sound allowed the capture is tried as ever (this one only counts).
+            let (mut state, _starts) = closed_media_state(unsupported, PermissionState::Granted);
+            let captures = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&captures);
+            state.start_capture = Box::new(move || {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Err(SysInfoError::Os {
+                    call: "test capture",
+                    message: "counted".to_owned(),
+                })
+            });
+            for _ in 0..3 {
+                state.read(DataGroup::Audio).expect("the group is offered");
+            }
+            let audio = state.read(DataGroup::Audio).expect("the group is offered");
+            assert_eq!(captures.load(Ordering::SeqCst), 1);
+            assert_eq!(audio["Title"], nothing["Title"]);
+            assert_eq!(audio["State"], false);
+        }
+    }
+
+    #[test]
+    fn a_song_of_sucrose_is_known_by_its_app_or_its_process() {
+        let asked = AtomicUsize::new(0);
+        let own = |pid: u32, bundle: &str| {
+            is_own_player(pid, bundle, || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                vec![41, 42]
+            })
+        };
+
+        assert!(own(999, "dev.sucrose.Sucrose"), "the app itself");
+        assert!(own(999, "dev.sucrose.Sucrose.helper"), "its helpers carry its id");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the list is not asked");
+        for bundle in ["", "com.apple.WebKit.GPU"] {
+            assert!(own(41, bundle), "{bundle:?} of a process of Sucrose");
+            assert!(!own(7, bundle), "{bundle:?} of another program");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 4);
+        for bundle in ["com.apple.Safari", "com.spotify.client", "dev.sucrose.SucroseOther"] {
+            assert!(!own(41, bundle), "{bundle}");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 4, "the list is not asked");
     }
 
     #[test]

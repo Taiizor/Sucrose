@@ -6218,6 +6218,194 @@ fn every_data_group_reaches_a_web_theme_on_the_os_web_view() {
     );
 }
 
+/// The last call of the audio fixture's page as JSON text: the payload without its bands, with the length of the cover
+/// text as `Cover` and whether the page was marked as `Old`; null before the first call. Only the last call is kept.
+#[cfg(target_os = "macos")]
+const LAST_AUDIO_CALL: &str = "(() => { const calls = window.__calls; if (!calls || !calls.length) return null; \
+     calls.splice(0, calls.length - 1); \
+     const { Data, DataLeft, DataRight, ThumbnailString, ...media } = calls[0].payload; \
+     media.Cover = (ThumbnailString || '').length; media.Old = !!window.__old; return JSON.stringify(media); })()";
+
+#[cfg(target_os = "macos")]
+fn last_audio_call(port: u16) -> Option<Value> {
+    match common::macos::page_value(port, LAST_AUDIO_CALL) {
+        Ok(Value::String(json)) => serde_json::from_str(&json).ok(),
+        _ => None,
+    }
+}
+
+/// The last call of the page that passes `done`, within `seconds`. What plays is never printed.
+#[cfg(target_os = "macos")]
+fn wait_for_audio_call(
+    service: &TestService,
+    port: u16,
+    what: &str,
+    seconds: u64,
+    done: impl Fn(&Value) -> bool,
+) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    loop {
+        let last = last_audio_call(port);
+        if let Some(call) = last.as_ref().filter(|call| done(call)) {
+            return call.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what}: not within {seconds} s; the page was called: {}, filled: {:?}: {}",
+            last.is_some(),
+            last.as_ref().map(filled_media_keys),
+            renderer_logs(service)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+/// The names of the media keys of a call that are not those of "nothing playing".
+#[cfg(target_os = "macos")]
+fn filled_media_keys(call: &Value) -> Vec<String> {
+    let differs = |now: &Value, nothing: &Value| match (now.as_f64(), nothing.as_f64()) {
+        (Some(now), Some(nothing)) => now != nothing,
+        _ => now != nothing,
+    };
+    sucrose_sysinfo::media_unavailable()
+        .into_iter()
+        .filter(|(key, nothing)| differs(&call[key.as_str()], nothing))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// The processes whose command line names `script`, each with its parent.
+#[cfg(target_os = "macos")]
+fn processes_of_script(script: &std::path::Path) -> Vec<(u32, u32)> {
+    let (ran, listed) = common::macos::run_tool("/bin/ps", &["-axww", "-o", "pid=,ppid=,command="]);
+    assert!(ran, "ps: {listed}");
+    let script = script.to_string_lossy();
+    listed
+        .lines()
+        .filter(|line| line.contains(script.as_ref()))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// What plays reaches a web theme on macOS: the title, the state, the length and the cover of the track of the tests'
+/// own player, also after the service was killed, and no reader stays behind a service that ends (plan 06-64). On Windows
+/// a person's own player is needed, and `now_playing_reads_the_current_session` covers it there.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "plays a Web wallpaper on the desktop from a scratch data folder; the macOS legs of CI run it"]
+#[allow(clippy::print_stderr)]
+fn now_playing_reaches_a_web_theme() {
+    const TEST: &str = "now_playing_reaches_a_web_theme";
+    const SONG: &str = "Fixture song";
+    if !service_runs(TEST) || !needs(TEST, Need::Cef) {
+        return;
+    }
+    let closed = std::env::var("SUCROSE_TEST_MEDIA").as_deref() == Ok("closed");
+    let script = std::path::Path::new(env!("CARGO_BIN_EXE_sucrose"))
+        .parent()
+        .expect("the program is in a folder")
+        .join("media-remote")
+        .join("mediaremote-adapter.pl");
+    let port = common::macos::free_developer_port();
+    let service = TestService::start_logging(
+        "now-playing",
+        &json!({
+            "Engine": { "Web": "CefSharpLive", "DeveloperPort": port },
+            "Backgroundog": rules_resume_except(&[]),
+        }),
+        "info",
+    );
+    copy_web_fixture(&service, "audio");
+    // The listening theme brings a permission view: this client waits with `wait_for` alone.
+    let (mut portal, _) = PortalClient::hello(&service, None);
+    let report = wait_for_engines(&portal);
+    assert!(report.playable.contains(&WallpaperType::Web), "{report:?}");
+    assert_eq!(use_theme(&mut portal, "audio"), UseOutcome::Applied);
+    let started = wait_for_engine_starts_on_every_slot(&service, 1);
+    assert!(
+        started
+            .values()
+            .all(|log| starts(log).first().is_some_and(|line| line.contains("engine=\"Cef"))),
+        "CEF plays the theme"
+    );
+
+    let first = wait_for_audio_call(&service, port, "a first call of the page", 90, |_| true);
+    assert_eq!(first["State"], false, "nothing plays before the player does");
+
+    if closed {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while std::time::Instant::now() < until {
+            if let Some(call) = last_audio_call(port) {
+                assert!(filled_media_keys(&call).is_empty(), "{:?}", filled_media_keys(&call));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        let log = service_log(&service);
+        let said = log.matches("the media session is not available").count();
+        assert_eq!(said, 1, "the hub says once that the way is closed: {log}");
+        assert_eq!(processes_of_script(&script), [], "no reader runs");
+        eprintln!("macos media: page closed filled= cover=0");
+        return;
+    }
+
+    let mut fixture = common::macos::Fixture::start();
+    fixture.expect(&format!("player play 240 {SONG}"), "player playing");
+    let shown = |call: &Value| {
+        call["State"] == true
+            && call["Title"] == SONG
+            && call["PlaybackState"] == "Playing"
+            && call["EndTime"].as_f64() == Some(240_000.0)
+            && call["Cover"].as_u64().is_some_and(|length| length > 0)
+    };
+    let call = wait_for_audio_call(&service, port, "the song and its cover", 20, shown);
+    eprintln!(
+        "macos media: page playing filled={} cover={}",
+        filled_media_keys(&call).join(","),
+        call["Cover"]
+    );
+    wait_for_service_log(&service, "the session being followed", |log| {
+        log.contains("media session followed")
+    });
+
+    // Last in the test, so that a measurement of a running reader has its place before this (06-67). The service is
+    // killed as a crash would end it and started again on its folder; the old page is marked, so that it cannot pass for
+    // the new one.
+    let _ = common::macos::page_value(port, "window.__old = true");
+    common::kill_process(service.pid());
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let ended_by_itself = processes_of_script(&script).is_empty();
+    let mut service = service.restart();
+    let restarted = std::time::Instant::now();
+    let call = wait_for_audio_call(&service, port, "the song after a new start", 30, |call| {
+        call["Old"] == false && shown(call)
+    });
+    let one_child = |running: &[(u32, u32)]| matches!(running, [(_, parent)] if *parent == service.pid());
+    while !one_child(&processes_of_script(&script)) {
+        assert!(
+            restarted.elapsed() < std::time::Duration::from_secs(30),
+            "not one reader of the new service {}: (process, parent) {:?}",
+            service.pid(),
+            processes_of_script(&script)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!(
+        "macos media: page restarted filled={} cover={} reader_of_the_killed_service_ended_by_itself={ended_by_itself}",
+        filled_media_keys(&call).join(","),
+        call["Cover"]
+    );
+
+    let (ran, said) = common::macos::run_tool("/bin/kill", &["-TERM", &service.pid().to_string()]);
+    assert!(ran, "kill -TERM: {said}");
+    assert!(service.exits_within(EXIT_TIMEOUT), "the service ends on SIGTERM");
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    assert_eq!(processes_of_script(&script), [], "no reader stays behind");
+    eprintln!("macos media: page ended");
+}
+
 /// A group is told by its keys: what a page hands out is compared with the legacy list, order included, so a key that is
 /// missing, moved or new shows, and so does a State that is not a boolean.
 #[test]
