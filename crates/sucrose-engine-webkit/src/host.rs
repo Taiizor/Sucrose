@@ -55,6 +55,24 @@ pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   refuse('getDisplayMedia', 'picture of the screen');
 })();";
 
+/// Which switch of WebKit's preferences closes the screen for every document of a view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureSwitch {
+    /// The screen capture switch: no document has the screen function, the microphone and the camera stay.
+    Screen,
+    /// The switch of all media devices: no document has any of them.
+    Devices,
+    /// This WebKit has neither: the delegate and the script hold alone.
+    Missing,
+}
+
+/// The switch to set, by which of the two the preferences answer to.
+#[must_use]
+pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
+    let _ = (has_screen, has_devices);
+    CaptureSwitch::Missing
+}
+
 /// Whether a page may navigate to an address of `scheme`: the web, the documents a page makes itself and Sucrose's own
 /// scheme. Every other scheme would hand the address to another program.
 #[must_use]
@@ -299,11 +317,11 @@ mod tests {
 
     /// The text only: what the script does in a page is checked by `tests/macos_page.rs` on a Mac.
     #[test]
-    fn the_first_script_takes_the_camera_the_microphone_and_the_screen_away() {
+    fn the_first_script_takes_the_screen_away_and_leaves_the_devices() {
         assert_eq!(DocumentScripts::new(None, None, None).list(), [NO_SCREEN_CAPTURE]);
-        for taken in ["refuse('getUserMedia',", "refuse('getDisplayMedia',"] {
-            assert_eq!(NO_SCREEN_CAPTURE.matches(taken).count(), 1, "{taken}");
-        }
+        assert_eq!(NO_SCREEN_CAPTURE.matches("'getDisplayMedia'").count(), 1);
+        // The microphone and the camera are the page's to ask for (06-CONTEXT D-65 (1)).
+        assert!(!NO_SCREEN_CAPTURE.contains("getUserMedia"), "{NO_SCREEN_CAPTURE}");
         for rule in [
             "window.MediaDevices.prototype",
             "configurable: false",
@@ -312,6 +330,14 @@ mod tests {
         ] {
             assert!(NO_SCREEN_CAPTURE.contains(rule), "{rule}");
         }
+    }
+
+    #[test]
+    fn the_best_switch_there_is_closes_the_screen() {
+        assert_eq!(capture_switch(true, true), CaptureSwitch::Screen, "the devices stay");
+        assert_eq!(capture_switch(true, false), CaptureSwitch::Screen);
+        assert_eq!(capture_switch(false, true), CaptureSwitch::Devices);
+        assert_eq!(capture_switch(false, false), CaptureSwitch::Missing);
     }
 
     #[test]
