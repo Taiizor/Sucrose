@@ -34,7 +34,8 @@
 //!   refused like `scroll` unless `CI` is `true`. `<what>` is `move x y`; `press left|right|middle x y <clicks>`, where
 //!   `<clicks>` is the click state of the event, so a double click is two presses with 1 and 2;
 //!   `release left|right|middle x y`; `drag left x y`, one dragged event; `wheel pixels|lines <n>`, positive away from
-//!   the user; `key <code> down|up <flags>`, with a Mac key code and the event flags as a number
+//!   the user; `key <code> down|repeat|up <flags>`, with a Mac key code and the event flags as a number: `repeat` is a
+//!   press marked as one of a held key, and the key code of a modifier (54 to 62) makes a change of the flags
 //! - `input sweep x y <seconds>` → `input access=<true|false> moves=<n>`: a pointer that keeps moving, one move every
 //!   16 ms from the point 200 points to the right and back, for that long
 //! - `player play <seconds> <title>` → `player playing`: publishes a track of that length as this program's now playing
@@ -480,17 +481,25 @@ mod imp {
                     CGEvent::new_scroll_wheel_event2(None, unit, 1, amount, 0, 0).ok_or("no scroll event")?
                 }
                 ["key", code, state, flags] => {
-                    let code = code.parse().map_err(|error| format!("{code}: {error}"))?;
-                    let down = match *state {
-                        "down" => true,
-                        "up" => false,
-                        other => return Err(format!("{other}: down or up")),
+                    let code: u16 = code.parse().map_err(|error| format!("{code}: {error}"))?;
+                    let (down, repeat) = match *state {
+                        "down" => (true, false),
+                        "repeat" => (true, true),
+                        "up" => (false, false),
+                        other => return Err(format!("{other}: down, repeat or up")),
                     };
                     let flags = flags.parse().map_err(|error| format!("{flags}: {error}"))?;
                     // SAFETY: a null source and any key code are allowed; the result is null or an event.
                     let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), code, down) };
                     // SAFETY: a non-null result is a CGEvent the caller owns, released when this is dropped.
                     let event = unsafe { CFRetained::from_raw(event.ok_or("no key event")?) };
+                    // Shift, Control, Option, Command and Caps Lock change the flags, as a keyboard reports them.
+                    if (54..=62).contains(&code) {
+                        CGEvent::set_type(Some(&event), CGEventType::FlagsChanged);
+                    }
+                    if repeat {
+                        CGEvent::set_integer_value_field(Some(&event), CGEventField::KeyboardEventAutorepeat, 1);
+                    }
                     CGEvent::set_flags(Some(&event), CGEventFlags::from_bits_retain(flags));
                     event
                 }

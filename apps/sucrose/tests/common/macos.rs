@@ -298,6 +298,21 @@ impl Fixture {
         }
     }
 
+    /// [`Fixture::send`] of a command that is neither printed nor repeated in a panic: one that names a key, which no
+    /// log of a run carries.
+    pub fn send_unprinted(&mut self, command: &str) -> String {
+        let commands = self.commands.as_mut().expect("the fixture is running");
+        writeln!(commands, "{command}")
+            .and_then(|()| commands.flush())
+            .unwrap_or_else(|error| panic!("cannot send a command to the fixture: {error}"));
+        self.answers.recv_timeout(ANSWER_LIMIT).unwrap_or_else(|error| {
+            panic!(
+                "no answer to a command within {ANSWER_LIMIT:?} ({error}); the fixture said {:?}",
+                self.notes()
+            )
+        })
+    }
+
     /// Sends `command` and returns the answer.
     pub fn send(&mut self, command: &str) -> String {
         let commands = self.commands.as_mut().expect("the fixture is running");

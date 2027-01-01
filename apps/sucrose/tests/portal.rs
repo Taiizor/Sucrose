@@ -2150,11 +2150,6 @@ fn switching_web_themes_on_webview2_closes_each_renderer_cleanly() {
 const LATE_BROWSER_EXIT: &str =
     "the WebView2 browser process did not exit in time; its profile folder may still be in use";
 
-/// The WARN a WKWebView renderer logs for every web wallpaper: macOS forwards no mouse or keyboard input yet (Round D,
-/// MAC-03). A Windows renderer never says it, and there it would be a problem.
-const NO_RAW_INPUT: &str =
-    "cannot register raw input, the page gets no mouse or keyboard error=raw input is not supported on this OS";
-
 /// What one slot's WebView2 renderer logs show went wrong across theme switches, one entry per problem; empty when
 /// nothing did. D-040 bounds how long a closing renderer waits for its browser process and logs [`LATE_BROWSER_EXIT`]
 /// when the browser outlasts the bound. A busy machine causes that: the browser's shutdown makes no progress while every
@@ -2168,7 +2163,6 @@ fn webview2_switch_problems(log: &str) -> Vec<String> {
     let mut problems: Vec<String> = log
         .lines()
         .filter(|line| line.contains(" WARN ") && !line.contains(LATE_BROWSER_EXIT))
-        .filter(|line| !(cfg!(target_os = "macos") && line.contains(NO_RAW_INPUT)))
         .map(|line| format!("a WARN: {line}"))
         .collect();
     let profiles: Vec<&str> = log.lines().filter(|line| line.contains(" web profile kind=")).collect();
@@ -6370,9 +6364,34 @@ fn now_playing_reaches_a_web_theme() {
         log.contains("media session followed")
     });
 
-    // Last in the test, so that a measurement of a running reader has its place before this (06-67). The service is
-    // killed as a crash would end it and started again on its folder; the old page is marked, so that it cannot pass for
-    // the new one.
+    // What the reader costs while the page shows the title, measured here because the service is killed below and another
+    // reader runs after that.
+    let reader = processes_of_script(&script);
+    let [(reader, _)] = reader[..] else {
+        panic!("not one reader: (process, parent) {reader:?}");
+    };
+    let usage = || {
+        let (ran, listed) = common::macos::run_tool("/bin/ps", &["-o", "rss=,time=", "-p", &reader.to_string()]);
+        let mut words = listed.split_whitespace();
+        let (Some(rss), Some(time)) = (words.next(), words.next()) else {
+            panic!("ps of the reader {reader}: ran={ran} {listed}");
+        };
+        let seconds = time
+            .split(':')
+            .fold(0.0, |seconds, part| seconds * 60.0 + part.parse::<f64>().unwrap_or(0.0));
+        (seconds, rss.parse::<f64>().unwrap_or(0.0) / 1024.0)
+    };
+    let (before, _) = usage();
+    let since = std::time::Instant::now();
+    std::thread::sleep(std::time::Duration::from_secs(10));
+    let (after, memory) = usage();
+    eprintln!(
+        "macos media measurement perl cpu={:.1} rss={memory:.0}",
+        (after - before) / since.elapsed().as_secs_f64() * 100.0
+    );
+
+    // Last in the test. The service is killed as a crash would end it and started again on its folder; the old page is
+    // marked, so that it cannot pass for the new one.
     let _ = common::macos::page_value(port, "window.__old = true");
     common::kill_process(service.pid());
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -8582,6 +8601,7 @@ fn system_backup_reset_and_restore_round_trip() {
         json!({ "Properties": { "DiscordConnect": false } }).to_string(),
     )
     .expect("a classic file");
+    keep_to_the_mouse(&classic);
     let (converted, answer) = whole_settings_answer(
         &mut portal,
         &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(classic.to_string_lossy().into_owned())),
@@ -8597,6 +8617,17 @@ fn system_backup_reset_and_restore_round_trip() {
     assert!(!converted.consent_answered);
     common::wait_for_service_log(&service, "settings restored", 10);
     common::wait_for_service_log(&service, "settings reset", 10);
+}
+
+/// Gives the classic folder `classic` an `Engine.json` with Mouse Only. Without one a restore turns the keyboard on, on a
+/// Mac too, and a service that runs with the keyboard on asks macOS about Input Monitoring: these tests run before any
+/// permission row of a runner, and in the `cargo test` of a person's Mac.
+fn keep_to_the_mouse(classic: &std::path::Path) {
+    std::fs::write(
+        classic.join("Engine.json"),
+        json!({ "Properties": { "InputType": "OnlyMouse" } }).to_string(),
+    )
+    .expect("a classic file");
 }
 
 /// Sends `CyclingExclude { folder, excluded: true }` and returns whether the service took it. The service takes it only when
@@ -8649,6 +8680,7 @@ fn a_restore_or_a_reset_keeps_the_library_of_the_data_folder() {
         json!({ "Properties": { "Location": library.to_string_lossy() } }).to_string(),
     )
     .expect("a classic file");
+    keep_to_the_mouse(&classic);
     let (view, answer) = whole_settings_answer(
         &mut portal,
         &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(classic.to_string_lossy().into_owned())),
@@ -8670,6 +8702,7 @@ fn a_restore_or_a_reset_keeps_the_library_of_the_data_folder() {
     let bare = service.dir.join("classic-without-a-location");
     std::fs::create_dir_all(&bare).expect("a classic folder");
     std::fs::write(bare.join("Library.json"), json!({ "Properties": {} }).to_string()).expect("a classic file");
+    keep_to_the_mouse(&bare);
     let (view, answer) = whole_settings_answer(
         &mut portal,
         &PortalRequest::RestoreSettings(RestoreSourceView::ClassicFolder(bare.to_string_lossy().into_owned())),

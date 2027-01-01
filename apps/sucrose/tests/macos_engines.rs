@@ -22,9 +22,14 @@
 //! The mouse tests post events with the fixture, which does so on a CI runner only. `SUCROSE_TEST_MOUSE` is `closed` on an
 //! image whose probe run heard no such events (06-PROBE.md, `d_mouse_free`).
 //!
+//! The keyboard tests, whose names begin with `perm_`, need the permission rows that the step "macOS input and capture
+//! tests (Round D)" writes before them, so the Round C step leaves them out. `SUCROSE_TEST_KEYS` is `closed` on an image
+//! whose probe run found that a process started after the grant hears no key (06-PROBE.md, `d_keys_newproc`). What they
+//! type is fixed, and they print none of it.
+//!
 //! The CI step counts the tests by name, so every test ends with one of four lines: `macos engines: <test> passed`,
-//! `… not tested on this leg (short set)`, `… left out on this image` (a mouse test, where the mouse is `closed`) or, for
-//! a YouTube test only, `… real Mac only: youtube error <n>`.
+//! `… not tested on this leg (short set)`, `… left out on this image` (a mouse test where the mouse is `closed`, a test
+//! that needs the keys where they are) or, for a YouTube test only, `… real Mac only: youtube error <n>`.
 
 #![cfg(target_os = "macos")]
 // What they saw is printed for the CI log (`--nocapture`).
@@ -315,6 +320,11 @@ impl Stage {
 
     /// [`Stage::start`] with another program, a copy a test changed.
     fn launch(program: &Path, name: &str, engine: &Engine, extra: &Value) -> Self {
+        Self::launch_logging(program, name, engine, extra, LOG_FILTER)
+    }
+
+    /// [`Stage::launch`] with the log filter `filter`.
+    fn launch_logging(program: &Path, name: &str, engine: &Engine, extra: &Value, filter: &str) -> Self {
         earlier_questions();
         side_bundle_facts();
         let name = format!("macos-engines-{name}");
@@ -349,7 +359,7 @@ impl Stage {
                 envs: vec![library.variable()],
                 stderr: Some(stderr.clone()),
             });
-        let service = TestService::start_program_with(program, &name, &settings, LOG_FILTER, extras);
+        let service = TestService::start_program_with(program, &name, &settings, filter, extras);
         let (portal, _) = PortalClient::hello(&service, None);
         let report = wait_for_engines(&portal);
         Self {
@@ -4604,6 +4614,483 @@ fn the_mouse_finds_its_place_on_a_2x_display_and_in_a_span() {
     }
     remove_display(&mut fixture);
     passed(NAME);
+}
+
+/// The word the keyboard tests type, and look for in every file Sucrose wrote.
+const WORD: &str = "qzxjvk";
+/// The Mac key codes of the letters of [`WORD`] on the U.S. layout (`kVK_ANSI_…`), and the Windows codes a page reads.
+const WORD_KEYS: [(u16, u32); 6] = [(12, 81), (6, 90), (7, 88), (38, 74), (9, 86), (40, 75)];
+/// Further Mac key codes the tests post.
+const KEY_A: u16 = 0;
+const KEY_H: u16 = 4;
+const KEY_E: u16 = 14;
+const DIGIT_1: u16 = 18;
+const COMMAND: u16 = 55;
+const SHIFT: u16 = 56;
+const OPTION: u16 = 58;
+const LEFT_ARROW: u16 = 123;
+/// The event flags of the held modifiers, and those a real arrow key carries.
+const SHIFT_FLAG: u64 = 1 << 17;
+const OPTION_FLAG: u64 = 1 << 19;
+const COMMAND_FLAG: u64 = 1 << 20;
+const ARROW_FLAGS: u64 = (1 << 21) | (1 << 23);
+/// The log filter of the keyboard tests: everything Sucrose can say, so that a line that names a key would show.
+const KEYS_FILTER: &str = "info,sucrose=debug,sucrose_engine=debug,sucrose_engine_cef=debug,\
+     sucrose_engine_web=debug,sucrose_engine_webkit=debug,sucrose_ipc=debug,sucrose_platform=debug";
+
+/// Whether the tests that need the keys play on this image: rust.yml hands the matrix flag of the probe's answer in as
+/// `SUCROSE_TEST_KEYS`. A closed image says so for the CI step, and the test returns.
+fn keys_open(test: &str) -> bool {
+    if env::var("SUCROSE_TEST_KEYS").is_ok_and(|value| value == "closed") {
+        println!("macos engines: {test} left out on this image");
+        return false;
+    }
+    true
+}
+
+/// Has the fixture post one event of the keyboard (`state` is `down`, `repeat` or `up`) with the event flags `flags`,
+/// and prints nothing of it.
+fn post_key_at_once(fixture: &mut Fixture, code: u16, state: &str, flags: u64) {
+    let answer = fixture.send_unprinted(&format!("input key {code} {state} {flags}"));
+    assert_eq!(answer, "input access=true", "macOS does not let the fixture post a key");
+}
+
+/// [`post_key_at_once`], and time for the event to arrive before the next one.
+fn post_key(fixture: &mut Fixture, code: u16, state: &str, flags: u64) {
+    post_key_at_once(fixture, code, state, flags);
+    thread::sleep(POSTED_GAP);
+}
+
+/// A press and a release of one key.
+fn tap_key(fixture: &mut Fixture, code: u16, flags: u64) {
+    post_key(fixture, code, "down", flags);
+    post_key(fixture, code, "up", flags);
+}
+
+/// Types [`WORD`].
+fn type_word(fixture: &mut Fixture) {
+    for (code, _) in WORD_KEYS {
+        tap_key(fixture, code, 0);
+    }
+}
+
+/// Everything the keyboard tests type: the word; a held key that repeats three times; Shift with 1; the left arrow;
+/// Option with E, which is the dead accent, and then E; Command with A; Escape.
+fn type_everything(fixture: &mut Fixture) {
+    type_word(fixture);
+    post_key(fixture, KEY_H, "down", 0);
+    for _ in 0..3 {
+        post_key(fixture, KEY_H, "repeat", 0);
+    }
+    post_key(fixture, KEY_H, "up", 0);
+    post_key(fixture, SHIFT, "down", SHIFT_FLAG);
+    tap_key(fixture, DIGIT_1, SHIFT_FLAG);
+    post_key(fixture, SHIFT, "up", 0);
+    tap_key(fixture, LEFT_ARROW, ARROW_FLAGS);
+    post_key(fixture, OPTION, "down", OPTION_FLAG);
+    tap_key(fixture, KEY_E, OPTION_FLAG);
+    post_key(fixture, OPTION, "up", 0);
+    tap_key(fixture, KEY_E, 0);
+    post_key(fixture, COMMAND, "down", COMMAND_FLAG);
+    tap_key(fixture, KEY_A, COMMAND_FLAG);
+    post_key(fixture, COMMAND, "up", 0);
+    tap_key(fixture, ESCAPE, 0);
+}
+
+/// One `keydown` or `keyup` as the typing page keeps it: `key`, `code`, `keyCode` and whether Shift, Option (`alt`) and
+/// Command (`meta`) are held. No key is marked as a repeat, also not one of a held key.
+fn key_heard(kind: &str, key: &str, code: &str, key_code: u32, [shift, alt, meta]: [bool; 3]) -> Value {
+    json!({
+        "type": kind, "key": key, "code": code, "keyCode": key_code,
+        "shift": shift, "ctrl": false, "alt": alt, "meta": meta,
+        "repeat": false, "trusted": true,
+    })
+}
+
+/// What a page hears of [`type_everything`], the same on both engines. Nothing of the dead key: its `key`, and the E
+/// under Option, are not there, only Option itself.
+fn everything_heard() -> Vec<Value> {
+    const NONE: [bool; 3] = [false, false, false];
+    const SHIFTED: [bool; 3] = [true, false, false];
+    const OPTIONED: [bool; 3] = [false, true, false];
+    const COMMANDED: [bool; 3] = [false, false, true];
+    fn pair(heard: &mut Vec<Value>, key: &str, code: &str, key_code: u32, held: [bool; 3]) {
+        heard.push(key_heard("keydown", key, code, key_code, held));
+        heard.push(key_heard("keyup", key, code, key_code, held));
+    }
+    let mut heard = Vec::new();
+    for (letter, (_, key_code)) in WORD.chars().zip(WORD_KEYS) {
+        let code = format!("Key{}", letter.to_ascii_uppercase());
+        pair(&mut heard, &letter.to_string(), &code, key_code, NONE);
+    }
+    for _ in 0..4 {
+        heard.push(key_heard("keydown", "h", "KeyH", 72, NONE));
+    }
+    heard.push(key_heard("keyup", "h", "KeyH", 72, NONE));
+    heard.push(key_heard("keydown", "Shift", "ShiftLeft", 16, SHIFTED));
+    pair(&mut heard, "!", "Digit1", 49, SHIFTED);
+    heard.push(key_heard("keyup", "Shift", "ShiftLeft", 16, NONE));
+    pair(&mut heard, "ArrowLeft", "ArrowLeft", 37, NONE);
+    heard.push(key_heard("keydown", "Alt", "AltLeft", 18, OPTIONED));
+    heard.push(key_heard("keyup", "Alt", "AltLeft", 18, NONE));
+    pair(&mut heard, "e", "KeyE", 69, NONE);
+    heard.push(key_heard("keydown", "Meta", "MetaLeft", 91, COMMANDED));
+    pair(&mut heard, "a", "KeyA", 65, COMMANDED);
+    heard.push(key_heard("keyup", "Meta", "MetaLeft", 91, NONE));
+    pair(&mut heard, "Escape", "Escape", 27, NONE);
+    heard
+}
+
+/// Where `heard` differs from `wanted`: the number of events, and for each the names of the fields, never their values.
+fn differences(heard: &[Value], wanted: &[Value]) -> Vec<String> {
+    let mut found = Vec::new();
+    if heard.len() != wanted.len() {
+        found.push(format!("{} events, not {}", heard.len(), wanted.len()));
+    }
+    for (number, (heard, wanted)) in heard.iter().zip(wanted).enumerate() {
+        let fields: Vec<&str> = wanted
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|&(name, value)| heard[name.as_str()] != *value)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !fields.is_empty() {
+            found.push(format!("event {number}: {}", fields.join(" ")));
+        }
+    }
+    found
+}
+
+/// The page of the keyboard tests: a text field that holds the focus, and what the page hears of the keys, posted to the
+/// test's server with the field's text, whether the document has the focus and how often the mouse moved, one post at a
+/// time and again every half second.
+fn typing_page() -> Vec<u8> {
+    let script = "const keys=[],field=document.getElementById('field');let moves=0,busy=false,again=false;\
+        function tell(){if(busy){again=true;return;}busy=true;\
+        fetch('/post/typed',{method:'POST',body:JSON.stringify(\
+        {keys,value:field.value,focus:document.hasFocus(),moves})})\
+        .finally(()=>{busy=false;if(again){again=false;tell();}});}\
+        for(const type of ['keydown','keyup']){addEventListener(type,e=>{\
+        keys.push({type,key:e.key,code:e.code,keyCode:e.keyCode,shift:e.shiftKey,ctrl:e.ctrlKey,alt:e.altKey,\
+        meta:e.metaKey,repeat:e.repeat,trusted:e.isTrusted});tell();},true);}\
+        field.addEventListener('input',tell);\
+        addEventListener('mousemove',()=>{moves++;tell();},{passive:true});\
+        field.focus();\
+        setInterval(()=>{if(document.activeElement!==field)field.focus();tell();},500);tell();";
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle keys</title>\
+         <style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#204060}}\
+         input{{position:absolute;left:300px;top:250px;width:300px;font-size:24px}}</style>\
+         </head><body><input id=\"field\" autocomplete=\"off\" autocorrect=\"off\" autocapitalize=\"off\" \
+         spellcheck=\"false\"><script>{script}</script></body></html>"
+    )
+    .into_bytes()
+}
+
+/// What the typing page posted last. The error says nothing of the text.
+fn typed(server: &WebServer) -> Result<Value, String> {
+    let body = server
+        .latest_post("typed")
+        .ok_or_else(|| "the page posted nothing yet".to_owned())?;
+    serde_json::from_slice(&body).map_err(|_| "what the page posted is not JSON".to_owned())
+}
+
+/// The keys of what the typing page posted.
+fn keys_of(page: &Value) -> Vec<Value> {
+    page["keys"].as_array().cloned().unwrap_or_default()
+}
+
+/// A scratch service that plays the typing page with `engine` and the Interaction Method `input_type`, once the renderer
+/// has registered its input and the page is heard from.
+fn typing(engine: &Engine, stage_name: &str, server: &WebServer, input_type: &str) -> (Stage, Renderer) {
+    server.put("/keys", "text/html", typing_page());
+    let input = json!({ "Engine": { "InputType": input_type, "InputDesktop": false } });
+    let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+    let mut stage = Stage::launch_logging(program, stage_name, engine, &input, KEYS_FILTER);
+    needle_theme(&stage.library(), "needle-keys", 1, &server.url("/keys"));
+    stage.apply("needle-keys");
+    let renderer = stage.playing(1, engine)[0];
+    wait_until(
+        "a renderer that has registered its input and a page that says so",
+        PAGE_LIMIT,
+        || {
+            let log = stage.slot_log(renderer.slot);
+            if !log.contains("raw input registered") {
+                return Err(log);
+            }
+            typed(server).map(drop)
+        },
+    );
+    (stage, renderer)
+}
+
+/// The lines of the renderer's log that say what of the input is read, printed and returned.
+fn input_lines(test: &str, stage: &Stage, renderer: Renderer) -> String {
+    let lines: Vec<String> = stage
+        .slot_log(renderer.slot)
+        .lines()
+        .filter(|line| line.contains("keys are not read") || line.contains("raw input registered"))
+        .map(str::to_owned)
+        .collect();
+    let lines = lines.join("\n");
+    println!("macos engines: {test}: the renderer says:\n{lines}");
+    lines
+}
+
+/// Moves the pointer onto the wallpaper, and with the mouse in the Interaction Method waits until the page feels it.
+fn over_the_wallpaper(fixture: &mut Fixture, display: &FixtureDisplay, server: &WebServer, felt: bool) {
+    post(fixture, &format!("move {}", on(display, BESIDE)));
+    post(fixture, &format!("move {}", on(display, IN_BOX)));
+    if felt {
+        wait_until("a move of the mouse in the typing page", HEARD_LIMIT, || {
+            let page = typed(server)?;
+            let moves = page["moves"].as_u64().unwrap_or(0);
+            (moves > 0).then_some(()).ok_or_else(|| "no move".to_owned())
+        });
+    }
+}
+
+/// Gives the page a while to hear `count` keys, and then a while longer for what must not come, and returns what it
+/// posted. A page that heard fewer is returned all the same, so that a run says which of them differ.
+fn heard_keys(server: &WebServer, count: usize) -> Value {
+    let _ = wait_seen(&format!("{count} keys in the page"), HEARD_LIMIT, || {
+        let heard = keys_of(&typed(server)?).len();
+        (heard >= count)
+            .then_some(())
+            .ok_or_else(|| format!("the page heard {heard} keys of {count}"))
+    });
+    thread::sleep(QUIET);
+    typed(server).unwrap_or_else(|problem| panic!("{problem}"))
+}
+
+/// The application macOS counts as the front one, as `lsappinfo` names it.
+fn front_application() -> String {
+    let (_, front) = run_tool("/usr/bin/lsappinfo", &["front"]);
+    let (_, facts) = run_tool("/usr/bin/lsappinfo", &["info", "-only", "name,pid", front.trim()]);
+    facts.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The files of the data folder `data` that tell what Sucrose did (its logs, CEF's among them, its settings and its crash
+/// reports) hold [`WORD`] nowhere. Returns how many were read.
+fn holds_no_word(test: &str, data: &Path) -> usize {
+    fn files(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let wide: Vec<u8> = WORD.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let holds = |bytes: &[u8], needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    let mut read = Vec::new();
+    for folder in [
+        data.join("Log"),
+        data.join("Setting"),
+        data.join("Cache").join("Report"),
+    ] {
+        files(&folder, &mut read);
+    }
+    let with_word: Vec<&PathBuf> = read
+        .iter()
+        .filter(|path| {
+            let bytes = fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            holds(&bytes, WORD.as_bytes()) || holds(&bytes, &wide)
+        })
+        .collect();
+    assert!(with_word.is_empty(), "{test}: the typed word is in {with_word:?}");
+    let renderer_logs = read
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("Renderer-"))
+        })
+        .count();
+    assert!(
+        renderer_logs > 0,
+        "{test}: no log of a renderer among the files read: {read:?}"
+    );
+    read.len()
+}
+
+/// Prints what typing costs: the processor use of `pids`, the renderer and its engine processes, over 5 s without a key
+/// and over 5 s with ten keys a second.
+fn measure_keys(engine: &Engine, fixture: &mut Fixture, pids: &[u32]) {
+    let percent = |from: f64, since: Instant| (usage(pids).0 - from) / since.elapsed().as_secs_f64() * 100.0;
+    let (before, _) = usage(pids);
+    let since = Instant::now();
+    thread::sleep(Duration::from_secs(5));
+    let idle = percent(before, since);
+
+    let (before, _) = usage(pids);
+    let since = Instant::now();
+    for number in 0..50 {
+        let next = since + Duration::from_millis(100) * (number + 1);
+        post_key_at_once(fixture, KEY_H, "down", 0);
+        post_key_at_once(fixture, KEY_H, "up", 0);
+        thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    let typing = percent(before, since);
+    println!(
+        "macos engines: keys measurement engine={} idle_cpu={idle:.1} typing_cpu={typing:.1}",
+        engine.short
+    );
+}
+
+/// The body of `perm_keys_reach_a_page_on_<engine>` (D-11 on macOS): with Input Monitoring granted, what is typed while
+/// another application is in front and the pointer is over the wallpaper reaches the page's text field as real key
+/// events, and nothing Sucrose writes holds it. With Keyboard Only the first key arrives too.
+fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
+    if !keys_open(name) {
+        return;
+    }
+    desktop_in_front(name);
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let server = WebServer::start();
+    let before = webkit_processes();
+    let (stage, renderer) = typing(engine, stage_name, &server, "MouseKeyboard");
+    let lines = input_lines(name, &stage, renderer);
+    assert!(
+        lines.contains("keyboard=true") && !lines.contains("keys are not read"),
+        "{name}: the renderer does not read the keys"
+    );
+    over_the_wallpaper(&mut fixture, &display, &server, true);
+    let front = front_application();
+
+    type_everything(&mut fixture);
+
+    let wanted = everything_heard();
+    let page = heard_keys(&server, wanted.len());
+    let heard = keys_of(&page);
+    // Every problem of one run is collected, and none of them names what was typed.
+    let mut problems = differences(&heard, &wanted);
+    // The field: the word, and after it the held key's four, the mark of Shift with 1 and the letter that followed the
+    // dead key, without its accent; nothing of Command with A. Where the arrow put the caret does not matter.
+    let value = page["value"].as_str().unwrap_or_default();
+    if !value.starts_with(WORD) {
+        problems.push("the field does not begin with the word".to_owned());
+    }
+    let mut rest: Vec<char> = value.chars().skip(WORD.len()).collect();
+    rest.sort_unstable();
+    if rest != ['!', 'e', 'h', 'h', 'h', 'h'] {
+        let count = rest.len();
+        problems.push(format!(
+            "after the word the field holds {count} characters, not the six that were typed"
+        ));
+    }
+    if page["focus"] != true {
+        problems.push("the document does not have the focus".to_owned());
+    }
+    let after = front_application();
+    println!(
+        "macos engines: {name}: heard {} keys; in front before: {front}; after: {after}",
+        heard.len()
+    );
+    for pid in [renderer.pid, stage.service.pid()] {
+        if after
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|word| word == pid.to_string())
+        {
+            problems.push("Sucrose came to the front".to_owned());
+        }
+    }
+    assert!(problems.is_empty(), "{name}: {problems:#?}");
+
+    if engine.short == CEF.short {
+        let mut processes = engine_processes(engine, &mut fixture, renderer.pid, &before);
+        processes.push(renderer.pid);
+        measure_keys(engine, &mut fixture, &processes);
+    }
+    let data = stage.service.dir.clone();
+    stage.stop();
+    let files = holds_no_word(name, &data);
+    println!("macos engines: {name}: the word is in none of {files} files");
+
+    // Keyboard Only: no mouse is read, and the first key arrives all the same.
+    let server = WebServer::start();
+    let (stage, renderer) = typing(engine, &format!("{stage_name}-only"), &server, "OnlyKeyboard");
+    let lines = input_lines(name, &stage, renderer);
+    assert!(
+        lines.contains("mouse=false keyboard=true"),
+        "{name}: Keyboard Only does not read the keys alone"
+    );
+    over_the_wallpaper(&mut fixture, &display, &server, false);
+    tap_key(&mut fixture, WORD_KEYS[0].0, 0);
+    let page = heard_keys(&server, 2);
+    let differ = differences(&keys_of(&page), &wanted[..2]);
+    assert!(
+        differ.is_empty(),
+        "{name}: Keyboard Only: what the page heard differs: {differ:?}"
+    );
+    println!("macos engines: {name}: Keyboard Only: the first key arrived");
+    stage.stop();
+    passed(name);
+}
+
+#[test]
+#[ignore = "posts keys on the runner's desktop while Input Monitoring is refused; rust.yml runs it in the input step"]
+fn perm_refused_keys_stay_out_of_every_page() {
+    const NAME: &str = "perm_refused_keys_stay_out_of_every_page";
+    desktop_in_front(NAME);
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    for (engine, stage_name) in [(&CEF, "keys-refused"), (&WEBKIT, "keys-refused-wkwebview")] {
+        let server = WebServer::start();
+        let (stage, renderer) = typing(engine, stage_name, &server, "MouseKeyboard");
+        let lines = input_lines(NAME, &stage, renderer);
+        assert!(
+            lines
+                .lines()
+                .any(|line| line.contains("keys are not read") && line.contains("denied")),
+            "{NAME}: {} does not say that keys are refused: {lines}",
+            engine.short
+        );
+        assert!(
+            lines.contains("keyboard=false"),
+            "{NAME}: {}: the registration names a keyboard that is not read",
+            engine.short
+        );
+        // The mouse goes on without the permission.
+        over_the_wallpaper(&mut fixture, &display, &server, true);
+
+        type_everything(&mut fixture);
+        thread::sleep(QUIET);
+
+        let page = typed(&server).unwrap_or_else(|problem| panic!("{problem}"));
+        let keys = keys_of(&page).len();
+        let length = page["value"].as_str().map_or(0, str::len);
+        println!(
+            "macos engines: {NAME}: engine={} moves={} keys={keys} characters={length}",
+            engine.short, page["moves"]
+        );
+        assert_eq!(
+            (keys, length),
+            (0, 0),
+            "{NAME}: {}: a key reached the page",
+            engine.short
+        );
+        let folder = shot_folder(&stage.service.dir);
+        let questions = questions_raised(renderer.pid, &folder);
+        assert!(questions.is_empty(), "{NAME}: macOS asks the person: {questions:?}");
+        stage.stop();
+    }
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "types into a Url theme with CEF on the runner's desktop; rust.yml runs it in the input step"]
+fn perm_keys_reach_a_page_on_cef() {
+    keys_reach_a_page(&CEF, "perm_keys_reach_a_page_on_cef", "keys");
+}
+
+#[test]
+#[ignore = "types into a Url theme with WKWebView on the runner's desktop; rust.yml runs it in the input step"]
+fn perm_keys_reach_a_page_on_wkwebview() {
+    keys_reach_a_page(&WEBKIT, "perm_keys_reach_a_page_on_wkwebview", "keys-wkwebview");
 }
 
 #[test]

@@ -86,6 +86,12 @@ jobs:
           # mouse_events: whether macOS gives a program mouse events without a permission, the d_mouse_free line of
           # 06-PROBE.md (probe run 51989344290): moves, presses and the wheel all arrived on the three, so it is `open`.
           # Where it is `closed` the mouse tests of the web engines say that they are left out.
+          # shell_rows: a permission row counts for a program started from the shell, as every test is: the d_tcc_client
+          # line of 06-PROBE.md (probe run 51989344290) names the runner agent on the three, so it is true. Where it is
+          # false the keys of the Mac are not tested: no row would change what macOS answers.
+          # key_events: whether a process started after the grant of Input Monitoring hears the keys, the d_keys_newproc
+          # line of 06-PROBE.md (probe run 51989344290): `yes` on the three, so it is `open`. Where it is `closed` the two
+          # tests that need the grant say that they are left out.
           - os: macos-latest
             arch: aarch64
             limit: 120
@@ -95,6 +101,8 @@ jobs:
             app_rows: true
             media_session: true
             mouse_events: open
+            shell_rows: true
+            key_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -110,6 +118,8 @@ jobs:
             app_rows: true
             media_session: true
             mouse_events: open
+            shell_rows: true
+            key_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -124,6 +134,8 @@ jobs:
             app_rows: true
             media_session: true
             mouse_events: open
+            shell_rows: true
+            key_events: open
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -842,11 +854,11 @@ jobs:
           mkdir -p target/macos-engines
           names=target/macos-engines/names.txt
           log=target/macos-engines/engine-tests.log
-          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --list \
+          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --skip perm_ --list \
             | grep -oE '^[A-Za-z0-9_:]+: test$' | sed 's/: test$//' > "$names"
           cat "$names"
           status=0
-          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --test-threads=1 --nocapture 2>&1 \
+          cargo test --workspace --test macos_engines -- --ignored --skip the_app_ --skip perm_ --test-threads=1 --nocapture 2>&1 \
             | tee "$log" || status=$?
           total=0
           passed=0
@@ -1034,8 +1046,13 @@ jobs:
             echo "::error::macos permissions: this is no hosted runner, no row is written"
             exit 1
           fi
+          # ListenEvent is Input Monitoring. PostEvent is for the tests' own helper, which posts the keys: it may post
+          # whatever the row of Accessibility says.
           services=(
             kTCCServiceAudioCapture
+            kTCCServiceListenEvent
+            kTCCServiceAccessibility
+            kTCCServicePostEvent
           )
           agent=$(ps -axo comm= | grep 'hosted-compute-agent$' | head -n 1 || true)
           if [ -z "$agent" ]; then
@@ -1043,6 +1060,16 @@ jobs:
             exit 1
           fi
           clients=("$agent")
+          # Where a program's own path counts beside the agent, the programs of the tests are clients too. On the images
+          # at hand only the agent's row counts for a program started from the shell (06-PROBE.md, d_tcc_client).
+          for program in "$GITHUB_WORKSPACE/target/debug/sucrose" "$GITHUB_WORKSPACE/target/debug/examples/macos_fixture" \
+            "$GITHUB_WORKSPACE"/target/debug/deps/macos_engines-*; do
+            if [ -f "$program" ] && [ -x "$program" ]; then
+              clients+=("$program")
+            fi
+          done
+          # The step of the input tests writes rows for the same clients.
+          printf '%s\n' "${clients[@]}" > "$RUNNER_TEMP/shell-clients.txt"
           system="/Library/Application Support/com.apple.TCC/TCC.db"
           user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
           now=$(date +%s)
@@ -1419,6 +1446,118 @@ jobs:
             exit 1
           fi
           echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
+      # The keys of the Mac with Input Monitoring refused and then granted (06-67); 06-68 to 06-72 add their tests here.
+      # Each change of a row goes through `row`, which starts the permission service anew, because it keeps the answer it
+      # has read. Accessibility is refused together with Input Monitoring: the step that allows gave it to these clients,
+      # and a refusal that macOS overrides through it would prove nothing. A test that fails is kept and ends the step
+      # after its last test, so that one run shows every failure; the row that follows is written either way.
+      - name: macOS input and capture tests (Round D)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 20
+        shell: bash
+        env:
+          SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/input
+          SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
+          SUCROSE_TEST_KEYS: ${{ matrix.key_events }}
+        run: |
+          if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+            echo "::error::macos input tests: this is no hosted runner, no row is written"
+            exit 1
+          fi
+          caffeinate -u -t 2 || true
+          mkdir -p "$SUCROSE_DESKTOP_EVIDENCE"
+          system="/Library/Application Support/com.apple.TCC/TCC.db"
+          user="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
+          status=0
+          runs=0
+
+          # row <service> <0|2>: refuses or allows the service to every client of the step that allows.
+          row() {
+            local service="$1" value="$2" client type now insert query
+            if [ ! -s "$RUNNER_TEMP/shell-clients.txt" ]; then
+              echo "::error::macos input tests: the step that allows wrote no clients"
+              exit 1
+            fi
+            now=$(date +%s)
+            while IFS= read -r client <&3; do
+              # A client with a slash is the path of a program, else a bundle id.
+              case "$client" in
+                */*) type=1 ;;
+                *) type=0 ;;
+              esac
+              insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+                auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                VALUES ('$service', '$client', $type, $value, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                'UNUSED', 0);"
+              sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+              sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+            done 3< "$RUNNER_TEMP/shell-clients.txt"
+            sudo killall tccd || true
+            sleep 12
+            query="SELECT service, client, client_type, auth_value FROM access WHERE service = '$service'
+              ORDER BY client;"
+            echo "rows of the system database (service|client|client_type|auth_value):"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+            echo "rows of the user database (service|client|client_type|auth_value):"
+            sqlite3 -cmd ".timeout 10000" "$user" "$query"
+          }
+
+          # run_tests <name>...: the tests of these names, one after another, each of which has to pass and to say so.
+          run_tests() {
+            local log passed name
+            runs=$((runs + 1))
+            log="$SUCROSE_DESKTOP_EVIDENCE/tests-$runs.log"
+            cargo test --workspace --test macos_engines -- --ignored --exact --test-threads=1 --nocapture "$@" 2>&1 \
+              | tee "$log" || status=1
+            # awk, because a grep that finds nothing would end the step here, before the rows that follow.
+            passed=$(awk '/^test result:/ { for (i = 1; i < NF; i++) if ($(i + 1) == "passed;") sum += $i }
+              END { print sum + 0 }' "$log")
+            if [ "$passed" -ne "$#" ]; then
+              echo "::error::macos input tests: $passed passed, not $#: a name ran nothing or a test failed"
+              status=1
+            fi
+            for name in "$@"; do
+              if grep -qF "macos engines: $name passed" "$log"; then
+                continue
+              fi
+              # Only a test that needs the grant may say that a closed image leaves it out.
+              if [ "$SUCROSE_TEST_KEYS" = closed ] && [[ "$name" == perm_keys_* ]] \
+                && grep -qF "macos engines: $name left out on this image" "$log"; then
+                continue
+              fi
+              echo "::error::macos input tests: $name has no line that says how it ended"
+              status=1
+            done
+          }
+
+          if [ "${{ matrix.shell_rows }}" = true ]; then
+            row kTCCServiceListenEvent 0
+            row kTCCServiceAccessibility 0
+            run_tests perm_refused_keys_stay_out_of_every_page
+            row kTCCServiceListenEvent 2
+            row kTCCServiceAccessibility 2
+            if [ "$SUCROSE_ENGINE_TESTS" = short ]; then
+              run_tests perm_keys_reach_a_page_on_cef
+              echo "macos engines: perm_keys_reach_a_page_on_wkwebview not tested on this leg (short set)"
+            else
+              run_tests perm_keys_reach_a_page_on_cef perm_keys_reach_a_page_on_wkwebview
+            fi
+          else
+            for name in perm_refused_keys_stay_out_of_every_page perm_keys_reach_a_page_on_cef \
+              perm_keys_reach_a_page_on_wkwebview; do
+              echo "macos engines: $name left out on this image"
+            done
+          fi
+          # The logs of the scratch services of these tests; the evidence of the Round C engine tests is collected already.
+          for log in target/tmp/portal/macos-engines-keys*/Log; do
+            [ -d "$log" ] || continue
+            folder="$SUCROSE_DESKTOP_EVIDENCE/$(basename "$(dirname "$log")")"
+            mkdir -p "$folder"
+            cp -R "$log" "$folder/" || true
+          done
+          exit "$status"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}
         shell: bash
