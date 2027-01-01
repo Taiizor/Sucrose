@@ -2338,7 +2338,24 @@ fn the_bundle_says_why_it_listens_in_25_languages() {
         .filter(|path| path.extension().is_some_and(|extension| extension == "lproj"))
         .collect();
     languages.sort();
+    // A strings file without a byte order mark has to be read as UTF-8: a wrong reading still gives texts that are not
+    // empty, so two folders are asked for a name that is not ASCII, as `plutil` of this Mac reads it.
     let mut problems = Vec::new();
+    for (folder, word) in [("de", "„Schreibtisch“"), ("zh-Hans", "“桌面”")] {
+        let file = contents
+            .join("Resources")
+            .join(format!("{folder}.lproj"))
+            .join("InfoPlist.strings");
+        match property_list(&file) {
+            Ok(strings) => {
+                let text = strings["NSDesktopFolderUsageDescription"].as_str().unwrap_or_default();
+                if !text.contains(word) {
+                    problems.push(format!("{folder}: {word} is not in {text:?}"));
+                }
+            }
+            Err(problem) => problems.push(problem),
+        }
+    }
     for folder in &languages {
         match property_list(&folder.join("InfoPlist.strings")) {
             Ok(strings) => {
