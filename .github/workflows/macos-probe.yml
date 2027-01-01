@@ -2727,6 +2727,7 @@ jobs:
     steps:
       # The program is written here and not in a file of its own: a file below xtask/ would start the whole Rust workflow.
       - name: Build the program and its bundles
+        id: build
         shell: bash
         run: |
           mkdir -p "$OUT" "$RUNNER_TEMP/apps"
@@ -2959,7 +2960,9 @@ jobs:
               step("disclaim") { unsafeBitCast(found, to: Disclaim.self)(&attributes, 1) }
             }
             var child = pid_t(0)
-            let arguments: [UnsafeMutablePointer<CChar>?] = [path, "unit-mpv", result + ".child"].map { strdup($0) } + [nil]
+            let words: [String] = [path, "unit-mpv", result + ".child"]
+            var arguments: [UnsafeMutablePointer<CChar>?] = words.map { (word: String) -> UnsafeMutablePointer<CChar>? in strdup(word) }
+            arguments.append(nil)
             step("spawn") { posix_spawn(&child, path, nil, &attributes, arguments, environ) }
             var status: Int32 = 0
             waitpid(child, &status, 0)
@@ -3004,7 +3007,7 @@ jobs:
           done
           for app in *.app; do codesign --force --sign - "$app"; done
       - name: Play in every way
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         run: |
           # Every command may fail; what it gave is printed.
