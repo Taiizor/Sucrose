@@ -1009,7 +1009,7 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-73: Names come from the macOS 15 version of Apple's Desktop & Dock page, because the current version renames the setting the English note names
 - [Phase 06]: 06-73: The Japanese word rule of the Portal's tests takes 画面共有 out before it looks for 画面, as it already does for the Windows names of two screens
 - [Phase 06]: 06-74: System Audio Recording Only stays English inside the language's quotation marks: none of the Apple pages read names that list, in any language
-- [Phase 06]: 06-74: The Turkish Input Monitoring note writes Sucrose'nin where macOS's question writes Sucrose'un: the Portal's tests require the legacy inflection in Portal texts
+- [Phase 06]: 06-74: The Turkish texts write Sucrose'nin, the inflection of the C# app's Turkish texts that the Portal's tests require; macOS's three questions follow (d91a8f77)
 - [Phase 06]: 06-74: The Turkish review list holds only the 14 keys of this round; the older Turkish texts the maintainer approved stay unmarked
 
 ### Pending Todos
