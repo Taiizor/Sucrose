@@ -5,7 +5,15 @@
 //!
 //! [`Platform::look_at_local_network`]: crate::Platform::look_at_local_network
 
-use std::time::{Duration, Instant};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr},
+    time::{Duration, Instant},
+};
+
+/// The one connection and what macOS says of it.
+#[cfg(target_os = "macos")]
+#[path = "os_macos/local_network.rs"]
+mod connection;
 
 /// How long macOS's answer "local network denied" has to last before it is believed (D-65 (8)).
 pub const SECOND_LOOK: Duration = Duration::from_secs(20);
@@ -13,8 +21,79 @@ pub const SECOND_LOOK: Duration = Duration::from_secs(20);
 /// The host and the port of `address` when it is a `http` or `https` address of a device in the home network, else
 /// `None`.
 pub fn lan_target(address: &str) -> Option<(String, u16)> {
-    let _ = address;
-    None
+    let (scheme, rest) = address.split_once("://")?;
+    let default = if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else {
+        return None;
+    };
+    // The engines read a backslash of such an address as a slash.
+    let authority = rest.split(['/', '\\', '?', '#']).next()?;
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
+        let (inside, after) = literal.split_once(']')?;
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':')?),
+        };
+        (home_ipv6(inside)?, port)
+    } else {
+        let (name, port) = authority
+            .split_once(':')
+            .map_or((authority, None), |(name, port)| (name, Some(port)));
+        (home_name(name)?, port)
+    };
+    let port = match port {
+        None | Some("") => default,
+        Some(digits) if digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+            digits.parse().ok().filter(|port| *port != 0)?
+        }
+        Some(_) => return None,
+    };
+    Some((host, port))
+}
+
+/// The host of the text between the brackets of an address, when it is a unique local or a link local one. A zone
+/// (`%25en0`) stays with it.
+fn home_ipv6(inside: &str) -> Option<String> {
+    let (address, zone) = match inside.split_once('%') {
+        Some((address, zone)) => (address, Some(zone.strip_prefix("25").unwrap_or(zone))),
+        None => (inside, None),
+    };
+    let parsed: Ipv6Addr = address.parse().ok()?;
+    let home =
+        parsed.is_unique_local() || parsed.is_unicast_link_local() || parsed.to_ipv4_mapped().is_some_and(home_ipv4);
+    home.then(|| zone.map_or_else(|| address.to_owned(), |zone| format!("{address}%{zone}")))
+}
+
+/// The private ranges (10/8, 172.16/12, 192.168/16) and the link local one (169.254/16).
+fn home_ipv4(address: Ipv4Addr) -> bool {
+    address.is_private() || address.is_link_local()
+}
+
+/// The host of `name` when it is a private IPv4 address, a name ending in `.local` or a name without a dot, in lower
+/// case and without a dot at its end.
+fn home_name(name: &str) -> Option<String> {
+    let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+    let plain = |label: &str| !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    if !name.split('.').all(plain) {
+        return None;
+    }
+    if let Ok(address) = name.parse::<Ipv4Addr>() {
+        return home_ipv4(address).then_some(name);
+    }
+    // A browser reads a name whose last part is a number as an IPv4 address written another way.
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let number = last.bytes().all(|byte| byte.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    if number || name == "localhost" || name.ends_with(".localhost") {
+        return None;
+    }
+    (!name.contains('.') || name.ends_with(".local")).then_some(name)
 }
 
 /// What the network said about the one connection.
@@ -32,9 +111,16 @@ pub enum Sign {
     Unknown,
 }
 
-/// [`Platform::look_at_local_network`](crate::Platform::look_at_local_network): nothing is looked at yet.
+/// [`Platform::look_at_local_network`](crate::Platform::look_at_local_network): macOS is looked at, and everywhere
+/// else `done` gets a no at once.
 pub(crate) fn look(host: &str, port: u16, done: Box<dyn FnOnce(bool) + Send>) {
-    let _ = (host, port, done);
+    #[cfg(target_os = "macos")]
+    connection::look(host, port, done);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (host, port);
+        done(false);
+    }
 }
 
 /// What follows a [`Sign`].
@@ -61,8 +147,25 @@ pub struct BlockWatch {
 impl BlockWatch {
     /// What follows `sign`, seen at `now`.
     pub fn see(&mut self, sign: Sign, now: Instant) -> Next {
-        let _ = (sign, now, self.first, self.answered);
-        Next::Wait
+        if self.answered {
+            return Next::Wait;
+        }
+        match (sign, self.first) {
+            (Sign::Denied, None) => {
+                self.first = Some(now);
+                Next::LookAgain(SECOND_LOOK)
+            }
+            (Sign::Denied, Some(first)) if now.saturating_duration_since(first) < SECOND_LOOK => Next::Wait,
+            _ => {
+                self.answered = true;
+                // "Denied" reaches this only when it has lasted.
+                if sign == Sign::Denied {
+                    Next::Blocked
+                } else {
+                    Next::NotBlocked
+                }
+            }
+        }
     }
 
     /// Whether the network has said "denied" already: then the second look decides and no time limit does.
@@ -73,7 +176,7 @@ impl BlockWatch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{BlockWatch, Next, SECOND_LOOK, Sign, lan_target};
     use std::time::{Duration, Instant};
 
@@ -244,8 +347,81 @@ mod tests {
 
     /// The number of the enumerator `name` in the text of a C header: the number written for it, or one more than the
     /// one before it. Also read by the macOS test that compares a number written by hand with the header of the SDK.
-    pub(super) fn enumerator(header: &str, name: &str) -> Option<i64> {
-        let _ = (header, name);
+    pub(crate) fn enumerator(header: &str, name: &str) -> Option<i64> {
+        let code = without_comments(header);
+        let whole = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let at = code
+            .match_indices(name)
+            .map(|(at, _)| at)
+            .find(|at| !code[..*at].ends_with(whole) && !code[at + name.len()..].starts_with(whole))?;
+        let open = code[..at].rfind('{')?;
+        let close = at + code[at..].find('}')?;
+        let mut next = 0;
+        for item in items(&code[open + 1..close]) {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let value = match item.split_once('=') {
+                Some((_, written)) => number(written.trim())?,
+                None => next,
+            };
+            if item.split(|c| !whole(c)).next() == Some(name) {
+                return Some(value);
+            }
+            next = value + 1;
+        }
         None
+    }
+
+    /// `code` without its comments and its lines of the preprocessor.
+    fn without_comments(code: &str) -> String {
+        let mut kept = String::new();
+        let mut rest = code;
+        while let Some(at) = rest.find('/') {
+            let (before, from) = rest.split_at(at);
+            kept.push_str(before);
+            if let Some(comment) = from.strip_prefix("/*") {
+                rest = comment.split_once("*/").map_or("", |(_, after)| after);
+                kept.push(' ');
+            } else if from.starts_with("//") {
+                rest = from.find('\n').map_or("", |end| &from[end..]);
+            } else {
+                kept.push('/');
+                rest = &from[1..];
+            }
+        }
+        kept.push_str(rest);
+        kept.lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The parts of the body of an enum, split at the commas that stand in no parentheses.
+    fn items(body: &str) -> Vec<&str> {
+        let (mut items, mut depth, mut start) = (Vec::new(), 0_usize, 0);
+        for (at, c) in body.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    items.push(&body[start..at]);
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        items.push(&body[start..]);
+        items
+    }
+
+    /// A number as a C header writes it, in base ten or sixteen.
+    fn number(written: &str) -> Option<i64> {
+        let digits = written.split_whitespace().next()?;
+        match digits.strip_prefix("0x") {
+            Some(hex) => i64::from_str_radix(hex, 16).ok(),
+            None => digits.parse().ok(),
+        }
     }
 }

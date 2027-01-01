@@ -124,7 +124,8 @@ impl ToastAction {
 }
 
 /// Shows a warning toast (UI-SPEC E3): 12 s, with the close button and its actions (Install or Repair, or the
-/// filled "Use mpv for Videos", then the snooze) that each run their handler and close the toast.
+/// filled "Use mpv for Videos", then the snooze) that each run their handler and close the toast. An empty `title`
+/// leaves the toast with its sentence alone.
 pub fn show_warning(
     title: impl Into<SharedString>,
     body: impl Into<SharedString>,
@@ -132,31 +133,34 @@ pub fn show_warning(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let note = Notification::warning(body.into())
-        .title(title.into())
-        .content(move |_, _, cx| {
-            let buttons = actions.iter().enumerate().map(|(index, action)| {
-                let run = action.run.clone();
-                let button = Button::new(("toast-action", index));
-                let button = if action.primary {
-                    button.primary()
-                } else {
-                    button.ghost()
-                };
-                let button =
-                    button
-                        .small()
-                        .label(action.label.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            run(window, cx);
-                            this.dismiss(window, cx);
-                        }));
-                div()
-                    .debug_selector(move || format!("toast-action-{index}"))
-                    .child(button)
-            });
-            theme::row().mt_2().gap_2().children(buttons).into_any_element()
+    let title = title.into();
+    let mut note = Notification::warning(body.into());
+    if !title.is_empty() {
+        note = note.title(title);
+    }
+    let note = note.content(move |_, _, cx| {
+        let buttons = actions.iter().enumerate().map(|(index, action)| {
+            let run = action.run.clone();
+            let button = Button::new(("toast-action", index));
+            let button = if action.primary {
+                button.primary()
+            } else {
+                button.ghost()
+            };
+            let button =
+                button
+                    .small()
+                    .label(action.label.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        run(window, cx);
+                        this.dismiss(window, cx);
+                    }));
+            div()
+                .debug_selector(move || format!("toast-action-{index}"))
+                .child(button)
         });
+        theme::row().mt_2().gap_2().children(buttons).into_any_element()
+    });
     show(Kind::Warning, note, window, cx);
 }
 

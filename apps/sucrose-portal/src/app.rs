@@ -1311,7 +1311,23 @@ impl PortalApp {
                     self.permissions = Some(view);
                     cx.notify();
                 }
-                PortalEvent::LocalNetworkBlocked => {}
+                // macOS keeps the wallpaper from a device of the home network (06-71, D-18): one warning with the way
+                // to the switch. Sucrose asked macOS nothing; the question came with the wallpaper itself.
+                PortalEvent::LocalNetworkBlocked => {
+                    let app = cx.weak_entity();
+                    let open = toast::ToastAction::new(tr("Portal.Permission.OpenSettings"), move |_, cx| {
+                        let _ = app.update(cx, |app, cx| {
+                            app.general
+                                .update(cx, |page, cx| page.open_settings_pane(SettingsPane::LocalNetwork, cx));
+                        });
+                    });
+                    // A Portal that connects later is told with its Welcome, so this can be among the events applied
+                    // inside the constructor, where the window has no Root for the toast yet.
+                    cx.defer_in(window, move |_, window, cx| {
+                        let text = tr("Portal.Permission.LocalNetwork.Denied");
+                        toast::show_warning("", text, vec![open], window, cx);
+                    });
+                }
                 // Where cycling is (SVC-01, D-21): the Wallpaper Cycling dialog counts down from it.
                 PortalEvent::Cycling(view) => {
                     tracing::debug!(

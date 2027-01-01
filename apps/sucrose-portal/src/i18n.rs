@@ -527,6 +527,8 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Permission.Accessibility.Grant",
     "Portal.Permission.Accessibility.On",
     "Portal.Permission.RevealDesktop.Info",
+    // 06-71
+    "Portal.Permission.LocalNetwork.Denied",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",

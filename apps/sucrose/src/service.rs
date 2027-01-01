@@ -188,6 +188,8 @@ enum Event {
         /// ([`answers_written`]).
         written: Receiver<()>,
     },
+    /// A look at a wallpaper's home network address ended (06-71); it names the look, never the address.
+    LocalNetwork { look: u64, blocked: bool },
     /// The library-ops worker finished a maintenance run.
     LibraryOps(LibraryDone),
     /// The library-ops worker finished a step of the library move.
@@ -3248,6 +3250,8 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
     let mut looks = Looks::default();
     let mut keys = KeyboardAsk::default();
     let mut last_method = None;
+    // The wallpapers of a home network address that were looked at for a block (D-65 (8)); empty while none runs.
+    let mut local_looks = LocalNetworkLooks::default();
     follow_method(
         &mut keys,
         &mut looks,
@@ -3416,6 +3420,23 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                             );
                             continue;
                         };
+                        // The wallpaper has started, or failed to: only now is its own home network address looked
+                        // at, so that macOS's question comes from the wallpaper and never ahead of it (D-65 (8)).
+                        if has_permissions
+                            && !quitting
+                            && matches!(message, ToService::Playing | ToService::Failed { .. })
+                            && let Some(job) = fleet.job_of_slot(slot)
+                            && let Some((look, host, port)) = local_looks.started(slot, pid, &job.source)
+                        {
+                            let notifier = notifier.clone();
+                            platform.look_at_local_network(
+                                &host,
+                                port,
+                                Box::new(move |blocked| {
+                                    notifier.send(Event::LocalNetwork { look, blocked });
+                                }),
+                            );
+                        }
                         if effect.first_frame && fleet.playing.insert(slot) && !quitting {
                             // Its first frame is shown: only now can it be the master clock.
                             tracing::debug!(slot, "a renderer shows its first frame");
@@ -3580,6 +3601,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 last_engines = None;
                                 last_notices = NoticesView::default();
                                 last_permissions = None;
+                                local_looks.greet(&mut portals);
                                 looks.want();
                                 last_cycling = None;
                                 portal_spawned = None;
@@ -4918,6 +4940,10 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                         }
                     }
                     Event::PermissionAnswered => looks.want(),
+                    Event::LocalNetwork { look, blocked } => {
+                        tracing::info!("local network: blocked={blocked}");
+                        local_looks.answered(look, blocked, &mut portals);
+                    }
                     Event::SoundOthers(playing) => {
                         sound.set_others(playing);
                         sync_sound(&sound, &mut fleet, &renderers);
@@ -5441,6 +5467,15 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                 }
             }
             publish_notices(&mut portals, &mut last_notices, notices.view());
+            // A wallpaper that changed or ended takes what was found about its address with it.
+            if !local_looks.is_empty() {
+                let running = supervisor.pids();
+                local_looks.retain(|slot, pid| {
+                    (running.get(&pid) == Some(&slot) && fleet.slot_assigned(slot))
+                        .then(|| fleet.job_of_slot(slot).map(|job| job.source.as_str()))
+                        .flatten()
+                });
+            }
             // The select, a restore and a reset all pass here: a changed Interaction Method wants a look (D-11).
             let method = host.settings().engine.input_type;
             follow_method(&mut keys, &mut looks, &mut last_method, method);
@@ -9619,32 +9654,95 @@ fn publish_permissions(
     true
 }
 
-/// The wallpapers of a home network address that were looked at for a block of macOS (06-71, D-65 (8)).
+/// The wallpapers of a home network address that were looked at for a block of macOS (06-71, D-65 (8)): one look for a
+/// start, told once, and told again to a Portal that connects while the same wallpaper runs. It is empty while no such
+/// wallpaper runs, and it names no address in a log.
 #[derive(Debug, Default)]
 struct LocalNetworkLooks {
+    /// The number of the last look.
     last: u64,
+    /// The start that was looked at, by slot.
+    starts: BTreeMap<u8, LocalNetworkStart>,
+}
+
+/// One started wallpaper with a home network address.
+#[derive(Debug)]
+struct LocalNetworkStart {
+    /// The renderer that started it.
+    pid: u32,
+    /// The host and port of its address.
+    target: (String, u16),
+    /// The look that answers for it.
+    look: u64,
+    /// What macOS said; `None` while the look is out.
+    blocked: Option<bool>,
 }
 
 impl LocalNetworkLooks {
+    /// Renderer `pid` of `slot` shows, or failed to show, the wallpaper at `source`. Returns the number of a look and
+    /// the host and port to look at, when `source` is in the home network and this start was not looked at. Renderers
+    /// that start the same address together share one look.
     fn started(&mut self, slot: u8, pid: u32, source: &str) -> Option<(u64, String, u16)> {
-        let _ = (slot, pid, source, self.last);
-        None
+        let target = sucrose_platform::local_net::lan_target(source)?;
+        if self
+            .starts
+            .get(&slot)
+            .is_some_and(|start| start.pid == pid && start.target == target)
+        {
+            return None;
+        }
+        self.starts.remove(&slot);
+        let shared = self
+            .starts
+            .values()
+            .find(|start| start.target == target && start.blocked.is_none())
+            .map(|start| start.look);
+        let look = shared.unwrap_or_else(|| {
+            self.last += 1;
+            self.last
+        });
+        let start = LocalNetworkStart {
+            pid,
+            target: target.clone(),
+            look,
+            blocked: None,
+        };
+        self.starts.insert(slot, start);
+        shared.is_none().then_some((look, target.0, target.1))
     }
 
+    /// The look `look` ended. A block is told to the Portal when a wallpaper it was for still runs.
     fn answered(&mut self, look: u64, blocked: bool, portals: &mut PortalRegistry) {
-        let _ = (look, blocked, portals);
+        let mut runs = false;
+        for start in self.starts.values_mut() {
+            if start.look == look && start.blocked.is_none() {
+                start.blocked = Some(blocked);
+                runs = true;
+            }
+        }
+        if blocked && runs {
+            portals.send(PortalEvent::LocalNetworkBlocked);
+        }
     }
 
+    /// Tells a Portal that has just registered what holds.
     fn greet(&self, portals: &mut PortalRegistry) {
-        let _ = portals;
+        if self.starts.values().any(|start| start.blocked == Some(true)) {
+            portals.send(PortalEvent::LocalNetworkBlocked);
+        }
     }
 
+    /// Forgets what no longer runs: `source_of` names what renderer `pid` of `slot` plays now, if it plays.
     fn retain<'a>(&mut self, source_of: impl Fn(u8, u32) -> Option<&'a str>) {
-        let _ = source_of;
+        self.starts.retain(|slot, start| {
+            source_of(*slot, start.pid)
+                .and_then(sucrose_platform::local_net::lan_target)
+                .is_some_and(|target| target == start.target)
+        });
     }
 
     fn is_empty(&self) -> bool {
-        true
+        self.starts.is_empty()
     }
 }
 
@@ -18540,7 +18638,7 @@ mod tests {
         assert!(looks.is_empty());
         let (mut after, written) = registry_with_a_portal();
         looks.greet(&mut after);
-        assert_eq!(written_to(&written, 1), [welcome.clone()]);
+        assert_eq!(written_to(&written, 1), std::slice::from_ref(&welcome));
 
         // A new start is looked at again. An answer for a wallpaper that is gone tells nobody, as "not blocked" does.
         let (mut portals, written) = registry_with_a_portal();
@@ -18550,7 +18648,7 @@ mod tests {
         let (open, ..) = looks.started(0, 21, PANEL).expect("another start");
         looks.answered(open, false, &mut portals);
         looks.greet(&mut portals);
-        assert_eq!(written_to(&written, 1), [welcome.clone()]);
+        assert_eq!(written_to(&written, 1), std::slice::from_ref(&welcome));
 
         // The renderer of a slot that starts again is looked at again, whatever was said before.
         let (again, ..) = looks.started(0, 22, PANEL).expect("the renderer started again");

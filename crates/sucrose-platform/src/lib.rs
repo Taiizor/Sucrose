@@ -268,7 +268,12 @@ impl SettingsPane {
                 "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility"
             }
             Self::DesktopAndDock => "x-apple.systempreferences:com.apple.Desktop-Settings.extension",
-            Self::LocalNetwork | Self::FilesAndFolders => "",
+            Self::LocalNetwork => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocalNetwork"
+            }
+            Self::FilesAndFolders => {
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_FilesAndFolders"
+            }
         }
     }
 
