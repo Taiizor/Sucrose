@@ -442,14 +442,14 @@ No stop is met: stop M (d_mouse_free has events on every image), stop S (d_wk_sc
 
 CI run 53189167584 (push 6, run 1) was the first with a usage text for the microphone in `Sucrose.app`. On both Intel images macOS then asked for the microphone while a Video wallpaper with sound played in mpv and no page asked for anything, and from then on no program of the Mac could open its sound output, `afplay` among them, until the end of the job. These images have one sound device, with an output and an input. The arm64 images have a device for each and showed nothing.
 
-Six probe runs followed (job `sound_output`, small programs in bundles of their own; macos-15-intel and macos-26-intel agree in all of them). "Asks" means that macOS's log names the question (`AUTHREQ_PROMPTING`, `kTCCServiceMicrophone`) and that `afplay`, started meanwhile, stood still.
+Six probe runs followed (job `sound_output`, small programs in bundles of their own; macos-15-intel and macos-26-intel agree, but for the one row that says otherwise). "Asks" means that macOS's log names the question (`AUTHREQ_PROMPTING`, `kTCCServiceMicrophone`) and that `afplay`, started meanwhile, stood still.
 
 | Run | What played or asked | Result |
 |-----|----------------------|--------|
 | 53203555317 | no usage text, a unit opened as mpv does | plays, no question |
-| 53203555317 | usage text, never answered: an output unit as in mpv, as in libVLC, with the input switched off by name, an audio queue, AVPlayer, AVSampleBufferAudioRenderer, an IO procedure, the same with its input streams off | asks, each of them, before the first sound; the call itself stands still (macos-26-intel was read for the first five) |
+| 53203555317 | usage text, never answered: an output unit as in mpv, as in libVLC, with the input switched off by name, an audio queue, AVPlayer, AVSampleBufferAudioRenderer, an IO procedure, the same with its input streams off | asks, each of them, before the first sound; the call itself stands still |
 | 53203555317 | usage text, sound of a page in WKWebView | plays, no question |
-| 53203555317 | usage text, the microphone refused or allowed before | plays, no question |
+| 53203555317 | usage text, the microphone refused or allowed before | plays, no question (macos-15-intel; on macos-26-intel the Mac's sound had not come back from the questions before, so these two said nothing there) |
 | 53205498749 | `kAudioHardwarePropertyProcessInputMute` set first; a private aggregate device with no input channel of its part | asks |
 | 53205498749 | the bundle under the hardened runtime, without `com.apple.security.device.audio-input` | plays, no question; asking for the microphone is refused at once, without a question |
 | 53205498749 | the same with the entitlement | asks |
