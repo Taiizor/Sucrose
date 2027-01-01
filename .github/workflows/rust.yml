@@ -933,7 +933,7 @@ jobs:
             mkdir -p "$folder"
             cp -R "$log" "$folder/" || true
           done
-          cp target/macos-player-tests.log target/macos-engines/ || true
+          cp target/macos-player-tests.log target/macos-page-test.log target/macos-engines/ || true
           # Whether the display was on and showed the desktop while the pictures were taken: the programs of macOS that started
           # in the last two hours (run for, started, process, parent), the windows on screen, the front one first, the Spaces
           # as the Dock keeps them and what the programs that manage the screen logged about them. Every part is bounded;
