@@ -2572,6 +2572,8 @@ pub enum MoveRefusal {
     Same,
     /// The destination does not exist.
     Missing,
+    /// macOS keeps the destination from Sucrose (06-71, D-18): nothing was moved, or everything was put back.
+    Denied,
 }
 
 /// Memory use of the Sucrose processes, in bytes.
@@ -3771,7 +3773,9 @@ mod tests {
             MoveRefusal::Busy,
             MoveRefusal::Same,
             MoveRefusal::Missing,
+            MoveRefusal::Denied,
         ];
+        assert_eq!(index(&MoveRefusal::Denied), 6, "the seventh");
         for (expected, refusal) in refusals.iter().enumerate() {
             assert_eq!(usize::from(index(refusal)), expected, "{refusal:?}");
         }

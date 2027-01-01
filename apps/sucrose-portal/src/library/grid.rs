@@ -126,6 +126,16 @@ pub fn load_error(
     )
 }
 
+/// macOS didn't let Sucrose open the library folder.
+pub fn folder_refused_error(
+    on_reload: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_change_location: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let _ = (on_reload, on_settings, on_change_location);
+    div().into_any_element()
+}
+
 /// How the cards of a page are placed.
 pub(crate) struct Plan {
     pub(crate) columns: usize,
@@ -317,15 +327,84 @@ mod tests {
         assert_eq!(library_state(false, 1, "sea", 1), LibraryState::Grid);
     }
 
+    /// A window root that shows the page of a refused folder and notes which of its buttons were pressed.
+    struct RefusedHost {
+        pressed: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for RefusedHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let note = |name: &'static str| {
+                let pressed = self.pressed.clone();
+                move |_: &ClickEvent, _: &mut Window, _: &mut App| pressed.borrow_mut().push(name)
+            };
+            div()
+                .size_full()
+                .child(folder_refused_error(note("reload"), note("settings"), note("location")))
+        }
+    }
+
+    /// macOS keeping the library folder from Sucrose has its own page: the reason, Reload Library, Open System Settings
+    /// and Change Library Location, which wrap below each other in a narrow window (06-71, D-18).
+    #[gpui_kit::test]
+    fn a_refused_library_folder_has_its_own_page_with_three_buttons(cx: &mut TestAppContext) {
+        const BUTTONS: [&str; 3] = [
+            "library-reload",
+            "library-open-settings",
+            "library-change-location-button",
+        ];
+        cx.update(gpui_kit::init);
+        let pressed: Rc<RefCell<Vec<&'static str>>> = Rc::default();
+        let host = pressed.clone();
+        crate::i18n::test_log::start();
+        let (_, window) = cx.add_window_view(move |_, _| RefusedHost { pressed: host });
+        window.simulate_resize(size(px(1000.), px(600.)));
+        draw(window);
+        let drawn: Vec<String> = crate::i18n::test_log::take().into_iter().map(|(key, _)| key).collect();
+        for key in [
+            "Portal.LibraryPage.LoadError.Title",
+            "Portal.Permission.Folders.Denied",
+            "Portal.Permission.Folders.Reload",
+            "Portal.Permission.OpenSettings",
+            "Portal.LibraryPage.ChangeLocation",
+        ] {
+            assert!(drawn.iter().any(|drawn| drawn == key), "{key}: {drawn:?}");
+        }
+        assert!(!drawn.iter().any(|drawn| drawn == "Portal.LibraryPage.LoadError.Body"));
+
+        for name in BUTTONS {
+            let at = bounds(window, name).center();
+            window.simulate_click(at, Modifiers::none());
+            draw(window);
+        }
+        assert_eq!(*pressed.borrow(), ["reload", "settings", "location"]);
+
+        window.simulate_resize(size(px(320.), px(600.)));
+        draw(window);
+        let [reload, settings, location] = BUTTONS.map(|name| bounds(window, name));
+        for button in [reload, settings, location] {
+            assert!(button.left() >= px(0.) && button.right() <= px(320.), "{button:?}");
+        }
+        assert!(
+            reload.bottom() <= location.top(),
+            "the buttons wrap: {reload:?} {location:?}"
+        );
+    }
+
     // Not `use super::*`: the crate root glob-imports GPUI, whose `test` macro would shadow the built-in attribute.
-    use super::{ScrollRead, layout, read, scroll_area, visible_rows};
+    use super::{ScrollRead, folder_refused_error, layout, read, scroll_area, visible_rows};
     use gpui_kit::component::v_flex;
+    use gpui_kit::{App, ClickEvent};
     use gpui_kit::{
         Bounds, Context, Entity, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _, Pixels, Render,
         ScrollDelta, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, Styled as _, TestAppContext,
         VisualTestContext, Window, div, point, px, size,
     };
-    use std::{cell::Cell, ops::Range, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        ops::Range,
+        rc::Rc,
+    };
 
     /// A window root that shows `rows` rows of 100 px (the first one clickable, the last one tagged `last-row`) in
     /// `scroll_area`.

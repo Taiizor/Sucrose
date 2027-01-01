@@ -138,6 +138,8 @@ pub enum LocationProblem {
     Missing,
     /// Another move or a theme change is still running.
     Busy,
+    /// macOS keeps the folder from Sucrose (06-71, D-18).
+    Denied,
 }
 
 impl LocationProblem {
@@ -149,6 +151,7 @@ impl LocationProblem {
             Self::Nested => "Portal.GeneralSettingPage.PrivateLibrary.Nested",
             Self::Missing => "Portal.GeneralSettingPage.PrivateLibrary.Missing",
             Self::Busy => "Portal.GeneralSettingPage.PrivateLibrary.Busy",
+            Self::Denied => "Portal.GeneralSettingPage.PrivateLibrary.NoAccess",
         }
     }
 }
@@ -166,6 +169,17 @@ pub enum Picked {
 /// on the folder must be empty (legacy); either way a file must be creatable in it. It does file I/O, so it runs on the
 /// background executor.
 pub fn precheck_destination(current: &Path, destination: &Path, move_on: bool) -> Result<Picked, LocationProblem> {
+    precheck_with(current, destination, move_on, sucrose_platform::folder_refused)
+}
+
+/// [`precheck_destination`] with the rule about a folder the OS keeps from Sucrose given.
+fn precheck_with(
+    current: &Path,
+    destination: &Path,
+    move_on: bool,
+    refused: fn(&std::io::Error) -> bool,
+) -> Result<Picked, LocationProblem> {
+    let _ = refused;
     if !destination.is_dir() {
         return Err(LocationProblem::Missing);
     }
@@ -213,6 +227,7 @@ pub fn move_effect(outcome: &MoveOutcome) -> MoveEffect {
             MoveRefusal::Missing => MoveEffect::Note(LocationProblem::Missing),
             // The picked folder is the library in use: nothing changes, nothing to say.
             MoveRefusal::Same => MoveEffect::Nothing,
+            MoveRefusal::Denied => MoveEffect::Nothing,
         },
         MoveOutcome::Failed { .. } => MoveEffect::Failed,
     }
@@ -1738,17 +1753,17 @@ mod tests {
     }
 
     /// A scratch folder of its own under the OS temp folder, removed when the test ends.
-    struct Scratch(std::path::PathBuf);
+    pub(super) struct Scratch(std::path::PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Self {
+        pub(super) fn new(name: &str) -> Self {
             let dir = std::env::temp_dir().join(format!("sucrose-portal-general-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("the scratch folder can be created");
             Self(dir)
         }
 
-        fn folder(&self, name: &str) -> std::path::PathBuf {
+        pub(super) fn folder(&self, name: &str) -> std::path::PathBuf {
             let dir = self.0.join(name);
             std::fs::create_dir_all(&dir).expect("the folder can be created");
             dir
@@ -2366,15 +2381,16 @@ mod tests {
 mod sound_tests {
     use gpui_kit::{AppContext as _, TestAppContext};
     use sucrose_ipc::portal::{
-        PermissionCause, PermissionsView, PortalRequest, PortalSettings, SettingChange, SoundView, StartupInfo,
-        StartupMode, StartupRefusal,
+        MoveOutcome, MoveRefusal, PermissionCause, PermissionsView, PortalRequest, PortalSettings, SettingChange,
+        SoundView, StartupInfo, StartupMode, StartupRefusal,
     };
 
     use gpui_kit::component::{WindowExt as _, select::SelectEvent};
     use sucrose_platform::{PlatformError, SettingsPane};
 
     use super::{
-        GROUP_TITLES, GeneralPage, IconName, SliderEvent, background_note_shown, notify_keys, startup_note, volume_icon,
+        GROUP_TITLES, GeneralPage, IconName, LocationProblem, MoveEffect, SliderEvent, background_note_shown,
+        move_effect, notify_keys, precheck_with, startup_note, tests::Scratch, volume_icon,
     };
     use crate::{
         background::BackgroundImage, banner::permission_text, i18n::tr, ipc::ServiceLink, settings::row::NoteButton,
@@ -3458,5 +3474,57 @@ mod sound_tests {
         window.run_until_parked();
         assert!(requests(&queue).is_empty());
         assert_eq!(shown(&page, window), Some(StartupMode::Normal));
+    }
+
+    /// A folder macOS keeps from Sucrose has its own line under the row, from the service's answer and from the
+    /// Portal's own look at the picked folder (06-71, D-18).
+    #[gpui_kit::test]
+    fn the_refused_folder_has_its_line_under_the_row(cx: &mut TestAppContext) {
+        const LINE: &str =
+            "macOS didn't let Sucrose use that folder. Allow it in System Settings, or choose another folder.";
+        assert_eq!(
+            move_effect(&MoveOutcome::Refused(MoveRefusal::Denied)),
+            MoveEffect::Note(LocationProblem::Denied)
+        );
+        assert_eq!(&*crate::i18n::tr(LocationProblem::Denied.text_key()), LINE);
+
+        // The write test of a picked folder fails: a folder stands where its file would go.
+        let scratch = Scratch::new("refused");
+        let current = scratch.folder("Library");
+        let picked = scratch.folder("Picked");
+        std::fs::create_dir_all(picked.join(format!(".sucrose-write-test-{}", std::process::id())))
+            .expect("the folder can be created");
+        assert_eq!(
+            precheck_with(&current, &picked, false, |_| true),
+            Err(LocationProblem::Denied)
+        );
+        assert_eq!(
+            precheck_with(&current, &picked, false, |_| false),
+            Err(LocationProblem::NoAccess)
+        );
+
+        // Both ways end in the line under the row.
+        let (page, window, _queue) = page(cx, &settings(), true);
+        let shown = |window: &mut gpui_kit::VisualTestContext| {
+            crate::i18n::test_log::start();
+            window.run_until_parked();
+            window.update(|window, cx| window.draw(cx).clear(cx));
+            crate::i18n::test_log::take()
+                .into_iter()
+                .any(|(key, _)| key == "Portal.Permission.Folders.MoveDenied")
+        };
+        assert!(!shown(window));
+        page.update_in(window, |page, window, cx| {
+            let _ = page.on_move_result(&MoveOutcome::Refused(MoveRefusal::Denied), window, cx);
+        });
+        assert!(shown(window), "the service's answer");
+        page.update_in(window, |page, _, cx| {
+            page.location_note = None;
+            cx.notify();
+        });
+        page.update_in(window, |page, window, cx| {
+            page.on_picked(Err(LocationProblem::Denied), true, window, cx);
+        });
+        assert!(shown(window), "the Portal's own check");
     }
 }

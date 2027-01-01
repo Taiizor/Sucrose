@@ -1624,9 +1624,9 @@ mod tests {
         theme::WallpaperType,
     };
     use sucrose_ipc::portal::{
-        DisplayView, EngineReportView, FallbackCauseView, FallbackView, NoticesView, PermissionCause, PermissionsView,
-        PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState, RuntimeState, ServiceNoticeView,
-        SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
+        DisplayView, EngineReportView, FallbackCauseView, FallbackView, MaintainReport, NoticesView, PermissionCause,
+        PermissionsView, PortalEvent, PortalPage, PortalRequest, PortalSettings, RuleState, RuntimeState,
+        ServiceNoticeView, SettingChange, StartupInfo, StartupMode, UpdateStage, UpdateView,
     };
     use sucrose_platform::{PlatformError, SettingsPane};
 
@@ -2696,6 +2696,60 @@ mod tests {
 
     /// The panes the permission banner asked for, in the test below alone.
     static BANNER_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// The panes the page of a refused library folder asked for, in the test below alone.
+    static FOLDER_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());
+
+    /// The page of a library folder macOS keeps from Sucrose (06-71, D-18): its buttons open Files and Folders, the
+    /// General page, and scan again.
+    #[gpui_kit::test]
+    fn the_refused_library_page_opens_files_and_folders(cx: &mut TestAppContext) {
+        // A file where the library folder belongs: listing it fails, and the handed-in rule calls that a refusal.
+        let file = std::env::temp_dir().join(format!("sucrose-portal-app-refused-{}", std::process::id()));
+        std::fs::write(&file, b"").expect("the file can be written");
+        let location = file.to_str().expect("a UTF-8 temp path");
+        let (app, window, events, requests) =
+            portal_started_with(vec![LinkEvent::Connected, welcome(location, Vec::new())], cx);
+        let (general, library) = app.read_with(window, |app, _| (app.general.clone(), app.library.clone()));
+        general.update(window, |page, _| {
+            page.set_pane_opener(|pane| {
+                FOLDER_PANES.lock().expect("not poisoned").push(pane);
+                Ok(())
+            });
+        });
+        library.update(window, |view, cx| {
+            view.set_refused_rule(|_| true);
+            view.reload(cx);
+        });
+        events
+            .try_send(LinkEvent::Event(PortalEvent::LibraryMaintained(MaintainReport {
+                showcase_copied: 0,
+                corrupt_moved: 0,
+                corrupt_skipped: 0,
+            })))
+            .expect("the app takes the event");
+        draw(window);
+        let _ = requests.try_iter().count();
+
+        let press = |name: &'static str, window: &mut VisualTestContext| {
+            let at = bounds_of(name, window).center();
+            window.simulate_click(at, Modifiers::none());
+            draw(window);
+        };
+        press("library-reload", window);
+        press("library-open-settings", window);
+        assert_eq!(
+            *FOLDER_PANES.lock().expect("not poisoned"),
+            [SettingsPane::FilesAndFolders]
+        );
+        assert_eq!(requests.try_iter().count(), 0, "the service is asked nothing");
+        press("library-change-location-button", window);
+        assert_eq!(
+            app.read_with(window, |app, _| app.mode),
+            Mode::Settings(SettingsTab::General)
+        );
+        let _ = std::fs::remove_file(&file);
+    }
 
     /// The panes the toast about the local network asked for, in the test below alone.
     static LAN_PANES: std::sync::Mutex<Vec<SettingsPane>> = std::sync::Mutex::new(Vec::new());

@@ -136,6 +136,8 @@ fn copy_tree_with(from: &Path, to: &Path, copy_file: CopyFile<'_>) -> io::Result
 pub struct MoveFailure {
     /// One sentence for the user and the log; it never holds a path.
     pub reason: String,
+    /// macOS kept the new folder from Sucrose and everything was put back (06-71, D-18).
+    pub refused: bool,
 }
 
 /// What a move did, for the log: entries are the top-level items of the library folder.
@@ -234,13 +236,42 @@ fn remove_file_forced(path: &Path) -> io::Result<()> {
 /// Whether `destination` can take the library of `source`, for a move that carries the content along: the folder
 /// exists, is not the library, not inside it nor around it, is empty and can be written to.
 pub fn check_destination(source: &Path, destination: &Path) -> Result<(), MoveRefusal> {
-    check_with(source, destination, true, &write_probe)
+    check_with(
+        source,
+        destination,
+        true,
+        &listed_empty,
+        &write_probe,
+        sucrose_platform::folder_refused,
+    )
 }
 
 /// The answer of [`check_destination`] for a change that leaves the themes where they are: the folder exists, is not the
 /// library and can be written to; it may hold themes already.
 pub fn check_location(source: &Path, destination: &Path) -> Result<(), MoveRefusal> {
-    check_with(source, destination, false, &write_probe)
+    check_with(
+        source,
+        destination,
+        false,
+        &listed_empty,
+        &write_probe,
+        sucrose_platform::folder_refused,
+    )
+}
+
+/// Whether a folder holds nothing; tests swap it.
+type Listing<'a> = &'a dyn Fn(&Path) -> io::Result<bool>;
+
+/// Whether an error of a file call is the OS keeping the folder from Sucrose; tests hand in macOS's rule.
+type Refused = fn(&io::Error) -> bool;
+
+/// Whether `folder` holds nothing, or why it cannot be listed.
+fn listed_empty(folder: &Path) -> io::Result<bool> {
+    match fs::read_dir(folder)?.next() {
+        None => Ok(true),
+        Some(Ok(_)) => Ok(false),
+        Some(Err(error)) => Err(error),
+    }
 }
 
 /// How a folder is probed for write access; tests swap it.
@@ -253,8 +284,16 @@ fn write_probe(folder: &Path) -> io::Result<()> {
     fs::remove_file(&probe)
 }
 
-/// The checks of [`check_destination`] (`carry`) and [`check_location`] with the write probe given.
-fn check_with(source: &Path, destination: &Path, carry: bool, probe: Probe<'_>) -> Result<(), MoveRefusal> {
+/// The checks of [`check_destination`] (`carry`) and [`check_location`] with the listing, the write probe and the rule
+/// about a refused folder given.
+fn check_with(
+    source: &Path,
+    destination: &Path,
+    carry: bool,
+    list: Listing<'_>,
+    probe: Probe<'_>,
+    refused: Refused,
+) -> Result<(), MoveRefusal> {
     if !destination.is_dir() {
         return Err(MoveRefusal::Missing);
     }
@@ -268,7 +307,8 @@ fn check_with(source: &Path, destination: &Path, carry: bool, probe: Probe<'_>) 
         if target.starts_with(&library) || library.starts_with(&target) {
             return Err(MoveRefusal::Nested);
         }
-        let empty = fs::read_dir(destination).is_ok_and(|mut entries| entries.next().is_none());
+        let _ = refused;
+        let empty = list(destination).unwrap_or(false);
         if !empty {
             return Err(MoveRefusal::NotEmpty);
         }
@@ -283,7 +323,13 @@ fn resolved(path: &Path) -> PathBuf {
 
 /// Moves every top-level entry of `source` into `destination`: renamed when that works, else copied and verified by file
 /// count and size. Nothing in `source` is deleted here. A failure puts everything back before it returns.
-pub fn move_library(source: &Path, destination: &Path, ops: &dyn MoveOps) -> Result<MovePlanDone, MoveFailure> {
+pub fn move_library(
+    source: &Path,
+    destination: &Path,
+    ops: &dyn MoveOps,
+    refused: fn(&io::Error) -> bool,
+) -> Result<MovePlanDone, MoveFailure> {
+    let _ = refused;
     let entries = entries_of(source).map_err(|error| failure("the library folder cannot be read", &error))?;
     let mut done = MovePlanDone {
         source: source.to_path_buf(),
@@ -328,7 +374,7 @@ pub fn move_library(source: &Path, destination: &Path, ops: &dyn MoveOps) -> Res
                 } else {
                     format!("{error}; some of the content could not be put back")
                 };
-                return Err(MoveFailure { reason });
+                return Err(MoveFailure { reason, refused: false });
             }
         }
     }
@@ -362,6 +408,7 @@ fn entries_of(folder: &Path) -> io::Result<Vec<Entry>> {
 fn failure(what: &str, error: &io::Error) -> MoveFailure {
     MoveFailure {
         reason: format!("{what}: {error}"),
+        refused: false,
     }
 }
 
@@ -926,6 +973,10 @@ mod tests {
         fail_rename: Option<std::ops::Range<usize>>,
         /// The copy with this number (0-based) fails after it created part of its destination.
         fail_copy_at: Option<usize>,
+        /// The copy with this number (0-based) fails with this error number, after it created part of its destination.
+        refuse_copy_at: Option<(usize, i32)>,
+        /// Removing an entry fails.
+        fail_remove: bool,
         renames: Cell<usize>,
         copies: Cell<usize>,
     }
@@ -947,10 +998,17 @@ mod tests {
                 fs::create_dir_all(to)?;
                 return Err(io::Error::other("the disk is full"));
             }
+            if let Some((_, number)) = self.refuse_copy_at.filter(|(at, _)| *at == call) {
+                fs::create_dir_all(to)?;
+                return Err(io::Error::from_raw_os_error(number));
+            }
             RealOps.copy_tree(from, to)
         }
 
         fn remove_entry(&self, path: &Path) -> io::Result<()> {
+            if self.fail_remove {
+                return Err(io::Error::other("the entry is in use"));
+            }
             RealOps.remove_entry(path)
         }
     }
@@ -1037,13 +1095,93 @@ mod tests {
         let (library, new) = move_scene(&scratch);
         let denied = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
 
-        assert_eq!(check_with(&library, &new, true, &denied), Err(MoveRefusal::NotWritable));
-        assert_eq!(
-            check_with(&library, &new, false, &denied),
-            Err(MoveRefusal::NotWritable)
-        );
+        for carry in [true, false] {
+            assert_eq!(
+                check_with(&library, &new, carry, &listed_empty, &denied, as_on_macos),
+                Err(MoveRefusal::NotWritable)
+            );
+        }
         assert_eq!(check_destination(&library, &new), Ok(()));
         assert!(names(&new).is_empty(), "the probe leaves nothing behind");
+    }
+
+    /// macOS's own rule for a refused folder, whatever machine runs the test.
+    fn as_on_macos(error: &io::Error) -> bool {
+        sucrose_platform::refused_by_macos("macos", error.raw_os_error())
+    }
+
+    #[test]
+    fn a_move_into_a_refused_folder_says_so_and_changes_nothing() {
+        let scratch = Scratch::new("refused");
+        let (library, new) = move_scene(&scratch);
+        let whole = ["Alpha", "Beta", "Notes", "loose.txt"];
+        // EPERM is macOS keeping the folder from Sucrose; EACCES stays what it was.
+        for (number, listing, writing) in [
+            (1, MoveRefusal::Denied, MoveRefusal::Denied),
+            (13, MoveRefusal::NotEmpty, MoveRefusal::NotWritable),
+        ] {
+            let list = move |_: &Path| -> io::Result<bool> { Err(io::Error::from_raw_os_error(number)) };
+            let refused = check_with(&library, &new, true, &list, &write_probe, as_on_macos);
+            assert_eq!(refused, Err(listing), "the listing, error {number}");
+            let probe = move |_: &Path| Err(io::Error::from_raw_os_error(number));
+            for carry in [true, false] {
+                let refused = check_with(&library, &new, carry, &listed_empty, &probe, as_on_macos);
+                assert_eq!(refused, Err(writing), "the write probe, error {number}");
+            }
+        }
+
+        // In the middle of a copy: two entries have arrived when the third is refused.
+        for (number, refused) in [(1, true), (13, false)] {
+            let ops = TestOps {
+                fail_rename: Some(0..usize::MAX),
+                refuse_copy_at: Some((2, number)),
+                ..TestOps::default()
+            };
+            let failure = move_library(&library, &new, &ops, as_on_macos).expect_err("the third copy fails");
+            assert_eq!(failure.refused, refused, "{}", failure.reason);
+            assert!(
+                failure.reason.contains(&format!("os error {number}")),
+                "{}",
+                failure.reason
+            );
+            assert!(names(&new).is_empty(), "the destination is empty again");
+            assert_eq!(names(&library), whole);
+        }
+    }
+
+    #[test]
+    fn a_refused_move_that_cannot_be_put_back_keeps_its_own_words() {
+        let scratch = Scratch::new("refused-stuck");
+        let (library, new) = move_scene(&scratch);
+        // Two entries are renamed, the third is refused, and no rename works any more.
+        let ops = TestOps {
+            fail_rename: Some(2..usize::MAX),
+            refuse_copy_at: Some((0, 1)),
+            ..TestOps::default()
+        };
+
+        let failure = move_library(&library, &new, &ops, as_on_macos).expect_err("the copy is refused");
+
+        assert!(!failure.refused, "the person must hear that content is missing");
+        assert!(
+            failure.reason.ends_with("; some of the content could not be put back"),
+            "{}",
+            failure.reason
+        );
+        assert_eq!(names(&new), ["Alpha", "Beta"]);
+
+        // Nor when only what the refused copy began cannot be removed.
+        let scratch = Scratch::new("refused-left");
+        let (library, new) = move_scene(&scratch);
+        let ops = TestOps {
+            fail_rename: Some(0..usize::MAX),
+            refuse_copy_at: Some((0, 1)),
+            fail_remove: true,
+            ..TestOps::default()
+        };
+        let failure = move_library(&library, &new, &ops, as_on_macos).expect_err("the copy is refused");
+        assert!(!failure.refused);
+        assert_eq!(names(&new), ["Alpha"]);
     }
 
     #[test]
@@ -1052,7 +1190,7 @@ mod tests {
         let (library, new) = move_scene(&scratch);
         let ops = TestOps::default();
 
-        let done = move_library(&library, &new, &ops).expect("the move succeeds");
+        let done = move_library(&library, &new, &ops, as_on_macos).expect("the move succeeds");
 
         assert_eq!(ops.copies.get(), 0);
         assert_eq!(names(&new), ["Alpha", "Beta", "Notes", "loose.txt"]);
@@ -1076,7 +1214,7 @@ mod tests {
             ..TestOps::default()
         };
 
-        let done = move_library(&library, &new, &ops).expect("the move succeeds");
+        let done = move_library(&library, &new, &ops, as_on_macos).expect("the move succeeds");
 
         assert_eq!(ops.copies.get(), 4);
         assert_eq!(done.stats().renamed, 0);
@@ -1113,7 +1251,7 @@ mod tests {
             ..TestOps::default()
         };
 
-        let failure = move_library(&library, &new, &ops).expect_err("the third copy fails");
+        let failure = move_library(&library, &new, &ops, as_on_macos).expect_err("the third copy fails");
 
         assert!(!failure.reason.is_empty());
         assert!(names(&new).is_empty(), "the destination is empty again");
@@ -1132,7 +1270,7 @@ mod tests {
             ..TestOps::default()
         };
 
-        let failure = move_library(&library, &new, &ops).expect_err("the copy of the third entry fails");
+        let failure = move_library(&library, &new, &ops, as_on_macos).expect_err("the copy of the third entry fails");
 
         assert!(!failure.reason.is_empty());
         assert!(names(&new).is_empty(), "the destination is empty again");
@@ -1148,7 +1286,7 @@ mod tests {
             fail_rename: Some(2..4),
             ..TestOps::default()
         };
-        let done = move_library(&library, &new, &ops).expect("the move succeeds");
+        let done = move_library(&library, &new, &ops, as_on_macos).expect("the move succeeds");
         assert_eq!(done.stats().renamed, 2);
 
         assert!(rollback_move(done, &ops), "everything is back");
@@ -1171,7 +1309,7 @@ mod tests {
             ..TestOps::default()
         };
 
-        let done = move_library(&library, &new, &ops).expect("the move succeeds");
+        let done = move_library(&library, &new, &ops, as_on_macos).expect("the move succeeds");
         let finished = finish_move(done, &ops);
 
         assert_eq!(finished.failed, 0);
@@ -1192,7 +1330,7 @@ mod tests {
             ..TestOps::default()
         };
 
-        let done = move_library(&library, &new, &ops).expect("the move succeeds");
+        let done = move_library(&library, &new, &ops, as_on_macos).expect("the move succeeds");
         let finished = finish_move(done, &ops);
 
         assert_eq!(

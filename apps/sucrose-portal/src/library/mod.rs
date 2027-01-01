@@ -193,6 +193,8 @@ enum ScanFailure {
     Missing(io::Error),
     /// The location exists but cannot be listed.
     Unreadable(io::Error),
+    /// macOS keeps the location from Sucrose (06-71, D-18).
+    Refused(io::Error),
 }
 
 /// What a finished scan means for the page.
@@ -203,6 +205,8 @@ enum ScanVerdict {
     NotCreatedYet,
     /// The folder cannot be read.
     Unreadable,
+    /// macOS keeps the folder from Sucrose.
+    Refused,
 }
 
 /// Decides what `result` means and logs it. Until this connection's library maintenance has reported (`maintained`), a
@@ -219,7 +223,7 @@ fn judge_scan(result: Result<Scanned, ScanFailure>, maintained: bool) -> ScanVer
             );
             ScanVerdict::NotCreatedYet
         }
-        Err(ScanFailure::Missing(error) | ScanFailure::Unreadable(error)) => {
+        Err(ScanFailure::Missing(error) | ScanFailure::Unreadable(error) | ScanFailure::Refused(error)) => {
             tracing::warn!(%error, "the library folder cannot be read");
             ScanVerdict::Unreadable
         }
@@ -228,7 +232,14 @@ fn judge_scan(result: Result<Scanned, ScanFailure>, maintained: bool) -> ScanVer
 
 /// Scans `location` and sorts the themes in the alphabetical order of `language` (a locale code); runs on the background
 /// executor.
-fn scan_library(location: &Path, mode: SortMode, kind: SortKind, language: &str) -> Result<Scanned, ScanFailure> {
+fn scan_library(
+    location: &Path,
+    mode: SortMode,
+    kind: SortKind,
+    language: &str,
+    refused: fn(&io::Error) -> bool,
+) -> Result<Scanned, ScanFailure> {
+    let _ = refused;
     let mut scan = library::scan(location, &app_version()).map_err(|error| {
         if library::folder_missing(location, &error) {
             ScanFailure::Missing(error)
@@ -353,6 +364,8 @@ pub struct LibraryView {
     focus: Vec<FocusHandle>,
     /// What Show in Folder hands the theme's folder to: the OS file manager (tests record the path instead).
     opener: Opener,
+    /// Whether an error of the scan is the OS keeping the folder from Sucrose (tests hand in another answer).
+    refused_rule: fn(&io::Error) -> bool,
     /// The Delete Theme dialog that is open, with the folder it is for: it learns when that theme starts or stops playing.
     delete_dialog: Option<(String, WeakEntity<ReviewView>)>,
     /// The deletes the service has not answered yet, with the title each theme had when it was asked: the toast names it
@@ -432,6 +445,7 @@ impl LibraryView {
             pending_use: None,
             focus: Vec::new(),
             opener: Rc::new(|path, cx| cx.open_with_system(path)),
+            refused_rule: sucrose_platform::folder_refused,
             delete_dialog: None,
             deleting: Vec::new(),
             share_dialog: None,
@@ -1001,6 +1015,12 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// The rule about a folder the OS keeps from Sucrose, replaced so that a test shows its page on every machine.
+    #[cfg(test)]
+    pub(crate) fn set_refused_rule(&mut self, rule: fn(&io::Error) -> bool) {
+        self.refused_rule = rule;
+    }
+
     /// Scans the library folder again.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let Some(settings) = self.settings.clone() else {
@@ -1016,7 +1036,7 @@ impl LibraryView {
         let language = applied_locale();
         let scan = cx
             .background_executor()
-            .spawn(async move { scan_library(&location, mode, kind, &language) });
+            .spawn(async move { scan_library(&location, mode, kind, &language, sucrose_platform::folder_refused) });
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let result = scan.await;
             this.update(cx, |this, cx| this.on_scanned(generation, (mode, kind), result, cx))
@@ -1063,7 +1083,7 @@ impl LibraryView {
                 self.folder_missing = true;
                 self.show_scanned(Scanned::default(), sorted_by, cx);
             }
-            ScanVerdict::Unreadable => {
+            ScanVerdict::Unreadable | ScanVerdict::Refused => {
                 self.folder_missing = false;
                 self.themes.clear();
                 self.refilter();
@@ -1940,7 +1960,60 @@ mod tests {
     }
 
     fn scan_of(location: &std::path::Path) -> Result<super::Scanned, super::ScanFailure> {
-        super::scan_library(location, SortMode::Name, SortKind::Ascending, "en")
+        super::scan_library(
+            location,
+            SortMode::Name,
+            SortKind::Ascending,
+            "en",
+            sucrose_platform::folder_refused,
+        )
+    }
+
+    /// macOS's refusal, a folder that is missing and one that cannot be read for another reason end differently, also
+    /// before the service has reported its maintenance (06-71, D-18).
+    #[test]
+    fn a_scan_refused_by_macos_is_told_from_a_missing_folder() {
+        use std::io;
+
+        fn as_on_macos(error: &io::Error) -> bool {
+            sucrose_platform::refused_by_macos("macos", error.raw_os_error())
+        }
+        let root = scratch("refused");
+        std::fs::create_dir_all(&root).expect("create scratch folder");
+        // A file where the library folder belongs: listing it fails.
+        let file = root.join("Library");
+        std::fs::write(&file, b"").expect("the file can be written");
+        let of = |location: &std::path::Path, refused: fn(&io::Error) -> bool| {
+            super::scan_library(location, SortMode::Name, SortKind::Ascending, "en", refused)
+        };
+
+        for maintained in [false, true] {
+            let (verdict, log) = captured(|| super::judge_scan(of(&file, |_| true), maintained));
+            assert!(
+                matches!(verdict, super::ScanVerdict::Refused),
+                "maintained {maintained}"
+            );
+            let warnings: Vec<&str> = log.lines().filter(|line| line.contains("WARN")).collect();
+            assert_eq!(warnings.len(), 1, "{log}");
+            assert!(
+                warnings[0].contains("macOS didn't let Sucrose open the library folder"),
+                "{log}"
+            );
+            assert!(warnings[0].contains("os error"), "the number is there: {log}");
+            assert!(!log.contains("sucrose-portal-library"), "the folder is not: {log}");
+
+            let (verdict, log) = captured(|| super::judge_scan(of(&file, as_on_macos), maintained));
+            assert!(matches!(verdict, super::ScanVerdict::Unreadable));
+            assert!(log.contains("os error"), "{log}");
+
+            let (verdict, _) = captured(|| super::judge_scan(of(&root.join("Gone"), as_on_macos), maintained));
+            if maintained {
+                assert!(matches!(verdict, super::ScanVerdict::Unreadable));
+            } else {
+                assert!(matches!(verdict, super::ScanVerdict::NotCreatedYet));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

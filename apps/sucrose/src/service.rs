@@ -1192,8 +1192,12 @@ impl MoveEnv<'_> {
             self.notifier,
             MoveStep::Copied(Err(MoveFailure {
                 reason: "the move stopped unexpectedly".to_owned(),
+                refused: false,
             })),
-            move || MoveStep::Copied(library_ops::move_library(&source, &destination, &RealOps)),
+            move || {
+                let refused = sucrose_platform::folder_refused;
+                MoveStep::Copied(library_ops::move_library(&source, &destination, &RealOps, refused))
+            },
         );
         if started {
             MoveProgress::default()

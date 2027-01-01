@@ -107,6 +107,19 @@ pub use userinit::ElevatedVerb;
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).
 pub const ELEVATE_EXE: &str = "sucrose-elevate.exe";
 
+/// Whether an error number of a file call is macOS keeping a folder from Sucrose, on the system named `os`.
+#[must_use]
+pub fn refused_by_macos(os: &str, raw: Option<i32>) -> bool {
+    let _ = (os, raw);
+    false
+}
+
+/// [`refused_by_macos`] for `error`, on the running system.
+#[must_use]
+pub fn folder_refused(error: &io::Error) -> bool {
+    refused_by_macos(std::env::consts::OS, error.raw_os_error())
+}
+
 /// The pictures of the tray icon, for [`Tray::new`]. Windows chooses between the two ICO files, macOS draws the template
 /// image and dims it instead of taking another one.
 #[derive(Debug, Clone, Copy)]
@@ -1651,6 +1664,25 @@ mod tests {
             );
             assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
         }
+    }
+
+    #[test]
+    fn only_macos_refuses_a_folder_with_eperm() {
+        use super::refused_by_macos;
+
+        assert!(refused_by_macos("macos", Some(1)), "EPERM: a privacy refusal");
+        assert!(!refused_by_macos("macos", Some(13)), "EACCES: plain permissions");
+        assert!(!refused_by_macos("macos", Some(2)));
+        assert!(!refused_by_macos("macos", None));
+        for other in ["linux", "windows"] {
+            assert!(!refused_by_macos(other, Some(1)), "{other}");
+        }
+        // The running system answers through the same rule.
+        let error = std::io::Error::from_raw_os_error(1);
+        assert_eq!(super::folder_refused(&error), cfg!(target_os = "macos"));
+        assert!(!super::folder_refused(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 
     #[test]
