@@ -75,12 +75,13 @@ pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
 /// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and when what its player
 /// says of the end of the clip crosses that seek, the player stands still while the element still says that it plays:
 /// nothing in WebKit starts it again (CI run 53146296465, macos-26-intel: a looping tone stood at 0.000 after its first
-/// round; run 53161041161: others a few millionths of a second after it). The script looks at every looping element that plays twice a second. One that
-/// has stood still for a second and a half to two is given a `play()`, which fires no event; one that still stands after
-/// three to three and a half is paused and started again, from its start where it stands at its end, and after that at
-/// ever longer distances. Not sooner: the hosted Macs take up to a second and a half to start a round over by themselves.
-/// An element that has not moved since it was started is left alone: it may be loading, or the sound device may be
-/// opening. The elements of the page are heard on the document, those outside it from their first `play()` on.
+/// round; run 53161041161: others a few millionths of a second after it; run 53209680868: the only tone of a page, without
+/// this script, never came back). The script looks at every looping element that plays twice a second. One that stands
+/// still is given a `play()`, which changes nothing for an element that plays and fires no event; one that still stands two
+/// seconds later is paused and started again, from its start where it stands at its end, and after that at ever longer
+/// distances. Waiting longer before the first `play()` was tried and made every round longer (run 53209680868). An element
+/// that has not moved since it was started is left alone: it may be loading, or the sound device may be opening. The
+/// elements of the page are heard on the document, those outside it from their first `play()` on.
 pub const LOOP_GOES_ON: &str = r"(function () {
   'use strict';
   var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
@@ -105,10 +106,9 @@ pub const LOOP_GOES_ON: &str = r"(function () {
         return;
       }
       stood += 1;
-      var turns = stood / 3;
-      if (turns === 1) {
+      if (stood < 4) {
         start(element);
-      } else if (turns >= 2 && (turns & (turns - 1)) === 0 && turns === Math.floor(turns) && !element.seeking) {
+      } else if ((stood & (stood - 1)) === 0 && !element.seeking) {
         var ended = now >= element.duration - 0.25;
         if (ended || element.readyState >= 3) {
           pause.call(element);

@@ -1659,8 +1659,9 @@ document.getElementById('video').play().then(
 
     /// The page of the loop check: `TONES` quiet tones of one second, each of which starts over at its end, every second one
     /// outside the document. With `ALONE` true none of them is ever in the document and each starts by its `autoplay`, which
-    /// Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them moves, and keeps every time one stood still
-    /// for 0.4 s or more: how long, where, and what its element said then. The wait for a tone's first move is not counted.
+    /// Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them moves,
+    /// and keeps every time one stood still for 0.4 s or more: how long, where, and what its element said then. The wait for
+    /// a tone's first move is not counted.
     const LOOP_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>starting</title>
@@ -1716,12 +1717,13 @@ Promise.all(window.tones.map(tone => begins(tone.audio))).then(
 
     /// A looping sound goes on after its end, also where WebKit leaves the player standing (the page script `LOOP_GOES_ON`),
     /// for one tone and for twelve at a time. How often a tone stands still is WebKit's and the machine's: the lines say it,
-    /// beside what WebKit does without the script, and nothing of either is asked for but the longest standstill.
+    /// and nothing of it is asked for but the longest standstill. What one tone does without the script is only printed: on
+    /// the day it goes on by itself on every Mac, the script can go.
     fn loop_checks() {
-        /// The longest a tone may stand still, in milliseconds: the script starts it again after three and a half seconds
-        /// at the latest, and once more after another three.
-        const LONGEST: u32 = 8000;
-        for (tones, seconds, alone) in [(1_u32, 10_u32, true), (12, 16, true), (1, 10, false), (12, 24, false)] {
+        /// The longest a tone may stand still, in milliseconds: the script starts it again after two seconds at the latest,
+        /// and once more after another two.
+        const LONGEST: u32 = 6000;
+        for (tones, seconds, alone) in [(1_u32, 10_u32, true), (1, 12, false), (12, 24, false)] {
             begin("loop");
             let scratch = Scratch::new("loop");
             fs::write(

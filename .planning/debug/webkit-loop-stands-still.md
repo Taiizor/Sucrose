@@ -2,16 +2,16 @@
 status: awaiting_ci
 trigger: "a WKWebView page went silent after a volume change (STATE, RM-130): CI run 53057872477 and again 53146296465, both macos-26-intel, a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level"
 created: 2027-01-01T15:24:00.000Z
-updated: 2027-01-01T20:00:00.000Z
+updated: 2027-01-01T23:35:00.000Z
 ---
 
 ## Current Focus
 
 bug_class: race in WebKit at the end of a looping clip
 hypothesis: WebKit seeks a looping element back to its start, and the player's pause at the end of the clip arrives after that seek; WebKit then never starts it again
-test: `macos_page: loop` plays one tone of one second and then twelve, first by WebKit alone and then with Sucrose's script, and keeps every time one of them stood still for 0.4 s or more
-expecting: no tone stands still for more than 8 s with the script, and with one tone the script changes nothing of the rounds
-next_action: "compare the lines `WebKit alone` and `with the script` of push 6"
+test: `macos_page: loop` plays one tone of one second by WebKit alone, then one and twelve with Sucrose's script, and keeps every time one of them stood still for 0.4 s or more
+expecting: no tone stands still for more than 6 s with the script
+next_action: "read the loop lines of the three Macs in run 3 of push 6; green there, this file goes to resolved"
 
 ## Symptoms
 
@@ -40,9 +40,13 @@ reproduction: rare; two of more than twenty readings in CI, both on macos-26-int
   found: passed on the three Macs; the longest standstill 1637, 2159 and 1843 ms with twelve tones. With one tone the rounds of one second came every 1.7 to 2 s on macos-latest and macos-26-intel, with a standstill of about 0.43 s at 0.51 to 0.56 s in each, and macos-15-intel had five standstills of 1420 ms at 0
   implication: not known whether WebKit does that by itself, because nothing was measured without the script. A `play()` while the player is starting by itself may begin its start anew (1420 ms is close to one second of looking and the 0.4 to 0.6 s of a start). So the script waits longer now, and the check measures WebKit alone beside it
 
+- checked: run 53209680868, the third form of the script (`play()` after a second and a half to two, pause and start after three to three and a half) beside WebKit alone, macos-latest
+  found: one tone, WebKit alone: one round, then still at 0 for the remaining 9.6 s, `paused false, seeking false, ready 4`. One tone with the script: 4 rounds in 10 s, 1.4 s at the longest. Twelve tones, WebKit alone: 79 rounds in 16 s, 1.1 s at the longest. Twelve with the script: 55 rounds in 24 s (122 with the second form), standstills of 3 to 5 s, one of 8.0 s, so the check failed
+  implication: the fault is WebKit's and comes with a single tone; the script is what keeps it going. The longer wait only lengthened the standstills, so the worry of the entry before was wrong and the second form is back. Why twelve tones that start by `autoplay` outside the document did not stall once is not known
+
 ## Resolution
 
 root_cause: WebKit's (see Evidence); read in its sources and in the page's own facts, not watched in a debugger.
-fix: `LOOP_GOES_ON` in `sucrose-engine-webkit/src/host.rs`, in every frame before the page's own scripts: twice a second it looks at each element with `loop` that plays; one that has stood still for a second and a half to two gets `play()`, and one that still stands after three to three and a half a pause and a start, from the beginning where it stands at its end. Sucrose's own Video page (`<video loop>`) gets it too.
+fix: `LOOP_GOES_ON` in `sucrose-engine-webkit/src/host.rs`, in every frame before the page's own scripts: twice a second it looks at each element with `loop` that plays; one that stands still gets `play()`, and one that still stands two seconds later a pause and a start, from the beginning where it stands at its end. Sucrose's own Video page (`<video loop>`) gets it too.
 verification: pending
 files_changed: [crates/sucrose-engine-webkit/src/host.rs, crates/sucrose-engine-webkit/tests/macos_page.rs, .github/workflows/rust.yml]
