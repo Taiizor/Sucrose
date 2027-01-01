@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-73-PLAN.md
-last_updated: "2027-01-01T19:40:20.999Z"
+stopped_at: Completed 06-74-PLAN.md
+last_updated: "2027-01-01T19:49:16.991Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: e3ba7d7e869153a82be23f6b0e038dda9ba5a154
+state_head: d91a8f777cda172dace7004e921162ea98f18e60
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 364
+  completed_plans: 365
   percent: 75
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 72 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-71, and 06-73); 06-72 waits for push 6, Round D 06-74 and 06-75 are planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 73 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-71, 06-73 and 06-74); 06-72 waits for push 6, Round D 06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
-Last activity: 2027-01-01 - Completed 06-69 (push 5: keys, desktop focus and their notes on the three hosted Macs), 06-70 (microphone and camera), 06-71 (local network and protected folders) and 06-73 (the Portal's texts in twelve languages); the code of 06-72 is pushed
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-72 (push 6 and its documents; the code is done) and 06-74 (the other twelve languages), then 06-75; pushes 1 to 5 are done. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2027-01-01 - Completed 06-69 (push 5: keys, desktop focus and their notes on the three hosted Macs), 06-70 (microphone and camera), 06-71 (local network and protected folders) 06-73 and 06-74 (the Portal's texts of the round in 24 languages); the code of 06-72 is pushed
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-72 (push 6 and its documents; the code is done), then 06-75; pushes 1 to 5 are done. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [████████░░] 75%
 
@@ -421,6 +421,7 @@ Progress: [████████░░] 75%
 | Phase 06 P70 | 25 min | 2 tasks | 12 files |
 | Phase 06 P71 | 35 min | 2 tasks | 16 files |
 | Phase 06 P73 | 2 h 20 min | 2 tasks | 14 files |
+| Phase 06 P74 | 1 h 40 min | 2 tasks | 15 files |
 
 ## Accumulated Context
 
@@ -1007,6 +1008,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-73: System Audio Recording Only stays English inside the language's quotation marks: none of the Apple pages read names that list, in any language
 - [Phase 06]: 06-73: Names come from the macOS 15 version of Apple's Desktop & Dock page, because the current version renames the setting the English note names
 - [Phase 06]: 06-73: The Japanese word rule of the Portal's tests takes 画面共有 out before it looks for 画面, as it already does for the Windows names of two screens
+- [Phase 06]: 06-74: System Audio Recording Only stays English inside the language's quotation marks: none of the Apple pages read names that list, in any language
+- [Phase 06]: 06-74: The Turkish Input Monitoring note writes Sucrose'nin where macOS's question writes Sucrose'un: the Portal's tests require the legacy inflection in Portal texts
+- [Phase 06]: 06-74: The Turkish review list holds only the 14 keys of this round; the older Turkish texts the maintainer approved stay unmarked
 
 ### Pending Todos
 
@@ -1133,6 +1137,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T19:39:36.729Z
-Stopped at: Completed 06-73-PLAN.md
+Last session: 2027-01-01T19:49:14.426Z
+Stopped at: Completed 06-74-PLAN.md
 Resume file: None
