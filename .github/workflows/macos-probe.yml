@@ -2895,7 +2895,7 @@ jobs:
           // "spawn:<program>:<way>:<child|alone>" starts a program beside this one, as its child or answering for itself.
           // "relay-<way>" is what CEF does: a program without the entitlement plays for the web program.
           var parts = way.split(separator: ":").map(String.init)
-          if way.hasPrefix("relay-") { parts = ["spawn", "helper-program", String(way.dropFirst(6)), "child"] }
+          if way.hasPrefix("relay-") { parts = ["spawn", "../../../Helper.app/Contents/MacOS/Helper", String(way.dropFirst(6)), "child"] }
           var played = parts[0]
           if way.hasPrefix("muted-") { mute_the_input(); played = String(way.dropFirst(6)) }
           if way == "aggregate" { output_alone(); played = "unit-vlc" }
@@ -3042,26 +3042,17 @@ jobs:
           }
           cd "$RUNNER_TEMP/apps"
           # The program of the bundle, a service, is under the hardened runtime without the entitlement for a sound input.
-          # Beside it stand a player, its child, a program for web pages with the entitlement, which answers for itself, and
-          # that one's helper without it.
-          cat > allow.plist <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
-          PLIST
-          for name in Player WebAsk WebAskHard WebRelay WebRelayAsk WebPage WebPageAsk RelayAllowed RelayRefused; do
+          # Inside it stand two bundles of their own: one for web pages without that runtime, which answers for itself, and
+          # its helper with the runtime and without the entitlement. macOS judges a program by the bundle it is in (run
+          # 53206873127: a program beside the service was refused whatever its own signature said).
+          for name in InsideAsk InsideSound InsidePage InsideAllowed InsideRefused InsideOwn; do
             bundle . "$name" yes
-            runtime=""
-            [ "$name" = WebAskHard ] && runtime="--options runtime"
-            for program in player-program helper-program; do
-              cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/$program"
-              codesign --force --sign - "$name.app/Contents/MacOS/$program"
-            done
-            cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/web-program"
-            codesign --force --sign - $runtime --entitlements allow.plist "$name.app/Contents/MacOS/web-program"
+            bundle "$name.app/Contents/Frameworks" Web yes
+            bundle "$name.app/Contents/Frameworks" Helper no
+            codesign --force --sign - --options runtime "$name.app/Contents/Frameworks/Helper.app"
+            codesign --force --sign - "$name.app/Contents/Frameworks/Web.app"
             codesign --force --sign - --options runtime "$name.app"
-            codesign -dv "$name.app" 2>&1 | grep -i "flags"
-            codesign -dv "$name.app/Contents/MacOS/web-program" 2>&1 | grep -i "flags"
+            codesign --verify --strict --verbose=2 "$name.app"
           done
       - name: Play in every way
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3117,16 +3108,14 @@ jobs:
           }
           system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
           other "before"
-          play Player spawn:player-program:unit-mpv:child
-          play WebRelay spawn:web-program:relay-unit-off:alone
-          play WebPage spawn:web-program:web:alone
-          play WebAsk spawn:web-program:ask:alone
-          play WebAskHard spawn:web-program:ask:alone
-          play WebRelayAsk spawn:web-program:relay-ask:alone
-          row dev.sucrose.sound.RelayAllowed 2
-          play RelayAllowed spawn:web-program:relay-ask:alone
-          row dev.sucrose.sound.RelayRefused 0
-          play RelayRefused spawn:web-program:relay-unit-off:alone
+          play InsideAsk spawn:../Frameworks/Web.app/Contents/MacOS/Web:ask:alone
+          play InsideSound spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
+          play InsidePage spawn:../Frameworks/Web.app/Contents/MacOS/Web:web:alone
+          play InsideOwn spawn:../Frameworks/Web.app/Contents/MacOS/Web:unit-off:alone
+          row dev.sucrose.sound.InsideAllowed 2
+          play InsideAllowed spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-ask:alone
+          row dev.sucrose.sound.InsideRefused 0
+          play InsideRefused spawn:../Frameworks/Web.app/Contents/MacOS/Web:relay-unit-off:alone
           other "after"
           echo ----------
           grep -v " tcc " "$OUT/sound.log"
