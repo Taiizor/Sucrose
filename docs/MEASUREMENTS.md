@@ -286,3 +286,18 @@ What a web page costs while the pointer plays with it: the renderer and its engi
 In the 5 s the pointer was moved 100, 145 and 154 times over the CEF page and 95, 134 and 120 times over the WKWebView page, so the images moved it at different rates and the processor figures compare the engines only roughly. The WKWebView figures with a moving pointer read 12.1, 16.5 and 15.2 % in run 53096052018 and 18.5 and 16.4 % on the two Intel images in run 53109695936.
 
 How long a page hears the wheel after the event was made (`performance.now()` less the event's `timeStamp`): 1 to 40 ms in CEF, 0 to 9 ms in WKWebView.
+
+## Keys and desktop focus on macOS (06-69)
+
+**CI runner, debug build.** Run 53161041161 (commit 01a6693d), on the three hosted Macs, which are virtual machines without a GPU. In brackets run 53174266354 (commit d3c947b7). A release build on a real Mac will read other figures.
+
+What typing costs a page of CEF, the renderer and its engine processes together (`measure_keys` of `apps/sucrose/tests/macos_engines.rs`): 5 s with the event tap listening and no key, then 5 s with ten keys a second into a text field. The page draws nothing but the field.
+
+| Figure | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|
+| CPU, the tap listens, no key (% of one core) | 3.9 (5.5) | 5.7 (3.9) | 4.6 (3.9) |
+| CPU, ten keys a second (% of one core) | 13.6 (13.5) | 18.8 (12.3) | 14.4 (10.2) |
+| The longest look at the Finder in the focus test (ms) | 148 (8) | 54 (50) | 249 (53) |
+| The perl process that reads now playing: CPU (% of one core) / memory (MB) | 0.0 / 25 | 0.0 (0.1) / 10 | 0.0 / 11 |
+
+A look at the Finder asks Accessibility for the role and subrole of its focused window, at most once a second and only while the Finder is in front; Sucrose waits at most 250 ms for it. The 249 ms of macos-26-intel and the 247 ms of macos-15-intel in run 53146296465 are such a limit reached: the look gave no answer, and the next one came ten seconds later, as built. What the tap itself costs is not measured by itself; a page with a still pointer and no tap read 0.8 to 2.9 % in "The mouse on macOS (06-66)".

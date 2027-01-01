@@ -85,6 +85,8 @@ pub use autostart::{
 };
 pub use geometry::{DisplayTarget, MonitorInfo, Placement, PlacementVerdict, RectPx, attach_display_ids, edid_key};
 pub use icon::truncate_tooltip;
+#[cfg(target_os = "windows")]
+pub use imp::end_process;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
 
 /// Reads that exist on macOS only, for the runner test: the window server's list of a process's windows, the level of
@@ -101,7 +103,7 @@ pub use permission::{Permission, PermissionState};
 pub use sucrose_core::settings::GpuPreference;
 pub use trash::move_to_trash;
 #[cfg(unix)]
-pub use unix::{current_uid, keep_termination_signals, touch, user_temp_dir};
+pub use unix::{current_uid, end_process, keep_termination_signals, touch, user_temp_dir};
 pub use userinit::ElevatedVerb;
 
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).

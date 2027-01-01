@@ -1854,9 +1854,9 @@ fn scroll_to_the_end(app: &mut AppUnderTest, portal: u32, page: &str) {
 }
 
 /// A Portal that stayed where it was gives the same page twice, and nothing but the pictures tells: records a failure
-/// unless at least the share `least` of the middle of the picture `after` differs from that of `before`. In CI run
-/// 53146296465 (macos-26-intel) the Portal had turned to the page, it asked for what that page shows, and its window was
-/// never drawn again, so what the Portal does at that moment is kept beside the pictures.
+/// unless at least the share `least` of the middle of the picture `after` differs from that of `before`. Where macOS
+/// reveals the desktop it moves the windows aside, and a window it counts as hidden is drawn no more (CI runs 53146296465
+/// and 53174266354, macos-26-intel), so a page that did not change leaves where the window is and what the Portal does.
 fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str, least: f64) {
     let Some(folder) = app.evidence.clone() else {
         return;
@@ -1866,6 +1866,10 @@ fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str, least: 
             println!("macos app: from {before} to {after} {changed:.3} of the middle changed");
             if changed < least {
                 for pid in app.pids(Program::Portal) {
+                    println!(
+                        "macos app: the windows of the Portal {pid}: {:?}",
+                        window_server_windows(pid)
+                    );
                     let (_, calls) = run_tool("/usr/bin/sample", &[&pid.to_string(), "2", "-mayDie"]);
                     let file = folder.join(format!("{after}.{pid}.sample.txt"));
                     println!(

@@ -16,7 +16,7 @@ use windows::{
                 JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
                 TerminateJobObject,
             },
-            Threading::CREATE_NO_WINDOW,
+            Threading::{CREATE_NO_WINDOW, GetCurrentProcess, TerminateProcess},
         },
     },
     core::PCWSTR,
@@ -26,6 +26,15 @@ use crate::PlatformError;
 
 /// The exit code of a process that [`RendererJob::terminate_all`] ends.
 const TERMINATED_EXIT_CODE: u32 = 1;
+
+/// Ends this process with the exit code `code` and nothing else: no destructor, no handler of a library and no buffer
+/// of another thread is waited for. For a process that a library keeps from its ordinary end.
+pub fn end_process(code: i32) -> ! {
+    // SAFETY: the handle is the one that stands for this process, which needs no closing; no memory is passed.
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), code.cast_unsigned()) };
+    // Only when Windows refused, which it does not do for a process's own handle.
+    std::process::abort()
+}
 
 /// A kill-on-close job object. Every renderer the service starts joins it, so the OS ends all of them when the
 /// service process ends for any reason, including Task Manager and `taskkill /F` (T-02-23).

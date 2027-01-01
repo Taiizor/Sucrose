@@ -86,7 +86,7 @@ pub(crate) use display::init_dpi_awareness;
 pub(crate) use elevate::run_elevated_at;
 pub use event_loop::{EventLoop, LoopProxy, LoopSignals, LoopTimers};
 pub(crate) use foreground::allow_set_foreground;
-pub use job::RendererJob;
+pub use job::{RendererJob, end_process};
 pub(crate) use lock_picture::{read_current_picture, set_lock_picture};
 pub(crate) use lock_screen::{
     current_session_id, lock_screen_live, program_files_dir, provider_registered, receive_medium, serve_medium,

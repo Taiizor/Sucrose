@@ -1499,6 +1499,16 @@ jobs:
           status=0
           runs=0
 
+          # To macOS a drag on the desktop is a click on the wallpaper, and after one it may move every window aside and
+          # count those that come later as hidden ("Click wallpaper to reveal desktop", which is on by default): in the
+          # runs 53146296465 and 53174266354 the Portal's window then lay above the screen, or stood there and was never
+          # drawn again. So the setting is off while the tests use the desktop, and WindowManager, which holds that state,
+          # starts anew. Before the app tests the setting goes back to what an image has, none: Sucrose reads it, and the
+          # Portal explains it.
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+          killall WindowManager || true
+          sleep 5
+
           # row <service> <0|2>: refuses or allows the service to every client of the step that allows.
           row() {
             local service="$1" value="$2" client type now insert query
@@ -1599,6 +1609,9 @@ jobs:
             mkdir -p "$folder"
             cp -R "$log" "$folder/" || true
           done
+          defaults delete com.apple.WindowManager EnableStandardClickToShowDesktop || true
+          killall WindowManager || true
+          sleep 5
           # The installed app, the one the step of system audio has checked, with Input Monitoring and Accessibility
           # refused and then granted (06-69), each test by its exact name and in a run of its own. A failing first test
           # does not keep the second from running.
