@@ -1143,7 +1143,10 @@ mod tests {
         let (mut host, _) = SettingsHost::open(&scratch.0, None);
         let defaults = host.view();
         assert!(defaults.wallpaper_loop && defaults.wallpaper_shuffle && defaults.hardware_acceleration);
-        assert_eq!(defaults.input_type, InputType::MouseKeyboard);
+        assert_eq!(
+            defaults.input_type,
+            sucrose_config::model::default_input_type(std::env::consts::OS)
+        );
         assert!(!defaults.input_desktop);
 
         for change in [

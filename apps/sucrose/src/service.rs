@@ -11019,6 +11019,14 @@ mod tests {
         }
     }
 
+    /// The input settings of a job whose Engine section is a new installation's.
+    fn new_installation_input() -> InputSettings {
+        InputSettings {
+            input_type: sucrose_config::model::default_input_type(std::env::consts::OS),
+            ..InputSettings::default()
+        }
+    }
+
     #[test]
     fn the_input_settings_of_a_job_follow_the_engine_section() {
         let engine = Engine {
@@ -11036,8 +11044,8 @@ mod tests {
         );
         assert_eq!(
             input_settings(&Engine::default()),
-            InputSettings::default(),
-            "the legacy defaults: mouse and keyboard, desktop or not"
+            new_installation_input(),
+            "the legacy defaults, without the keys on macOS: desktop or not"
         );
     }
 
@@ -16370,7 +16378,7 @@ mod tests {
         fleet.restart_with(video, &renderers);
         let stored = lock_assignments(&fleet.assignments)[&slot].clone();
         assert_eq!(stored.arguments, None, "a video theme gets no Arguments");
-        assert_eq!(stored.input, InputSettings::default(), "the video job's input settings");
+        assert_eq!(stored.input, new_installation_input(), "the video job's input settings");
     }
 
     /// A Per display Use (and a display mode change that moves a theme onto a surface, which retargets the same way)

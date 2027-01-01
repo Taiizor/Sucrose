@@ -526,6 +526,8 @@ mod tests {
         let mut expected = Settings::default();
         expected.general.telemetry_data = true;
         expected.general.exception_data = true;
+        // A legacy folder comes from Windows: what it leaves out is Mouse & Keyboard on a Mac too (D-65 (3)).
+        expected.engine.input_type = InputType::default();
         assert_eq!(settings, expected);
     }
 }

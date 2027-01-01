@@ -13,7 +13,9 @@ use sucrose_config::{
     migrate::{MIGRATED_FILES, map_theme, migrate},
     model::{DEFAULT_USER_AGENT, MIN_DATE_TIME, Settings},
 };
-use sucrose_core::settings::{Backdrop, LegacyBackdropType, LegacyThemeType, SortKind, SortMode, Stretch, ThemeMode};
+use sucrose_core::settings::{
+    Backdrop, InputType, LegacyBackdropType, LegacyThemeType, SortKind, SortMode, Stretch, ThemeMode,
+};
 
 const ROOT: &str = "legacy-root";
 
@@ -310,11 +312,13 @@ fn a_file_with_a_byte_order_mark_migrates() {
 }
 
 /// The settings a migration gives when the C# files say nothing: the fresh Rust defaults, but with both data switches on as the
-/// C# app defaulted them (a fresh Rust file has them off, D-42).
+/// C# app defaulted them (a fresh Rust file has them off, D-42), and with the input of both devices on every OS (a fresh
+/// installation on macOS forwards the mouse only, D-65 (3)).
 fn legacy_defaults() -> Settings {
     let mut settings = Settings::default();
     settings.general.telemetry_data = true;
     settings.general.exception_data = true;
+    settings.engine.input_type = InputType::default();
     settings
 }
 

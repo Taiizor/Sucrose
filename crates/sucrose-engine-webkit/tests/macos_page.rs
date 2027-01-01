@@ -39,10 +39,11 @@ mod macos {
 
     use block2::RcBlock;
     use objc2::{
+        MainThreadOnly,
         rc::{Retained, autoreleasepool},
         runtime::AnyObject,
     };
-    use objc2_app_kit::NSView;
+    use objc2_app_kit::{NSApplication, NSView};
     use objc2_foundation::{NSError, NSString};
     use objc2_web_kit::WKWebView;
     use sucrose_core::{compatible::DataGroup, paths::DATA_DIR_ENV, settings::EngineType, theme::WallpaperType};
@@ -62,7 +63,11 @@ mod macos {
         store::{self, DataStore},
     };
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
-    use sucrose_platform::{DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx};
+    use sucrose_platform::{
+        DesktopSurface, EventLoop, Flow, LoopEnd, LoopEvent, RectPx,
+        input::{InputEvent, MouseButton},
+        macos::window_server_windows,
+    };
 
     /// A run that never ends fails instead of hanging: below the 12 minutes its CI step has.
     const WATCHDOG: Duration = Duration::from_secs(480);
@@ -177,6 +182,7 @@ window.addEventListener('load', async function () {
         player_property_checks();
         pause_checks();
         volume_checks();
+        input_checks();
         crash_checks(&before);
     }
 
@@ -1509,6 +1515,311 @@ document.getElementById('video').play().then(
         drop(web_view);
         pump.close();
         eprintln!("macos_page: volume checks passed");
+    }
+
+    /// The page of the input check: a box that changes under `:hover`, and every mouse event the page received, each as
+    /// its words in a fixed order (see [`Heard`]).
+    const INPUT_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>starting</title>
+<style>
+html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #333;
+  -webkit-user-select: none; user-select: none; }
+#box { position: absolute; left: 200px; top: 150px; width: 200px; height: 150px; background: #c33; }
+#box:hover { background: #3c3; }
+</style>
+<body><div id="box"></div>
+<script>
+const box = document.getElementById('box');
+window.heard = [];
+for (const kind of ['mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'contextmenu', 'wheel']) {
+  addEventListener(kind, function (event) {
+    window.heard.push([kind, event.isTrusted, event.button, event.which, event.buttons, event.detail,
+      event.clientX, event.clientY, event.deltaY || 0, box.matches(':hover')].join(' '));
+  }, { passive: true });
+}
+document.title = 'ready';
+</script>
+"#;
+
+    /// One mouse event as the input page kept it.
+    #[derive(Debug, Clone)]
+    struct Heard {
+        kind: String,
+        trusted: bool,
+        button: i32,
+        /// The button of the event itself, 0 for none (`which`, which WebKit takes from the event).
+        which: i32,
+        /// `buttons`, which WebKit takes from the buttons the Mac's mouse holds at that moment, not from the event.
+        buttons: i32,
+        detail: i32,
+        place: (f64, f64),
+        delta: f64,
+        hover: bool,
+    }
+
+    impl Heard {
+        fn read(words: &str) -> Self {
+            let word: Vec<&str> = words.split(' ').collect();
+            let number = |at: usize| {
+                word.get(at)
+                    .and_then(|word| word.parse::<f64>().ok())
+                    .unwrap_or_else(|| panic!("the page kept no event: {words}"))
+            };
+            Self {
+                kind: word[0].to_owned(),
+                trusted: word.get(1) == Some(&"true"),
+                button: number(2) as i32,
+                which: number(3) as i32,
+                buttons: number(4) as i32,
+                detail: number(5) as i32,
+                place: (number(6), number(7)),
+                delta: number(8),
+                hover: word.get(9) == Some(&"true"),
+            }
+        }
+
+        /// Whether this is a `kind` within 1 point of `place`.
+        fn is_at(&self, kind: &str, place: (f64, f64)) -> bool {
+            self.kind == kind && (self.place.0 - place.0).abs() <= 1.0 && (self.place.1 - place.1).abs() <= 1.0
+        }
+    }
+
+    fn heard(web_view: &WKWebView) -> Vec<Heard> {
+        evaluate(web_view, "window.heard.join(';')")
+            .split(';')
+            .filter(|words| !words.is_empty())
+            .map(Heard::read)
+            .collect()
+    }
+
+    /// The events from number `from` on, once one of them is a `kind` at `place`.
+    fn hears(web_view: &WKWebView, from: usize, kind: &str, place: (f64, f64)) -> (Vec<Heard>, Heard) {
+        let since = Instant::now();
+        loop {
+            settle(Duration::from_millis(100));
+            let mut all = heard(web_view);
+            let after = all.split_off(from.min(all.len()));
+            if let Some(event) = after.iter().find(|event| event.is_at(kind, place)).cloned() {
+                return (after, event);
+            }
+            assert!(
+                since.elapsed() < LIMIT,
+                "after {LIMIT:?} no {kind} at {place:?} in the page, it heard {after:?}"
+            );
+        }
+    }
+
+    /// The host gives a page the mouse as real events of WebKit (06-CONTEXT D-11): the events are made here and nothing is
+    /// posted, so no button of the Mac is ever down. The window counts as key for WebKit and is none for AppKit.
+    fn input_checks() {
+        /// A place in the box, one beside it, and places for the presses that must not count together as one double click.
+        const IN_BOX: (f64, f64) = (250.0, 200.0);
+        const BESIDE: (f64, f64) = (100.0, 200.0);
+        const TWICE: (f64, f64) = (330.0, 200.0);
+        const DRAG: (f64, f64) = (220.0, 270.0);
+        const MIDDLE: (f64, f64) = (500.0, 200.0);
+        /// How long an event that must not arrive is waited for, and a menu that must not open.
+        const QUIET: Duration = Duration::from_secs(2);
+
+        begin("input");
+        let scratch = Scratch::new("input");
+        let surface = desktop();
+        let monitors = sucrose_platform::current().monitors();
+        let primary = monitors
+            .iter()
+            .find(|monitor| monitor.primary)
+            .expect("a primary monitor")
+            .rect;
+        let (_, address) = theme_in(&scratch.0, &[("index.html", INPUT_PAGE)]);
+        let shown = show(&surface, plain(&scratch.0, &address));
+        let web_view = shown.web_view.clone();
+        wait_for("the input page", || {
+            let title = title_of(&web_view);
+            (title == "ready", title)
+        });
+        // The page has to be laid out before a pointer can be over anything of it.
+        settle(Duration::from_secs(1));
+
+        // The pixel of the virtual screen at a point of the page, which lies over the whole primary monitor.
+        let scale = f64::from(primary.width()) / web_view.frame().size.width;
+        let pixel = |(x, y): (f64, f64)| {
+            (
+                primary.left + (x * scale).floor() as i32,
+                primary.top + (y * scale).floor() as i32,
+            )
+        };
+        let move_to = |place: (f64, f64)| {
+            let (x, y) = pixel(place);
+            shown.host.send_input(&InputEvent::MouseMove { x, y });
+        };
+        let button = |button: MouseButton, down: bool, place: (f64, f64)| {
+            let (x, y) = pixel(place);
+            shown.host.send_input(&InputEvent::Button { button, down, x, y });
+        };
+        let wheel = |delta: i32, place: (f64, f64)| {
+            let (x, y) = pixel(place);
+            shown.host.send_input(&InputEvent::Wheel { delta, x, y });
+        };
+        let so_far = || heard(&web_view).len();
+
+        // A move into the box and out of it, without a button.
+        for (place, inside) in [(BESIDE, false), (IN_BOX, true), (BESIDE, false)] {
+            let from = so_far();
+            move_to(place);
+            let (_, moved) = hears(&web_view, from, "mousemove", place);
+            eprintln!("macos_page: input move to {place:?}: {moved:?}");
+            assert_eq!(moved.hover, inside, "{moved:?}");
+            assert_eq!((moved.which, moved.buttons), (0, 0), "{moved:?}");
+        }
+
+        // A click.
+        move_to(IN_BOX);
+        let from = so_far();
+        button(MouseButton::Left, true, IN_BOX);
+        button(MouseButton::Left, false, IN_BOX);
+        let (clicked, _) = hears(&web_view, from, "click", IN_BOX);
+        eprintln!("macos_page: input click: {clicked:?}");
+        for kind in ["mousedown", "mouseup", "click"] {
+            let event = clicked
+                .iter()
+                .find(|event| event.is_at(kind, IN_BOX))
+                .unwrap_or_else(|| panic!("no {kind}: {clicked:?}"));
+            assert_eq!((event.button, event.detail), (0, 1), "{event:?}");
+        }
+
+        // A double click.
+        move_to(TWICE);
+        let from = so_far();
+        for down in [true, false, true, false] {
+            button(MouseButton::Left, down, TWICE);
+        }
+        let (_, twice) = hears(&web_view, from, "dblclick", TWICE);
+        eprintln!("macos_page: input double click: {twice:?}");
+        assert_eq!(twice.detail, 2, "{twice:?}");
+
+        // A drag: a press, three moves with the button, one release, and then no button.
+        move_to(DRAG);
+        let from = so_far();
+        button(MouseButton::Left, true, DRAG);
+        hears(&web_view, from, "mousedown", DRAG);
+        let step = |number: u32| (DRAG.0 + 40.0 * f64::from(number), DRAG.1);
+        for number in 1..=3 {
+            move_to(step(number));
+            hears(&web_view, from, "mousemove", step(number));
+        }
+        button(MouseButton::Left, false, step(3));
+        hears(&web_view, from, "mouseup", step(3));
+        let after_drag = (step(3).0, DRAG.1 - 40.0);
+        move_to(after_drag);
+        let (dragged, moved) = hears(&web_view, from, "mousemove", after_drag);
+        eprintln!("macos_page: input drag: {dragged:?}");
+        assert_eq!((moved.which, moved.buttons), (0, 0), "a button is left: {moved:?}");
+        let at = |kind: &str| dragged.iter().position(|event| event.kind == kind);
+        let (Some(down), Some(up)) = (at("mousedown"), at("mouseup")) else {
+            panic!("a drag without its press or release: {dragged:?}");
+        };
+        assert_eq!(
+            dragged.iter().filter(|event| event.kind == "mouseup").count(),
+            1,
+            "{dragged:?}"
+        );
+        let moves: Vec<&Heard> = dragged[down..up]
+            .iter()
+            .filter(|event| event.kind == "mousemove")
+            .collect();
+        for number in 1..=3 {
+            assert!(
+                moves.iter().any(|event| event.is_at("mousemove", step(number))),
+                "no move at step {number}: {moves:?}"
+            );
+        }
+        assert!(
+            moves.iter().all(|event| event.which == 1),
+            "a move of the drag without its button: {moves:?}"
+        );
+
+        // A release of a button the page does not hold reaches nobody.
+        let from = so_far();
+        button(MouseButton::Left, false, after_drag);
+        settle(QUIET);
+        let late = heard(&web_view).split_off(from);
+        assert!(late.is_empty(), "a second release arrived: {late:?}");
+
+        // The middle button, whose events macOS makes another way.
+        move_to(MIDDLE);
+        let from = so_far();
+        button(MouseButton::Middle, true, MIDDLE);
+        button(MouseButton::Middle, false, MIDDLE);
+        let (middle, _) = hears(&web_view, from, "mouseup", MIDDLE);
+        eprintln!("macos_page: input middle: {middle:?}");
+        for kind in ["mousedown", "mouseup"] {
+            assert!(
+                middle
+                    .iter()
+                    .any(|event| event.is_at(kind, MIDDLE) && event.button == 1),
+                "no {kind} of the middle button: {middle:?}"
+            );
+        }
+
+        // A right press: the page's contextmenu event, and no menu of WebKit.
+        move_to(BESIDE);
+        let from = so_far();
+        button(MouseButton::Right, true, BESIDE);
+        let (_, menu) = hears(&web_view, from, "contextmenu", BESIDE);
+        eprintln!("macos_page: input right press: {menu:?}");
+        assert_eq!(menu.button, 2, "{menu:?}");
+        settle(QUIET);
+        let above: Vec<_> = window_server_windows(process::id())
+            .into_iter()
+            .filter(|window| window.onscreen && window.layer > 0)
+            .collect();
+        assert!(above.is_empty(), "a window of the process lies above: {above:?}");
+        button(MouseButton::Right, false, BESIDE);
+        settle(Duration::from_millis(500));
+        // WebKit drops the mouse while it waits for a menu: after the menu that did not open, the mouse is back.
+        let after_menu = (BESIDE.0, BESIDE.1 + 60.0);
+        let from = so_far();
+        move_to(after_menu);
+        let (back, moved) = hears(&web_view, from, "mousemove", after_menu);
+        eprintln!("macos_page: input after the right press: {back:?}");
+        assert_eq!(moved.which, 0, "{moved:?}");
+
+        // The wheel, away from the user: whole pixels, and deltaY of a page is negative that way.
+        for amount in [40, 3] {
+            move_to(IN_BOX);
+            let from = so_far();
+            wheel(amount, IN_BOX);
+            hears(&web_view, from, "wheel", IN_BOX);
+            settle(Duration::from_millis(500));
+            let turned: Vec<Heard> = heard(&web_view)
+                .split_off(from)
+                .into_iter()
+                .filter(|event| event.kind == "wheel")
+                .collect();
+            let sum: f64 = turned.iter().map(|event| event.delta).sum();
+            eprintln!("macos_page: input wheel {amount}: deltaY {sum}: {turned:?}");
+            assert!((sum + f64::from(amount)).abs() <= 1.0, "wheel {amount} gave {sum}");
+        }
+
+        let all = heard(&web_view);
+        assert!(
+            all.iter().all(|event| event.trusted),
+            "an event that is not trusted: {all:?}"
+        );
+
+        // For WebKit the window is key, which gives the page its moves; for AppKit it is not and cannot become it.
+        let mtm = web_view.mtm();
+        let window = web_view.window().expect("the web view lies in a window");
+        assert!(window.isKeyWindow(), "the window does not count as key");
+        assert!(!window.canBecomeKeyWindow(), "the window can become key");
+        assert!(
+            NSApplication::sharedApplication(mtm).keyWindow().is_none(),
+            "a window of the process is the key window"
+        );
+        drop((web_view, window));
+        shown.close();
+        eprintln!("macos_page: input checks passed");
     }
 
     /// The web content processes of this run, ended with SIGKILL: those that were not there when it began, so on a runner

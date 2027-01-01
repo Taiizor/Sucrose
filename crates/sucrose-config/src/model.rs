@@ -620,6 +620,13 @@ impl Default for Warehouse {
     }
 }
 
+/// The input forwarding a new installation starts with on the OS `os`, a value of [`std::env::consts::OS`].
+#[must_use]
+pub fn default_input_type(os: &str) -> InputType {
+    let _ = os;
+    InputType::default()
+}
+
 impl Default for Engine {
     fn default() -> Self {
         Self {
@@ -1545,11 +1552,37 @@ mod tests {
     }
 
     #[test]
+    fn a_new_installation_forwards_the_mouse_only_on_macos() {
+        assert_eq!(default_input_type("macos"), InputType::OnlyMouse);
+        for os in ["windows", "linux"] {
+            assert_eq!(default_input_type(os), InputType::MouseKeyboard, "{os}");
+        }
+
+        let here = default_input_type(std::env::consts::OS);
+        assert_eq!(Settings::default().engine.input_type, here);
+        for text in [
+            r#"{"Engine":{"WallpaperVolume":7}}"#,
+            r#"{"Engine":{"InputType":"Nothing"}}"#,
+        ] {
+            let settings = Settings::from_slice(text.as_bytes()).unwrap();
+            assert_eq!(settings.engine.input_type, here, "{text}");
+        }
+        // A stored value is never changed.
+        let stored = Settings::from_slice(br#"{"Engine":{"InputType":"MouseKeyboard"}}"#).unwrap();
+        assert_eq!(stored.engine.input_type, InputType::MouseKeyboard);
+        let written = serde_json::to_value(&stored).unwrap();
+        assert_eq!(written["Engine"]["InputType"], "MouseKeyboard");
+    }
+
+    #[test]
     fn the_engine_cycling_hook_and_update_sections_use_the_legacy_names_and_defaults() {
         let value = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(value["Engine"]["Gif"], "MpvPlayerLive");
         assert_eq!(value["Engine"]["Application"], "AuroraLive");
-        assert_eq!(value["Engine"]["InputType"], "MouseKeyboard");
+        assert_eq!(
+            value["Engine"]["InputType"],
+            default_input_type(std::env::consts::OS).legacy_name()
+        );
         assert_eq!(value["Engine"]["VolumeSilentSensitivity"], 5);
         assert_eq!(value["Backgroundog"]["FullScreenScope"], "AllMonitors");
         assert_eq!(value["Backgroundog"]["ScreenSaverPerformance"], "Pause");

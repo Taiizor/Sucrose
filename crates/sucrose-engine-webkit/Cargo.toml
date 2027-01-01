@@ -69,6 +69,8 @@ objc2-web-kit = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+# The input check asks AppKit for its key window.
+objc2-app-kit = { workspace = true, features = ["NSApplication"] }
 tracing-subscriber = { workspace = true }
 
 [[test]]
