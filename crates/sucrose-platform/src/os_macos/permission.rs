@@ -94,6 +94,7 @@ pub(super) fn state(permission: Permission) -> Option<PermissionState> {
         Permission::SystemAudio => audio_state(),
         Permission::InputMonitoring => Some(input_state()),
         Permission::Accessibility => Some(accessibility_state()),
+        Permission::Microphone | Permission::Camera => None,
     }
 }
 
@@ -141,6 +142,7 @@ pub(super) fn request(permission: Permission, done: Box<dyn FnOnce(bool) + Send>
             // The person answers later, in System Settings: the caller hears what holds now and looks again later.
             done(accessibility::trusted());
         }
+        Permission::Microphone | Permission::Camera => done(false),
     }
 }
 

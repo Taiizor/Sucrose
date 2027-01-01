@@ -16,6 +16,10 @@ pub enum Permission {
     /// Asking another application which of its elements has the focus, for the exact answer to whether the desktop has
     /// it (macOS: Accessibility, D-13).
     Accessibility,
+    /// Hearing the microphone, for a web wallpaper that asks for it (macOS: Microphone, D-61).
+    Microphone,
+    /// Seeing through the camera, for a web wallpaper that asks for it (macOS: Camera, D-61).
+    Camera,
 }
 
 /// What the OS says about a [`Permission`].
@@ -27,6 +31,14 @@ pub enum PermissionState {
     Denied,
     /// Nobody has been asked yet.
     NotAsked,
+}
+
+/// Whether macOS may be asked for a device whose state is `state`: nobody was asked yet, and the program has the usage
+/// text (`has_text`). macOS ends a program that asks without one.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn may_ask(state: PermissionState, has_text: bool) -> bool {
+    let _ = (state, has_text);
+    false
 }
 
 /// How long one step of [`wait_for_answer`] lasts.
@@ -59,6 +71,21 @@ mod tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn a_program_without_the_usage_text_is_refused_and_not_asked() {
+        assert!(may_ask(PermissionState::NotAsked, true), "nobody was asked yet");
+        assert!(
+            !may_ask(PermissionState::NotAsked, false),
+            "asking would end the program"
+        );
+        // An answer that is there is not asked for again, with a text or without.
+        for state in [PermissionState::Granted, PermissionState::Denied] {
+            for has_text in [false, true] {
+                assert!(!may_ask(state, has_text), "{state:?} {has_text}");
+            }
+        }
+    }
 
     #[test]
     fn an_answer_is_waited_for_step_by_step_and_not_for_ever() {

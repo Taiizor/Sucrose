@@ -22,7 +22,7 @@ use sucrose_engine_web::{
     pages,
     profile::ProfileLease,
 };
-use sucrose_platform::input::InputEvent;
+use sucrose_platform::{Permission, PermissionState, input::InputEvent};
 
 #[cfg(all(windows, has_cef))]
 #[path = "browser/window_win.rs"]
@@ -506,6 +506,126 @@ pub enum FocusRequest {
 #[must_use]
 pub fn set_focus_answer(popup: bool, request: FocusRequest) -> i32 {
     i32::from(!popup && request == FocusRequest::Navigation)
+}
+
+/// `CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE` of `cef_media_access_permission_types_t`: the microphone.
+pub const DEVICE_AUDIO_CAPTURE: u32 = 1 << 0;
+/// `CEF_MEDIA_PERMISSION_DEVICE_VIDEO_CAPTURE`: the camera.
+pub const DEVICE_VIDEO_CAPTURE: u32 = 1 << 1;
+/// `CEF_MEDIA_PERMISSION_DESKTOP_AUDIO_CAPTURE`: the sound of the screen.
+pub const DESKTOP_AUDIO_CAPTURE: u32 = 1 << 2;
+/// `CEF_MEDIA_PERMISSION_DESKTOP_VIDEO_CAPTURE`: the picture of the screen.
+pub const DESKTOP_VIDEO_CAPTURE: u32 = 1 << 3;
+
+/// What a page's request for a media device gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaAnswer {
+    /// The devices of these bits, which are the requested ones: CEF grants no part of a request.
+    Grant(u32),
+    /// Nothing.
+    Refuse,
+    /// Nobody was asked about these devices yet.
+    Ask(Vec<Permission>),
+}
+
+/// The answer to a request for `requested` with what [`sucrose_platform::Platform::permission_state`] says of the two
+/// devices.
+#[must_use]
+pub fn media_answer(
+    requested: u32,
+    microphone: Option<PermissionState>,
+    camera: Option<PermissionState>,
+) -> MediaAnswer {
+    let _ = (requested, microphone, camera);
+    MediaAnswer::Refuse
+}
+
+/// What answers one waiting media request: CEF's callback, a fake in the tests.
+pub trait MediaReply {
+    /// The page gets the devices of `bits`.
+    fn allow(&self, bits: u32);
+    /// The page gets nothing.
+    fn refuse(&self);
+}
+
+/// A request whose answer is there. [`Answered::send`] gives it, once the lock of the list is free: CEF runs code of its
+/// own inside the call.
+#[must_use]
+#[derive(Debug)]
+pub struct Answered<R> {
+    reply: R,
+    requested: u32,
+    granted: bool,
+}
+
+impl<R: MediaReply> Answered<R> {
+    /// Tells the page, and the log, without the page's address.
+    pub fn send(self) {
+        let _ = (self.requested, self.granted);
+        let _ = self.reply;
+    }
+}
+
+/// What [`CaptureRequests::add`] leaves to do.
+#[derive(Debug)]
+pub struct Taken<R> {
+    /// The answer of a request that needs nobody's word.
+    pub answered: Option<Answered<R>>,
+    /// The devices to ask macOS about, each named once in the life of the list.
+    pub ask: Vec<Permission>,
+}
+
+/// The media requests that wait for the person's answer to macOS's question, and what macOS answered in this process.
+pub struct CaptureRequests<R> {
+    replies: Vec<R>,
+}
+
+impl<R> Default for CaptureRequests<R> {
+    fn default() -> Self {
+        Self { replies: Vec::new() }
+    }
+}
+
+impl<R: MediaReply> CaptureRequests<R> {
+    /// Takes a new request: answered at once where the two states say enough, else kept.
+    pub fn add(
+        &mut self,
+        requested: u32,
+        reply: R,
+        microphone: Option<PermissionState>,
+        camera: Option<PermissionState>,
+    ) -> Taken<R> {
+        let _ = (requested, microphone, camera);
+        self.replies.push(reply);
+        Taken {
+            answered: None,
+            ask: Vec::new(),
+        }
+    }
+
+    /// Whether a request waits.
+    #[must_use]
+    pub fn waiting(&self) -> bool {
+        !self.replies.is_empty()
+    }
+
+    /// What takes macOS's answer about `device`, on any thread.
+    #[must_use]
+    pub fn hearer(&self, device: Permission) -> Box<dyn FnOnce(bool) + Send> {
+        let _ = device;
+        Box::new(|_| {})
+    }
+
+    /// The requests that wait no longer, with the two states as they are now.
+    pub fn answer(&mut self, microphone: Option<PermissionState>, camera: Option<PermissionState>) -> Vec<Answered<R>> {
+        let _ = (microphone, camera);
+        Vec::new()
+    }
+
+    /// The page is gone: every waiting request is refused, and so is every one that comes after this.
+    pub fn close(&mut self) -> Vec<Answered<R>> {
+        Vec::new()
+    }
 }
 
 /// The command id of the context menu's Inspect item: the first id CEF leaves to applications (`MENU_ID_USER_FIRST`).
@@ -1924,6 +2044,22 @@ mod imp {
             })
         }
 
+        #[test]
+        fn the_media_bits_are_the_ones_of_cef() {
+            use crate::browser::{
+                DESKTOP_AUDIO_CAPTURE, DESKTOP_VIDEO_CAPTURE, DEVICE_AUDIO_CAPTURE, DEVICE_VIDEO_CAPTURE,
+            };
+
+            for (ours, theirs) in [
+                (DEVICE_AUDIO_CAPTURE, MediaAccessPermissionTypes::DEVICE_AUDIO_CAPTURE),
+                (DEVICE_VIDEO_CAPTURE, MediaAccessPermissionTypes::DEVICE_VIDEO_CAPTURE),
+                (DESKTOP_AUDIO_CAPTURE, MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE),
+                (DESKTOP_VIDEO_CAPTURE, MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE),
+            ] {
+                assert_eq!(ours, theirs.get_raw());
+            }
+        }
+
         // Called through the handler's C function table, as CEF calls it; no CEF code runs.
         #[test]
         fn the_life_span_handler_never_lets_cef_close_the_desktop_window() {
@@ -2203,6 +2339,227 @@ pub use imp::CefHost;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GRANTED: Option<PermissionState> = Some(PermissionState::Granted);
+    const DENIED: Option<PermissionState> = Some(PermissionState::Denied);
+    const NOT_ASKED: Option<PermissionState> = Some(PermissionState::NotAsked);
+    const MIC: u32 = DEVICE_AUDIO_CAPTURE;
+    const CAM: u32 = DEVICE_VIDEO_CAPTURE;
+
+    #[test]
+    fn a_media_request_is_answered_by_its_bits_and_the_permissions() {
+        // The screen is never given, alone, beside a device and with both devices allowed.
+        for desktop in [DESKTOP_AUDIO_CAPTURE, DESKTOP_VIDEO_CAPTURE] {
+            for requested in [desktop, desktop | MIC, desktop | CAM, desktop | MIC | CAM] {
+                for state in [GRANTED, NOT_ASKED] {
+                    assert_eq!(
+                        media_answer(requested, state, state),
+                        MediaAnswer::Refuse,
+                        "{requested}"
+                    );
+                }
+            }
+        }
+        // Nothing asked for, and a bit nobody knows.
+        for requested in [0, 1 << 4, MIC | 1 << 4, 1 << 31] {
+            assert_eq!(
+                media_answer(requested, GRANTED, GRANTED),
+                MediaAnswer::Refuse,
+                "{requested}"
+            );
+        }
+        // Both allowed: exactly what was asked for.
+        for requested in [MIC, CAM, MIC | CAM] {
+            assert_eq!(media_answer(requested, GRANTED, GRANTED), MediaAnswer::Grant(requested));
+        }
+        // A device that is not asked for does not count.
+        assert_eq!(media_answer(MIC, GRANTED, DENIED), MediaAnswer::Grant(MIC));
+        assert_eq!(media_answer(CAM, DENIED, GRANTED), MediaAnswer::Grant(CAM));
+        // One refused device refuses the whole request, before anybody is asked about the other.
+        for (microphone, camera) in [
+            (DENIED, NOT_ASKED),
+            (NOT_ASKED, DENIED),
+            (DENIED, GRANTED),
+            (GRANTED, DENIED),
+        ] {
+            assert_eq!(media_answer(MIC | CAM, microphone, camera), MediaAnswer::Refuse);
+        }
+        // Not asked yet: the devices to ask about.
+        assert_eq!(
+            media_answer(MIC, NOT_ASKED, GRANTED),
+            MediaAnswer::Ask(vec![Permission::Microphone])
+        );
+        assert_eq!(
+            media_answer(CAM, GRANTED, NOT_ASKED),
+            MediaAnswer::Ask(vec![Permission::Camera])
+        );
+        assert_eq!(
+            media_answer(MIC | CAM, NOT_ASKED, NOT_ASKED),
+            MediaAnswer::Ask(vec![Permission::Microphone, Permission::Camera])
+        );
+        assert_eq!(
+            media_answer(MIC | CAM, GRANTED, NOT_ASKED),
+            MediaAnswer::Ask(vec![Permission::Camera])
+        );
+        // No answer from macOS.
+        assert_eq!(media_answer(MIC, None, GRANTED), MediaAnswer::Refuse);
+        assert_eq!(media_answer(MIC | CAM, NOT_ASKED, None), MediaAnswer::Refuse);
+    }
+
+    /// What the fake replies were told, by their names: the bits, or `None` for a refusal.
+    type Told = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Option<u32>)>>>;
+
+    struct FakeReply {
+        name: &'static str,
+        told: Told,
+    }
+
+    impl MediaReply for FakeReply {
+        fn allow(&self, bits: u32) {
+            self.told.borrow_mut().push((self.name, Some(bits)));
+        }
+
+        fn refuse(&self) {
+            self.told.borrow_mut().push((self.name, None));
+        }
+    }
+
+    /// A list of requests over fake replies, with the questions it asked macOS and what takes their answers.
+    #[derive(Default)]
+    struct Asking {
+        requests: CaptureRequests<FakeReply>,
+        told: Told,
+        asked: Vec<Permission>,
+        answers: Vec<Box<dyn FnOnce(bool) + Send>>,
+    }
+
+    impl Asking {
+        fn add(
+            &mut self,
+            name: &'static str,
+            requested: u32,
+            microphone: Option<PermissionState>,
+            camera: Option<PermissionState>,
+        ) {
+            let reply = FakeReply {
+                name,
+                told: self.told.clone(),
+            };
+            let taken = self.requests.add(requested, reply, microphone, camera);
+            if let Some(answered) = taken.answered {
+                answered.send();
+            }
+            for device in taken.ask {
+                self.asked.push(device);
+                self.answers.push(self.requests.hearer(device));
+            }
+        }
+
+        /// macOS answers the question number `question`, on a thread of its own.
+        fn macos_says(&mut self, question: usize, yes: bool) {
+            let heard = std::mem::replace(&mut self.answers[question], Box::new(|_| {}));
+            std::thread::spawn(move || heard(yes))
+                .join()
+                .expect("the answer is taken");
+        }
+
+        fn answer(&mut self, microphone: Option<PermissionState>, camera: Option<PermissionState>) {
+            for answered in self.requests.answer(microphone, camera) {
+                answered.send();
+            }
+        }
+
+        fn told(&self) -> Vec<(&'static str, Option<u32>)> {
+            self.told.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn two_requests_before_the_answer_ask_once_and_both_are_answered() {
+        // Yes, where macOS's state follows the answer.
+        let mut asking = Asking::default();
+        asking.add("first", MIC, NOT_ASKED, NOT_ASKED);
+        asking.add("second", MIC | CAM, NOT_ASKED, NOT_ASKED);
+        assert_eq!(
+            asking.asked,
+            [Permission::Microphone, Permission::Camera],
+            "each device once"
+        );
+        asking.answer(NOT_ASKED, NOT_ASKED);
+        assert_eq!(asking.told(), [], "the question is open");
+        assert!(asking.requests.waiting());
+        asking.macos_says(0, true);
+        asking.answer(GRANTED, NOT_ASKED);
+        assert_eq!(asking.told(), [("first", Some(MIC))]);
+        asking.macos_says(1, true);
+        asking.answer(GRANTED, GRANTED);
+        assert_eq!(asking.told(), [("first", Some(MIC)), ("second", Some(MIC | CAM))]);
+        assert!(!asking.requests.waiting());
+
+        // No, with the state refused.
+        let mut asking = Asking::default();
+        asking.add("first", MIC, NOT_ASKED, GRANTED);
+        asking.add("second", MIC | CAM, NOT_ASKED, GRANTED);
+        asking.macos_says(0, false);
+        asking.answer(DENIED, GRANTED);
+        assert_eq!(asking.told(), [("first", None), ("second", None)]);
+
+        // A program without a usage text hears "no" and its state stays as it was.
+        let mut asking = Asking::default();
+        asking.add("first", MIC, NOT_ASKED, NOT_ASKED);
+        asking.add("second", MIC | CAM, NOT_ASKED, NOT_ASKED);
+        asking.macos_says(0, false);
+        asking.answer(NOT_ASKED, NOT_ASKED);
+        assert_eq!(asking.told(), [("first", None), ("second", None)]);
+        asking.add("third", MIC, NOT_ASKED, NOT_ASKED);
+        assert_eq!(
+            asking.told(),
+            [("first", None), ("second", None), ("third", None)],
+            "what macOS said holds"
+        );
+        assert_eq!(
+            asking.asked,
+            [Permission::Microphone, Permission::Camera],
+            "nobody is asked again"
+        );
+
+        // A "yes" that macOS's state does not follow yet holds too, and asks nobody again.
+        let mut asking = Asking::default();
+        asking.add("first", CAM, GRANTED, NOT_ASKED);
+        asking.macos_says(0, true);
+        asking.answer(GRANTED, NOT_ASKED);
+        asking.add("second", CAM, GRANTED, NOT_ASKED);
+        assert_eq!(asking.told(), [("first", Some(CAM)), ("second", Some(CAM))]);
+        assert_eq!(asking.asked, [Permission::Camera]);
+        // A permission taken back counts more than the earlier word.
+        asking.add("third", CAM, GRANTED, DENIED);
+        assert_eq!(asking.told().last(), Some(&("third", None)));
+    }
+
+    #[test]
+    fn a_closed_page_leaves_no_request_waiting() {
+        let mut asking = Asking::default();
+        asking.add("first", MIC, NOT_ASKED, NOT_ASKED);
+        asking.add("second", CAM, NOT_ASKED, NOT_ASKED);
+        for answered in asking.requests.close() {
+            answered.send();
+        }
+        assert_eq!(asking.told(), [("first", None), ("second", None)]);
+        assert!(!asking.requests.waiting());
+
+        // The answer that comes later reaches nobody.
+        asking.macos_says(0, true);
+        asking.macos_says(1, true);
+        asking.answer(GRANTED, GRANTED);
+        assert!(asking.requests.close().is_empty());
+        assert_eq!(asking.told(), [("first", None), ("second", None)]);
+
+        // A request that arrives while the browser closes is refused at once and asks nobody.
+        asking.add("late", MIC, NOT_ASKED, NOT_ASKED);
+        assert_eq!(asking.told().last(), Some(&("late", None)));
+        assert!(!asking.requests.waiting());
+        assert_eq!(asking.asked, [Permission::Microphone, Permission::Camera]);
+    }
 
     #[test]
     fn a_resumed_page_shows_its_picture_once_its_frames_were_answered() {
