@@ -128,19 +128,23 @@ const WARNING_ICON_DARK: u32 = 0x00FA_CC15;
 /// The warning icon on the light theme (UI-SPEC Color: Warning).
 const WARNING_ICON_LIGHT: u32 = 0x008A_6500;
 
-/// The warning colors of the theme on screen: the fill and border are the `warning.background` and `warning.border` of the
-/// theme file's editor-style group (light and dark), the icon is one of two fixed values. Every use reads them here.
+/// The warning fill and border on the dark theme (UI-SPEC Color: Warning).
+const WARNING_BOX_DARK: (u32, u32) = (0x003A_310E, 0x007B_6508);
+/// The warning fill and border on the light theme (UI-SPEC Color: Warning).
+const WARNING_BOX_LIGHT: (u32, u32) = (0x00FB_F3D6, 0x00C9_9401);
+
+/// The warning colors of the theme on screen. Every use reads them here. They are fixed values, the `warning.background`
+/// and `warning.border` of the theme file's editor-style group: gpui-component built without its `tree-sitter` feature,
+/// as here, answers every color of that group with a transparent one.
 pub fn warning_colors(cx: &App) -> WarningColors {
-    let theme = cx.theme();
-    let status = &theme.highlight_theme.style.status;
-    let icon = if theme.is_dark() {
-        WARNING_ICON_DARK
+    let ((background, border), icon) = if cx.theme().is_dark() {
+        (WARNING_BOX_DARK, WARNING_ICON_DARK)
     } else {
-        WARNING_ICON_LIGHT
+        (WARNING_BOX_LIGHT, WARNING_ICON_LIGHT)
     };
     WarningColors {
-        background: status.warning_background(cx),
-        border: status.warning_border(cx),
+        background: rgb(background).into(),
+        border: rgb(border).into(),
         icon: rgb(icon).into(),
     }
 }
@@ -880,6 +884,31 @@ pub(crate) mod tests {
         assert_eq!(warning_hexes(DARK_NAME).1, "#3A310E");
         assert_eq!(warning_hexes(DARK_NAME).2, "#7B6508");
         assert_eq!((WARNING_ICON_DARK, WARNING_ICON_LIGHT), (0x00FA_CC15, 0x008A_6500));
+    }
+
+    #[gpui_kit::test]
+    fn a_warning_is_drawn_on_the_fill_and_border_of_the_theme_file(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(super::install);
+        for (shade, name) in [
+            (super::ThemeShade::Light, LIGHT_NAME),
+            (super::ThemeShade::Dark, DARK_NAME),
+        ] {
+            cx.update(|cx| {
+                super::Theme::change(shade, None, cx);
+                let colors = super::warning_colors(cx);
+                let (_, background, border) = warning_hexes(name);
+                let color = |hex: &str| -> gpui_kit::Hsla {
+                    gpui_kit::rgb(u32::from_str_radix(hex.trim_start_matches('#'), 16).expect("a hex color")).into()
+                };
+                assert_eq!(colors.background, color(&background), "{name}");
+                assert_eq!(colors.border, color(&border), "{name}");
+                assert!(
+                    colors.background.a == 1.0 && colors.border.a == 1.0,
+                    "{name}: {colors:?}"
+                );
+            });
+        }
     }
 
     /// Makes the locale of this test's thread `locale`, as `apply_language` does in a test build.
