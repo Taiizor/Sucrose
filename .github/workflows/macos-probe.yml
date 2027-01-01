@@ -2893,7 +2893,9 @@ jobs:
           }
 
           // "spawn:<program>:<way>:<child|alone>" starts a program beside this one, as its child or answering for itself.
-          let parts = way.split(separator: ":").map(String.init)
+          // "relay-<way>" is what CEF does: a program without the entitlement plays for the web program.
+          var parts = way.split(separator: ":").map(String.init)
+          if way.hasPrefix("relay-") { parts = ["spawn", "helper-program", String(way.dropFirst(6)), "child"] }
           var played = parts[0]
           if way.hasPrefix("muted-") { mute_the_input(); played = String(way.dropFirst(6)) }
           if way == "aggregate" { output_alone(); played = "unit-vlc" }
@@ -3040,16 +3042,26 @@ jobs:
           }
           cd "$RUNNER_TEMP/apps"
           # The program of the bundle, a service, is under the hardened runtime without the entitlement for a sound input.
-          # Beside it stand two copies of the program without that runtime: a player, the service's child, and a program for
-          # web pages, which answers for itself.
-          for name in Player WebSound WebPage ChildAsk WebAsk WebAskAllowed WebAskRefused PlayerAllowed; do
+          # Beside it stand a player, its child, a program for web pages with the entitlement, which answers for itself, and
+          # that one's helper without it.
+          cat > allow.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+          PLIST
+          for name in Player WebAsk WebAskHard WebRelay WebRelayAsk WebPage WebPageAsk RelayAllowed RelayRefused; do
             bundle . "$name" yes
-            for program in player web; do
-              cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/$program-program"
-              codesign --force --sign - "$name.app/Contents/MacOS/$program-program"
+            runtime=""
+            [ "$name" = WebAskHard ] && runtime="--options runtime"
+            for program in player-program helper-program; do
+              cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/$program"
+              codesign --force --sign - "$name.app/Contents/MacOS/$program"
             done
+            cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/web-program"
+            codesign --force --sign - $runtime --entitlements allow.plist "$name.app/Contents/MacOS/web-program"
             codesign --force --sign - --options runtime "$name.app"
             codesign -dv "$name.app" 2>&1 | grep -i "flags"
+            codesign -dv "$name.app/Contents/MacOS/web-program" 2>&1 | grep -i "flags"
           done
       - name: Play in every way
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -3106,16 +3118,15 @@ jobs:
           system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
           other "before"
           play Player spawn:player-program:unit-mpv:child
-          play WebSound spawn:web-program:unit-off:alone
+          play WebRelay spawn:web-program:relay-unit-off:alone
           play WebPage spawn:web-program:web:alone
-          play ChildAsk spawn:player-program:ask:child
           play WebAsk spawn:web-program:ask:alone
-          row dev.sucrose.sound.WebAskAllowed 2
-          play WebAskAllowed spawn:web-program:ask:alone
-          row dev.sucrose.sound.WebAskRefused 0
-          play WebAskRefused spawn:web-program:unit-off:alone
-          row dev.sucrose.sound.PlayerAllowed 2
-          play PlayerAllowed spawn:player-program:unit-mpv:child
+          play WebAskHard spawn:web-program:ask:alone
+          play WebRelayAsk spawn:web-program:relay-ask:alone
+          row dev.sucrose.sound.RelayAllowed 2
+          play RelayAllowed spawn:web-program:relay-ask:alone
+          row dev.sucrose.sound.RelayRefused 0
+          play RelayRefused spawn:web-program:relay-unit-off:alone
           other "after"
           echo ----------
           grep -v " tcc " "$OUT/sound.log"
