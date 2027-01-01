@@ -30,6 +30,11 @@
 //!   and sends scroll wheel events of `points` in all, negative towards the end of a page, so that a test can picture a
 //!   part of the Portal below the window's edge. It synthesizes input, so it is refused unless `CI` is `true`: it never
 //!   moves a person's pointer. `access` says whether macOS lets this process post events
+//! - `input <what>` → `input access=<true|false>`: posts one synthesized event at the HID tap, with CoreGraphics points,
+//!   refused like `scroll` unless `CI` is `true`. `<what>` is `move x y`; `press left|right|middle x y <clicks>`, where
+//!   `<clicks>` is the click state of the event, so a double click is two presses with 1 and 2;
+//!   `release left|right|middle x y`; `drag left x y`, one dragged event; `wheel pixels|lines <n>`, positive away from
+//!   the user; `key <code> down|up <flags>`, with a Mac key code and the event flags as a number
 //! - `player play <seconds> <title>` → `player playing`: publishes a track of that length as this program's now playing
 //!   information, the way a player does (and the way the now playing reader's own test client does), with
 //!   `Sucrose fixture` as the artist, `Round D` as the album and macOS's application icon as the cover. It plays no
@@ -58,11 +63,11 @@ fn main() {
 mod imp {
     use std::{
         cell::Cell,
-        ffi::CStr,
+        ffi::{CStr, c_void},
         io::{self, BufRead, Write},
         path::Path,
         process,
-        ptr::NonNull,
+        ptr::{self, NonNull},
         rc::Rc,
         sync::mpsc::{self, TryRecvError},
         thread,
@@ -86,8 +91,8 @@ mod imp {
     use objc2_core_graphics::{
         CGBeginDisplayConfiguration, CGCompleteDisplayConfiguration, CGConfigureDisplayMirrorOfDisplay,
         CGConfigureOption, CGDisplayBounds, CGDisplayCopyAllDisplayModes, CGDisplayMirrorsDisplay, CGDisplayMode,
-        CGDisplaySetDisplayMode, CGError, CGEvent, CGEventTapLocation, CGEventType, CGMouseButton,
-        CGPreflightPostEventAccess, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
+        CGDisplaySetDisplayMode, CGError, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventType,
+        CGMouseButton, CGPreflightPostEventAccess, CGRectMakeWithDictionaryRepresentation, CGScrollEventUnit,
         CGWindowListCopyWindowInfo, CGWindowListOption, kCGDisplayShowDuplicateLowResolutionModes, kCGNullWindowID,
         kCGWindowBounds, kCGWindowLayer, kCGWindowOwnerName, kCGWindowOwnerPID,
     };
@@ -108,6 +113,14 @@ mod imp {
         static MPNowPlayingInfoPropertyElapsedPlaybackTime: &'static NSString;
         static MPNowPlayingInfoPropertyPlaybackRate: &'static NSString;
         static MPNowPlayingInfoPropertyMediaType: &'static NSString;
+    }
+
+    // The binding of objc2-core-graphics stands behind its feature CGRemoteOperation, which sucrose-platform does not
+    // turn on.
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        /// The caller owns the result (Create rule). A null `source` is the default one.
+        fn CGEventCreateKeyboardEvent(source: *const c_void, code: u16, down: bool) -> Option<NonNull<CGEvent>>;
     }
 
     /// `MPNowPlayingPlaybackState`.
@@ -288,6 +301,7 @@ mod imp {
                     let number = |word: &str| word.parse::<i32>().map_err(|error| format!("{word}: {error}"));
                     self.scroll(number(x)?, number(y)?, number(points)?)
                 }
+                ["input", what @ ..] => self.input(what),
                 ["player", "play", seconds, title @ ..] if !title.is_empty() => {
                     let seconds = seconds.parse().map_err(|error| format!("{seconds}: {error}"))?;
                     self.play(seconds, &title.join(" "))?;
@@ -383,6 +397,58 @@ mod imp {
                 left -= step;
             }
             Ok(format!("scrolled access={}", CGPreflightPostEventAccess()))
+        }
+
+        /// Posts the one event `words` names, at the HID tap, as a mouse or a keyboard would. Only on a CI runner.
+        fn input(&mut self, words: &[&str]) -> Result<String, String> {
+            if std::env::var("CI").as_deref() != Ok("true") {
+                return Err("input is synthesized on a CI runner only".to_owned());
+            }
+            let event = match words {
+                ["move", x, y] => mouse_event(CGEventType::MouseMoved, point(x, y)?, CGMouseButton::Left)?,
+                ["press", name, x, y, clicks] => {
+                    let (button, down, _) = button(name)?;
+                    let event = mouse_event(down, point(x, y)?, button)?;
+                    let clicks: i64 = clicks.parse().map_err(|error| format!("{clicks}: {error}"))?;
+                    CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, clicks);
+                    event
+                }
+                ["release", name, x, y] => {
+                    let (button, _, up) = button(name)?;
+                    mouse_event(up, point(x, y)?, button)?
+                }
+                ["drag", "left", x, y] => {
+                    mouse_event(CGEventType::LeftMouseDragged, point(x, y)?, CGMouseButton::Left)?
+                }
+                ["wheel", unit, amount] => {
+                    let unit = match *unit {
+                        "pixels" => CGScrollEventUnit::Pixel,
+                        "lines" => CGScrollEventUnit::Line,
+                        other => return Err(format!("{other}: pixels or lines")),
+                    };
+                    let amount = amount.parse().map_err(|error| format!("{amount}: {error}"))?;
+                    CGEvent::new_scroll_wheel_event2(None, unit, 1, amount, 0, 0).ok_or("no scroll event")?
+                }
+                ["key", code, state, flags] => {
+                    let code = code.parse().map_err(|error| format!("{code}: {error}"))?;
+                    let down = match *state {
+                        "down" => true,
+                        "up" => false,
+                        other => return Err(format!("{other}: down or up")),
+                    };
+                    let flags = flags.parse().map_err(|error| format!("{flags}: {error}"))?;
+                    // SAFETY: a null source and any key code are allowed; the result is null or an event.
+                    let event = unsafe { CGEventCreateKeyboardEvent(ptr::null(), code, down) };
+                    // SAFETY: a non-null result is a CGEvent the caller owns, released when this is dropped.
+                    let event = unsafe { CFRetained::from_raw(event.ok_or("no key event")?) };
+                    CGEvent::set_flags(Some(&event), CGEventFlags::from_bits_retain(flags));
+                    event
+                }
+                _ => return Err("unknown input".to_owned()),
+            };
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
+            pump(&self.app, Duration::from_millis(30));
+            Ok(format!("input access={}", CGPreflightPostEventAccess()))
         }
 
         /// The order of calls of the probe that worked on all four images (06-PROBE.md, `b_virtual_display`).
@@ -915,5 +981,40 @@ mod imp {
         let () = unsafe { msg_send![center, setNowPlayingInfo: track] };
         // SAFETY: the setter takes an `MPNowPlayingPlaybackState`, an `NSUInteger`.
         let () = unsafe { msg_send![center, setPlaybackState: state] };
+    }
+
+    /// A point in CoreGraphics points.
+    fn point(x: &str, y: &str) -> Result<CGPoint, String> {
+        let number = |word: &str| word.parse::<f64>().map_err(|error| format!("{word}: {error}"));
+        Ok(CGPoint {
+            x: number(x)?,
+            y: number(y)?,
+        })
+    }
+
+    /// The button `name` names, with the event types of its press and its release.
+    fn button(name: &str) -> Result<(CGMouseButton, CGEventType, CGEventType), String> {
+        match name {
+            "left" => Ok((
+                CGMouseButton::Left,
+                CGEventType::LeftMouseDown,
+                CGEventType::LeftMouseUp,
+            )),
+            "right" => Ok((
+                CGMouseButton::Right,
+                CGEventType::RightMouseDown,
+                CGEventType::RightMouseUp,
+            )),
+            "middle" => Ok((
+                CGMouseButton::Center,
+                CGEventType::OtherMouseDown,
+                CGEventType::OtherMouseUp,
+            )),
+            other => Err(format!("{other}: left, right or middle")),
+        }
+    }
+
+    fn mouse_event(kind: CGEventType, at: CGPoint, button: CGMouseButton) -> Result<CFRetained<CGEvent>, String> {
+        CGEvent::new_mouse_event(None, kind, at, button).ok_or_else(|| "no mouse event".to_owned())
     }
 }
