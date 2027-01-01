@@ -2949,6 +2949,19 @@ fn the_app_plays_a_web_theme_with_cef() {
         &["--verify", "--deep", "--strict", "--verbose=2", common::macos::APP],
     );
     println!("macos engines: {NAME}: codesign --verify: {verified} {said}");
+    // Twice on the hosted Intel Macs a signature did not verify that had verified or did so a moment later (CI runs
+    // 51733164595 and 53146296465, `TRIES` of `xtask app-bundle`), so a second look at the same files decides, and both
+    // are printed with the sum of the program.
+    let verified = verified || {
+        let program = frameworks.join("Sucrose Helper.app/Contents/MacOS/Sucrose Helper");
+        let (_, sum) = run_tool("/usr/bin/shasum", &["-a", "256", &program.to_string_lossy()]);
+        let (again, said) = run_tool(
+            "/usr/bin/codesign",
+            &["--verify", "--deep", "--strict", "--verbose=4", common::macos::APP],
+        );
+        println!("macos engines: {NAME}: codesign --verify, a second look: {again} {said}\n{sum}");
+        again
+    };
     app.check(verified, || format!("the app's signature does not verify: {said}"));
     write_needle_web_theme(&app.data.join("Library"), "needle-web");
     let mut fixture = Fixture::start();
