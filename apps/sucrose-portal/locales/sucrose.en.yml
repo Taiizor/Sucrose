@@ -51,7 +51,7 @@
 "Portal.WallpaperSettingPage.Engine.WebKit.NoArguments": "WKWebView has no command-line switches, so there is nothing to edit here. Switches apply to CEF only."
 "Portal.WallpaperSettingPage.HardwareAcceleration.WebKit": "WKWebView manages this itself."
 "Portal.WallpaperSettingPage.Engine.BuiltIn.Ready": "Built-in is ready. Uses macOS's own player (AVFoundation)."
-"Portal.WallpaperSettingPage.Engine.Hint.CodecBuiltIn": "The built-in player uses macOS (AVFoundation). It can't play WebM videos, and VP9 or AV1 may not work on every Mac. Choose mpv for those."
+"Portal.WallpaperSettingPage.Engine.Hint.CodecBuiltIn": "The built-in player uses macOS (AVFoundation). It can't play WebM or VP9 videos, and AV1 may not work on every Mac. Choose mpv for those."
 "Portal.WallpaperSettingPage.WebEngines": "Web Engine Settings"
 "Portal.WallpaperSettingPage.Certificates": "Allow invalid certificates"
 "Portal.WallpaperSettingPage.Certificates.Description": "Lets web wallpapers open pages whose certificate can't be verified. Off keeps connections protected."

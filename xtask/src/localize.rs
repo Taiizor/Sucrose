@@ -357,6 +357,8 @@ fn parse_branch_file(text: &str) -> BTreeMap<String, BTreeMap<String, String>> {
 /// source, no generated file and no review list. It lies beside xtask because the service loads every file of its own
 /// locale folder.
 const INFO_FILE: &str = include_str!("../locales/infoplist.yml");
+/// Where [`INFO_FILE`] lies, for the reports.
+const INFO_FILE_NAME: &str = "xtask/locales/infoplist.yml";
 
 /// The texts of macOS's permission questions by language (by [`language::Language::locale`]), then by Info.plist key.
 pub(crate) type InfoTexts = BTreeMap<&'static str, BTreeMap<String, String>>;
@@ -387,9 +389,71 @@ fn info_texts_of(text: &str) -> InfoTexts {
         .collect()
 }
 
-/// What is wrong with the texts of the questions.
-fn info_problems(_text: &str) -> Vec<String> {
-    vec!["not looked at".to_owned()]
+/// What is wrong with the texts of the questions: every language of Sucrose has its section, once, with every key of
+/// [`INFO_TEXTS`], once, a text of its own that is not empty. The lines are read here, because [`parse_branch_file`] would
+/// merge a section or a key that stands twice and drop a line it does not understand.
+fn info_problems(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut section: Option<String> = None;
+    for (number, line) in text.lines().enumerate() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(code) = line.strip_suffix(':').filter(|_| !line.starts_with(' ')) {
+            if !language::ALL.iter().any(|language| language.locale() == code) {
+                found.push(format!("{code}: is not a language of Sucrose"));
+            }
+            if sections.insert(code.to_owned(), BTreeMap::new()).is_some() {
+                found.push(format!("{code}: stands twice"));
+            }
+            section = Some(code.to_owned());
+            continue;
+        }
+        // A quote inside a text would end it early, so nothing may follow the closing one.
+        let entry = read_quoted(line.trim_start()).and_then(|(key, rest)| {
+            let (text, after) = read_quoted(rest.strip_prefix(':')?.trim_start())?;
+            after.trim().is_empty().then_some((key, text))
+        });
+        match (&section, entry) {
+            (Some(code), Some((key, value))) if line.starts_with(' ') => {
+                if !INFO_TEXTS.contains(&key.as_str()) {
+                    found.push(format!("{code}: {key} is not a key of the questions"));
+                }
+                if sections
+                    .entry(code.clone())
+                    .or_default()
+                    .insert(key.clone(), value)
+                    .is_some()
+                {
+                    found.push(format!("{code}: {key} stands twice"));
+                }
+            }
+            _ => found.push(format!("line {} is not understood: {line}", number + 1)),
+        }
+    }
+    let english = sections.get("en").cloned().unwrap_or_default();
+    for language in language::ALL {
+        let code = language.locale();
+        let Some(texts) = sections.get(code) else {
+            found.push(format!("{code}: has no section"));
+            continue;
+        };
+        for &key in INFO_TEXTS {
+            match texts.get(key) {
+                None => found.push(format!("{code}: {key} is missing")),
+                Some(text) if text.trim().is_empty() => found.push(format!("{code}: {key} has an empty text")),
+                Some(text) if code != "en" && english.get(key) == Some(text) => {
+                    found.push(format!("{code}: {key} is still the English text"));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    found
+        .into_iter()
+        .map(|problem| format!("{INFO_FILE_NAME}: {problem}"))
+        .collect()
 }
 
 /// `--extract-branch-strings`: reads the lock screen texts of the 25 languages from the pinned commit and writes [`BRANCH_FILE`].
@@ -1160,6 +1224,10 @@ fn run_inner(args: &[String]) -> Result<(), String> {
             println!("wrote {count} keys to {}", path.display());
         }
     }
+    // The texts of macOS's questions belong to no target, so every check reads them.
+    if check {
+        other_problems.extend(info_problems(INFO_FILE));
+    }
     for line in &other_problems {
         eprintln!("{line}");
     }
@@ -1813,6 +1881,7 @@ mod tests {
                 .collect();
             assert!(found.is_empty(), "{}: {found:?}", target.name);
         }
+        assert_eq!(info_problems(INFO_FILE), Vec::<String>::new());
     }
 
     /// The branch file is committed and read without git (CI checks out without the branch): 25 languages with the 16 keys each, the

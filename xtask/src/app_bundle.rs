@@ -265,9 +265,21 @@ fn info_plist(version: &str, build: &str) -> String {
     )
 }
 
-/// The usage texts of `Info.plist`: the keys of `xtask/locales/infoplist.yml` this build has a feature for. A text for a
-/// permission nothing asks for is left out.
-pub(crate) const INFO_TEXTS: &[&str] = &["NSAudioCaptureUsageDescription"];
+/// The usage texts of `Info.plist`: the keys of `xtask/locales/infoplist.yml` this build has a feature for, in the order
+/// of that file. A text for a permission nothing asks for is left out. macOS may show a text of its own where it has no
+/// use for ours (Input Monitoring).
+pub(crate) const INFO_TEXTS: &[&str] = &[
+    "NSAudioCaptureUsageDescription",
+    "NSInputMonitoringUsageDescription",
+    "NSMicrophoneUsageDescription",
+    "NSCameraUsageDescription",
+    "NSLocalNetworkUsageDescription",
+    "NSDesktopFolderUsageDescription",
+    "NSDocumentsFolderUsageDescription",
+    "NSDownloadsFolderUsageDescription",
+    "NSRemovableVolumesUsageDescription",
+    "NSNetworkVolumesUsageDescription",
+];
 
 /// Further folder names a language's texts are written under too, as (folder, locale), where macOS did not pick the
 /// folder of its code. None: 06-PROBE.md `d_lproj` has `de`, `zh-Hans` and `nb` picked on all four images.
