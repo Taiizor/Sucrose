@@ -6,7 +6,7 @@
 # Languages a person has reviewed: none.
 en:
   "NSAudioCaptureUsageDescription": "Sucrose listens to your Mac's sound so audio-reactive wallpapers can move with the music. It doesn't record or keep the sound."
-  "NSInputMonitoringUsageDescription": "Sucrose passes your key presses to an interactive wallpaper that asks for them. Nothing you type is stored or sent."
+  "NSInputMonitoringUsageDescription": "Sucrose passes your key presses to an interactive wallpaper that asks for them. Sucrose itself doesn't store or send what you type."
   "NSMicrophoneUsageDescription": "Sucrose gives the microphone to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the sound."
   "NSCameraUsageDescription": "Sucrose gives the camera to a web wallpaper that asks for it. Sucrose itself doesn't record or keep the picture."
   "NSLocalNetworkUsageDescription": "Sucrose opens web addresses on your local network, such as a home automation panel, when a wallpaper uses one."
@@ -17,7 +17,7 @@ en:
   "NSNetworkVolumesUsageDescription": "Sucrose reads the wallpapers in your library when you keep it on a network drive."
 ar:
   "NSAudioCaptureUsageDescription": "يستمع Sucrose إلى صوت الـ Mac لديك كي تتحرك الخلفيات المتفاعلة مع الصوت على إيقاع الموسيقى. لا يسجّل Sucrose الصوت ولا يحتفظ به."
-  "NSInputMonitoringUsageDescription": "يمرّر Sucrose ضغطات المفاتيح إلى خلفية تفاعلية تطلبها. لا يُخزَّن أي شيء تكتبه ولا يُرسَل."
+  "NSInputMonitoringUsageDescription": "يمرّر Sucrose ضغطات المفاتيح إلى خلفية تفاعلية تطلبها. أما Sucrose نفسه فلا يخزّن ما تكتبه ولا يرسله."
   "NSMicrophoneUsageDescription": "يمنح Sucrose الميكروفون لخلفية ويب تطلبه. أما Sucrose نفسه فلا يسجّل الصوت ولا يحتفظ به."
   "NSCameraUsageDescription": "يمنح Sucrose الكاميرا لخلفية ويب تطلبها. أما Sucrose نفسه فلا يسجّل الصورة ولا يحتفظ بها."
   "NSLocalNetworkUsageDescription": "يفتح Sucrose عناوين الويب على شبكتك المحلية، مثل لوحة أتمتة المنزل، عندما تستخدمها إحدى الخلفيات."
@@ -28,7 +28,7 @@ ar:
   "NSNetworkVolumesUsageDescription": "يقرأ Sucrose الخلفيات الموجودة في مكتبتك عندما تحتفظ بها على قرص شبكة."
 cs:
   "NSAudioCaptureUsageDescription": "Sucrose poslouchá zvuk vašeho Macu, aby se tapety reagující na zvuk mohly hýbat s hudbou. Sucrose zvuk nenahrává ani neuchovává."
-  "NSInputMonitoringUsageDescription": "Sucrose předává vaše stisky kláves interaktivní tapetě, která o ně požádá. Nic z toho, co napíšete, se neukládá ani neodesílá."
+  "NSInputMonitoringUsageDescription": "Sucrose předává vaše stisky kláves interaktivní tapetě, která o ně požádá. Samotný Sucrose to, co napíšete, neukládá ani neodesílá."
   "NSMicrophoneUsageDescription": "Sucrose poskytne mikrofon webové tapetě, která o něj požádá. Samotný Sucrose zvuk nenahrává ani neuchovává."
   "NSCameraUsageDescription": "Sucrose poskytne kameru webové tapetě, která o ni požádá. Samotný Sucrose obraz nenahrává ani neuchovává."
   "NSLocalNetworkUsageDescription": "Sucrose otevírá webové adresy ve vaší místní síti, například panel domácí automatizace, když je některá tapeta používá."
@@ -39,7 +39,7 @@ cs:
   "NSNetworkVolumesUsageDescription": "Sucrose čte tapety ve vaší knihovně, pokud ji máte na síťovém disku."
 da:
   "NSAudioCaptureUsageDescription": "Sucrose lytter til lyden på din Mac, så lydreaktive tapeter kan bevæge sig med musikken. Sucrose hverken optager eller gemmer lyden."
-  "NSInputMonitoringUsageDescription": "Sucrose sender dine tastetryk videre til et interaktivt tapet, der beder om dem. Intet, du skriver, gemmes eller sendes."
+  "NSInputMonitoringUsageDescription": "Sucrose sender dine tastetryk videre til et interaktivt tapet, der beder om dem. Sucrose selv hverken gemmer eller sender det, du skriver."
   "NSMicrophoneUsageDescription": "Sucrose giver mikrofonen til et webtapet, der beder om den. Sucrose selv hverken optager eller gemmer lyden."
   "NSCameraUsageDescription": "Sucrose giver kameraet til et webtapet, der beder om det. Sucrose selv hverken optager eller gemmer billedet."
   "NSLocalNetworkUsageDescription": "Sucrose åbner webadresser på dit lokale netværk, f.eks. et panel til hjemmeautomatisering, når et tapet bruger en."
@@ -50,7 +50,7 @@ da:
   "NSNetworkVolumesUsageDescription": "Sucrose læser tapeterne i dit bibliotek, når du har det på et netværksdrev."
 de:
   "NSAudioCaptureUsageDescription": "Sucrose hört den Ton Ihres Mac, damit sich audioreaktive Hintergrundbilder zur Musik bewegen können. Sucrose zeichnet den Ton nicht auf und speichert ihn nicht."
-  "NSInputMonitoringUsageDescription": "Sucrose gibt Ihre Tastendrücke an ein interaktives Hintergrundbild weiter, das danach fragt. Nichts, was Sie eingeben, wird gespeichert oder gesendet."
+  "NSInputMonitoringUsageDescription": "Sucrose gibt Ihre Tastendrücke an ein interaktives Hintergrundbild weiter, das danach fragt. Sucrose selbst speichert und sendet nichts von dem, was Sie eingeben."
   "NSMicrophoneUsageDescription": "Sucrose gibt das Mikrofon an ein Web-Hintergrundbild weiter, das danach fragt. Sucrose selbst zeichnet den Ton nicht auf und speichert ihn nicht."
   "NSCameraUsageDescription": "Sucrose gibt die Kamera an ein Web-Hintergrundbild weiter, das danach fragt. Sucrose selbst zeichnet das Bild nicht auf und speichert es nicht."
   "NSLocalNetworkUsageDescription": "Sucrose öffnet Webadressen in Ihrem lokalen Netzwerk, etwa ein Smart-Home-Bedienfeld, wenn ein Hintergrundbild eine davon verwendet."
@@ -61,7 +61,7 @@ de:
   "NSNetworkVolumesUsageDescription": "Sucrose liest die Hintergrundbilder in Ihrer Bibliothek, wenn diese auf einem Netzlaufwerk liegt."
 el:
   "NSAudioCaptureUsageDescription": "Το Sucrose ακούει τον ήχο του Mac σας, ώστε οι ταπετσαρίες που αντιδρούν στον ήχο να κινούνται με τη μουσική. Το Sucrose δεν εγγράφει και δεν διατηρεί τον ήχο."
-  "NSInputMonitoringUsageDescription": "Το Sucrose μεταβιβάζει τα πλήκτρα που πατάτε σε μια διαδραστική ταπετσαρία που τα ζητά. Τίποτα από όσα πληκτρολογείτε δεν αποθηκεύεται ούτε αποστέλλεται."
+  "NSInputMonitoringUsageDescription": "Το Sucrose μεταβιβάζει τα πλήκτρα που πατάτε σε μια διαδραστική ταπετσαρία που τα ζητά. Το ίδιο το Sucrose δεν αποθηκεύει και δεν αποστέλλει όσα πληκτρολογείτε."
   "NSMicrophoneUsageDescription": "Το Sucrose δίνει το μικρόφωνο σε μια ταπετσαρία Web που το ζητά. Το ίδιο το Sucrose δεν εγγράφει και δεν διατηρεί τον ήχο."
   "NSCameraUsageDescription": "Το Sucrose δίνει την κάμερα σε μια ταπετσαρία Web που τη ζητά. Το ίδιο το Sucrose δεν εγγράφει και δεν διατηρεί την εικόνα."
   "NSLocalNetworkUsageDescription": "Το Sucrose ανοίγει διευθύνσεις Web στο τοπικό σας δίκτυο, όπως έναν πίνακα οικιακού αυτοματισμού, όταν τις χρησιμοποιεί μια ταπετσαρία."
@@ -72,7 +72,7 @@ el:
   "NSNetworkVolumesUsageDescription": "Το Sucrose διαβάζει τις ταπετσαρίες της βιβλιοθήκης σας όταν την έχετε σε δίσκο δικτύου."
 es:
   "NSAudioCaptureUsageDescription": "Sucrose escucha el sonido de su Mac para que los fondos de pantalla que reaccionan al audio puedan moverse con la música. Sucrose no graba ni guarda el sonido."
-  "NSInputMonitoringUsageDescription": "Sucrose pasa las teclas que pulsa a un fondo de pantalla interactivo que las solicita. Nada de lo que escribe se guarda ni se envía."
+  "NSInputMonitoringUsageDescription": "Sucrose pasa las teclas que pulsa a un fondo de pantalla interactivo que las solicita. Sucrose en sí no guarda ni envía lo que escribe."
   "NSMicrophoneUsageDescription": "Sucrose cede el micrófono a un fondo de pantalla web que lo solicita. Sucrose en sí no graba ni guarda el sonido."
   "NSCameraUsageDescription": "Sucrose cede la cámara a un fondo de pantalla web que la solicita. Sucrose en sí no graba ni guarda la imagen."
   "NSLocalNetworkUsageDescription": "Sucrose abre direcciones web de su red local, como un panel de domótica, cuando un fondo de pantalla usa una."
@@ -83,7 +83,7 @@ es:
   "NSNetworkVolumesUsageDescription": "Sucrose lee los fondos de pantalla de su biblioteca cuando la tiene en una unidad de red."
 fr:
   "NSAudioCaptureUsageDescription": "Sucrose écoute le son de votre Mac pour que les fonds d'écran réactifs au son puissent bouger avec la musique. Sucrose n'enregistre pas et ne conserve pas le son."
-  "NSInputMonitoringUsageDescription": "Sucrose transmet vos frappes au clavier à un fond d'écran interactif qui les demande. Rien de ce que vous tapez n'est conservé ni envoyé."
+  "NSInputMonitoringUsageDescription": "Sucrose transmet vos frappes au clavier à un fond d'écran interactif qui les demande. Sucrose lui-même ne conserve pas et n'envoie pas ce que vous tapez."
   "NSMicrophoneUsageDescription": "Sucrose donne le micro à un fond d'écran web qui le demande. Sucrose lui-même n'enregistre pas et ne conserve pas le son."
   "NSCameraUsageDescription": "Sucrose donne la caméra à un fond d'écran web qui la demande. Sucrose lui-même n'enregistre pas et ne conserve pas l'image."
   "NSLocalNetworkUsageDescription": "Sucrose ouvre des adresses web sur votre réseau local, par exemple un tableau de bord domotique, lorsqu'un fond d'écran en utilise une."
@@ -94,7 +94,7 @@ fr:
   "NSNetworkVolumesUsageDescription": "Sucrose lit les fonds d'écran de votre bibliothèque lorsque vous la conservez sur un disque réseau."
 he:
   "NSAudioCaptureUsageDescription": "היישום Sucrose מאזין לצליל של ה-Mac שלך כדי שטפטים שמגיבים לשמע יוכלו לנוע עם המוזיקה. היישום Sucrose לא מקליט ולא שומר את הצליל."
-  "NSInputMonitoringUsageDescription": "היישום Sucrose מעביר את הקשות המקלדת שלך לטפט אינטראקטיבי שמבקש אותן. שום דבר מההקלדה שלך לא נשמר ולא נשלח."
+  "NSInputMonitoringUsageDescription": "היישום Sucrose מעביר את הקשות המקלדת שלך לטפט אינטראקטיבי שמבקש אותן. היישום Sucrose עצמו לא שומר ולא שולח את מה שמוקלד."
   "NSMicrophoneUsageDescription": "היישום Sucrose נותן את המיקרופון לטפט Web שמבקש אותו. היישום Sucrose עצמו לא מקליט ולא שומר את הצליל."
   "NSCameraUsageDescription": "היישום Sucrose נותן את המצלמה לטפט Web שמבקש אותה. היישום Sucrose עצמו לא מקליט ולא שומר את התמונה."
   "NSLocalNetworkUsageDescription": "היישום Sucrose פותח כתובות Web ברשת המקומית שלך, כגון לוח בקרה לבית חכם, כאשר טפט משתמש בהן."
@@ -105,7 +105,7 @@ he:
   "NSNetworkVolumesUsageDescription": "היישום Sucrose קורא את הטפטים בספרייה שלך כשהיא שמורה בכונן רשת."
 hi:
   "NSAudioCaptureUsageDescription": "Sucrose आपके Mac की ध्वनि सुनता है ताकि ऑडियो पर प्रतिक्रिया करने वाले वॉलपेपर संगीत के साथ चल सकें। Sucrose ध्वनि को न रिकॉर्ड करता है और न ही रखता है।"
-  "NSInputMonitoringUsageDescription": "Sucrose आपकी दबाई गई कुंजियाँ उस इंटरैक्टिव वॉलपेपर तक पहुँचाता है जो उन्हें माँगता है। आपका टाइप किया हुआ कुछ भी सहेजा या भेजा नहीं जाता।"
+  "NSInputMonitoringUsageDescription": "Sucrose आपकी दबाई गई कुंजियाँ उस इंटरैक्टिव वॉलपेपर तक पहुँचाता है जो उन्हें माँगता है। Sucrose स्वयं आपके टाइप किए हुए पाठ को न सहेजता है और न ही भेजता है।"
   "NSMicrophoneUsageDescription": "Sucrose माइक्रोफ़ोन उस Web वॉलपेपर को देता है जो उसे माँगता है। Sucrose स्वयं ध्वनि को न रिकॉर्ड करता है और न ही रखता है।"
   "NSCameraUsageDescription": "Sucrose कैमरा उस Web वॉलपेपर को देता है जो उसे माँगता है। Sucrose स्वयं तस्वीर को न रिकॉर्ड करता है और न ही रखता है।"
   "NSLocalNetworkUsageDescription": "जब कोई वॉलपेपर आपके स्थानीय नेटवर्क का कोई वेब पता, जैसे होम ऑटोमेशन पैनल, उपयोग करता है, तो Sucrose उसे खोलता है।"
@@ -116,7 +116,7 @@ hi:
   "NSNetworkVolumesUsageDescription": "जब आप अपनी लाइब्रेरी को किसी नेटवर्क ड्राइव पर रखते हैं, तो Sucrose उसके वॉलपेपर पढ़ता है।"
 id:
   "NSAudioCaptureUsageDescription": "Sucrose mendengarkan suara Mac Anda agar wallpaper yang bereaksi terhadap audio dapat bergerak mengikuti musik. Sucrose tidak merekam atau menyimpan suaranya."
-  "NSInputMonitoringUsageDescription": "Sucrose meneruskan tombol yang Anda tekan ke wallpaper interaktif yang memintanya. Apa pun yang Anda ketik tidak disimpan atau dikirim."
+  "NSInputMonitoringUsageDescription": "Sucrose meneruskan tombol yang Anda tekan ke wallpaper interaktif yang memintanya. Sucrose sendiri tidak menyimpan atau mengirim apa yang Anda ketik."
   "NSMicrophoneUsageDescription": "Sucrose memberikan mikrofon kepada wallpaper web yang memintanya. Sucrose sendiri tidak merekam atau menyimpan suaranya."
   "NSCameraUsageDescription": "Sucrose memberikan kamera kepada wallpaper web yang memintanya. Sucrose sendiri tidak merekam atau menyimpan gambarnya."
   "NSLocalNetworkUsageDescription": "Sucrose membuka alamat web di jaringan lokal Anda, seperti panel otomatisasi rumah, saat wallpaper menggunakannya."
@@ -127,7 +127,7 @@ id:
   "NSNetworkVolumesUsageDescription": "Sucrose membaca wallpaper di perpustakaan Anda saat Anda menyimpannya di drive jaringan."
 it:
   "NSAudioCaptureUsageDescription": "Sucrose ascolta l'audio del tuo Mac affinché gli sfondi che reagiscono al suono possano muoversi con la musica. Sucrose non registra né conserva l'audio."
-  "NSInputMonitoringUsageDescription": "Sucrose passa i tasti che premi a uno sfondo interattivo che li richiede. Nulla di ciò che digiti viene conservato o inviato."
+  "NSInputMonitoringUsageDescription": "Sucrose passa i tasti che premi a uno sfondo interattivo che li richiede. Sucrose di per sé non conserva né invia ciò che digiti."
   "NSMicrophoneUsageDescription": "Sucrose fornisce il microfono a uno sfondo web che lo richiede. Sucrose di per sé non registra né conserva l'audio."
   "NSCameraUsageDescription": "Sucrose fornisce la fotocamera a uno sfondo web che la richiede. Sucrose di per sé non registra né conserva le immagini."
   "NSLocalNetworkUsageDescription": "Sucrose apre indirizzi web sulla tua rete locale, come un pannello di domotica, quando uno sfondo ne usa uno."
@@ -138,7 +138,7 @@ it:
   "NSNetworkVolumesUsageDescription": "Sucrose legge gli sfondi della tua libreria quando la conservi su un disco di rete."
 ja:
   "NSAudioCaptureUsageDescription": "Sucrose は、オーディオに反応する壁紙が音楽に合わせて動けるように、Mac の音を聞き取ります。Sucrose が音を録音したり保存したりすることはありません。"
-  "NSInputMonitoringUsageDescription": "Sucrose は、キー入力を求めるインタラクティブな壁紙に、押されたキーを渡します。入力した内容が保存されたり送信されたりすることはありません。"
+  "NSInputMonitoringUsageDescription": "Sucrose は、キー入力を求めるインタラクティブな壁紙に、押されたキーを渡します。Sucrose 自体が、入力された内容を保存したり送信したりすることはありません。"
   "NSMicrophoneUsageDescription": "Sucrose は、マイクを求める Web 壁紙にマイクを使わせます。Sucrose 自体が音を録音したり保存したりすることはありません。"
   "NSCameraUsageDescription": "Sucrose は、カメラを求める Web 壁紙にカメラを使わせます。Sucrose 自体が映像を録画したり保存したりすることはありません。"
   "NSLocalNetworkUsageDescription": "Sucrose は、壁紙がホームオートメーションのパネルなど、ローカルネットワーク上の Web アドレスを使うときに、そのアドレスを開きます。"
@@ -149,7 +149,7 @@ ja:
   "NSNetworkVolumesUsageDescription": "ライブラリをネットワークドライブに置いている場合、Sucrose はその中の壁紙を読み込みます。"
 ko:
   "NSAudioCaptureUsageDescription": "Sucrose는 오디오에 반응하는 배경화면이 음악에 맞춰 움직일 수 있도록 Mac의 소리를 듣습니다. Sucrose는 소리를 녹음하거나 보관하지 않습니다."
-  "NSInputMonitoringUsageDescription": "Sucrose는 키 입력을 요청하는 대화형 배경화면에 누른 키를 전달합니다. 입력한 내용은 저장되거나 전송되지 않습니다."
+  "NSInputMonitoringUsageDescription": "Sucrose는 키 입력을 요청하는 대화형 배경화면에 누른 키를 전달합니다. Sucrose 자체는 입력한 내용을 저장하거나 전송하지 않습니다."
   "NSMicrophoneUsageDescription": "Sucrose는 마이크를 요청하는 웹 배경화면에 마이크를 제공합니다. Sucrose 자체는 소리를 녹음하거나 보관하지 않습니다."
   "NSCameraUsageDescription": "Sucrose는 카메라를 요청하는 웹 배경화면에 카메라를 제공합니다. Sucrose 자체는 영상을 녹화하거나 보관하지 않습니다."
   "NSLocalNetworkUsageDescription": "Sucrose는 배경화면이 홈 자동화 패널 같은 로컬 네트워크의 웹 주소를 사용할 때 해당 주소를 엽니다."
@@ -160,7 +160,7 @@ ko:
   "NSNetworkVolumesUsageDescription": "라이브러리를 네트워크 드라이브에 보관하면 Sucrose가 그 안의 배경화면을 읽습니다."
 ms:
   "NSAudioCaptureUsageDescription": "Sucrose mendengar bunyi Mac anda supaya wallpaper yang bertindak balas terhadap audio boleh bergerak mengikut muzik. Sucrose tidak merakam atau menyimpan bunyi tersebut."
-  "NSInputMonitoringUsageDescription": "Sucrose menyampaikan ketukan kekunci anda kepada wallpaper interaktif yang memintanya. Tiada apa-apa yang anda taip disimpan atau dihantar."
+  "NSInputMonitoringUsageDescription": "Sucrose menyampaikan ketukan kekunci anda kepada wallpaper interaktif yang memintanya. Sucrose sendiri tidak menyimpan atau menghantar apa yang anda taip."
   "NSMicrophoneUsageDescription": "Sucrose memberikan mikrofon kepada wallpaper web yang memintanya. Sucrose sendiri tidak merakam atau menyimpan bunyi tersebut."
   "NSCameraUsageDescription": "Sucrose memberikan kamera kepada wallpaper web yang memintanya. Sucrose sendiri tidak merakam atau menyimpan gambar tersebut."
   "NSLocalNetworkUsageDescription": "Sucrose membuka alamat web pada rangkaian setempat anda, seperti panel automasi rumah, apabila wallpaper menggunakannya."
@@ -171,7 +171,7 @@ ms:
   "NSNetworkVolumesUsageDescription": "Sucrose membaca wallpaper dalam perpustakaan anda apabila anda menyimpannya pada pemacu rangkaian."
 nb:
   "NSAudioCaptureUsageDescription": "Sucrose lytter til lyden på Macen din, slik at lydreaktive bakgrunnsbilder kan bevege seg med musikken. Sucrose verken tar opp eller beholder lyden."
-  "NSInputMonitoringUsageDescription": "Sucrose sender tastetrykkene dine videre til et interaktivt bakgrunnsbilde som ber om dem. Ingenting du skriver, lagres eller sendes."
+  "NSInputMonitoringUsageDescription": "Sucrose sender tastetrykkene dine videre til et interaktivt bakgrunnsbilde som ber om dem. Sucrose selv verken lagrer eller sender det du skriver."
   "NSMicrophoneUsageDescription": "Sucrose gir mikrofonen til et webbakgrunnsbilde som ber om den. Sucrose selv verken tar opp eller beholder lyden."
   "NSCameraUsageDescription": "Sucrose gir kameraet til et webbakgrunnsbilde som ber om det. Sucrose selv verken tar opp eller beholder bildet."
   "NSLocalNetworkUsageDescription": "Sucrose åpner nettadresser på det lokale nettverket ditt, for eksempel et panel for hjemmeautomatisering, når et bakgrunnsbilde bruker en."
@@ -182,7 +182,7 @@ nb:
   "NSNetworkVolumesUsageDescription": "Sucrose leser bakgrunnsbildene i biblioteket ditt når du har det på en nettverksdisk."
 nl:
   "NSAudioCaptureUsageDescription": "Sucrose luistert naar het geluid van je Mac, zodat audioreactieve achtergronden met de muziek kunnen meebewegen. Sucrose neemt het geluid niet op en bewaart het niet."
-  "NSInputMonitoringUsageDescription": "Sucrose geeft je toetsaanslagen door aan een interactieve achtergrond die erom vraagt. Niets van wat je typt wordt bewaard of verzonden."
+  "NSInputMonitoringUsageDescription": "Sucrose geeft je toetsaanslagen door aan een interactieve achtergrond die erom vraagt. Sucrose zelf bewaart en verzendt niet wat je typt."
   "NSMicrophoneUsageDescription": "Sucrose geeft de microfoon aan een webachtergrond die erom vraagt. Sucrose zelf neemt het geluid niet op en bewaart het niet."
   "NSCameraUsageDescription": "Sucrose geeft de camera aan een webachtergrond die erom vraagt. Sucrose zelf neemt het beeld niet op en bewaart het niet."
   "NSLocalNetworkUsageDescription": "Sucrose opent webadressen op je lokale netwerk, zoals een domoticapaneel, wanneer een achtergrond er een gebruikt."
@@ -193,7 +193,7 @@ nl:
   "NSNetworkVolumesUsageDescription": "Sucrose leest de achtergronden in je bibliotheek wanneer je die op een netwerkschijf bewaart."
 pl:
   "NSAudioCaptureUsageDescription": "Sucrose słucha dźwięku z Twojego Maca, aby tapety reagujące na dźwięk mogły poruszać się w rytm muzyki. Sucrose nie nagrywa ani nie przechowuje dźwięku."
-  "NSInputMonitoringUsageDescription": "Sucrose przekazuje naciśnięcia klawiszy interaktywnej tapecie, która o nie prosi. Nic, co wpisujesz, nie jest przechowywane ani wysyłane."
+  "NSInputMonitoringUsageDescription": "Sucrose przekazuje naciśnięcia klawiszy interaktywnej tapecie, która o nie prosi. Sam Sucrose nie przechowuje ani nie wysyła tego, co wpisujesz."
   "NSMicrophoneUsageDescription": "Sucrose udostępnia mikrofon tapecie internetowej, która o niego prosi. Sam Sucrose nie nagrywa ani nie przechowuje dźwięku."
   "NSCameraUsageDescription": "Sucrose udostępnia kamerę tapecie internetowej, która o nią prosi. Sam Sucrose nie nagrywa ani nie przechowuje obrazu."
   "NSLocalNetworkUsageDescription": "Sucrose otwiera adresy internetowe w Twojej sieci lokalnej, na przykład panel automatyki domowej, gdy używa ich tapeta."
@@ -204,7 +204,7 @@ pl:
   "NSNetworkVolumesUsageDescription": "Sucrose odczytuje tapety z Twojej biblioteki, gdy przechowujesz ją na dysku sieciowym."
 pt:
   "NSAudioCaptureUsageDescription": "O Sucrose ouve o som do seu Mac para que papéis de parede que reagem ao áudio se movam com a música. O Sucrose não grava nem guarda o som."
-  "NSInputMonitoringUsageDescription": "O Sucrose repassa as teclas que você pressiona a um papel de parede interativo que as solicita. Nada do que você digita é armazenado ou enviado."
+  "NSInputMonitoringUsageDescription": "O Sucrose repassa as teclas que você pressiona a um papel de parede interativo que as solicita. O Sucrose em si não armazena nem envia o que você digita."
   "NSMicrophoneUsageDescription": "O Sucrose entrega o microfone a um papel de parede da web que o solicita. O Sucrose em si não grava nem guarda o som."
   "NSCameraUsageDescription": "O Sucrose entrega a câmera a um papel de parede da web que a solicita. O Sucrose em si não grava nem guarda a imagem."
   "NSLocalNetworkUsageDescription": "O Sucrose abre endereços da web na sua rede local, como um painel de automação residencial, quando um papel de parede usa um deles."
@@ -215,7 +215,7 @@ pt:
   "NSNetworkVolumesUsageDescription": "O Sucrose lê os papéis de parede da sua biblioteca quando você a mantém em uma unidade de rede."
 ro:
   "NSAudioCaptureUsageDescription": "Sucrose ascultă sunetul Mac-ului dvs. pentru ca tapetele care reacționează la sunet să se poată mișca odată cu muzica. Sucrose nu înregistrează și nu păstrează sunetul."
-  "NSInputMonitoringUsageDescription": "Sucrose transmite apăsările de taste unui tapet interactiv care le solicită. Nimic din ce tastați nu este stocat sau trimis."
+  "NSInputMonitoringUsageDescription": "Sucrose transmite apăsările de taste unui tapet interactiv care le solicită. Sucrose în sine nu stochează și nu trimite ceea ce tastați."
   "NSMicrophoneUsageDescription": "Sucrose oferă microfonul unui tapet web care îl solicită. Sucrose în sine nu înregistrează și nu păstrează sunetul."
   "NSCameraUsageDescription": "Sucrose oferă camera unui tapet web care o solicită. Sucrose în sine nu înregistrează și nu păstrează imaginea."
   "NSLocalNetworkUsageDescription": "Sucrose deschide adrese web din rețeaua dvs. locală, cum ar fi un panou de automatizare a locuinței, atunci când un tapet folosește una."
@@ -226,7 +226,7 @@ ro:
   "NSNetworkVolumesUsageDescription": "Sucrose citește tapetele din biblioteca dvs. atunci când o păstrați pe o unitate de rețea."
 ru:
   "NSAudioCaptureUsageDescription": "Sucrose слушает звук вашего Mac, чтобы обои, реагирующие на звук, могли двигаться в такт музыке. Sucrose не записывает и не сохраняет звук."
-  "NSInputMonitoringUsageDescription": "Sucrose передаёт нажатия клавиш интерактивным обоям, которые их запрашивают. Ничего из того, что вы вводите, не сохраняется и не отправляется."
+  "NSInputMonitoringUsageDescription": "Sucrose передаёт нажатия клавиш интерактивным обоям, которые их запрашивают. Сам Sucrose не сохраняет и не отправляет то, что вы вводите."
   "NSMicrophoneUsageDescription": "Sucrose предоставляет микрофон веб-обоям, которые его запрашивают. Сам Sucrose не записывает и не сохраняет звук."
   "NSCameraUsageDescription": "Sucrose предоставляет камеру веб-обоям, которые её запрашивают. Сам Sucrose не записывает и не сохраняет изображение."
   "NSLocalNetworkUsageDescription": "Sucrose открывает веб-адреса в вашей локальной сети, например панель умного дома, когда такой адрес используют обои."
@@ -237,9 +237,9 @@ ru:
   "NSNetworkVolumesUsageDescription": "Sucrose читает обои из вашей библиотеки, когда вы храните её на сетевом диске."
 sv:
   "NSAudioCaptureUsageDescription": "Sucrose lyssnar på ljudet från din Mac så att ljudreaktiva bakgrunder kan röra sig med musiken. Sucrose varken spelar in eller sparar ljudet."
-  "NSInputMonitoringUsageDescription": "Sucrose skickar dina tangenttryckningar vidare till en interaktiv bakgrund som ber om dem. Inget du skriver sparas eller skickas."
-  "NSMicrophoneUsageDescription": "Sucrose ger mikrofonen till en webbbakgrund som ber om den. Sucrose självt varken spelar in eller sparar ljudet."
-  "NSCameraUsageDescription": "Sucrose ger kameran till en webbbakgrund som ber om den. Sucrose självt varken spelar in eller sparar bilden."
+  "NSInputMonitoringUsageDescription": "Sucrose skickar dina tangenttryckningar vidare till en interaktiv bakgrund som ber om dem. Sucrose självt varken sparar eller skickar det du skriver."
+  "NSMicrophoneUsageDescription": "Sucrose ger mikrofonen till en webbakgrund som ber om den. Sucrose självt varken spelar in eller sparar ljudet."
+  "NSCameraUsageDescription": "Sucrose ger kameran till en webbakgrund som ber om den. Sucrose självt varken spelar in eller sparar bilden."
   "NSLocalNetworkUsageDescription": "Sucrose öppnar webbadresser i ditt lokala nätverk, till exempel en panel för hemautomation, när en bakgrund använder en."
   "NSDesktopFolderUsageDescription": "Sucrose läser bakgrunderna i ditt bibliotek när du har det i mappen Skrivbord."
   "NSDocumentsFolderUsageDescription": "Sucrose läser bakgrunderna i ditt bibliotek när du har det i mappen Dokument."
@@ -248,7 +248,7 @@ sv:
   "NSNetworkVolumesUsageDescription": "Sucrose läser bakgrunderna i ditt bibliotek när du har det på en nätverksenhet."
 tr:
   "NSAudioCaptureUsageDescription": "Sucrose, sese tepki veren duvar kağıtları müzikle birlikte hareket edebilsin diye Mac'inizin sesini dinler. Sucrose sesi kaydetmez ve saklamaz."
-  "NSInputMonitoringUsageDescription": "Sucrose, tuş basışlarınızı bunları isteyen etkileşimli bir duvar kağıdına iletir. Yazdığınız hiçbir şey saklanmaz veya gönderilmez."
+  "NSInputMonitoringUsageDescription": "Sucrose, tuş basışlarınızı bunları isteyen etkileşimli bir duvar kağıdına iletir. Sucrose'un kendisi yazdıklarınızı saklamaz ve göndermez."
   "NSMicrophoneUsageDescription": "Sucrose, mikrofonu onu isteyen bir web duvar kağıdına verir. Sucrose'un kendisi sesi kaydetmez ve saklamaz."
   "NSCameraUsageDescription": "Sucrose, kamerayı onu isteyen bir web duvar kağıdına verir. Sucrose'un kendisi görüntüyü kaydetmez ve saklamaz."
   "NSLocalNetworkUsageDescription": "Sucrose, bir duvar kağıdı kullandığında ev otomasyonu paneli gibi yerel ağınızdaki web adreslerini açar."
@@ -259,7 +259,7 @@ tr:
   "NSNetworkVolumesUsageDescription": "Sucrose, kütüphanenizi bir ağ sürücüsünde tuttuğunuzda içindeki duvar kağıtlarını okur."
 uk:
   "NSAudioCaptureUsageDescription": "Sucrose слухає звук вашого Mac, щоб шпалери, які реагують на звук, могли рухатися разом із музикою. Sucrose не записує й не зберігає звук."
-  "NSInputMonitoringUsageDescription": "Sucrose передає натискання клавіш інтерактивним шпалерам, які їх запитують. Нічого з того, що ви вводите, не зберігається й не надсилається."
+  "NSInputMonitoringUsageDescription": "Sucrose передає натискання клавіш інтерактивним шпалерам, які їх запитують. Сам Sucrose не зберігає й не надсилає те, що ви вводите."
   "NSMicrophoneUsageDescription": "Sucrose надає мікрофон веб-шпалерам, які його запитують. Сам Sucrose не записує й не зберігає звук."
   "NSCameraUsageDescription": "Sucrose надає камеру веб-шпалерам, які її запитують. Сам Sucrose не записує й не зберігає зображення."
   "NSLocalNetworkUsageDescription": "Sucrose відкриває веб-адреси у вашій локальній мережі, як-от панель домашньої автоматизації, коли їх використовують шпалери."
@@ -270,7 +270,7 @@ uk:
   "NSNetworkVolumesUsageDescription": "Sucrose читає шпалери з вашої бібліотеки, коли ви зберігаєте її на мережевому диску."
 zh:
   "NSAudioCaptureUsageDescription": "Sucrose会聆听您Mac上的声音，让随音频变化的壁纸能跟着音乐动起来。Sucrose不会录制或保留这些声音。"
-  "NSInputMonitoringUsageDescription": "Sucrose会将您的按键传给请求它们的互动壁纸。您输入的任何内容都不会被存储或发送。"
+  "NSInputMonitoringUsageDescription": "Sucrose会将您的按键传给请求它们的互动壁纸。Sucrose本身不会存储或发送您输入的内容。"
   "NSMicrophoneUsageDescription": "Sucrose会将麦克风提供给请求它的Web壁纸。Sucrose本身不会录制或保留声音。"
   "NSCameraUsageDescription": "Sucrose会将摄像头提供给请求它的Web壁纸。Sucrose本身不会录制或保留画面。"
   "NSLocalNetworkUsageDescription": "当壁纸使用您本地网络上的网址（例如家庭自动化面板）时，Sucrose会打开该网址。"

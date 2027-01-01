@@ -161,7 +161,7 @@
 "Portal.Permission.OpenSettings": "Open System Settings"
 "Portal.Permission.SystemAudio.Denied": "Sucrose can't hear your Mac's sound, so audio-reactive wallpapers stay silent. Turn on Sucrose under System Audio Recording Only in System Settings."
 "Portal.Permission.Reopen": "If it stays silent, quit and open Sucrose again."
-"Portal.Permission.InputMonitoring.Info": "macOS asks for Input Monitoring the first time, so Sucrose can pass key presses to the wallpaper. Nothing you type is stored or sent."
+"Portal.Permission.InputMonitoring.Info": "macOS asks for Input Monitoring the first time, so Sucrose can pass key presses to the wallpaper. Sucrose itself doesn't store or send what you type."
 "Portal.Permission.InputMonitoring.Denied": "Keyboard forwarding needs Input Monitoring, and macOS hasn't allowed it. Turn on Sucrose under Input Monitoring in System Settings. If keys still don't reach the wallpaper, quit and open Sucrose again."
 "Portal.Permission.Accessibility.Info": "Without Accessibility, Sucrose counts the desktop as focused when Finder is in front and none of its windows has focus. That is a close guess, not an exact one."
 "Portal.Permission.Accessibility.Grant": "Grant Accessibility for precise detection"

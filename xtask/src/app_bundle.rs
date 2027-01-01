@@ -1066,7 +1066,7 @@ mod tests {
         ),
         (
             "NSInputMonitoringUsageDescription",
-            "Sucrose passes your key presses to an interactive wallpaper that asks for them. Nothing you type is stored or sent.",
+            "Sucrose passes your key presses to an interactive wallpaper that asks for them. Sucrose itself doesn't store or send what you type.",
         ),
         (
             "NSMicrophoneUsageDescription",
