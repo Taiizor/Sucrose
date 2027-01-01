@@ -8,10 +8,15 @@
 //! capture and drops it with the last such page. What the user listens to is never written to disk or logged beyond
 //! counts and sizes (T-04-64).
 //!
+//! On macOS the same keys come from mediaremote-adapter (`adapter`), which macOS's own perl runs (06-CONTEXT D-43), and
+//! on Linux there is no provider yet.
+//!
 //! Keys GSMTC cannot give keep their legacy default: `PropsValid` (a Playhead capability flag), `LastPlayingFileTime` (the
 //! time the file last played, which a session does not report). The enum-valued keys carry the GSMTC member names; the
 //! Playhead enums are not documented, so their member names beyond the shared `Unknown` default cannot be compared.
 
+#[cfg(not(windows))]
+use std::path::Path;
 use std::{
     sync::{Arc, Mutex, PoisonError, mpsc},
     thread::JoinHandle,
@@ -416,6 +421,10 @@ struct Shared {
     closed: Option<String>,
 }
 
+/// Answers for the process and the app of a player whether that is Sucrose itself.
+#[cfg_attr(windows, allow(dead_code))]
+type IsOwn = Arc<dyn Fn(u32, &str) -> bool + Send + Sync>;
+
 /// The current media session, followed by a worker thread of its own while it exists.
 pub struct MediaSession {
     shared: Arc<Mutex<Shared>>,
@@ -431,8 +440,8 @@ impl MediaSession {
     /// Asks Windows for the session manager and starts the worker that follows the current session.
     ///
     /// # Errors
-    /// [`SysInfoError::Os`] when the session manager cannot be created, [`SysInfoError::Unsupported`] on an OS without a
-    /// provider.
+    /// [`SysInfoError::Os`] when the session manager cannot be created.
+    #[cfg(windows)]
     pub fn start() -> Result<Self, SysInfoError> {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (stop, messages) = mpsc::channel::<Msg>();
@@ -461,13 +470,41 @@ impl MediaSession {
         }
     }
 
+    /// Starts following what plays, on a worker of its own, and waits for nothing: until the way has answered the fields
+    /// are the legacy defaults, and `closed` says when it turned out to be closed. `program` is the folder of the running
+    /// program, beside which (or in whose app bundle) the reader lies. `is_own` is asked on the session's thread, with
+    /// the process and the app of a player, whether that is Sucrose itself.
+    ///
+    /// # Errors
+    /// [`SysInfoError::Unsupported`] on an OS without a provider and on a Mac without perl or without the reader's files,
+    /// [`SysInfoError::Os`] when the thread cannot be started.
+    #[cfg(not(windows))]
+    pub fn start_following(program: &Path, is_own: IsOwn) -> Result<Self, SysInfoError> {
+        #[cfg(target_os = "macos")]
+        {
+            let way = adapter::PerlWay::new(program).ok_or(SysInfoError::Unsupported("the media session"))?;
+            Self::over(way, is_own, adapter::Waits::default())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (program, is_own);
+            let shared = Arc::new(Mutex::new(Shared::default()));
+            let (stop, messages) = mpsc::channel::<Msg>();
+            let (ready, _started) = mpsc::sync_channel::<Result<(), SysInfoError>>(1);
+            let worker = platform::spawn(Arc::clone(&shared), stop.clone(), messages, ready)?;
+            Ok(Self {
+                shared,
+                stop: Some(stop),
+                worker: Some(worker),
+                #[cfg(test)]
+                stopper: None,
+            })
+        }
+    }
+
     /// A session that follows `way` on a worker of its own. Nothing here waits for the way.
     #[cfg(any(target_os = "macos", test))]
-    fn over(
-        way: impl adapter::Way,
-        is_own: Arc<dyn Fn(u32, &str) -> bool + Send + Sync>,
-        waits: adapter::Waits,
-    ) -> Result<Self, SysInfoError> {
+    fn over(way: impl adapter::Way, is_own: IsOwn, waits: adapter::Waits) -> Result<Self, SysInfoError> {
         let shared = Arc::new(Mutex::new(Shared::default()));
         let (stop, messages) = mpsc::channel::<Msg>();
         let stopper = way.stopper();
@@ -538,7 +575,7 @@ impl Drop for MediaSession {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use std::{
         sync::{Arc, Mutex, mpsc},
@@ -1304,9 +1341,11 @@ mod tests {
         );
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_os_without_a_provider_reports_unsupported() {
-        assert!(matches!(MediaSession::start(), Err(SysInfoError::Unsupported(_))));
+        let started = MediaSession::start_following(Path::new("/nowhere"), Arc::new(|_, _| false));
+
+        assert!(matches!(started, Err(SysInfoError::Unsupported(_))));
     }
 }

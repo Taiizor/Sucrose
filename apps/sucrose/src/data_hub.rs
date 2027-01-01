@@ -4,6 +4,8 @@
 //! last such renderer does. It never reads the performance-counter setting: web data no longer follows it. The capture
 //! of the Audio group runs only while the person allows it (`permissions.rs`).
 
+#[cfg(not(windows))]
+use std::path::Path;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -496,6 +498,24 @@ impl<T> Held<T> {
     }
 }
 
+/// Starts the media session of the Audio group. Windows asks its session manager and waits for it; every other system
+/// starts a worker and waits for nothing.
+fn start_media() -> Result<MediaSession, SysInfoError> {
+    #[cfg(windows)]
+    {
+        MediaSession::start()
+    }
+    #[cfg(not(windows))]
+    {
+        let program = std::env::current_exe().map_err(|error| SysInfoError::Os {
+            call: "current_exe",
+            message: error.to_string(),
+        })?;
+        let folder = program.parent().unwrap_or(Path::new("."));
+        MediaSession::start_following(folder, Arc::new(|_, _| false))
+    }
+}
+
 /// What the Network group holds while a page wants it: the selected adapter with its throughput counters, and the pinger of
 /// the stored host (its own thread, so a slow ping never delays a reading). Both go when the last page that wants the group
 /// is gone.
@@ -891,7 +911,7 @@ impl SystemState {
     /// released. `None` when there is no session manager (the group then keeps its legacy defaults for those keys).
     fn media_fields(&mut self) -> Option<serde_json::Map<String, Value>> {
         if self.media.may_try() {
-            match MediaSession::start() {
+            match start_media() {
                 Ok(session) => {
                     tracing::info!("media session followed");
                     self.media = Held::Ready(session);
