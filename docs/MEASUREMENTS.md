@@ -247,3 +247,23 @@ The service with a CEF page that asks for all nine groups (`every_data_group_rea
 |---|---|---|---|
 | Memory (mean resident size, MB) | 51 | 27 | 29 |
 | CPU (% of one core) | 1.2 | 1.1 | 0.9 |
+
+## The sound of the Mac (06-62)
+
+**CI runner, debug build.** Run 53074863886 (commit 8f9b2e7b), on the three hosted Macs, which are virtual machines. A release build on a real Mac will read other figures (RM-113).
+
+The program that holds the tap is a test program (`what_the_tap_costs` of 06-60), not the Sucrose service: it captures the sound of the Mac and computes the 128 bands, and nothing else runs in it. Processor time over 20 s in percent of one core, memory as the footprint at the end of the 20 s. With the tone a band was up at each of the 20 looks on every image.
+
+| The tap | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|
+| CPU with a tone playing (% of one core) | 25.7 | 8.6 | 9.2 |
+| CPU in silence (% of one core) | 2.3 | 1.0 | 1.1 |
+| Memory with a tone playing (MB) | 15.2 | 14.1 | 13.9 |
+| Memory in silence (MB) | 15.2 | 14.1 | 13.9 |
+
+The run before it (53057872477, commit 37ad5cf5) read 25.7, 13.8 and 15.0 % with the tone and 3.1, 1.4 and 1.5 % in silence, so the two Intel figures with a tone move by a third or more between runs.
+
+| One reading per image | macos-latest (arm64) | macos-15-intel | macos-26-intel |
+|---|---|---|---|
+| One look at the programs that play (the rule "Play sound only when all applications are silent"), 13 programs (ms) | 4 | 9 | 16 |
+| libVLC's peak at volume 30, as a share of its peak at 100 (D-047: the cube root gives 0.30) | 0.31 | 0.31 | 0.31 |
