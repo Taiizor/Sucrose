@@ -30,6 +30,7 @@ mod close;
 mod crash;
 mod crash_window;
 mod dialogs;
+mod drawing;
 mod header;
 #[allow(dead_code, reason = "the Portal pages of the following plans call these helpers")]
 mod i18n;

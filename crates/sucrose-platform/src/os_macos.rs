@@ -29,6 +29,7 @@ mod shell;
 mod surface;
 mod thumbnail;
 mod tray;
+mod window;
 
 use std::{
     io,
@@ -119,6 +120,10 @@ impl Platform for Current {
 
     fn one_window_spans_monitors(&self) -> bool {
         display::one_window_spans_monitors()
+    }
+
+    fn restart_drawing(&self, window: raw_window_handle::RawWindowHandle) -> Result<(), PlatformError> {
+        window::restart_drawing(window)
     }
 
     fn foreground_window(&self) -> Option<ForegroundWindow> {

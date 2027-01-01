@@ -1142,6 +1142,15 @@ pub trait Platform: Send + Sync {
         Err(PlatformError::Unsupported("hiding a window"))
     }
 
+    /// Tells the library that made `window`, a top-level window of this process, once more that it is on the screen, as
+    /// macOS does when a covered window comes back. That is where GPUI asks macOS for a new display link, which paces its
+    /// drawing; an old one can fall silent while its window is in full view. Call it on the thread that owns the window,
+    /// holding nothing its handlers borrow. Fails with [`PlatformError::Unsupported`] where windows draw without one.
+    fn restart_drawing(&self, window: raw_window_handle::RawWindowHandle) -> Result<(), PlatformError> {
+        let _ = window;
+        Err(PlatformError::Unsupported("starting a window's drawing again"))
+    }
+
     /// Moves `window`, a top-level window of this process, so that the top-left corner of its client area is at `origin`,
     /// in physical pixels of the virtual screen (the space of [`MonitorInfo::rect`]); its size, z-order and activation stay
     /// as they are. Where the client lies inside the window is read from the window, not assumed, so it lands exactly for

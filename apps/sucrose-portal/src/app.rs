@@ -30,6 +30,7 @@ use crate::{
         tray_hint::{self, TrayHint, should_hint},
         update,
     },
+    drawing,
     header::{Header, HeaderEvent, HeaderPage},
     i18n::{self, tr, tr_count_with, tr_with},
     ipc::{ConnectionState, LinkEvent, ServiceLink, next_state},
@@ -1160,6 +1161,9 @@ impl PortalApp {
                     } else {
                         // Windows restores a minimized window as part of activating it.
                         window.activate_window();
+                    }
+                    if page.is_some() {
+                        drawing::watch(window, cx);
                     }
                 }
                 PortalEvent::OpenEditor { monitor_id } => {
