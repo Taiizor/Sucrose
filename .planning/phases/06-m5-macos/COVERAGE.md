@@ -65,3 +65,13 @@
 | mediaremote-adapter test (Round D, 06-63, 06-64) | INTEGRATE | |
 | mediaremote-adapter get (Round D) | OPT-OUT | the stream begins with the same data |
 | mediaremote-adapter send, seek, shuffle, repeat, speed (Round D) | OPT-OUT | the legacy app only reads what plays; Sucrose controls no other program's player |
+| NSEvent global monitors for the mouse (Round D, 06-65) | INTEGRATE | |
+| CGEventTap, listen only, for the keys (Round D, 06-67) | INTEGRATE | |
+| CGEventTap that changes or drops events (Round D) | OPT-OUT | Sucrose changes nobody's input: the tap only listens |
+| Accessibility: trust and the Finder's focused window (Round D, 06-68) | INTEGRATE | |
+| AVCaptureDevice status and request, mic and camera (Round D, 06-70) | INTEGRATE | |
+| WebKit private _simulateMouseMove: (Round D, 06-66) | INTEGRATE | |
+| WebKit private _setScreenCaptureEnabled: (Round D, 06-70) | INTEGRATE | |
+| WebKit private _setMediaDevicesEnabled: (Round D, 06-70) | INTEGRATE | |
+| WebKit private display capture delegate method (Round D, 06-70) | INTEGRATE | |
+| Network.framework nw_connection, a blocked local network (Round D, 06-71) | INTEGRATE | |

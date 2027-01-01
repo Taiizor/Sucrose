@@ -17,7 +17,8 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** found while pinning the lock and sleep order for plan 06-10, read from `apps/sucrose/src/governor.rs` and `service.rs`, not run. When the Sleep rule holds the wallpaper (the sleep was announced before the lock) and the Mac or PC wakes still locked, the wake event only undoes Sleep; Lock acts at the next evaluation. With a polled rule armed (the default, Screen saver) that is the next 1 s tick; with only event rules armed no timer runs, so the wallpaper plays behind the lock screen until the next session event. Not specific to macOS: the Windows service takes the same path.
 
 - The renderer's "is the desktop in front" answers no on macOS when the desktop is in front
-  status: open
+  status: resolved
+  **Resolved:** 06-65 (`Platform::desktop_in_front`). `a_press_on_a_window_stays_out_of_the_page_with_the_desktop_option` ends with a press on the free desktop that has to arrive: run 53119116036, the three macOS legs.
   **What:** found by reading for plan 06-12, not run. `DesktopFocus::is_desktop` in `apps/sucrose/src/render.rs` (for `InputDesktop`) asks `foreground_window()` and requires a desktop window class, while macOS answers None for the desktop (the service's `desktop_has_focus` reads None as the desktop). Nothing is forwarded on macOS yet (raw input is unsupported there), so this matters when input forwarding comes (Round D).
 
 - Two desktop tests time out on the slow Windows i686 runner
@@ -142,6 +143,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   status: open (Round D, before it adds the text)
   **What:** found by the review of 06-38 and 06-39, read from WebKit's sources (main, safari-7617-branch and safari-7624-branch), not run. `Sucrose.app` has no `NSMicrophoneUsageDescription` and no `NSCameraUsageDescription`, so WebKit gives a page no `navigator.mediaDevices` (`WebPreferences::platformInitializeStore`). Either text, or a grant of macOS that is already there, changes that for both devices and for the screen, with two effects. (1) A request that reaches WebKit makes it look for the devices and, while macOS has no answer of the person yet, ask macOS (`requestSystemValidation`) before it calls `webView:requestMediaCapturePermissionForOrigin:`, so macOS's own question can come up although the delegate would deny; on macos-26-intel the probe did not get past such a request (runs 51651732586 and 51661443686, `check-round-c-web-asks.log`). (2) The script that stops the requests in the page (`NO_SCREEN_CAPTURE` in `crates/sucrose-engine-webkit/src/host.rs`) does not run in the empty document a new frame starts with (`LocalFrame::injectUserScripts`), so a page can take `getUserMedia` and `getDisplayMedia` back from there. The delegate still denies the camera and the microphone, but after (1); `getDisplayMedia` has no public delegate, and WebKit then shows its own choice of a screen. No public way to close (2) is known.
   **For Round D:** the round that gives a wallpaper the microphone and the camera (06-CONTEXT D-57 (1)) has to let `getUserMedia` through the script only for a page that may ask, and has to decide what holds `getDisplayMedia` back once `navigator.mediaDevices` exists.
+  **Round D (06-70, D-093):** decided and built: every page may ask for the two devices, and the screen is closed by a switch of WebKit, a delegate's method and the script. The entry is closed with the run of 06-72 that shows it.
 
 - WKWebView cannot hide YouTube's own controls, title and panels
   status: resolved (2026-12-25, `fix(06-41)`); `macos_page: player frame checks passed` on the three images in run 51815984029; RM-77 decides how it looks
@@ -193,7 +195,8 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** read from the code for plan 06-51. `apps/sucrose/src/theme_preview.rs` takes its frames from `sucrose_engine_mf::frames`, which answers Unsupported outside Windows; the theme is created with `Default.jpg` and no generated preview. Round C brought the AVFoundation player and no frame reader.
 
 - The codec note says VP9 "may not work on every Mac", and Sucrose never gives a VP9 file to the built-in player
-  status: open (the maintainer chose the corrected text on 2026-12-26, 06-CONTEXT D-63; Round D's translation plans change it)
+  status: resolved
+  **Resolved:** the words of 06-CONTEXT D-63 are in all 25 languages: the English note with 06-72, the translations with 06-73 and 06-74. Apart from the Turkish sentence of D-63, which the maintainer gave, no speaker has read the translations.
   **What:** `crates/sucrose-engine-avf/src/refusal.rs` refuses `vp08` and `vp09` on every Mac, and `av01` only without a hardware decoder. A change is one key in 25 languages.
 
 - Edge cases of Round C that no test covers on macOS
@@ -209,3 +212,35 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** CI runs 53146296465 (the granted test) and 53174266354 (both tests), macos-26-intel, `input_and_focus_..._in_the_portal`: the pictures of General and Performance showed what the one of Wallpaper showed.
   **Cause:** macOS's "Click wallpaper to reveal desktop". The focus tests before them drag on the desktop, macOS takes that for a click, and the windows go aside: in the second run the Portal's window lay at y = -558, as the window server said, and the picture shows its lower edge under the menu bar. In the granted test the window stood in its place but macOS counted it as hidden: the `sample` shows a main thread at rest and no tick of the window's display link, and GPUI does not draw a hidden window. The Portal itself was well, it had turned its page each time. Read from the pictures, the window server's list and the samples; that the drag began it is concluded from the order of the tests.
   **Resolved:** the input step turns the setting off while tests use the desktop, starts WindowManager anew and gives the image its own state back before the app tests. For a person the same can only happen when the Portal opens while the windows are aside; RM-154 looks at that.
+
+- The mpv renderer hung once at its end on macOS
+  status: open (the cause is not known)
+  **What:** Round D, CI run 53174266354, macos-15-intel, the screen saver test: the renderer was still there 10 s after its service. Since `5153933e` such a renderer ends itself after 8 s and the test prints a sample of it; `.planning/debug/mpv-renderer-hangs-at-its-end.md`.
+
+- The Remote and Virtual rules and three remote tools that run all the time
+  status: open (the maintainer's question of 06-58)
+  **What:** RustDesk with its service, and probably AnyDesk and TeamViewer, hold the Remote rule all the time once installed; VMware's `vmware-vmx` is root's, so a machine without the Fusion window probably does not hold the Virtual rule. RM-121 asks a real Mac for the processes and their users.
+
+- The name of macOS's list for the Mac's sound is English in every language
+  status: open (RM-125)
+  **What:** 06-73 and 06-74: no page of Apple's guide that was read names "System Audio Recording Only", so the note names it in English in 24 languages.
+
+- Apple's current guide names the desktop setting "Show Desktop"
+  status: open (RM-154)
+  **What:** 06-73: the English note and the translations use the names of macOS 15, "Click wallpaper to reveal desktop" and "Only in Stage Manager". What a macOS 26 Mac shows was not seen.
+
+- The service may raise macOS's local network question for a wallpaper that never loaded
+  status: open (RM-161, RM-162)
+  **What:** 06-71: a wallpaper whose engine could not start is looked at too. And the look of a CEF wallpaper waits for the end of a load, which a page that fails to load reaches only if Chromium finishes its own error page; no runner showed it.
+
+- In a build folder macOS may end a renderer that asks for the other of the two devices
+  status: open (developer builds only)
+  **What:** 06-70: where macOS granted one of the microphone and the camera only, WebKit may ask for the other without a usage text. `Sucrose.app` has both texts. Not tried.
+
+- A password field in a wallpaper page may turn on secure input for the whole Mac
+  status: open (RM-149)
+  **What:** 06-67: read in the sources of both engines, not seen. While it is on, other programs' hot keys stop and Sucrose hears no key.
+
+- The privacy policy does not speak of what Round D reads on macOS
+  status: open (the maintainer's)
+  **What:** the section of `.github/PRIVACY_POLICY.md` about the new app speaks of what is sent, not of what the app reads on the device. Section 2.3 is the C# app's and says the sound is captured through Windows loopback; no line names the tap of the Mac's sound, its process list and table of connections (06-58), or the keys, the microphone and the camera that a web wallpaper gets on macOS.
