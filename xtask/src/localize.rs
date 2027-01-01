@@ -1728,6 +1728,13 @@ mod tests {
         // 06-62
         "Portal.Permission.SystemAudio.Denied",
         "Portal.Permission.Reopen",
+        // 06-69
+        "Portal.Permission.InputMonitoring.Info",
+        "Portal.Permission.InputMonitoring.Denied",
+        "Portal.Permission.Accessibility.Info",
+        "Portal.Permission.Accessibility.Grant",
+        "Portal.Permission.Accessibility.On",
+        "Portal.Permission.RevealDesktop.Info",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

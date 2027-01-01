@@ -16,17 +16,20 @@ use sucrose_core::{
     theme::WallpaperType,
 };
 use sucrose_ipc::portal::{
-    EngineReportView, EngineState, FallbackCauseView, HintView, PermissionsView, PortalRequest, PortalSettings,
-    PrerequisiteView, RuntimeState, SettingChange, SwitchView,
+    EngineReportView, EngineState, FallbackCauseView, HintView, PermissionCause, PermissionsView, PortalRequest,
+    PortalSettings, PrerequisiteView, RuntimeState, SettingChange, SwitchView,
 };
+use sucrose_platform::SettingsPane;
 
 use super::arguments::{ArgumentsEditor, saved_list};
 use super::general::os_display;
 use super::row::{
-    Choice, ChoiceSelect, ControlState, NoteButton, SELECT_WIDTH, SettingRow, choice_select, control_state,
-    footer_line, label_text, named, not_supported_text, on_choice, select_box, set_choices, show_choice,
+    Choice, ChoiceSelect, ControlState, NoteButton, NoteLook, SELECT_WIDTH, SettingRow, accessibility_line,
+    choice_select, control_state, footer_line, label_text, named, not_supported_text, note_stack, on_choice,
+    permission_note, select_box, set_choices, show_choice,
 };
 use crate::{
+    banner::permission_text,
     dialogs::{
         background_image::BackgroundImageDialog,
         desktop_icons::DesktopIconsDialog,
@@ -740,6 +743,8 @@ pub struct WallpaperPage {
     os_wallpaper_supported: bool,
     /// Whether this OS can turn its desktop slideshow off (`Capabilities::os_slideshow`).
     slideshow_supported: bool,
+    /// What the service told the OS has not allowed (06-69); the notes under Interaction Method follow it.
+    permissions: PermissionsView,
     /// Whether the desktop picture that shows now can be brought back (`Platform::os_wallpaper_restorable`), asked when
     /// Background Image is turned on.
     restorable: fn() -> bool,
@@ -804,6 +809,7 @@ impl WallpaperPage {
             awake_supported: capabilities.keep_awake,
             os_wallpaper_supported: capabilities.os_wallpaper,
             slideshow_supported: capabilities.os_slideshow,
+            permissions: PermissionsView::default(),
             restorable: || sucrose_platform::current().os_wallpaper_restorable(),
             _subscriptions: subscriptions,
         }
@@ -913,7 +919,69 @@ impl WallpaperPage {
     }
 
     /// What the service told the OS has not allowed; the notes under Interaction Method follow it.
-    pub fn set_permissions(&mut self, _view: &PermissionsView, _cx: &mut Context<Self>) {}
+    pub fn set_permissions(&mut self, view: &PermissionsView, cx: &mut Context<Self>) {
+        if self.permissions != *view {
+            self.permissions = view.clone();
+            cx.notify();
+        }
+    }
+
+    /// The notes of input and focus under Interaction Method, on macOS (D-11, D-13, D-26), in the order of the table of
+    /// the UI-SPEC: Input Monitoring while the method the page shows has the keyboard, the offer about Accessibility or
+    /// the granted line, and the reveal of the desktop while the method has the mouse. The method counts as the page
+    /// shows it, so a change takes a note away before the service tells the causes again.
+    fn permission_notes(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut notes = Vec::new();
+        if self.os != "macos" {
+            return notes;
+        }
+        let method = self.settings.as_ref().map(|settings| settings.input_type);
+        let keyboard = matches!(method, Some(InputType::OnlyKeyboard | InputType::MouseKeyboard));
+        let mouse = matches!(method, Some(InputType::OnlyMouse | InputType::MouseKeyboard));
+        let causes = &self.permissions.causes;
+        let holds = |cause| causes.contains(&cause);
+        let id = "wallpaper-input-monitoring-note";
+        if keyboard && holds(PermissionCause::InputMonitoringDenied) {
+            let open = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NoteButton(SettingsPane::InputMonitoring)));
+            notes.push(permission_note(
+                id,
+                NoteLook::Warning,
+                permission_text(PermissionCause::InputMonitoringDenied),
+                Some((tr("Portal.Permission.OpenSettings"), Box::new(open))),
+                window,
+                cx,
+            ));
+        } else if keyboard && holds(PermissionCause::InputMonitoringNotAsked) {
+            notes.push(permission_note(
+                id,
+                NoteLook::Info,
+                permission_text(PermissionCause::InputMonitoringNotAsked),
+                None,
+                window,
+                cx,
+            ));
+        }
+        let grant = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NoteButton(SettingsPane::Accessibility)));
+        notes.extend(accessibility_line(
+            "wallpaper-accessibility-note",
+            causes,
+            Box::new(grant),
+            window,
+            cx,
+        ));
+        if mouse && holds(PermissionCause::RevealDesktop) {
+            let open = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NoteButton(SettingsPane::DesktopAndDock)));
+            notes.push(permission_note(
+                "wallpaper-reveal-note",
+                NoteLook::Info,
+                permission_text(PermissionCause::RevealDesktop),
+                Some((tr("Portal.Permission.OpenSettings"), Box::new(open))),
+                window,
+                cx,
+            ));
+        }
+        notes
+    }
 
     /// The service reported every setting (Welcome): every select shows its engine.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -1113,11 +1181,11 @@ impl WallpaperPage {
     /// The Wallpaper group: Interaction Method with its module and desktop-focus options in the footer, the Screen
     /// Layout and Stretch Mode selects, then the Loop Mode, Shuffle Mode and Hardware Acceleration switches (the legacy
     /// order). Both selects apply to the running wallpaper at once.
-    fn wallpaper_group(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn wallpaper_group(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state();
         let settings = self.settings.clone();
         let input_desktop = tr("Portal.WallpaperSettingPage.InputMode.InputDesktop");
-        let interaction = SettingRow::new(
+        let mut interaction = SettingRow::new(
             tr("Portal.WallpaperSettingPage.InputMode"),
             Some(tr("Portal.WallpaperSettingPage.InputMode.Description")),
         )
@@ -1135,20 +1203,25 @@ impl WallpaperPage {
                 .checked(settings.as_ref().is_some_and(|s| s.input_desktop))
                 .disabled(state.disabled())
                 .on_click(cx.listener(|this, value: &bool, _, _| this.send(SettingChange::InputDesktop(*value)))),
-        ))
-        .footer(self.desktop_icons_checkbox(state, cx))
-        .footer(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(if self.icons_supported {
-                    tr(icons_hint_key(self.os))
-                } else {
-                    self.unsupported_text()
-                }),
-        )
-        .state(state)
-        .build(cx);
+        ));
+        // Right under the checkbox that asks whether the desktop has the focus.
+        if let Some(notes) = note_stack(self.permission_notes(window, cx)) {
+            interaction = interaction.footer(notes);
+        }
+        let interaction = interaction
+            .footer(self.desktop_icons_checkbox(state, cx))
+            .footer(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.icons_supported {
+                        tr(icons_hint_key(self.os))
+                    } else {
+                        self.unsupported_text()
+                    }),
+            )
+            .state(state)
+            .build(cx);
         let screen_layout = SettingRow::new(
             tr("Portal.WallpaperSettingPage.ScreenLayout"),
             Some(tr("Portal.WallpaperSettingPage.ScreenLayout.Description")),
@@ -1673,11 +1746,11 @@ fn status_view(line: &StatusLine, cx: &App) -> AnyElement {
 }
 
 impl Render for WallpaperPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::column(
             "settings-wallpaper",
             vec![
-                self.wallpaper_group(cx),
+                self.wallpaper_group(window, cx),
                 super::group(
                     tr("Portal.Area.Extensions"),
                     vec![
@@ -3250,6 +3323,7 @@ mod desktop_tests {
                 }
                 for [note, text, button, label] in parts {
                     let which = format!("{code} {width} {note}");
+                    let note_is_offer = note == OFFER;
                     let (note, text, button, label) = (
                         part(window, note),
                         part(window, text),
@@ -3266,6 +3340,14 @@ mod desktop_tests {
                     assert!(inside(text, note), "{which}: the text {text:?} in {note:?}");
                     assert!(inside(button, note), "{which}: the button {button:?} in {note:?}");
                     assert!(inside(label, button), "{which}: the label {label:?} in {button:?}");
+                    // The sentence wraps. The long label of the offer is wider than the narrow note: it wraps too and
+                    // its button grows, where the other buttons stay 32 px high.
+                    assert!(text.size.height >= px(36.), "{which}: {text:?}");
+                    if note_is_offer && width < 400.0 {
+                        assert!(button.size.height > px(33.), "{which}: {button:?} {label:?}");
+                    } else if !note_is_offer {
+                        assert!(same(button.size.height, px(32.)), "{which}: {button:?}");
+                    }
                     // The icon stands at the start edge of the note and the button at its end edge.
                     if code == "AR" {
                         assert!(same(button.left() - note.left(), px(17.)), "{which}: {button:?}");

@@ -25,8 +25,8 @@ use sucrose_platform::{PlatformError, SettingsPane};
 
 use super::row::{
     Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteButton, NoteLook, NumberField, SELECT_WIDTH, SLIDER_WIDTH,
-    SettingRow, choice_select, control_state, footer_line, label_text, named, not_supported_text, on_choice,
-    permission_note, permission_note_below_banner, select_box, select_box_visible, set_choices, show_choice,
+    SettingRow, accessibility_line, choice_select, control_state, footer_line, label_text, named, not_supported_text,
+    on_choice, permission_note, permission_note_below_banner, select_box, select_box_visible, set_choices, show_choice,
     slider_percent,
 };
 use crate::{
@@ -967,7 +967,7 @@ impl GeneralPage {
 
     /// The button of a permission note: opens `pane` off the UI thread. It changes nothing by itself and needs no
     /// service; a pane that does not open is logged and the note stays.
-    fn open_settings_pane(&self, pane: SettingsPane, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_pane(&self, pane: SettingsPane, cx: &mut Context<Self>) {
         let open = self.open_pane;
         cx.background_executor()
             .spawn(async move {
@@ -1513,16 +1513,24 @@ impl Render for GeneralPage {
             disabled,
             SettingChange::VolumeDesktop,
             cx,
-        ))
-        .footer(self.checkbox(
+        ));
+        // Right under the checkbox that asks whether the desktop has the focus (D-13).
+        if self.os == "macos" {
+            let grant = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NoteButton(SettingsPane::Accessibility)));
+            let causes = &self.permissions.causes;
+            if let Some(line) = accessibility_line("general-accessibility-note", causes, Box::new(grant), window, cx) {
+                sound_row = sound_row.footer(line);
+            }
+        }
+        sound_row = sound_row.footer(self.checkbox(
             "volume-silent",
             settings.as_ref().is_some_and(|s| s.sound.silent),
             tr("Portal.GeneralSettingPage.EngineVolume.VolumeActive"),
             disabled,
             SettingChange::VolumeSilent,
             cx,
-        ))
-        .footer(footer_line(
+        ));
+        sound_row = sound_row.footer(footer_line(
             label_text("Portal.GeneralSettingPage.EngineVolume.VolumeSensitivity"),
             div()
                 .w(px(NUMBER_WIDTH))

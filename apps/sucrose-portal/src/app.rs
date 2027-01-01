@@ -7,13 +7,14 @@ pub mod editor;
 use gpui_kit::component::{ActiveTheme, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use sucrose_core::settings::{Backdrop, EngineType, ThemeMode};
+use sucrose_core::settings::{Backdrop, EngineType, InputType, ThemeMode};
 use sucrose_ipc::portal::{
     EngineReportView, FallbackCauseView, NoticesView, PermissionsView, PortalEvent, PortalRequest, PortalSettings,
     RuntimeState, SettingChange,
 };
 
 use sucrose_ipc::portal::UseOutcome;
+use sucrose_platform::SettingsPane;
 
 use crate::{
     background::BackgroundImage,
@@ -40,6 +41,7 @@ use crate::{
         other::OtherPage,
         performance::PerformancePage,
         personal::PersonalPage,
+        row::NoteButton,
         system::SystemPage,
         wallpaper::{WallpaperPage, engine_install_action, engine_label_key},
     },
@@ -69,6 +71,28 @@ pub struct AdapterLists {
     pub graphic_selected: String,
     /// The network adapter the Network rule measures.
     pub network_selected: String,
+}
+
+/// The button "Grant Accessibility for precise detection" of the three pages that carry it (D-13): macOS's own question
+/// is raised once in a run of the Portal.
+#[derive(Debug, Default)]
+struct AccessibilityPress {
+    asked: bool,
+}
+
+impl AccessibilityPress {
+    /// Whether this press asks macOS through the service: the first one while the service is connected. Every other
+    /// press opens the pane; one without the service does not count as the first.
+    fn asks(&mut self, connected: bool) -> bool {
+        let asks = connected && !self.asked;
+        self.asked |= asks;
+        asks
+    }
+}
+
+/// Whether the keyboard is part of the Interaction Method `method`.
+fn has_keyboard(method: InputType) -> bool {
+    matches!(method, InputType::OnlyKeyboard | InputType::MouseKeyboard)
 }
 
 /// The Portal window's content. Later plans add the pages as children.
@@ -152,6 +176,10 @@ pub struct PortalApp {
     permissions: Option<PermissionsView>,
     /// Dismiss Notice of the permission banner was pressed; the next theme that starts shows it again.
     audio_banner_dismissed: bool,
+    /// The one button about Accessibility of the three pages that carry it.
+    accessibility: AccessibilityPress,
+    /// Follows the buttons of the permission notes of those pages.
+    _note_events: [Subscription; 3],
     /// The save dialog of Create Log Bundle is open: one at a time.
     bundle_dialog_open: bool,
     /// Close of the tray hint was pressed: the window closes when the service answers, or after [`HINT_WRITE_WAIT`].
@@ -383,6 +411,17 @@ impl PortalApp {
             }
         });
         let status_bar = cx.new(|_| StatusBar::new());
+        let note_events = [
+            cx.subscribe(&general, |this: &mut Self, _, button: &NoteButton, cx| {
+                this.on_note_button(*button, cx);
+            }),
+            cx.subscribe(&wallpaper, |this: &mut Self, _, button: &NoteButton, cx| {
+                this.on_note_button(*button, cx);
+            }),
+            cx.subscribe(&performance, |this: &mut Self, _, button: &NoteButton, cx| {
+                this.on_note_button(*button, cx);
+            }),
+        ];
         let mut app = Self {
             state: ConnectionState::Connecting,
             settings: None,
@@ -420,6 +459,8 @@ impl PortalApp {
             notices: NoticesView::default(),
             permissions: None,
             audio_banner_dismissed: false,
+            accessibility: AccessibilityPress::default(),
+            _note_events: note_events,
             bundle_dialog_open: false,
             closing_after_hint: false,
             _hint_timer: None,
@@ -856,8 +897,7 @@ impl PortalApp {
                     update::forget_state(cx);
                     // Nor is a permission the service of an earlier connection told: this one tells after its Welcome.
                     self.permissions = None;
-                    self.general
-                        .update(cx, |page, cx| page.set_permissions(&PermissionsView::default(), cx));
+                    self.show_permissions(&PermissionsView::default(), cx);
                     self.load_pages(settings, runtime, true, window, cx);
                     // What the lock screen is (DESK-10): a read, so the card menu knows whether to offer Lock Screen and which card is
                     // the current medium. Nothing is changed by it.
@@ -878,6 +918,18 @@ impl PortalApp {
                         consent::close(window, cx);
                     }
                     self.display.update(cx, |display, cx| display.on_setting(&change, cx));
+                    // A method that brings the keyboard in has macOS's answer about it read again (06-69). The service
+                    // tells the permissions where the OS asks a person for one; nothing polls (D-008).
+                    if let SettingChange::InputType(after) = change
+                        && self.permissions.is_some()
+                        && has_keyboard(after)
+                        && !self
+                            .settings
+                            .as_ref()
+                            .is_some_and(|settings| has_keyboard(settings.input_type))
+                    {
+                        self.link.send(PortalRequest::ReadPermissions);
+                    }
                     let cycling = self.header.read(cx).cycling();
                     if let Some(settings) = &mut self.settings {
                         settings.apply(&change);
@@ -1249,13 +1301,13 @@ impl PortalApp {
                     self.notices = notices;
                     cx.notify();
                 }
-                // What the OS has not allowed (06-61): the permission banner and the notes of the General page follow it.
+                // What the OS has not allowed (06-61): the permission banner and the notes of three pages follow it.
                 PortalEvent::Permissions(view) => {
                     tracing::debug!(
                         causes = view.causes.len(),
                         "the service sent what the OS has not allowed"
                     );
-                    self.general.update(cx, |page, cx| page.set_permissions(&view, cx));
+                    self.show_permissions(&view, cx);
                     self.permissions = Some(view);
                     cx.notify();
                 }
@@ -1370,6 +1422,26 @@ fn dwm_result_text(result: Option<&Result<(), sucrose_platform::PlatformError>>)
 }
 
 impl PortalApp {
+    /// Hands what the service told about the permissions to the pages whose notes follow it.
+    fn show_permissions(&mut self, view: &PermissionsView, cx: &mut Context<Self>) {
+        self.general.update(cx, |page, cx| page.set_permissions(view, cx));
+        self.wallpaper.update(cx, |page, cx| page.set_permissions(view, cx));
+        self.performance.update(cx, |page, cx| page.set_permissions(view, cx));
+    }
+
+    /// A button of a permission note on one of those pages. The button of the offer about Accessibility raises macOS's
+    /// own question at its first press ([`AccessibilityPress`]); every other press opens the pane of the button, which
+    /// needs no service.
+    fn on_note_button(&mut self, button: NoteButton, cx: &mut Context<Self>) {
+        let connected = self.state == ConnectionState::Connected;
+        if button.0 == SettingsPane::Accessibility && self.accessibility.asks(connected) {
+            self.link.send(PortalRequest::AskAccessibility);
+        } else {
+            self.general
+                .update(cx, |page, cx| page.open_settings_pane(button.0, cx));
+        }
+    }
+
     /// Where `now` runs a theme that the state before did not run, a dismissed permission banner may show again.
     fn follow_theme_starts(&mut self, now: &RuntimeState) {
         if theme_started(self.runtime.as_ref(), now) {

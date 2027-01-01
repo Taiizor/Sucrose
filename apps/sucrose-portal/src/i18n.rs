@@ -520,6 +520,13 @@ pub const REQUIRED_KEYS: &[&str] = &[
     // 06-62
     "Portal.Permission.SystemAudio.Denied",
     "Portal.Permission.Reopen",
+    // 06-69
+    "Portal.Permission.InputMonitoring.Info",
+    "Portal.Permission.InputMonitoring.Denied",
+    "Portal.Permission.Accessibility.Info",
+    "Portal.Permission.Accessibility.Grant",
+    "Portal.Permission.Accessibility.On",
+    "Portal.Permission.RevealDesktop.Info",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",

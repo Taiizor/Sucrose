@@ -207,7 +207,7 @@ pub fn permission_banner(causes: &[PermissionCause], dismissed: bool, notices: u
         .then_some(PermissionCause::SystemAudioDenied)
 }
 
-/// The sentence of a cause, as the banner and the note on its settings page say it.
+/// The sentence of a cause, as the banner and the notes on the settings pages say it.
 pub fn permission_text(cause: PermissionCause) -> SharedString {
     match cause {
         PermissionCause::SystemAudioDenied => {
@@ -216,12 +216,12 @@ pub fn permission_text(cause: PermissionCause) -> SharedString {
             let reopen = tr("Portal.Permission.Reopen");
             SharedString::from(i18n::composed_line(&format!("{denied} {reopen}")))
         }
-        // These have no banner: their notes come with the rows they belong to (06-69).
-        PermissionCause::InputMonitoringNotAsked
-        | PermissionCause::InputMonitoringDenied
-        | PermissionCause::AccessibilityMissing
-        | PermissionCause::AccessibilityGranted
-        | PermissionCause::RevealDesktop => SharedString::default(),
+        // These have no banner: their notes stand at the rows they belong to (06-69).
+        PermissionCause::InputMonitoringNotAsked => tr("Portal.Permission.InputMonitoring.Info"),
+        PermissionCause::InputMonitoringDenied => tr("Portal.Permission.InputMonitoring.Denied"),
+        PermissionCause::AccessibilityMissing => tr("Portal.Permission.Accessibility.Info"),
+        PermissionCause::AccessibilityGranted => tr("Portal.Permission.Accessibility.On"),
+        PermissionCause::RevealDesktop => tr("Portal.Permission.RevealDesktop.Info"),
     }
 }
 

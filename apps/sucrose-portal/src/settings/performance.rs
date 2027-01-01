@@ -12,11 +12,12 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use sucrose_core::settings::{FullScreenAction, FullScreenScope, PauseKind, RuleCondition};
 use sucrose_ipc::portal::{PING_HOSTS, PermissionsView, PortalRequest, PortalSettings, STORAGE_UNITS, SettingChange};
+use sucrose_platform::SettingsPane;
 
 use super::{
     row::{
         Choice, ChoiceSelect, ControlState, NUMBER_WIDTH, NoteButton, NumberField, SELECT_WIDTH, SettingRow,
-        choice_select, control_state, footer_line, label_text, on_choice, select_box, show_choice,
+        accessibility_line, choice_select, control_state, footer_line, label_text, on_choice, select_box, show_choice,
     },
     wallpaper::info_alert,
 };
@@ -416,6 +417,10 @@ pub struct PerformancePage {
     ping_host: ChoiceSelect<String>,
     /// The numeric fields, in the order of [`Field::ALL`].
     fields: [NumberField; 7],
+    /// The OS the page is drawn for, a value of `std::env::consts::OS`: which lines under a rule it shows.
+    os: &'static str,
+    /// What the service told the OS has not allowed (06-69); the note of the Focus Mode row follows it.
+    permissions: PermissionsView,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -493,6 +498,8 @@ impl PerformancePage {
             download_unit,
             ping_host,
             fields,
+            os: std::env::consts::OS,
+            permissions: PermissionsView::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -506,11 +513,18 @@ impl PerformancePage {
     }
 
     /// What the service told the OS has not allowed; the note of the Focus Mode row follows it.
-    pub fn set_permissions(&mut self, _view: &PermissionsView, _cx: &mut Context<Self>) {}
+    pub fn set_permissions(&mut self, view: &PermissionsView, cx: &mut Context<Self>) {
+        if self.permissions != *view {
+            self.permissions = view.clone();
+            cx.notify();
+        }
+    }
 
     /// The page as it is on the OS `os`, whatever machine the test runs on.
     #[cfg(test)]
-    pub(crate) fn as_on(&mut self, _os: &'static str) {}
+    pub(crate) fn as_on(&mut self, os: &'static str) {
+        self.os = os;
+    }
 
     /// The service reported every setting (Welcome): every control shows its value.
     pub fn load(&mut self, settings: &PortalSettings, window: &mut Window, cx: &mut Context<Self>) {
@@ -794,7 +808,7 @@ impl PerformancePage {
     }
 
     /// The row of a rule: its title and description over the action select, then its footer lines.
-    fn rule_row(&self, condition: RuleCondition, cx: &App) -> AnyElement {
+    fn rule_row(&self, condition: RuleCondition, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (title, description) = rule_keys(condition);
         let state = self.state();
         let mut row = SettingRow::new(tr(title), Some(tr(description))).state(state);
@@ -804,7 +818,17 @@ impl PerformancePage {
         for line in self.rule_footer(condition, cx) {
             row = row.footer(line);
         }
-        if let Some(key) = rule_hint_key(condition, std::env::consts::OS) {
+        if condition == RuleCondition::Focus && self.os == "macos" {
+            // The rule that asks whether the desktop has the focus carries the offer about Accessibility (D-13).
+            let grant = cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(NoteButton(SettingsPane::Accessibility)));
+            let causes = &self.permissions.causes;
+            if let Some(line) =
+                accessibility_line("performance-accessibility-note", causes, Box::new(grant), window, cx)
+            {
+                row = row.footer(line);
+            }
+        }
+        if let Some(key) = rule_hint_key(condition, self.os) {
             row = row.footer(
                 div()
                     .text_start()
@@ -858,7 +882,7 @@ impl PerformancePage {
 }
 
 impl Render for PerformancePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut groups = vec![super::group(
             tr("Portal.MainWindow.MenuPerformance"),
             vec![self.counter_row(cx), self.pause_row(cx)],
@@ -866,7 +890,7 @@ impl Render for PerformancePage {
         for (title, conditions) in GROUPS {
             let rows = conditions
                 .iter()
-                .map(|condition| self.rule_row(*condition, cx))
+                .map(|condition| self.rule_row(*condition, window, cx))
                 .collect();
             groups.push(super::group(tr(title), rows));
         }

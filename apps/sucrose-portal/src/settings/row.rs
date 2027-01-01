@@ -18,7 +18,8 @@ use sucrose_ipc::portal::PermissionCause;
 use sucrose_platform::SettingsPane;
 
 use crate::{
-    i18n::tr_label,
+    banner::permission_text,
+    i18n::{tr, tr_label},
     theme::{Mirror as _, text_tip, text_tooltip},
 };
 
@@ -316,32 +317,85 @@ pub type NoteClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoteButton(pub SettingsPane);
 
-/// The line that stands in place of the offer about Accessibility while macOS has allowed it.
-pub fn granted_line(_text: SharedString, _cx: &App) -> AnyElement {
-    div().into_any_element()
+/// The line that stands in place of the offer about Accessibility while macOS has allowed it (UI-SPEC "Accessibility
+/// granted"): a check mark and `text` in the muted color, without a box.
+pub fn granted_line(text: SharedString, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    crate::theme::row()
+        .w_full()
+        .items_start()
+        .gap(px(NOTE_ICON_GAP))
+        .debug_selector(|| "permission-granted".to_owned())
+        .child(
+            div().flex().flex_none().items_center().h(px(NOTE_LINE)).child(
+                Icon::new(IconName::CircleCheck)
+                    .with_size(px(NOTE_ICON))
+                    .text_color(muted),
+            ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_start()
+                .text_xs()
+                .line_height(px(NOTE_LINE))
+                .text_color(muted)
+                // The role puts the text into the accessibility tree, as a gpui-component Label does it.
+                .child(
+                    div()
+                        .id("permission-granted-words")
+                        .role(Role::Label)
+                        .aria_value(text.clone())
+                        .child(text),
+                ),
+        )
+        .into_any_element()
 }
 
-/// Several notes under one row as one footer line.
-pub fn note_stack(_notes: Vec<AnyElement>) -> Option<AnyElement> {
-    None
+/// Several notes under one row as one footer line, 8 px apart, each with its own button; `None` for no note, so a row
+/// keeps no room for one that is gone.
+pub fn note_stack(notes: Vec<AnyElement>) -> Option<AnyElement> {
+    (!notes.is_empty()).then(|| {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .debug_selector(|| "note-stack".to_owned())
+            .children(notes)
+            .into_any_element()
+    })
 }
 
-/// The footer line about Accessibility of a row whose rule asks whether the desktop has the focus (D-13).
+/// The footer line about Accessibility of a row whose rule asks whether the desktop has the focus (D-13): the offer,
+/// an Info note with its own button, while `causes` hold that macOS has not allowed it; the granted line while they hold
+/// that it has; never both, and nothing before the service told either.
 pub fn accessibility_line(
-    _id: &'static str,
-    _causes: &[PermissionCause],
-    _on_grant: NoteClick,
-    _window: &mut Window,
-    _cx: &mut App,
+    id: &'static str,
+    causes: &[PermissionCause],
+    on_grant: NoteClick,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Option<AnyElement> {
-    None
+    if causes.contains(&PermissionCause::AccessibilityMissing) {
+        Some(permission_note(
+            id,
+            NoteLook::Info,
+            permission_text(PermissionCause::AccessibilityMissing),
+            Some((tr("Portal.Permission.Accessibility.Grant"), on_grant)),
+            window,
+            cx,
+        ))
+    } else {
+        causes
+            .contains(&PermissionCause::AccessibilityGranted)
+            .then(|| granted_line(permission_text(PermissionCause::AccessibilityGranted), cx))
+    }
 }
 
 /// The two looks of a [`permission_note`] (UI-SPEC "Permission note").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoteLook {
     /// An explanation or an offer.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the notes of 06-69 are the first to use it"))]
     Info,
     /// Something the OS refused or blocks.
     Warning,
@@ -420,7 +474,9 @@ fn note_with_button(
 ) -> AnyElement {
     let button = button.map(|(label, on_click)| {
         div()
-            .flex_none()
+            .flex()
+            .min_w_0()
+            .max_w_full()
             .debug_selector(move || format!("{id}-button"))
             .child(note_button(format!("{id}-button"), label, on_click).outline())
             .into_any_element()
@@ -428,12 +484,27 @@ fn note_with_button(
     note_box(id, look, text, button.into_iter().collect(), live, cx)
 }
 
-/// A button of a note, in the size of its buttons (32 px high, 96 px minimum width).
+/// A button of a note, in the size of its buttons (32 px high, 96 px minimum width). A label that is longer than the
+/// line of the note wraps and the button grows: `Button::label` draws one line and cuts the rest.
 pub fn note_button(id: impl Into<SharedString>, label: SharedString, on_click: NoteClick) -> Button {
-    Button::new(id.into())
-        .label(label)
-        .h(px(32.))
+    let id = id.into();
+    let mark = id.clone();
+    Button::new(id)
+        .accessibility_label(label.clone())
+        .child(
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .text_center()
+                .debug_selector(move || format!("{mark}-label"))
+                .child(label),
+        )
+        .h_auto()
+        .min_h(px(32.))
+        .py_1()
         .min_w(px(96.))
+        .max_w_full()
+        .flex_shrink(1.)
         .on_click(on_click)
 }
 
@@ -508,7 +579,7 @@ pub fn note_box(
     gpui_kit::base::LogicalStyledExt::justify_flex_end(note)
         .child(words)
         .when(has_buttons, |note| {
-            note.child(crate::theme::row().flex_none().gap_2().children(buttons))
+            note.child(crate::theme::row().min_w_0().max_w_full().gap_2().children(buttons))
         })
         .into_any_element()
 }
