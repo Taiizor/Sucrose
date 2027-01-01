@@ -1854,7 +1854,9 @@ fn scroll_to_the_end(app: &mut AppUnderTest, portal: u32, page: &str) {
 }
 
 /// A Portal that stayed where it was gives the same page twice, and nothing but the pictures tells: records a failure
-/// unless at least the share `least` of the middle of the picture `after` differs from that of `before`.
+/// unless at least the share `least` of the middle of the picture `after` differs from that of `before`. In CI run
+/// 53146296465 (macos-26-intel) the Portal had turned to the page, it asked for what that page shows, and its window was
+/// never drawn again, so what the Portal does at that moment is kept beside the pictures.
 fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str, least: f64) {
     let Some(folder) = app.evidence.clone() else {
         return;
@@ -1862,6 +1864,31 @@ fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str, least: 
     match picture_change(&folder.join(before), &folder.join(after)) {
         Ok(changed) => {
             println!("macos app: from {before} to {after} {changed:.3} of the middle changed");
+            if changed < least {
+                for pid in app.pids(Program::Portal) {
+                    let (_, calls) = run_tool("/usr/bin/sample", &[&pid.to_string(), "2", "-mayDie"]);
+                    let file = folder.join(format!("{after}.{pid}.sample.txt"));
+                    println!(
+                        "macos app: what the Portal {pid} does, kept={} in {}:",
+                        fs::write(&file, &calls).is_ok(),
+                        file.display()
+                    );
+                    // The main thread stands first.
+                    for line in calls
+                        .lines()
+                        .skip_while(|line| !line.starts_with("Call graph"))
+                        .take(40)
+                    {
+                        println!("  {line}");
+                    }
+                }
+                let later = format!("later-{after}");
+                app.screenshot(&later);
+                println!(
+                    "macos app: from {before} to {later}: {:?}",
+                    picture_change(&folder.join(before), &folder.join(&later))
+                );
+            }
             app.check(changed >= least, || {
                 format!("{after} shows the page of {before}: {changed:.4} changed")
             });

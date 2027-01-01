@@ -26,11 +26,11 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSEvent, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWorkspaceActiveSpaceDidChangeNotification,
+    NSColor, NSEvent, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
+    NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
-use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSInteger, NSNotificationCenter, NSPoint, NSRect, NSSize};
 
 use super::{
     display,
@@ -415,9 +415,11 @@ impl DesktopSurface {
 
     /// Lets the window of `view`, a handle of [`DesktopSurface::native_handle`], answer that it is the key window. WebKit
     /// takes a page for active only in a key window (or `NSApp.keyWindow`), and its test for an active page
-    /// (`WebFrame::handleMouseEvent`) keeps every move without a button from a page that is not: no hover. The window
-    /// still cannot become key, takes no key press, and AppKit routes real keys to the real key window. Call it before
-    /// the web view goes into the view. `false` when the view lies in no surface, and off the main thread.
+    /// (`WebFrame::handleMouseEvent`) keeps every move without a button from a page that is not: no hover. Chromium gives
+    /// a page the keyboard focus only in a key window (`RenderWidgetHostViewMac::OnFirstResponderChanged`). The window
+    /// still cannot become key, takes no key press, and AppKit routes real keys to the real key window. What lies in the
+    /// view already is told with AppKit's own notification, because Chromium asks the window only when its view goes into
+    /// it; WebKit asks each time. `false` when the view lies in no surface, and off the main thread.
     pub fn count_as_key(view: u64) -> bool {
         let Some(mtm) = MainThreadMarker::new() else {
             return false;
@@ -434,7 +436,14 @@ impl DesktopSurface {
                         .any(|child| Retained::as_ptr(&child).addr() as u64 == view)
                 });
                 if holds {
-                    window.ivars().counts_as_key.set(true);
+                    if !window.ivars().counts_as_key.replace(true) {
+                        // SAFETY: a notification of AppKit with the window it is about, posted on the main thread, where
+                        // AppKit posts it too. Only the views in this window listen for it.
+                        unsafe {
+                            NSNotificationCenter::defaultCenter()
+                                .postNotificationName_object(NSWindowDidBecomeKeyNotification, Some(&window));
+                        }
+                    }
                     return true;
                 }
             }

@@ -157,6 +157,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - CEF's framework did not verify once right after it was signed
   status: open (the cause is not known; `app-bundle` now says which code fails and makes the bundle once more, 06-41)
   **What:** CI run 51733164595, macos-15-intel, "Build Sucrose.app (Round B)": `codesign --verify --deep --strict` answered "invalid signature (code or signature have been modified)" for the framework; the bundle made of the same files by the next step verified, and run 51744907037 did not show it. If a run prints "app-bundle: try 1 of 2 is not good", its `codesign -dvvvv` lines and file hashes are the evidence to read.
+  **Seen again 2027-01-01:** CI run 53146296465, macos-26-intel, `the_app_plays_a_web_theme_with_cef`: the helper app inside Sucrose.app did not verify, three minutes after `app-bundle` had verified the whole bundle; the app ran and drew its page. Hosted Intel Macs only, both times. The test now looks a second time and prints both answers with the program's SHA-256: when the second one holds, the files were right and the first answer was `codesign`'s or the machine's.
 - libVLC on Windows shows the newest decoded frame of a GIF instead of the due one
   status: resolved in code (2026-12-25, the maintainer chose to change Windows too)
   **Resolved:** `media_options` gives a GIF `:no-avcodec-dr` on every OS; docs/FEATURES.md names the difference from the C# app (its options have the fault; the C# app itself was not looked at).
@@ -202,3 +203,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The window server once handed out a black copy of a wallpaper window, and a Heavy pause stayed at Light
   status: resolved in code (`0591b7ca`); not exercised on a Mac
   **What:** run 51901469026 (06-51, push 6), macos-26-intel, the built-in player, in `every_engine_rests_and_resumes_in_both_pauses`. macOS now looks three times, 300 ms apart (D-044). No log of run 51911142716 shows a second look, so only the unit test holds the path; the cause of the empty copy is not known.
+
+- The Portal's window was not drawn again in one CI run
+  status: open (seen once, the cause is not known)
+  **What:** CI run 53146296465, macos-26-intel, `input_and_focus_allowed_show_the_granted_line`: the Portal drew its Wallpaper page, then turned to General and to Performance when the service asked it to (it asked for the adapters, which only the Performance page does), and its window went on showing the Wallpaper page for 30 s. The refused test a minute before and every other Portal in the same job drew. GPUI draws on macOS only when the window's `CADisplayLink` fires (`gpui-pre-macos`, `start_display_link`, `rebuild_view_display_link`, whose comment tells of a link that stays silent after a display came back), so a link that stopped is likely and not proven. The test now keeps a `sample` of the Portal and a later picture when a page does not change: a main thread at rest in its run loop speaks for the link, one inside `nextDrawable` for the graphics.

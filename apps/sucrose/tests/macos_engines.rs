@@ -2941,6 +2941,19 @@ fn the_app_plays_a_web_theme_with_cef() {
         &["--verify", "--deep", "--strict", "--verbose=2", common::macos::APP],
     );
     println!("macos engines: {NAME}: codesign --verify: {verified} {said}");
+    // Twice on the hosted Intel Macs a signature did not verify that had verified or did so a moment later (CI runs
+    // 51733164595 and 53146296465, `TRIES` of `xtask app-bundle`), so a second look at the same files decides, and both
+    // are printed with the sum of the program.
+    let verified = verified || {
+        let program = frameworks.join("Sucrose Helper.app/Contents/MacOS/Sucrose Helper");
+        let (_, sum) = run_tool("/usr/bin/shasum", &["-a", "256", &program.to_string_lossy()]);
+        let (again, said) = run_tool(
+            "/usr/bin/codesign",
+            &["--verify", "--deep", "--strict", "--verbose=4", common::macos::APP],
+        );
+        println!("macos engines: {NAME}: codesign --verify, a second look: {again} {said}\n{sum}");
+        again
+    };
     app.check(verified, || format!("the app's signature does not verify: {said}"));
     write_needle_web_theme(&app.data.join("Library"), "needle-web");
     let mut fixture = Fixture::start();
@@ -4964,7 +4977,7 @@ fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
     // Every problem of one run is collected, and none of them names what was typed.
     let mut problems = differences(&heard, &wanted);
     // The field: the word, and after it the held key's four, the mark of Shift with 1 and the letter that followed the
-    // dead key, without its accent; nothing of Command with A. Where the arrow put the caret does not matter.
+    // dead key, without its accent; nothing of Command with A.
     let value = page["value"].as_str().unwrap_or_default();
     if !value.starts_with(WORD) {
         problems.push("the field does not begin with the word".to_owned());
@@ -4980,12 +4993,13 @@ fn keys_reach_a_page(engine: &Engine, name: &str, stage_name: &str) {
     if page["focus"] != true {
         problems.push("the document does not have the focus".to_owned());
     }
-    // Measured, not asserted: whether the left arrow moved the caret, which put the later letter before the mark. CEF
-    // is handed a key without AppKit's key bindings, so an editing key may not edit there.
-    println!(
-        "macos engines: {name}: the arrow moved the caret: {}",
-        value.ends_with("e!")
-    );
+    // The left arrow moved the caret, which put the later letter before the mark: an editing key edits. Both engines get
+    // a key through their page's view, where AppKit's key bindings make a command of it.
+    let moved = value.ends_with("e!");
+    println!("macos engines: {name}: the arrow moved the caret: {moved}");
+    if !moved {
+        problems.push("the arrow did not move the caret".to_owned());
+    }
     let after = front_application();
     println!(
         "macos engines: {name}: heard {} keys; in front before: {front}; after: {after}",

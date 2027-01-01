@@ -2,7 +2,7 @@
 //! NSEvent, which need no permission; the keys from an event tap that only listens, and only where the person allowed
 //! Input Monitoring. Both get a copy of what goes to other programs, and nothing here can change or hold back an event.
 //! What they hear becomes [`InputEvent`](crate::input::InputEvent)s through `input_mac.rs` and `keys_mac.rs`. Also here:
-//! the pointer, the window that would get a press, and the two values an engine needs to hand an event to its page.
+//! the pointer, the window that would get a press, and what an engine needs to hand an event to its page.
 //! Nothing of an event is ever logged or kept (T-04-45, T-06-143).
 
 use std::{
@@ -17,7 +17,7 @@ use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::AnyObject,
 };
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSWindow};
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
     CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -29,7 +29,7 @@ use super::{display, event_loop};
 use crate::{
     LoopEvent,
     geometry::mac::virtual_factor,
-    input::{InputEvent, KeyStroke},
+    input::{InputEvent, KeyModifiers, KeyStroke, StrokeKind},
     input_mac::{MouseKind, MouseReader, UnderPointer, button_of, desktop_press, pixel_of, point_of},
     keys_mac::{Heard, KeyReader},
 };
@@ -116,6 +116,52 @@ pub fn wheel_event(place: NSPoint, delta: i32) -> Option<Retained<NSEvent>> {
     let now = NSProcessInfo::processInfo().systemUptime() * 1e9;
     CGEvent::set_timestamp(Some(&scroll), now as u64);
     NSEvent::eventWithCGEvent(&scroll)
+}
+
+/// A key as an event of the window of number `window`, for the view of a page to take with `keyDown:`, `keyUp:` or
+/// `flagsChanged:`, now: both web engines read `key`, `code` and `keyCode` from the event itself. A held key comes as
+/// repeated presses, none of them marked as a repeat, as a page gets it on Windows. `None` when macOS makes no event.
+/// Nothing of the key is logged (T-06-143).
+#[must_use]
+pub fn key_event(window: isize, stroke: &KeyStroke) -> Option<Retained<NSEvent>> {
+    let kind = match stroke.kind {
+        StrokeKind::Down => NSEventType::KeyDown,
+        StrokeKind::Up => NSEventType::KeyUp,
+        StrokeKind::Modifier { .. } => NSEventType::FlagsChanged,
+    };
+    let text = |unit: u16| match unit {
+        0 => NSString::new(),
+        unit => NSString::from_str(&String::from_utf16_lossy(&[unit])),
+    };
+    NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        kind,
+        NSPoint::new(0.0, 0.0),
+        key_flags(stroke.modifiers),
+        NSProcessInfo::processInfo().systemUptime(),
+        window,
+        None,
+        &text(stroke.character),
+        &text(stroke.unmodified),
+        false,
+        stroke.code,
+    )
+}
+
+/// The flags of an NSEvent that say which modifiers are held.
+fn key_flags(held: KeyModifiers) -> NSEventModifierFlags {
+    let mut flags = NSEventModifierFlags::empty();
+    for (down, flag) in [
+        (held.shift, NSEventModifierFlags::Shift),
+        (held.control, NSEventModifierFlags::Control),
+        (held.option, NSEventModifierFlags::Option),
+        (held.command, NSEventModifierFlags::Command),
+        (held.caps_lock, NSEventModifierFlags::CapsLock),
+        (held.numeric_pad, NSEventModifierFlags::NumericPad),
+        (held.function, NSEventModifierFlags::Function),
+    ] {
+        flags.set(flag, down);
+    }
+    flags
 }
 
 /// Whether a press at the pixel `at` goes to the desktop: the window that would get it, and not the front one of the

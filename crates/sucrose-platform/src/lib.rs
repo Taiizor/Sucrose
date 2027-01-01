@@ -92,8 +92,8 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 #[cfg(target_os = "macos")]
 pub mod macos {
     pub use crate::imp::{
-        WindowEntry, double_click_interval, foreground_description, playing_activity, screen_point, surface_level,
-        unwindowed, wheel_event, window_server_windows,
+        WindowEntry, double_click_interval, foreground_description, key_event, playing_activity, screen_point,
+        surface_level, unwindowed, wheel_event, window_server_windows,
     };
 }
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
