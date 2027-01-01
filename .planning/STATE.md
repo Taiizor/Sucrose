@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-67-PLAN.md
-last_updated: "2027-01-01T12:21:48.498Z"
+stopped_at: Completed 06-68-PLAN.md
+last_updated: "2027-01-01T12:51:33.785Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 6538f9ae066c430ea8394afc52c9a50053c73a64
+state_head: 5b825456f21b2af7b940847b767406e3555ca719
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 359
+  completed_plans: 360
   percent: 74
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 67 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-67); Round D 06-68..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 68 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-68); Round D 06-69..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
-Last activity: 2027-01-01 - Completed 06-67: the keys of the Mac in both web engines, built and linted, not yet run on a Mac
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-68 (asking for Input Monitoring); pushes 1 to 4 are done, push 4 with two red legs whose three failures are fixed before push 5 (06-66-SUMMARY, Remaining failures). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2027-01-01 - Completed 06-68: asking for Input Monitoring and Accessibility and the Finder's answer about the desktop, built and linted, not yet run on a Mac
+Next step: `/gsd-execute-phase 6` for Round D, going on with 06-69 (the permission notes, the real-Mac rows and push 5); pushes 1 to 4 are done, push 4 with two red legs whose three failures are fixed before push 5 (06-66-SUMMARY, Remaining failures). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [███████░░░] 74%
 
@@ -416,6 +416,7 @@ Progress: [███████░░░] 74%
 | Phase 06 P65 | 20 min | 2 tasks | 17 files |
 | Phase 06 P66 | 390 min, three CI runs | 3 tasks | 21 files |
 | Phase 06 P67 | 25min | 2 tasks | 19 files |
+| Phase 06 P68 | 30 min | 2 tasks | 17 files |
 
 ## Accumulated Context
 
@@ -986,6 +987,10 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-67: the wait for macOS's answer about Input Monitoring ends early on a grant only
 - [Phase 06]: 06-67: the surface window takes a key the page did not take, so WebKit's resend of it sounds no alert
 - [Phase 06]: 06-67: a focused password field of a wallpaper page is expected to turn macOS's secure input on; no small fix, a real-Mac row of 06-69 looks at it
+- [Phase 06]: 06-68: the keys start Web and Url wallpapers again on both web engines only; Sucrose's own pages take no keys
+- [Phase 06]: 06-68: only an AXScrollArea is the desktop and only an AXWindow is a window of the Finder; any other answer leaves the guess
+- [Phase 06]: 06-68: the focus tests give the desktop the focus with a short drag, because a posted click does not on the runner images
+- [Phase 06]: 06-68: d_keys_live is stale, so a running Sucrose may not read a grant; the restart then comes only with its next start
 
 ### Pending Todos
 
@@ -1112,6 +1117,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T12:21:46.900Z
-Stopped at: Completed 06-67-PLAN.md
+Last session: 2027-01-01T12:51:32.029Z
+Stopped at: Completed 06-68-PLAN.md
 Resume file: None
