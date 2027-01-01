@@ -2892,7 +2892,9 @@ jobs:
             steps.append("aggregate=\(made) out=\(streams(made, kAudioObjectPropertyScopeOutput)) in=\(streams(made, kAudioObjectPropertyScopeInput))")
           }
 
-          var played = way
+          // "spawn:<program>:<way>:<child|alone>" starts a program beside this one, as its child or answering for itself.
+          let parts = way.split(separator: ":").map(String.init)
+          var played = parts[0]
           if way.hasPrefix("muted-") { mute_the_input(); played = String(way.dropFirst(6)) }
           if way == "aggregate" { output_alone(); played = "unit-vlc" }
 
@@ -2990,18 +2992,18 @@ jobs:
             turn(10) { time() > 1 }
             steps.append("title=\(view.title ?? "none")")
             if time() < 1 { finish("stands") }
-          case "child", "child-alone", "sibling":
+          case "spawn":
             // The program of the bundle inside this one, which has no usage text: as this one's child, and answering for itself.
-            let path = Bundle.main.bundlePath + (way == "sibling" ? "/Contents/MacOS/player" : "/Contents/Helpers/Player.app/Contents/MacOS/Player")
+            let path = Bundle.main.bundlePath + "/Contents/MacOS/" + parts[1]
             var attributes: posix_spawnattr_t?
             posix_spawnattr_init(&attributes)
-            if way == "child-alone" {
+            if parts[3] == "alone" {
               typealias Disclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
               guard let found = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim") else { finish("no-disclaim") }
               step("disclaim") { unsafeBitCast(found, to: Disclaim.self)(&attributes, 1) }
             }
             var child = pid_t(0)
-            let words: [String] = [path, "unit-mpv", result + ".child"]
+            let words: [String] = [path, parts[2], result + ".child"]
             var arguments: [UnsafeMutablePointer<CChar>?] = words.map { (word: String) -> UnsafeMutablePointer<CChar>? in strdup(word) }
             arguments.append(nil)
             step("spawn") { posix_spawn(&child, path, nil, &attributes, arguments, environ) }
@@ -3037,24 +3039,18 @@ jobs:
             plutil -lint "$at/Info.plist"
           }
           cd "$RUNNER_TEMP/apps"
-          for name in Mpv Muted MutedQueue MutedPlayer Aggregate Hard HardAllowed HardAsk HardAllowedAsk Sibling SiblingAsk; do
+          # The program of the bundle, a service, is under the hardened runtime without the entitlement for a sound input.
+          # Beside it stand two copies of the program without that runtime: a player, the service's child, and a program for
+          # web pages, which answers for itself.
+          for name in Player WebSound WebPage ChildAsk WebAsk WebAskAllowed WebAskRefused PlayerAllowed; do
             bundle . "$name" yes
+            for program in player web; do
+              cp "$RUNNER_TEMP/sound-out" "$name.app/Contents/MacOS/$program-program"
+              codesign --force --sign - "$name.app/Contents/MacOS/$program-program"
+            done
+            codesign --force --sign - --options runtime "$name.app"
+            codesign -dv "$name.app" 2>&1 | grep -i "flags"
           done
-          cat > allow.plist <<'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
-          PLIST
-          # A second program of the same bundle under the hardened runtime without the entitlement: a player beside a service.
-          cp "$RUNNER_TEMP/sound-out" Sibling.app/Contents/MacOS/player
-          codesign --force --sign - --options runtime Sibling.app/Contents/MacOS/player
-          for name in Mpv Muted MutedQueue MutedPlayer Aggregate Sibling SiblingAsk; do codesign --force --sign - "$name.app"; done
-          for name in Hard HardAsk; do codesign --force --sign - --options runtime "$name.app"; done
-          for name in HardAllowed HardAllowedAsk; do
-            codesign --force --sign - --options runtime --entitlements allow.plist "$name.app"
-          done
-          codesign -dv --entitlements - HardAllowed.app 2>&1 | head -20
-          codesign -dv Sibling.app/Contents/MacOS/player 2>&1 | head -20
       - name: Play in every way
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
@@ -3109,17 +3105,17 @@ jobs:
           }
           system_profiler SPAudioDataType | tee -a "$OUT/sound.log"
           other "before"
-          play Mpv unit-mpv
-          play Muted muted-unit-mpv
-          play MutedQueue muted-queue
-          play MutedPlayer muted-player
-          play Aggregate aggregate
-          play Hard unit-mpv
-          play HardAllowed unit-mpv
-          play Sibling sibling
-          play HardAsk ask
-          play HardAllowedAsk ask
-          play SiblingAsk ask
+          play Player spawn:player-program:unit-mpv:child
+          play WebSound spawn:web-program:unit-off:alone
+          play WebPage spawn:web-program:web:alone
+          play ChildAsk spawn:player-program:ask:child
+          play WebAsk spawn:web-program:ask:alone
+          row dev.sucrose.sound.WebAskAllowed 2
+          play WebAskAllowed spawn:web-program:ask:alone
+          row dev.sucrose.sound.WebAskRefused 0
+          play WebAskRefused spawn:web-program:unit-off:alone
+          row dev.sucrose.sound.PlayerAllowed 2
+          play PlayerAllowed spawn:player-program:unit-mpv:child
           other "after"
           echo ----------
           grep -v " tcc " "$OUT/sound.log"
