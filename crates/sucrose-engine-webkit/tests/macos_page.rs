@@ -1629,7 +1629,8 @@ document.getElementById('video').play().then(
     }
 
     /// The page of the loop check: `TONES` quiet tones of one second, each of which starts over at its end, every second one
-    /// outside the document. Twenty times a second it looks whether each of them moves, and keeps every time one stood still
+    /// outside the document. With `ALONE` true none of them is ever in the document and each starts by its `autoplay`, which
+    /// Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them moves, and keeps every time one stood still
     /// for 0.4 s or more: how long, where, and what its element said then. The wait for a tone's first move is not counted.
     const LOOP_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
@@ -1653,9 +1654,11 @@ window.stands = [];
 window.tones = [];
 const now = () => performance.now();
 for (let n = 0; n < TONES; n += 1) {
-  const audio = new Audio(source);
+  const audio = new Audio();
   audio.loop = true;
-  if (n % 2 === 0) { document.body.appendChild(audio); }
+  audio.autoplay = ALONE;
+  audio.src = source;
+  if (!ALONE && n % 2 === 0) { document.body.appendChild(audio); }
   audio.addEventListener('seeked', () => { window.rounds += 1; });
   window.tones.push({ audio, place: -1, since: now() });
 }
@@ -1675,7 +1678,8 @@ const look = () => window.tones.forEach((tone, n) => {
   }
   tone.stand.ms = long;
 });
-Promise.all(window.tones.map(tone => tone.audio.play())).then(
+const begins = audio => ALONE ? new Promise(done => audio.addEventListener('playing', done, { once: true })) : audio.play();
+Promise.all(window.tones.map(tone => begins(tone.audio))).then(
   () => { document.title = 'ready'; setInterval(look, 50); },
   error => { document.title = 'refused: ' + error.name; });
 </script>
@@ -1683,17 +1687,19 @@ Promise.all(window.tones.map(tone => tone.audio.play())).then(
 
     /// A looping sound goes on after its end, also where WebKit leaves the player standing (the page script `LOOP_GOES_ON`),
     /// for one tone and for twelve at a time. How often a tone stands still is WebKit's and the machine's: the lines say it,
-    /// and no count of it is asked for.
+    /// beside what WebKit does without the script, and nothing of either is asked for but the longest standstill.
     fn loop_checks() {
-        /// The longest a tone may stand still, in milliseconds: the script starts it again after two seconds at the latest,
-        /// and once more after another two.
-        const LONGEST: u32 = 6000;
-        begin("loop");
-        for (tones, seconds) in [(1_u32, 12_u32), (12, 24)] {
+        /// The longest a tone may stand still, in milliseconds: the script starts it again after three and a half seconds
+        /// at the latest, and once more after another three.
+        const LONGEST: u32 = 8000;
+        for (tones, seconds, alone) in [(1_u32, 10_u32, true), (12, 16, true), (1, 10, false), (12, 24, false)] {
+            begin("loop");
             let scratch = Scratch::new("loop");
             fs::write(
                 scratch.0.join("index.html"),
-                LOOP_PAGE.replace("TONES", &tones.to_string()),
+                LOOP_PAGE
+                    .replace("TONES", &tones.to_string())
+                    .replace("ALONE", &alone.to_string()),
             )
             .expect("write the page");
             let surface = desktop();
@@ -1711,8 +1717,9 @@ Promise.all(window.tones.map(tone => tone.audio.play())).then(
             let stands = number("String(window.stands.length)");
             let longest = number("String(Math.max(0, ...window.stands.map(stand => stand.ms)))");
             eprintln!(
-                "macos_page: loop: {tones} tone(s), {rounds} starts over in {seconds} s, {stands} times still for 0.4 s or \
-                 more, {longest} ms at the longest"
+                "macos_page: loop: {}, {tones} tone(s), {rounds} starts over in {seconds} s, {stands} times still for 0.4 s or \
+                 more, {longest} ms at the longest",
+                if alone { "WebKit alone" } else { "with the script" }
             );
             let longer = evaluate(
                 &web_view,
@@ -1721,6 +1728,9 @@ Promise.all(window.tones.map(tone => tone.audio.play())).then(
             eprintln!("macos_page: loop: the longest: {longer}");
             drop(web_view);
             pump.close();
+            if alone {
+                continue;
+            }
             assert!(rounds >= tones * seconds / 6, "the tones play their rounds: {rounds}");
             assert!(longest <= LONGEST, "a tone stood still for {longest} ms: {longer}");
         }
