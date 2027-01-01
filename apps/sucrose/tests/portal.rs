@@ -4055,6 +4055,34 @@ fn web_need(engine_name: &str) -> Need {
     }
 }
 
+/// Sets the `volume` of the Sucrose set of the Web theme `fixture`, as its editor does.
+fn change_page_volume(portal: &mut PortalClient, fixture: &str, volume: u8) {
+    let control = json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": volume});
+    portal.request(&PortalRequest::ChangeProperty {
+        folder: fixture.to_owned(),
+        key: "volume".to_owned(),
+        control: control.to_string(),
+    });
+}
+
+/// Says what it can about a page that went silent at 30 on a Mac, before its test fails (run 53057872477, macos-26-intel:
+/// the tone of `tone-frame` was gone for 17 s on WKWebView): whether the tone comes back at 100, and a picture of the
+/// page. `tone-frame` writes the state of its audio element there after every change of its volume.
+#[cfg(target_os = "macos")]
+#[allow(clippy::print_stderr)]
+fn show_the_silent_page(test: &str, service: &TestService, portal: &mut PortalClient, fixture: &str) {
+    use common::macos::{evidence_dir, screenshot_problem};
+
+    change_page_volume(portal, fixture, 100);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let again = read_tree_audio(service, std::time::Duration::from_secs(2));
+    eprintln!("macos audio: {test}: silent at 30, at 100 again {again:?}");
+    let folder = evidence_dir().unwrap_or_else(|| service.dir.join("shots"));
+    if let Some(problem) = screenshot_problem("macos audio", 1, &folder.join(format!("silent-{fixture}.png"))) {
+        eprintln!("macos audio: {test}: no picture of the silent page: {problem}");
+    }
+}
+
 /// The Sucrose volume of a Web theme without its own file reaches a page that applies its own volume (FLAG-04-51, D-045:
 /// WebView2 on Windows, and both web engines on macOS): the `fixture` plays a quiet tone, the editor changes the set's `volume` to 30 and the peak of the tone falls to
 /// about a third of its peak at 100 while every session of the tree stays at level 1.00 and none is muted; the renderer logs
@@ -4088,11 +4116,7 @@ fn a_webview2_page_plays_at_the_set_volume(
     });
     let (view, _document) = open_properties(&portal, fixture);
     assert_eq!(view.kind, "Sucrose");
-    portal.request(&PortalRequest::ChangeProperty {
-        folder: fixture.to_owned(),
-        key: "volume".to_owned(),
-        control: json!({"type": "slider", "text": "Volume", "min": 0, "max": 100, "step": 1, "value": 30}).to_string(),
-    });
+    change_page_volume(&mut portal, fixture, 30);
     wait_for_copy(
         &service.dir.join("Properties").join(format!("{fixture}Sucrose")),
         "\"value\": 30",
@@ -4102,6 +4126,10 @@ fn a_webview2_page_plays_at_the_set_volume(
     wait_for_quieter(&service, before.max_peak / 2.0);
     let after = read_tree_audio(&service, std::time::Duration::from_secs(2));
 
+    #[cfg(target_os = "macos")]
+    if after.max_peak == 0.0 {
+        show_the_silent_page(test, &service, &mut portal, fixture);
+    }
     assert_page_volume_follows(test, 30, before, after);
     assert!(
         !renderer_logs(&service).contains("audio level applied sessions=1 level=0.30"),

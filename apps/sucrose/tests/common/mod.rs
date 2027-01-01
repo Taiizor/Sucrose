@@ -207,14 +207,42 @@ pub fn wait_for_quieter(service: &TestService, most: f32) {
         thread::sleep(Duration::from_millis(500));
         return;
     }
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
+    let begun = Instant::now();
+    let mut heard = Vec::new();
+    while begun.elapsed() < Duration::from_secs(15) {
+        let at = begun.elapsed().as_secs_f32();
         let peak = read_tree_audio(service, Duration::from_millis(500)).max_peak;
         // Silence is an answer only where silence is asked for.
         if peak <= most && (peak > 0.0 || most == 0.0) {
             return;
         }
+        heard.push(format!("{at:.1} s {peak:.4} ({})", outputs_running(service)));
     }
+    say(format_args!(
+        "macos audio: never at {most:.4} or below and heard, peaks (own processes whose output runs): {}",
+        heard.join(", ")
+    ));
+}
+
+/// How many of the processes that play for `service` have a running output, of those Core Audio lists. It tells a page that
+/// stopped playing (none runs) from one that plays zeros.
+#[cfg(target_os = "macos")]
+fn outputs_running(service: &TestService) -> String {
+    let own = sucrose_platform::own_sound_processes(service.pid());
+    match sucrose_platform::sounds() {
+        Ok(mut sounds) => {
+            sounds.retain(|sound| own.contains(&sound.process));
+            let running = sounds.iter().filter(|sound| sound.running).count();
+            format!("{running} of {}", sounds.len())
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Only a Mac is asked.
+#[cfg(not(target_os = "macos"))]
+fn outputs_running(_service: &TestService) -> String {
+    String::new()
 }
 
 /// What a service test needs that not every OS of [`service_runs`] has. Windows has all of it.

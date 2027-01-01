@@ -1142,6 +1142,8 @@ jobs:
           SUCROSE_TEST_VIDEO: ${{ github.workspace }}/target/tone-video/Library/tone-video/tone.avi
           SUCROSE_TEST_H264_VIDEO: ${{ github.workspace }}/target/macos-video/tone.mp4
           SUCROSE_DESKTOP_CHECK: "1"
+          # A page that goes silent leaves its picture here.
+          SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/service-pictures
           SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
         run: |
           caffeinate -u -t 2 || true
