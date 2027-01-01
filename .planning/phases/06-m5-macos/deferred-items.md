@@ -178,7 +178,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 
 - A CEF renderer with DevTools open crashed inside `CefShutdown` on macOS, and the fix has not run on a Mac
   status: resolved (push 6 of Round C)
-  **Again, fixed anew (after 06-66):** run 53119116036, macos-26-intel: CEF had said that DevTools were closed and the window was still there. The close now waits for the window too; `.planning/debug/devtools-window-outlives-its-page.md`. Push 5 (06-69) runs it first.
+  **Again, fixed anew (after 06-66):** run 53119116036, macos-26-intel: CEF had said that DevTools were closed and the window was still there. The close now waits for the window too; `.planning/debug/resolved/devtools-window-outlives-its-page.md`. Run 53134326449 shows it on the three macOS legs.
   **Resolved:** run 51911142716 (06-51, commit 0591b7ca): "No crash report of Sucrose (macOS)" is green on the three macOS legs, the artifacts hold no `.ips` file, `open_devtools_reaches_the_web_renderer` is ok, the renderer logs of the three legs show the window opened, DevTools closed and then the browser closed, and no log has a `the end with DevTools open` line.
   **What:** one crash report on each macOS leg of run 51877372415 (06-48), with every test green. `cd219aab` and `a74731e6` close DevTools before the browser; `3277ec70` fails a macOS leg on any crash report of Sucrose.
 

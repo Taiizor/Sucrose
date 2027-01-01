@@ -202,6 +202,8 @@ No leg's flag `mouse_events`, `media_session` or `audio_tap` is closed, so no mo
 
 No further push was made for them in this plan. None is in a test or in code of this plan.
 
+**Settled afterwards (not in this plan's three runs):** `e6a7518e` and `05685c2f`, run 53134326449 (`1161f1a3`): all ten jobs green. The records are `devtools-window-outlives-its-page.md` and `afplay-opens-no-output.md` in `.planning/debug/resolved/`.
+
 **1. macos-26-intel, "macOS service tests on the new engines (Round C)" and "No crash report of Sucrose (macOS)": a CEF renderer with DevTools open crashed while it ended**
 
 ```
