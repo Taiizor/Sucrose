@@ -16,3 +16,12 @@ paths:
 - Every OS feature is exposed through the `Platform` trait and reported in `Capabilities`. Implement Windows first, but keep macOS and Linux compiling (stubs returning "unsupported" are fine).
 - Desktop attachment on Windows must handle the Windows 11 24H2 Progman/WorkerW hierarchy, explorer.exe restarts (`TaskbarCreated`), monitor and DPI changes.
 - When porting from Skylark.Wing, port only the behavior Sucrose uses (`docs/PORTING.md`) and record OS quirks in `docs/FEATURES.md`.
+- A function that Apple does not document is looked up at run time, stands in one file, has a written answer for when it is missing, and needs the maintainer's word before it is used (D-64 (2), D-65 (2)). These are all of them, and macOS's own media functions run in perl's process only (D-43):
+  - `TCCAccessPreflight`, `TCCAccessRequest` (`sucrose-platform/src/os_macos/permission.rs`): without them one line names the missing one, nothing is known about the Mac's sound, and the tap is built, so macOS asks by itself.
+  - `responsibility_get_pid_responsible_for_pid` (`sucrose-platform/src/os_macos/responsible.rs`): without it nobody is named; `audio::is_own` still counts a WebKit process as Sucrose's own.
+  - the TCP table `net.inet.tcp.pcblist_n` (`sucrose-sysinfo/src/process_watch.rs`): a layout it does not know is "not known", and the Remote rule goes by its list alone.
+  - WebKit's `_simulateMouseMove:` (`sucrose-engine-webkit/src/host/macos.rs`): without it a page feels no hover, said once in the log; clicks, drags and the wheel go on.
+  - WebKit's `_setScreenCaptureEnabled:` and `_setMediaDevicesEnabled:` (same file): without the first, the second closes the screen together with the microphone and the camera; without both, the delegate and the page script hold.
+  - WebKit's delegate method `_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:` (same file): WebKit looks for it by name; where it does not, the switch and the script hold.
+- A public C function without a crate is declared by hand (the five of Accessibility, D-65 (10); Network.framework in `local_network.rs`).
+- macOS permissions are read and asked for through `sucrose-platform`'s `permission.rs`, by the service; a web page's microphone and camera are asked for by the process that shows it (D-093). Nothing a person types, hears or shows is logged.
