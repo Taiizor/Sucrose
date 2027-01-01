@@ -503,10 +503,17 @@ impl Media for MediaSession {
 /// Starts the media session of the Audio group: [`start_media`], or a fake in a test.
 type StartMedia = Box<dyn FnMut() -> Result<Box<dyn Media>, SysInfoError> + Send>;
 
-/// Whether the player of the process `pid` that macOS names with the app `bundle` is Sucrose itself.
+/// Whether the player of the process `pid` that macOS names with the app `bundle` is Sucrose itself (06-CONTEXT D-64
+/// (8)). `bundle` is the parent application's where there is one, so the app is known by its own id and a video in Safari
+/// stays Safari's although a WebKit process plays it. Only a player without an app (CEF's renderer in a development
+/// build) or with one of WebKit's own is looked up among `own_processes`, which can take as long as Core Audio does.
 #[cfg(any(target_os = "macos", test))]
-fn is_own_player(_pid: u32, _bundle: &str, _own_processes: impl FnOnce() -> Vec<u32>) -> bool {
-    false
+fn is_own_player(pid: u32, bundle: &str, own_processes: impl FnOnce() -> Vec<u32>) -> bool {
+    // The app's helpers, CEF's among them, carry its id with more behind it.
+    let ours = bundle
+        .strip_prefix(sucrose_platform::autostart::APP_BUNDLE_ID)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+    ours || ((bundle.is_empty() || bundle.starts_with("com.apple.WebKit.")) && own_processes().contains(&pid))
 }
 
 /// What the sampler holds for one group that needs more than a single call.
@@ -531,11 +538,18 @@ impl<T> Held<T> {
     }
 }
 
-/// Starts the media session of the Audio group. Windows asks its session manager and waits for it; every other system
-/// starts a worker and waits for nothing.
+/// Starts the media session of the Audio group, where the OS has a way to it. Windows asks its session manager and waits
+/// for it; macOS starts a worker and waits for nothing, and that worker says in the log once the way is open.
 fn start_media() -> Result<Box<dyn Media>, SysInfoError> {
+    if !sucrose_platform::current().capabilities().media_session {
+        return Err(SysInfoError::Unsupported("the media session"));
+    }
     #[cfg(windows)]
-    let session = MediaSession::start()?;
+    let session = {
+        let session = MediaSession::start()?;
+        tracing::info!("media session followed");
+        session
+    };
     #[cfg(not(windows))]
     let session = {
         let program = std::env::current_exe().map_err(|error| SysInfoError::Os {
@@ -543,7 +557,18 @@ fn start_media() -> Result<Box<dyn Media>, SysInfoError> {
             message: error.to_string(),
         })?;
         let folder = program.parent().unwrap_or(Path::new("."));
-        MediaSession::start_following(folder, Arc::new(|_, _| false))?
+        // D-64 (8): a wallpaper of Sucrose is never the player. Asked on the session's own thread, with no lock held.
+        #[cfg(target_os = "macos")]
+        let own = |pid: u32, bundle: &str| {
+            is_own_player(
+                pid,
+                bundle,
+                || sucrose_platform::own_sound_processes(std::process::id()),
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let own = |_: u32, _: &str| false;
+        MediaSession::start_following(folder, Arc::new(own))?
     };
     Ok(Box::new(session))
 }
@@ -586,6 +611,8 @@ struct SystemState {
     /// The current media session, open while a page wants Audio next to the capture; it fills the media keys.
     media: Held<Box<dyn Media>>,
     start_media: StartMedia,
+    /// The cover a session that turned out to be closed had not handed over yet.
+    last_cover: Option<String>,
     bios: Held<Value>,
     motherboard: Held<Value>,
     logged: HashSet<DataGroup>,
@@ -617,6 +644,7 @@ impl SystemState {
             start_capture: Box::new(AudioCapture::start),
             media: Held::Empty,
             start_media: Box::new(start_media),
+            last_cover: None,
             bios: Held::Empty,
             motherboard: Held::Empty,
             logged: HashSet::new(),
@@ -942,17 +970,15 @@ impl SystemState {
     }
 
     /// The media keys of the Audio group: the media session is opened by the first reading and kept until the group is
-    /// released. `None` when there is no session manager (the group then keeps its legacy defaults for those keys).
+    /// released. `None` when there is none (the group then keeps its legacy defaults for those keys): an OS or a Mac
+    /// without a way to it, or a way that turned out to be closed, is not tried again before the release.
     fn media_fields(&mut self) -> Option<serde_json::Map<String, Value>> {
         if self.media.may_try() {
             match (self.start_media)() {
-                Ok(session) => {
-                    tracing::info!("media session followed");
-                    self.media = Held::Ready(session);
-                }
+                Ok(session) => self.media = Held::Ready(session),
                 Err(SysInfoError::Unsupported(what)) => {
-                    tracing::debug!(group = ?DataGroup::Audio, what, "no media session provider on this OS");
-                    self.media = Held::Failed(Instant::now());
+                    tracing::debug!(group = ?DataGroup::Audio, what, "the media session is not available");
+                    self.media = Held::Off;
                 }
                 Err(error) => {
                     self.failed(DataGroup::Audio, &error);
@@ -960,17 +986,24 @@ impl SystemState {
                 }
             }
         }
-        match &self.media {
-            Held::Ready(session) => Some(session.fields()),
-            _ => None,
-        }
+        let Held::Ready(session) = &self.media else {
+            return None;
+        };
+        let Some(reason) = session.closed() else {
+            return Some(session.fields());
+        };
+        tracing::warn!(%reason, "the media session is not available");
+        // What the closing cleared of the cover still reaches the page.
+        self.last_cover = session.thumbnail_if_changed();
+        self.media = Held::Off;
+        None
     }
 
     /// The album art of the current track when the track changed since the last call (the Audio group's media session).
     fn take_thumbnail(&mut self) -> Option<String> {
         match &self.media {
             Held::Ready(session) => session.thumbnail_if_changed(),
-            _ => None,
+            _ => self.last_cover.take(),
         }
     }
 
@@ -995,6 +1028,7 @@ impl SystemState {
                     tracing::info!("media session released");
                 }
                 self.media = Held::Empty;
+                self.last_cover = None;
                 // The permission is read again before the next capture, and told again to who forgot it.
                 self.gate.look_again();
             }

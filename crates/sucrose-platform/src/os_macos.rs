@@ -104,6 +104,7 @@ impl Platform for Current {
             shell_thumbnail: true,
             other_audio_detection: true,
             gpu_preference: gpu::has_gpu_choice(),
+            media_session: Path::new("/usr/bin/perl").is_file(),
             ..Capabilities::default()
         }
     }

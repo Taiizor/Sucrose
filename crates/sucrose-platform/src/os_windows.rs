@@ -134,6 +134,7 @@ impl Platform for Current {
             lock_screen_live: lock_screen_live(),
             lock_screen_picture: true,
             system_window_buttons: false,
+            media_session: true,
         }
     }
 

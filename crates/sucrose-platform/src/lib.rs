@@ -512,6 +512,11 @@ pub struct Capabilities {
     /// lights. Where this is `true` a drawn title bar must not draw buttons of its own; where it is `false` (Windows and
     /// Linux) the app draws them, as the compact Update window does (G-05-12).
     pub system_window_buttons: bool,
+    /// What plays on the computer can be read, for the media keys of the Audio group: Windows (the now playing session)
+    /// and macOS where `/usr/bin/perl` is, which runs the bundled reader (06-CONTEXT D-43). Whether a Mac still lets that
+    /// reader ask is known only once it runs. Linux has no provider until Phase 7, and the page then gets the legacy
+    /// "nothing playing" values (D-002).
+    pub media_session: bool,
 }
 
 /// A picture the OS shell made of a file ([`Platform::shell_thumbnail`]): straight (not premultiplied) RGBA, `width * height * 4`

@@ -80,6 +80,9 @@ jobs:
           # app_rows: a permission row, an allowing and a refusing one, counts for the app macOS opened, the d_tcc_client
           # and d_tap_denied lines of 06-PROBE.md (probe run 51989344290): the row of the opened app's bundle id counts and
           # a refused tap hears zeros. The app tests of system audio run only there.
+          # media_session: whether macOS lets the now playing reader ask, the d_media_test line of 06-PROBE.md (probe runs
+          # 51989344290 and 51997365085): exit code 0 on all three (macos-26-intel answered 4 once and 0 the next time).
+          # Where it is false the tests of the media session expect the way to be closed.
           - os: macos-latest
             arch: aarch64
             limit: 120
@@ -87,6 +90,7 @@ jobs:
             gpu_load: none
             audio_tap: true
             app_rows: true
+            media_session: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -100,6 +104,7 @@ jobs:
             gpu_load: none
             audio_tap: true
             app_rows: true
+            media_session: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -112,6 +117,7 @@ jobs:
             gpu_load: none
             audio_tap: true
             app_rows: true
+            media_session: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -1357,6 +1363,44 @@ jobs:
             status=1
           fi
           exit "$status"
+      # Now playing (06-64): the reader against a player of the tests' own (crates/sucrose-platform/examples/macos_fixture.rs),
+      # an unusable reader, and a web theme on CEF that shows the song. All three are run by their exact names and are in no
+      # other step. The page's theme listens to the Mac's sound, so its test runs only where the row of the permission step
+      # counts: elsewhere macOS would put its question on the runner's desktop and leave it there for the later steps.
+      - name: macOS media session (Round D)
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          SUCROSE_DESKTOP_CHECK: "1"
+          SUCROSE_TEST_MEDIA: ${{ matrix.media_session && 'open' || 'closed' }}
+        run: |
+          caffeinate -u -t 2 || true
+          mkdir -p target/macos-app
+          media_tests=(
+            the_reader_follows_a_player_and_ends_with_the_session
+            an_unusable_reader_is_reported_once_and_the_page_keeps_its_defaults
+          )
+          rows="${{ steps.permission-rows.outcome }}"
+          if [ "${{ matrix.audio_tap }}" != true ]; then
+            echo "macos media: now_playing_reaches_a_web_theme left out on this image, its page would raise macOS's question (06-PROBE.md d_tcc_client)"
+          elif [ "$rows" != success ]; then
+            echo "macos media: now_playing_reaches_a_web_theme does not run, the permission step before ended as '$rows'"
+          else
+            media_tests+=(now_playing_reaches_a_web_theme)
+          fi
+          log=target/macos-app/media.log
+          cargo test --workspace --no-fail-fast --test macos_media --test portal -- --ignored --exact --test-threads=1 --nocapture "${media_tests[@]}" 2>&1 | tee "$log"
+          passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }')
+          if [ "$passed" -ne "${#media_tests[@]}" ]; then
+            echo "::error::macos media session (Round D): $passed passed, not ${#media_tests[@]}: a name ran nothing or a test failed"
+            exit 1
+          fi
+          if grep -F ': skipped' "$log"; then
+            echo "::error::macos media session (Round D): a test skipped itself"
+            exit 1
+          fi
+          echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}
         shell: bash
@@ -1368,7 +1412,7 @@ jobs:
             -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
             -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
             -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
-            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
+            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'macos_media*' -o -name 'perl*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-app/ \; || true
           for log in target/tmp/portal/*/Log; do
             [ -d "$log" ] || continue
@@ -1413,7 +1457,7 @@ jobs:
             -o -name 'macos_fixture*' -o -name 'portal-*' -o -name 'foundation-*' -o -name 'themes-*' -o -name 'engines-*' \
             -o -name 'store-*' -o -name 'autostart-*' -o -name 'os_wallpaper-*' -o -name 'scheduler-*' -o -name 'userinit-*' \
             -o -name 'macos_engines*' -o -name 'macos_page*' -o -name 'macos_player*' -o -name 'macos_present*' \
-            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
+            -o -name 'macos_audio*' -o -name 'macos_system*' -o -name 'macos_media*' -o -name 'perl*' -o -name 'Sucrose Helper*' -o -name 'com.apple.WebKit*' \) \
             ! -exec grep -q child_entry_of_the_unwind_test {} \; -exec cp {} target/macos-tracer/ \; || true
           if [ -f target/debug/sucrose ]; then
             otool -l target/debug/sucrose | grep -A 2 'cmd LC_RPATH' | tee target/macos-tracer/rpath.txt || true
