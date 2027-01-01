@@ -1453,22 +1453,28 @@ jobs:
             exit 1
           fi
           echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
-      # The keys of the Mac with Input Monitoring refused and then granted (06-67), and the desktop's focus with
-      # Accessibility refused and then granted (06-68); 06-69 to 06-72 add their tests here. Each change of a row goes
-      # through `row`, which starts the permission service anew, because it keeps the answer it has read. Accessibility is
+      # The keys of the Mac with Input Monitoring refused and then granted (06-67), the desktop's focus with
+      # Accessibility refused and then granted (06-68), and the installed Sucrose.app with both refused and then both
+      # granted (06-69); 06-70 to 06-72 add their tests here. Each change of a row of the shell clients goes through
+      # `row`, which starts the permission service anew, because it keeps the answer it has read. Accessibility is
       # refused together with Input Monitoring: the step that allows gave it to these clients, and a refusal that macOS
       # overrides through it would prove nothing. The clicks of the focus tests go through the row of PostEvent, which
       # stays. A test that fails is kept and ends the step after its last test, so that one run shows every failure; the
-      # row that follows is written either way, and Accessibility is allowed again for the steps behind this one.
+      # row that follows is written either way, and Accessibility is allowed again for the steps behind this one. The two
+      # app tests at the end have rows of their own, by the app's bundle id and the path of its program, written out there
+      # as in the step of system audio: with the keyboard in the Interaction Method and no row at all macOS would put a
+      # real question on the screen, so the rows come before the app is started, and both run only where
+      # matrix.app_rows holds. The app has no row of these two services before this step, and no later step starts it.
       - name: macOS input and capture tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 25
+        timeout-minutes: 35
         shell: bash
         env:
           SUCROSE_DESKTOP_CHECK: "1"
           SUCROSE_DESKTOP_EVIDENCE: ${{ github.workspace }}/target/macos-app/input
           SUCROSE_ENGINE_TESTS: ${{ matrix.engine_tests }}
           SUCROSE_TEST_KEYS: ${{ matrix.key_events }}
+          SUCROSE_APP_TEST: "1"
         run: |
           if [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
             echo "::error::macos input tests: this is no hosted runner, no row is written"
@@ -1576,6 +1582,77 @@ jobs:
             mkdir -p "$folder"
             cp -R "$log" "$folder/" || true
           done
+          # The installed app, the one the step of system audio has checked, with Input Monitoring and Accessibility
+          # refused and then granted (06-69), each test by its exact name and in a run of its own. A failing first test
+          # does not keep the second from running.
+          if [ "${{ matrix.app_rows }}" = true ]; then
+            query="SELECT service, client, client_type, auth_value FROM access
+              WHERE service IN ('kTCCServiceListenEvent', 'kTCCServiceAccessibility')
+              AND client IN ('dev.sucrose.Sucrose', '/Applications/Sucrose.app/Contents/MacOS/sucrose')
+              ORDER BY service, client;"
+            now=$(date +%s)
+            for service in kTCCServiceListenEvent kTCCServiceAccessibility; do
+              for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+                # A client with a slash is the path of a program, else a bundle id.
+                case "$client" in
+                  */*) type=1 ;;
+                  *) type=0 ;;
+                esac
+                insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+                  auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                  indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                  VALUES ('$service', '$client', $type, 0, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                  'UNUSED', 0);"
+                sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+                sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+              done
+            done
+            sudo killall tccd || true
+            sleep 12
+            echo "rows of the system database (service|client|client_type|auth_value):"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+            echo "rows of the user database (service|client|client_type|auth_value):"
+            sqlite3 -cmd ".timeout 10000" "$user" "$query"
+            log="$SUCROSE_DESKTOP_EVIDENCE/app-refused.log"
+            cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture input_and_focus_refused_are_explained_in_the_portal 2>&1 | tee "$log" || status=1
+            passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+            if [ "$passed" -ne 1 ]; then
+              echo "::error::macos input tests: the app test of the refusal has $passed passed, not 1"
+              status=1
+            fi
+            now=$(date +%s)
+            for service in kTCCServiceListenEvent kTCCServiceAccessibility; do
+              for client in dev.sucrose.Sucrose /Applications/Sucrose.app/Contents/MacOS/sucrose; do
+                case "$client" in
+                  */*) type=1 ;;
+                  *) type=0 ;;
+                esac
+                insert="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason,
+                  auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+                  indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+                  VALUES ('$service', '$client', $type, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $now, NULL, NULL,
+                  'UNUSED', 0);"
+                sudo sqlite3 -cmd ".timeout 10000" "$system" "$insert"
+                sqlite3 -cmd ".timeout 10000" "$user" "$insert"
+              done
+            done
+            sudo killall tccd || true
+            sleep 12
+            echo "rows of the system database (service|client|client_type|auth_value):"
+            sudo sqlite3 -cmd ".timeout 10000" "$system" "$query"
+            echo "rows of the user database (service|client|client_type|auth_value):"
+            sqlite3 -cmd ".timeout 10000" "$user" "$query"
+            log="$SUCROSE_DESKTOP_EVIDENCE/app-allowed.log"
+            cargo test --workspace --test macos_app -- --ignored --exact --test-threads=1 --nocapture input_and_focus_allowed_show_the_granted_line 2>&1 | tee "$log" || status=1
+            passed=$(grep -oE '[0-9]+ passed' "$log" | awk '{ sum += $1 } END { print sum + 0 }' || true)
+            if [ "$passed" -ne 1 ]; then
+              echo "::error::macos input tests: the app test of the grant has $passed passed, not 1"
+              status=1
+            fi
+          else
+            echo "macos app: input and focus refused left out on this image"
+            echo "macos app: input and focus allowed left out on this image"
+          fi
           exit "$status"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

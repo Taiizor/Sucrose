@@ -49,8 +49,8 @@ use serde_json::{Value, json};
 use sucrose_ipc::{
     connect,
     portal::{
-        Launch, LaunchReply, PermissionCause, PermissionsView, PortalEvent, PortalPage, PortalRequest, SettingChange,
-        StartupInfo, StartupMode, UseOutcome,
+        Launch, LaunchReply, PORTAL_PROTOCOL_VERSION, PermissionCause, PermissionsView, PortalEvent, PortalPage,
+        PortalRequest, SettingChange, StartupInfo, StartupMode, UseOutcome,
     },
     protocol::ToService,
     service_endpoint_for,
@@ -1625,15 +1625,13 @@ const AUDIO_PAGE_LIMIT: u64 = 120;
 /// The programs that show macOS's questions (as `macos_engines.rs` looks for them).
 const QUESTION_OWNERS: [&str; 3] = ["SecurityAgent", "CoreAuthUI", "UserNotificationCenter"];
 
-/// The app with the audio theme in its library, set to play Web themes with CEF behind a free developer port; the port,
-/// and a tone file of ten minutes, more than a test lasts.
-fn audio_app(test: &'static str) -> (AppUnderTest, u16, PathBuf) {
+/// The app with the Web theme `theme` of the fixtures in its library and `engine` as the Engine settings.
+fn web_theme_app(test: &'static str, theme: &str, engine: Value) -> AppUnderTest {
     let app = AppUnderTest::new(test, evidence_dir());
-    let port = free_developer_port();
     let path = app.data.join("Setting").join("Sucrose.json");
     let mut settings: Value =
         serde_json::from_slice(&fs::read(&path).expect("the seeded settings")).expect("the settings are JSON");
-    settings["Engine"] = json!({ "Web": "CefSharpLive", "DeveloperPort": port });
+    settings["Engine"] = engine;
     fs::write(
         &path,
         serde_json::to_vec_pretty(&settings).expect("the settings encode"),
@@ -1643,13 +1641,22 @@ fn audio_app(test: &'static str) -> (AppUnderTest, u16, PathBuf) {
         .join("tests")
         .join("fixtures")
         .join("web-themes")
-        .join(AUDIO_THEME);
-    let theme = app.data.join("Library").join(AUDIO_THEME);
-    fs::create_dir_all(&theme).expect("the theme folder can be made");
+        .join(theme);
+    let folder = app.data.join("Library").join(theme);
+    fs::create_dir_all(&folder).expect("the theme folder can be made");
     for entry in fs::read_dir(&fixture).expect("the fixture theme") {
         let entry = entry.expect("a file of the fixture theme");
-        fs::copy(entry.path(), theme.join(entry.file_name())).expect("the fixture theme can be copied");
+        fs::copy(entry.path(), folder.join(entry.file_name())).expect("the fixture theme can be copied");
     }
+    app
+}
+
+/// The app with the audio theme in its library, set to play Web themes with CEF behind a free developer port; the port,
+/// and a tone file of ten minutes, more than a test lasts.
+fn audio_app(test: &'static str) -> (AppUnderTest, u16, PathBuf) {
+    let port = free_developer_port();
+    let engine = json!({ "Web": "CefSharpLive", "DeveloperPort": port });
+    let app = web_theme_app(test, AUDIO_THEME, engine);
     let wav = app.data.join("tone.wav");
     write_tone_wav(&wav, 600);
     (app, port, wav)
@@ -1812,36 +1819,47 @@ fn picture_the_portal(app: &mut AppUnderTest, library: &str, general: Option<&st
     if let Some(general) = general {
         open_portal_page(app, PortalPage::General);
         thread::sleep(Duration::from_secs(3));
-        let window = window_server_windows(portal).into_iter().find(|window| {
-            window.layer == 0 && window.onscreen && window.bounds[2] > 300.0 && window.bounds[3] > 200.0
-        });
-        match window {
-            Some(window) => {
-                let [left, top, width, height] = window.bounds;
-                let at = ((left + width * 0.65) as i32, (top + height * 0.6) as i32);
-                // Where macOS lets the fixture post no events (`access=false`), the picture shows the top of the page.
-                let mut fixture = Fixture::start();
-                let answer = fixture.expect(&format!("scroll {} {} -5000", at.0, at.1), "scrolled");
-                println!("macos app: the General page scrolled to its end: {answer}");
-                thread::sleep(Duration::from_secs(2));
-            }
-            None => app.fail("the Portal's window is gone from the General page"),
-        }
+        scroll_to_the_end(app, portal, "General");
         app.screenshot(general);
-        // A Portal that stayed where it was gives the Library twice, and nothing but the pictures tells.
-        if let Some(folder) = app.evidence.clone() {
-            match picture_change(&folder.join(library), &folder.join(general)) {
-                Ok(changed) => {
-                    println!("macos app: from the Library to the General page {changed:.3} of the middle changed");
-                    app.check(changed >= 0.02, || {
-                        format!("{general} shows the page of {library}: {changed:.4} changed")
-                    });
-                }
-                Err(problem) => app.fail(format!("the two pictures of the Portal: {problem}")),
-            }
-        }
+        check_another_page(app, library, general);
     }
     app.end_portal();
+}
+
+/// Scrolls the page `page` that the window of the Portal `portal` shows to its end.
+fn scroll_to_the_end(app: &mut AppUnderTest, portal: u32, page: &str) {
+    let window = window_server_windows(portal)
+        .into_iter()
+        .find(|window| window.layer == 0 && window.onscreen && window.bounds[2] > 300.0 && window.bounds[3] > 200.0);
+    match window {
+        Some(window) => {
+            let [left, top, width, height] = window.bounds;
+            let at = ((left + width * 0.65) as i32, (top + height * 0.6) as i32);
+            // Where macOS lets the fixture post no events (`access=false`), the picture shows the top of the page.
+            let mut fixture = Fixture::start();
+            let answer = fixture.expect(&format!("scroll {} {} -5000", at.0, at.1), "scrolled");
+            println!("macos app: the {page} page scrolled to its end: {answer}");
+            thread::sleep(Duration::from_secs(2));
+        }
+        None => app.fail(format!("the Portal's window is gone from the {page} page")),
+    }
+}
+
+/// A Portal that stayed where it was gives the same page twice, and nothing but the pictures tells: records a failure
+/// unless the middle of the picture `after` differs from that of `before`.
+fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str) {
+    let Some(folder) = app.evidence.clone() else {
+        return;
+    };
+    match picture_change(&folder.join(before), &folder.join(after)) {
+        Ok(changed) => {
+            println!("macos app: from {before} to {after} {changed:.3} of the middle changed");
+            app.check(changed >= 0.02, || {
+                format!("{after} shows the page of {before}: {changed:.4} changed")
+            });
+        }
+        Err(problem) => app.fail(format!("the two pictures of the Portal: {problem}")),
+    }
 }
 
 #[test]
@@ -2012,6 +2030,250 @@ fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
     app.check(crashed == 0, || format!("{crashed} renderers crashed"));
     app.passed();
     println!("macos app: system audio allowed state=granted bands=move audio_cause=none after_kill=move");
+}
+
+// Input and focus in the installed app (06-69, D-11, D-13, D-26), refused first and allowed then. rust.yml writes the
+// app's rows of Input Monitoring and Accessibility and starts the permission service anew before each of the two. With
+// the keyboard in the Interaction Method and no row at all macOS would put its question on the screen, so the two run
+// only behind their rows.
+
+/// The Web theme of the fixtures that takes the mouse and the keys.
+const INPUT_THEME: &str = "input";
+
+/// What the Portal is told with both permissions refused, in the order of the table of the UI-SPEC. The runners have no
+/// value for the setting about a click on the wallpaper, which counts as `Always` (06-PROBE.md d_reveal).
+const INPUT_REFUSED: &[PermissionCause] = &[
+    PermissionCause::InputMonitoringDenied,
+    PermissionCause::AccessibilityMissing,
+    PermissionCause::RevealDesktop,
+];
+
+/// What the Portal is told with both permissions allowed.
+const INPUT_ALLOWED: &[PermissionCause] = &[PermissionCause::AccessibilityGranted, PermissionCause::RevealDesktop];
+
+/// The app with the input theme in its library, set to play Web themes with CEF and to forward the mouse and the keys.
+fn input_app(test: &'static str) -> AppUnderTest {
+    let engine = json!({ "Web": "CefSharpLive", "InputType": "MouseKeyboard" });
+    web_theme_app(test, INPUT_THEME, engine)
+}
+
+/// Waits until the renderer has registered its input and returns the lines of its log that say what of it is read.
+fn input_lines(app: &mut AppUnderTest) -> String {
+    let read = wait_seen("the renderer's registered input", AUDIO_PAGE_LIMIT, || {
+        let log = app.log("Renderer-");
+        if log.contains("raw input registered") {
+            Ok(())
+        } else {
+            Err(log.lines().last().unwrap_or("an empty log").to_owned())
+        }
+    });
+    if let Err(problem) = read {
+        app.fail(problem);
+    }
+    let log = app.log("Renderer-");
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("keys are not read") || line.contains("raw input registered"))
+        .collect();
+    let lines = lines.join("\n");
+    println!("macos app: the renderer says:\n{lines}");
+    lines
+}
+
+/// One connection of a Portal: waits for the view of the permissions with the causes `wanted`, asks for a new look with
+/// nothing changed and returns the views the service sends in the 5 s after that.
+fn look_again(endpoint: &str, wanted: &[PermissionCause]) -> Result<Vec<PermissionsView>, String> {
+    let failed = |error: &dyn std::fmt::Display| error.to_string();
+    let mut connection = connect(endpoint).map_err(|error| failed(&error))?;
+    let hello = ToService::PortalHello {
+        portal_protocol_version: PORTAL_PROTOCOL_VERSION,
+        pid: std::process::id(),
+        page: None,
+    };
+    connection.send(&hello).map_err(|error| failed(&error))?;
+    match connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
+        PortalEvent::Welcome { .. } => {}
+        _ => return Err("the hello was not answered with a Welcome".to_owned()),
+    }
+    // A connected Portal is told the memory about once a second, so each read returns and the limits are looked at.
+    let since = Instant::now();
+    loop {
+        match connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
+            PortalEvent::Permissions(view) if view.causes == wanted => break,
+            _ if since.elapsed() > Duration::from_secs(30) => return Err(format!("no view with {wanted:?}")),
+            _ => {}
+        }
+    }
+    connection
+        .send(&PortalRequest::ReadPermissions)
+        .map_err(|error| failed(&error))?;
+    let asked = Instant::now();
+    let mut again = Vec::new();
+    while asked.elapsed() < Duration::from_secs(5) {
+        if let PortalEvent::Permissions(view) = connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
+            again.push(view);
+        }
+    }
+    Ok(again)
+}
+
+/// Records a failure unless a new look with nothing changed tells the Portal nothing.
+fn check_nothing_is_told_again(app: &mut AppUnderTest, wanted: &'static [PermissionCause]) {
+    app.wait_portal_left();
+    let (sender, answer) = mpsc::channel();
+    match service_endpoint_for(None) {
+        Ok(endpoint) => {
+            thread::spawn(move || {
+                let _ = sender.send(look_again(&endpoint.name, wanted));
+            });
+        }
+        Err(error) => return app.fail(error.to_string()),
+    }
+    match answer.recv_timeout(Duration::from_secs(60)) {
+        Ok(Ok(again)) => {
+            println!("macos app: views told after a look with nothing changed: {again:?}");
+            app.check(again.is_empty(), || {
+                format!("a look with nothing changed told {again:?}")
+            });
+        }
+        Ok(Err(problem)) => app.fail(problem),
+        Err(_) => app.fail("the look with nothing changed did not end within 60 s"),
+    }
+    app.wait_portal_left();
+}
+
+/// The real Portal, pictured on the three pages that carry a note of input or focus, as `<stem>-<page>.png`: the
+/// Wallpaper page from its top, where Interaction Method stands, and the General and the Performance page scrolled to
+/// their end, where the Sound group and the Focus Mode row are. Then the Portal is ended.
+fn picture_the_notes(app: &mut AppUnderTest, stem: &str) {
+    open_portal_page(app, PortalPage::Wallpaper);
+    let Some(portal) = app.portal_window(60) else {
+        app.fail("no Portal window to picture");
+        return;
+    };
+    // The window is there before the service has told it what it shows.
+    thread::sleep(Duration::from_secs(5));
+    let mut before = format!("{stem}-wallpaper.png");
+    app.screenshot(&before);
+    for (page, name) in [
+        (PortalPage::General, "General"),
+        (PortalPage::Performance, "Performance"),
+    ] {
+        open_portal_page(app, page);
+        thread::sleep(Duration::from_secs(3));
+        scroll_to_the_end(app, portal, name);
+        let picture = format!("{stem}-{}.png", name.to_lowercase());
+        app.screenshot(&picture);
+        check_another_page(app, &before, &picture);
+        before = picture;
+    }
+    app.end_portal();
+}
+
+#[test]
+#[ignore = "needs rows that refuse Sucrose.app Input Monitoring and Accessibility; rust.yml writes them and runs this test by its exact name"]
+fn input_and_focus_refused_are_explained_in_the_portal() {
+    let mut app = input_app("input_and_focus_refused_are_explained_in_the_portal");
+    let earlier: BTreeSet<u32> = question_windows().iter().map(|(_, window)| window.number).collect();
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, INPUT_THEME);
+    for line in [
+        "permission input-monitoring state=denied",
+        "permission accessibility state=denied",
+    ] {
+        if let Err(problem) = app.wait_service_log(line, 60) {
+            app.fail(problem);
+        }
+    }
+    let lines = input_lines(&mut app);
+    app.check(
+        lines
+            .lines()
+            .any(|line| line.contains("keys are not read") && line.contains("denied")),
+        || format!("the renderer does not say that keys are refused: {lines}"),
+    );
+    app.check(lines.contains("raw input registered mouse=true keyboard=false"), || {
+        format!("the renderer does not read the mouse alone: {lines}")
+    });
+    let views = permission_views(
+        &mut app,
+        "the causes after a refusal",
+        PortalRequest::ReadPermissions,
+        |view| view.causes == INPUT_REFUSED,
+    );
+    app.check(views.last().is_some_and(|view| view.causes == INPUT_REFUSED), || {
+        format!("the Portal is not told {INPUT_REFUSED:?}: {views:?}")
+    });
+    // As for the sound: the window server has to list the renderer's own window, or an empty list of questions would say
+    // nothing, and the log counts too, because macos-26-intel showed no window for a question (06-PROBE.md).
+    let renderer = connected_renderer(&app.service_log());
+    app.check(
+        renderer.is_some_and(|pid| !window_server_windows(pid).is_empty()),
+        || format!("the window server lists no window of the renderer {renderer:?}"),
+    );
+    let raised: Vec<(String, WindowEntry)> = question_windows()
+        .into_iter()
+        .filter(|(_, window)| !earlier.contains(&window.number))
+        .collect();
+    println!("macos app: questions of macOS since the app was opened: {raised:?}");
+    app.check(raised.is_empty(), || format!("macOS asks the person: {raised:?}"));
+    let asked = app
+        .service_log()
+        .contains("permission input-monitoring state=not-asked");
+    app.check(!asked, || {
+        "macOS was not asked yet, so the row does not count".to_owned()
+    });
+
+    picture_the_notes(&mut app, "input-focus-refused");
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+    app.passed();
+    println!(
+        "macos app: input and focus refused keyboard=denied accessibility=denied causes={}",
+        INPUT_REFUSED.len()
+    );
+}
+
+#[test]
+#[ignore = "needs rows that allow Sucrose.app Input Monitoring and Accessibility; rust.yml writes them and runs this test by its exact name"]
+fn input_and_focus_allowed_show_the_granted_line() {
+    let mut app = input_app("input_and_focus_allowed_show_the_granted_line");
+    app.open_and_wait();
+    end_the_portal_of_the_opening(&app);
+    use_in_the_app(&mut app, INPUT_THEME);
+    for line in [
+        "permission input-monitoring state=granted",
+        "permission accessibility state=granted",
+    ] {
+        if let Err(problem) = app.wait_service_log(line, 60) {
+            app.fail(problem);
+        }
+    }
+    let lines = input_lines(&mut app);
+    app.check(
+        lines.contains("raw input registered mouse=true keyboard=true") && !lines.contains("keys are not read"),
+        || format!("the renderer does not read the keys: {lines}"),
+    );
+    let views = permission_views(
+        &mut app,
+        "the causes while both are allowed",
+        PortalRequest::ReadPermissions,
+        |view| view.causes == INPUT_ALLOWED,
+    );
+    app.check(views.last().is_some_and(|view| view.causes == INPUT_ALLOWED), || {
+        format!("the Portal is not told {INPUT_ALLOWED:?}: {views:?}")
+    });
+    check_nothing_is_told_again(&mut app, INPUT_ALLOWED);
+
+    picture_the_notes(&mut app, "input-focus-allowed");
+    let crashed = crashes(&app.service_log());
+    app.check(crashed == 0, || format!("{crashed} renderers crashed"));
+    app.passed();
+    println!(
+        "macos app: input and focus allowed keyboard=granted accessibility=granted causes={}",
+        INPUT_ALLOWED.len()
+    );
 }
 
 /// What `plutil` reads from the property list at `path`, strings files among them.
