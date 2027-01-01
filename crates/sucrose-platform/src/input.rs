@@ -91,7 +91,7 @@ pub enum StrokeKind {
 }
 
 /// One key of macOS with what it types (06-CONTEXT D-11).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyStroke {
     /// The key code of macOS (`kVK_…`), which says where the key lies.
     pub code: u16,
@@ -108,16 +108,46 @@ pub struct KeyStroke {
 }
 
 impl KeyStroke {
-    /// The UTF-16 unit a press of this key types into the page.
+    /// The UTF-16 unit a press of this key types into the page: none for a key without text (Escape, Tab, Delete, the
+    /// arrows and function keys, whose code points are AppKit's own), and none while Command or Control is held, which
+    /// makes it a shortcut. Return and the keypad's Enter type a carriage return.
     #[must_use]
     pub fn typed(&self) -> Option<u16> {
-        None
+        if self.modifiers.command || self.modifiers.control {
+            return None;
+        }
+        match self.character {
+            // Return, and what AppKit calls the keypad's Enter.
+            0x0D | 0x03 => Some(0x0D),
+            0..0x20 | 0x7F => None,
+            character if APPKIT_FUNCTION_KEYS.contains(&character) => None,
+            character => Some(character),
+        }
     }
 
-    /// The two characters for an engine that takes a key with neither of them for a modifier (CEF).
+    /// The two characters for an engine that takes a key with neither of them for a modifier (CEF). A key that went
+    /// down or up and types more than one unit gets one of AppKit's function code points, which types nothing.
     #[must_use]
     pub fn engine_characters(&self) -> (u16, u16) {
-        (self.character, self.unmodified)
+        let modifier = matches!(self.kind, StrokeKind::Modifier { .. });
+        match (self.character, self.unmodified) {
+            // `NSModeSwitchFunctionKey`.
+            (0, 0) if !modifier => (0, 0xF747),
+            both => both,
+        }
+    }
+}
+
+/// The code points AppKit gives the keys that type nothing (arrows, function keys, Home and the like).
+const APPKIT_FUNCTION_KEYS: std::ops::RangeInclusive<u16> = 0xF700..=0xF8FF;
+
+/// A key stroke prints what the key did and nothing of the key: a log or a panic message must not carry what the user
+/// types (T-06-143).
+impl std::fmt::Debug for KeyStroke {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyStroke")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -209,7 +239,7 @@ impl InputEvent {
     /// Whether this is a key, of whatever OS.
     #[must_use]
     pub fn is_key(&self) -> bool {
-        false
+        matches!(self, Self::Key { .. } | Self::KeyStroke(_))
     }
 }
 
@@ -403,8 +433,7 @@ pub fn should_forward(filter: &InputFilter, event: &InputEvent, cursor_inside: b
     let (mouse, keyboard) = devices(filter.input_type);
     let device_on = match event {
         InputEvent::MouseMove { .. } | InputEvent::Button { .. } | InputEvent::Wheel { .. } => mouse,
-        InputEvent::Key { .. } | InputEvent::FocusClick => keyboard,
-        InputEvent::KeyStroke(_) => mouse,
+        InputEvent::Key { .. } | InputEvent::KeyStroke(_) | InputEvent::FocusClick => keyboard,
     };
     device_on && cursor_inside
 }
@@ -418,7 +447,7 @@ pub fn should_forward(filter: &InputFilter, event: &InputEvent, cursor_inside: b
 #[must_use]
 pub fn should_post(event: &InputEvent, page_has_keyboard_focus: impl FnOnce() -> bool) -> bool {
     match event {
-        InputEvent::Key { .. } => !page_has_keyboard_focus(),
+        InputEvent::Key { .. } | InputEvent::KeyStroke(_) => !page_has_keyboard_focus(),
         _ => true,
     }
 }

@@ -33,6 +33,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSMenu, NSResponder, NSView,
+    NSWindow,
 };
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventType, CGMouseButton};
 use objc2_foundation::{
@@ -55,7 +56,7 @@ use sucrose_engine_web::{
 };
 use sucrose_platform::{
     DesktopSurface,
-    input::{ClickCounter, HeldButtons, InputEvent, MouseButton},
+    input::{ClickCounter, HeldButtons, InputEvent, KeyModifiers, KeyStroke, MouseButton, StrokeKind},
     macos::{unwindowed, wheel_event},
 };
 
@@ -879,10 +880,76 @@ impl Mouse {
                 }
             }
             InputEvent::Wheel { delta, .. } => wheel(view, place, delta),
+            // A key of Windows never comes here, and the others were handed on before.
             InputEvent::Key { .. } | InputEvent::FocusClick | InputEvent::KeyStroke(_) => {}
         }
         self.held.set(held);
     }
+}
+
+/// Makes `web_view` the first responder of `window`, unless it or a view inside it is that already. WebKit then takes
+/// its page for focused (the window says it is the key window, `DesktopSurface::count_as_key`).
+fn focus(window: &NSWindow, web_view: &NSView) {
+    let held = window
+        .firstResponder()
+        .and_then(|first| first.downcast::<NSView>().ok())
+        .is_some_and(|first| first.isDescendantOf(web_view));
+    if !held && !window.makeFirstResponder(Some(web_view)) {
+        tracing::debug!("the web view does not take the keyboard focus");
+    }
+}
+
+/// Gives the page one key of macOS in the window of number `window`: WebKit reads `key`, `code` and `keyCode` from the
+/// NSEvent itself. A held key comes as repeated presses, none of them marked as a repeat, as a page gets it from CEF and
+/// on Windows. Nothing of the key is logged (T-06-143).
+fn give_key(web_view: &NSView, window: NSInteger, stroke: &KeyStroke) {
+    let kind = match stroke.kind {
+        StrokeKind::Down => NSEventType::KeyDown,
+        StrokeKind::Up => NSEventType::KeyUp,
+        StrokeKind::Modifier { .. } => NSEventType::FlagsChanged,
+    };
+    let text = |unit: u16| match unit {
+        0 => NSString::new(),
+        unit => NSString::from_str(&String::from_utf16_lossy(&[unit])),
+    };
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        kind,
+        NSPoint::new(0.0, 0.0),
+        key_flags(stroke.modifiers),
+        NSProcessInfo::processInfo().systemUptime(),
+        window,
+        None,
+        &text(stroke.character),
+        &text(stroke.unmodified),
+        false,
+        stroke.code,
+    );
+    let Some(event) = event else {
+        tracing::debug!("macOS made no key event, an input event is dropped");
+        return;
+    };
+    match stroke.kind {
+        StrokeKind::Down => web_view.keyDown(&event),
+        StrokeKind::Up => web_view.keyUp(&event),
+        StrokeKind::Modifier { .. } => web_view.flagsChanged(&event),
+    }
+}
+
+/// The flags of an NSEvent that say which modifiers are held.
+fn key_flags(held: KeyModifiers) -> NSEventModifierFlags {
+    let mut flags = NSEventModifierFlags::empty();
+    for (down, flag) in [
+        (held.shift, NSEventModifierFlags::Shift),
+        (held.control, NSEventModifierFlags::Control),
+        (held.option, NSEventModifierFlags::Option),
+        (held.command, NSEventModifierFlags::Command),
+        (held.caps_lock, NSEventModifierFlags::CapsLock),
+        (held.numeric_pad, NSEventModifierFlags::NumericPad),
+        (held.function, NSEventModifierFlags::Function),
+    ] {
+        flags.set(flag, down);
+    }
+    flags
 }
 
 /// An event of the mouse for the window of number `window`, at `place` of that window.
@@ -1157,17 +1224,31 @@ impl Host {
         });
     }
 
-    /// Gives the page one event of the mouse as a real event of WebKit (06-CONTEXT D-11), which needs no permission and
-    /// leaves the window out of it: the surface lets the mouse through and never has the keyboard. Keys are not passed on
-    /// yet.
+    /// Gives the page one event of the mouse or the keyboard as a real event of WebKit (06-CONTEXT D-11), which leaves
+    /// the window out of it: the surface lets the mouse through and never has the keyboard. Before a key the web view
+    /// becomes the first responder of that window, which gives the page the keyboard focus and brings nothing to the
+    /// front.
     pub fn send_input(&self, event: &InputEvent) {
-        let Some(at) = event.position() else {
-            return;
-        };
         autoreleasepool(|_| {
             let Some(window) = self.web_view.window() else {
                 // Never the event's place or button (T-04-45).
                 tracing::debug!("the web view is in no window, an input event is dropped");
+                return;
+            };
+            match *event {
+                InputEvent::KeyStroke(stroke) => {
+                    focus(&window, &self.web_view);
+                    give_key(&self.web_view, window.windowNumber(), &stroke);
+                    return;
+                }
+                // The focus click is the focus alone here: no click is made up.
+                InputEvent::FocusClick => {
+                    focus(&window, &self.web_view);
+                    return;
+                }
+                _ => {}
+            }
+            let Some(at) = event.position() else {
                 return;
             };
             // AppKit knows where the window lies, and the web view where it lies in the window: a 2x display beside a 1x

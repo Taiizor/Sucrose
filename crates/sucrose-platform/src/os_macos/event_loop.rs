@@ -42,12 +42,13 @@ use objc2_foundation::NSPoint;
 
 use super::{
     application,
-    input::{self, MouseMonitors},
+    input::{self, KeyTap, MouseMonitors},
     observers::{Center, Observer},
+    permission,
     session::{self, LoopSignals},
 };
 use crate::{
-    Flow, LoopEnd, LoopEvent, PlatformError,
+    Flow, LoopEnd, LoopEvent, Permission, PermissionState, PlatformError,
     delivery::{Delivery, timer_seconds},
     session_mac::on_terminate,
 };
@@ -263,6 +264,8 @@ pub struct EventLoop {
     termination: Option<Termination>,
     /// Set by [`EventLoop::register_raw_input`].
     mouse: RefCell<Option<MouseMonitors>>,
+    /// Set by [`EventLoop::register_raw_input`], and only where macOS allows the keys.
+    keys: RefCell<Option<KeyTap>>,
 }
 
 impl EventLoop {
@@ -314,6 +317,7 @@ impl EventLoop {
             }),
             termination: None,
             mouse: RefCell::new(None),
+            keys: RefCell::new(None),
         })
     }
 
@@ -339,15 +343,18 @@ impl EventLoop {
         LoopSignals
     }
 
-    /// Reads the mouse for as long as the loop lives: what goes to other programs arrives as [`LoopEvent::Input`], with
-    /// no permission (a global monitor of NSEvent). With `mouse` false there is no monitor, and a later call replaces what
-    /// an earlier one made. Keys are not read yet.
+    /// Reads the mouse and the keys for as long as the loop lives: what goes to other programs arrives as
+    /// [`LoopEvent::Input`]. The mouse needs no permission (a global monitor of NSEvent). The keys come from an event tap
+    /// that only listens, made while macOS says Input Monitoring is granted and else not at all: macOS is not asked here
+    /// (D-11), and what it says is read again at the next call only. With `mouse` or `keyboard` false nothing reads that
+    /// device (D-008), and a later call replaces what an earlier one made.
     ///
     /// # Errors
-    /// [`PlatformError::Failed`] when macOS gives no monitor.
+    /// [`PlatformError::Failed`] when macOS gives no monitor of the mouse. Without the keys the answer is Ok.
     pub fn register_raw_input(&self, mouse: bool, keyboard: bool) -> Result<(), PlatformError> {
-        // The old monitor goes first, so that no event is heard twice.
+        // The old monitor and tap go first, so that no event is heard twice.
         drop(self.mouse.take());
+        drop(self.keys.take());
         if mouse {
             let monitors = MouseMonitors::new().ok_or_else(|| PlatformError::Failed {
                 context: "raw input",
@@ -356,7 +363,20 @@ impl EventLoop {
             self.mouse.replace(Some(monitors));
         }
         if keyboard {
-            tracing::info!("keys are not read on macOS yet, the page gets no keyboard");
+            match permission::state(Permission::InputMonitoring) {
+                Some(PermissionState::Granted) => match KeyTap::new() {
+                    Some(tap) => drop(self.keys.replace(Some(tap))),
+                    None => tracing::warn!("macOS gave no event tap, the page gets no keyboard"),
+                },
+                // Not a warning: a person who did not allow the keys has no fault.
+                answer => {
+                    let state = match answer {
+                        Some(PermissionState::Denied) => "denied",
+                        _ => "not-asked",
+                    };
+                    tracing::info!(state, "keys are not read: macOS has not allowed Input Monitoring");
+                }
+            }
         }
         Ok(())
     }

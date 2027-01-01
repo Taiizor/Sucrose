@@ -26,7 +26,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
-    NSColor, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSColor, NSEvent, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
@@ -77,8 +77,8 @@ struct Answers {
 }
 
 define_class!(
-    // SAFETY: NSWindow may be subclassed; the methods below answer three of its getters with plain values, and the class
-    // does not implement Drop.
+    // SAFETY: NSWindow may be subclassed; the methods below answer three of its getters with plain values and take one
+    // key event without doing anything, and the class does not implement Drop.
     #[unsafe(super(NSWindow, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "SucroseSurfaceWindow"]
@@ -103,6 +103,12 @@ define_class!(
         fn can_become_main_window(&self) -> bool {
             false
         }
+
+        /// A key that was handed to a page and that the page did not take ends here. WebKit sends such a key again
+        /// through the application, and at the end of the responder chain AppKit would sound its alert for it, at every
+        /// key typed into a page. Real keys never come here: the window is never the one AppKit routes them to.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _event: &NSEvent) {}
     }
 );
 

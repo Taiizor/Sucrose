@@ -1,11 +1,13 @@
-//! The mouse of macOS for a web wallpaper (06-CONTEXT D-11): global monitors of NSEvent, which need no permission and
-//! only read. macOS hands them a copy of what goes to other programs, and nothing here can change or hold back an event.
-//! What they hear becomes [`InputEvent`](crate::input::InputEvent)s through `input_mac.rs`. Also here: the pointer, the
-//! window that would get a press, and the two values an engine needs to hand an event to its page. No key is read, and
-//! nothing of an event is ever logged (T-04-45).
+//! The mouse and the keys of macOS for a web wallpaper (06-CONTEXT D-11). The mouse comes from global monitors of
+//! NSEvent, which need no permission; the keys from an event tap that only listens, and only where the person allowed
+//! Input Monitoring. Both get a copy of what goes to other programs, and nothing here can change or hold back an event.
+//! What they hear becomes [`InputEvent`](crate::input::InputEvent)s through `input_mac.rs` and `keys_mac.rs`. Also here:
+//! the pointer, the window that would get a press, and the two values an engine needs to hand an event to its page.
+//! Nothing of an event is ever logged or kept (T-04-45, T-06-143).
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
+    ffi::c_void,
     ptr::NonNull,
 };
 
@@ -16,16 +18,20 @@ use objc2::{
     runtime::AnyObject,
 };
 use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
+use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGEvent, CGEventFlags, CGMainDisplayID, CGScrollEventUnit, CGWindowLevelForKey, CGWindowLevelKey,
+    CGDisplayBounds, CGEvent, CGEventField, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType, CGMainDisplayID, CGScrollEventUnit, CGWindowLevelForKey, CGWindowLevelKey,
 };
-use objc2_foundation::{NSPoint, NSProcessInfo};
+use objc2_foundation::{NSPoint, NSProcessInfo, NSString};
 
 use super::{display, event_loop};
 use crate::{
     LoopEvent,
     geometry::mac::virtual_factor,
+    input::{InputEvent, KeyStroke},
     input_mac::{MouseKind, MouseReader, UnderPointer, button_of, desktop_press, pixel_of, point_of},
+    keys_mac::{Heard, KeyReader},
 };
 
 /// What turns a point of AppKit's screen into a pixel of the virtual screen (see `input_mac::pixel_of`).
@@ -202,5 +208,152 @@ impl Drop for MouseMonitors {
             // SAFETY: the object `addGlobalMonitorForEventsMatchingMask:handler:` returned, removed once, here.
             unsafe { NSEvent::removeMonitor(&self.0) };
         });
+    }
+}
+
+/// What the callback of the key tap works with.
+#[derive(Default)]
+struct TapState {
+    /// The tap's port, to turn it on again when macOS turned it off.
+    port: OnceCell<CFRetained<CFMachPort>>,
+    reader: RefCell<KeyReader>,
+}
+
+impl TapState {
+    /// What `event` of the kind `kind` is for a page.
+    fn read(&self, kind: CGEventType, event: &CGEvent) -> Option<KeyStroke> {
+        let heard = match kind {
+            CGEventType::KeyDown => Heard::Down,
+            CGEventType::KeyUp => Heard::Up,
+            CGEventType::FlagsChanged => Heard::Flags,
+            _ => return None,
+        };
+        let code = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
+        let code = u16::try_from(code).ok()?;
+        let flags = CGEvent::flags(Some(event)).0;
+        let (characters, unmodified) = if heard == Heard::Flags {
+            // NSEvent raises an exception when a change of the flags is asked for its characters.
+            (String::new(), String::new())
+        } else {
+            let key = NSEvent::eventWithCGEvent(event)?;
+            let text = |text: Option<Retained<NSString>>| text.map(|text| text.to_string()).unwrap_or_default();
+            (text(key.characters()), text(key.charactersIgnoringModifiers()))
+        };
+        self.reader
+            .borrow_mut()
+            .read(heard, code, flags, &characters, &unmodified)
+    }
+}
+
+/// Called on the main run loop for each key of the session, and when macOS turned the tap off. It is kept short: macOS
+/// turns a tap off whose callback takes long. The event goes on unchanged, and a listening tap could not change it.
+unsafe extern "C-unwind" fn tapped(
+    _proxy: CGEventTapProxy,
+    kind: CGEventType,
+    event: NonNull<CGEvent>,
+    info: *mut c_void,
+) -> *mut CGEvent {
+    // A pool of its own: the run loop calls this outside any event of AppKit, so nothing else would drain the NSEvent
+    // and the strings of each key.
+    autoreleasepool(|_| {
+        // SAFETY: `info` is the TapState of the KeyTap that made this tap. It is freed only after the tap is
+        // invalidated, and both that and this call happen on the main thread.
+        let state = unsafe { &*info.cast::<TapState>() };
+        if kind == CGEventType::TapDisabledByTimeout || kind == CGEventType::TapDisabledByUserInput {
+            if let Some(port) = state.port.get() {
+                CGEvent::tap_enable(port, true);
+            }
+            tracing::debug!("macOS turned the key tap off, it is on again");
+            return;
+        }
+        // SAFETY: the event macOS passes with a key is live for the length of the call, and only read.
+        let Some(stroke) = state.read(kind, unsafe { event.as_ref() }) else {
+            return;
+        };
+        // Last: nothing of the state is used after the handler ran, which may drop the tap.
+        hand_on(stroke);
+    });
+    event.as_ptr()
+}
+
+/// `extern "C"`: a panic of the loop's handler ends the process here instead of unwinding through CoreFoundation, as
+/// for the loop's timers.
+#[expect(
+    improper_ctypes_definitions,
+    reason = "called from Rust alone; the ABI is what ends a panic here"
+)]
+extern "C" fn hand_on(stroke: KeyStroke) {
+    event_loop::deliver(LoopEvent::Input(InputEvent::KeyStroke(stroke)));
+}
+
+/// An event tap that only listens to the keys of the session, for as long as this lives. Made and dropped on the main
+/// thread, whose run loop calls it in every common mode; what it hears goes to the loop's handler as
+/// [`LoopEvent::Input`]. While any program has macOS's secure event input on (a password field), it hears nothing.
+#[derive(Debug)]
+pub(super) struct KeyTap {
+    port: CFRetained<CFMachPort>,
+    source: CFRetained<CFRunLoopSource>,
+    /// Owned by this and lent to the callback.
+    state: NonNull<TapState>,
+}
+
+impl KeyTap {
+    /// `None` when macOS gives no tap. Whether macOS allows the keys is the caller's question, not this one: a tap it
+    /// does not allow is made all the same and hears nothing.
+    pub(super) fn new() -> Option<Self> {
+        let mask = [CGEventType::KeyDown, CGEventType::KeyUp, CGEventType::FlagsChanged]
+            .into_iter()
+            .fold(0_u64, |mask, kind| mask | (1 << kind.0));
+        let state: NonNull<TapState> = NonNull::from(Box::leak(Box::default()));
+        // SAFETY: `tapped` has the signature of CGEventTapCallBack, and `state` stays valid until the port is
+        // invalidated, here on a failure or in Drop.
+        let port = unsafe {
+            CGEvent::tap_create(
+                CGEventTapLocation::SessionEventTap,
+                CGEventTapPlacement::HeadInsertEventTap,
+                CGEventTapOptions::ListenOnly,
+                mask,
+                Some(tapped),
+                state.as_ptr().cast::<c_void>(),
+            )
+        };
+        let source = port
+            .as_ref()
+            .and_then(|port| CFMachPort::new_run_loop_source(None, Some(port), 0));
+        let run_loop = CFRunLoop::main();
+        let (Some(port), Some(source), Some(run_loop)) = (port.as_ref(), source, run_loop) else {
+            if let Some(port) = port {
+                port.invalidate();
+            }
+            // SAFETY: the box leaked above; no tap calls with it any more, or none was made.
+            drop(unsafe { Box::from_raw(state.as_ptr()) });
+            return None;
+        };
+        // SAFETY: the callback is on this thread and does not run before the run loop does.
+        let _ = unsafe { state.as_ref() }.port.set(port.clone());
+        // SAFETY: a constant of CoreFoundation, set before any code of the process runs and never written again.
+        let modes = unsafe { kCFRunLoopCommonModes };
+        run_loop.add_source(Some(&source), modes);
+        CGEvent::tap_enable(port, true);
+        Some(Self {
+            port: port.clone(),
+            source,
+            state,
+        })
+    }
+}
+
+impl Drop for KeyTap {
+    fn drop(&mut self) {
+        CGEvent::tap_enable(&self.port, false);
+        if let Some(run_loop) = CFRunLoop::main() {
+            // SAFETY: a constant of CoreFoundation, as above.
+            let modes = unsafe { kCFRunLoopCommonModes };
+            run_loop.remove_source(Some(&self.source), modes);
+        }
+        self.port.invalidate();
+        // SAFETY: the box leaked in `new`, freed once, here. The port is invalid, so no callback comes after this; one
+        // that is running dropped this itself, as the last thing it does.
+        drop(unsafe { Box::from_raw(self.state.as_ptr()) });
     }
 }

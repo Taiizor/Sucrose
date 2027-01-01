@@ -35,10 +35,20 @@ const ANSWER_STEP: Duration = Duration::from_secs(1);
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn wait_for_answer<T>(
     mut read: impl FnMut() -> Option<T>,
-    _sleep: impl FnMut(Duration),
-    _limit: Duration,
+    mut sleep: impl FnMut(Duration),
+    limit: Duration,
 ) -> Option<T> {
-    read()
+    let mut waited = Duration::ZERO;
+    loop {
+        if let Some(answer) = read() {
+            return Some(answer);
+        }
+        if waited >= limit {
+            return None;
+        }
+        sleep(ANSWER_STEP);
+        waited += ANSWER_STEP;
+    }
 }
 
 #[cfg(test)]

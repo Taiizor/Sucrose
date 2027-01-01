@@ -29,7 +29,8 @@ use sucrose_ipc::{
     protocol::{Assignment, ClockTick, PROTOCOL_VERSION, PlaybackSettings, Role, ToRenderer, ToService},
 };
 use sucrose_platform::{
-    DesktopSurface, DpiAwareness, EventLoop, Flow, LoopEnd, LoopEvent, LoopProxy, PlacementVerdict, Platform, RectPx,
+    DesktopSurface, DpiAwareness, EventLoop, Flow, LoopEnd, LoopEvent, LoopProxy, Permission, PermissionState,
+    PlacementVerdict, Platform, RectPx,
     input::{
         InputEvent, InputFilter, KeyboardBack, LateReleases, PressGate, SHELL_PRESS_LIMIT, ShellPress, cursor_inside,
         devices, held_press, should_forward, should_post,
@@ -540,7 +541,14 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     let forwards_input = engine.takes_input() && (want_mouse || want_keyboard);
     if forwards_input {
         match event_loop.register_raw_input(want_mouse, want_keyboard) {
-            Ok(()) => tracing::info!(mouse = want_mouse, keyboard = want_keyboard, "raw input registered"),
+            Ok(()) => {
+                // macOS gives keys only where the person allowed it; without that the registration holds for the mouse
+                // alone.
+                let keys = want_keyboard
+                    && sucrose_platform::current().permission_state(Permission::InputMonitoring)
+                        == Some(PermissionState::Granted);
+                tracing::info!(mouse = want_mouse, keyboard = keys, "raw input registered");
+            }
             Err(error) => tracing::warn!(%error, "cannot register raw input, the page gets no mouse or keyboard"),
         }
     }
@@ -626,7 +634,7 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                 }
                 let mut shell_press = None;
                 if posted {
-                    if focus_click_due && matches!(event, InputEvent::Key { .. }) {
+                    if focus_click_due && event.is_key() {
                         focus_click_due = false;
                         engine.forward_input(&InputEvent::FocusClick);
                     }

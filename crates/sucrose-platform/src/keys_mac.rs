@@ -15,31 +15,136 @@ pub(crate) enum Heard {
     Flags,
 }
 
+/// The flags of an event of macOS that say a modifier is held (`kCGEventFlagMask…`, which NSEvent's flags are too).
+const CAPS_LOCK: u64 = 1 << 16;
+const SHIFT: u64 = 1 << 17;
+const CONTROL: u64 = 1 << 18;
+const OPTION: u64 = 1 << 19;
+const COMMAND: u64 = 1 << 20;
+const NUMERIC_PAD: u64 = 1 << 21;
+const FUNCTION: u64 = 1 << 23;
+
+/// The Windows virtual-key code of each Mac key code below 128, 0 where it has none: Chromium's table
+/// `KeyboardCodeFromKeyCode` (`ui/events/keycodes/keyboard_code_conversion_mac.mm`). It says where a key lies, not what
+/// the keyboard layout puts there.
+#[rustfmt::skip]
+const VIRTUAL_KEYS: [u8; 128] = [
+    // 0x00: A S D F H G Z X C V, the ISO key, B Q W E R
+    0x41, 0x53, 0x44, 0x46, 0x48, 0x47, 0x5A, 0x58, 0x43, 0x56, 0xC0, 0x42, 0x51, 0x57, 0x45, 0x52,
+    // 0x10: Y T 1 2 3 4 6 5 = 9 7 - 8 0 ] O
+    0x59, 0x54, 0x31, 0x32, 0x33, 0x34, 0x36, 0x35, 0xBB, 0x39, 0x37, 0xBD, 0x38, 0x30, 0xDD, 0x4F,
+    // 0x20: U [ I P Return L J ' K ; \ , / N M .
+    0x55, 0xDB, 0x49, 0x50, 0x0D, 0x4C, 0x4A, 0xDE, 0x4B, 0xBA, 0xDC, 0xBC, 0xBF, 0x4E, 0x4D, 0xBE,
+    // 0x30: Tab Space ` Delete, -, Escape, right and left Command, Shift, Caps Lock, Option, Control, right Shift,
+    // Option and Control, Fn
+    0x09, 0x20, 0xC0, 0x08, 0x00, 0x1B, 0x5D, 0x5B, 0x10, 0x14, 0x12, 0x11, 0x10, 0x12, 0x11, 0x00,
+    // 0x40: F17, keypad . * + Clear, volume up, down and mute, keypad / Enter -, F18
+    0x80, 0x6E, 0x00, 0x6A, 0x00, 0x6B, 0x00, 0x0C, 0xAF, 0xAE, 0xAD, 0x6F, 0x0D, 0x00, 0x6D, 0x81,
+    // 0x50: F19, keypad = 0 to 7, F20, keypad 8 and 9, the three keys of a Japanese keyboard
+    0x82, 0xBB, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x83, 0x68, 0x69, 0x00, 0x00, 0x00,
+    // 0x60: F5 F6 F7 F3 F8 F9, Eisu, F11, Kana, F13 F16 F14, F10, the menu key, F12
+    0x74, 0x75, 0x76, 0x72, 0x77, 0x78, 0x00, 0x7A, 0x00, 0x7C, 0x7F, 0x7D, 0x00, 0x79, 0x5D, 0x7B,
+    // 0x70: F15, Help, Home, Page Up, Forward Delete, F4, End, F2, Page Down, F1, left, right, down, up
+    0x00, 0x7E, 0x2D, 0x24, 0x21, 0x2E, 0x73, 0x23, 0x71, 0x22, 0x70, 0x25, 0x27, 0x28, 0x26, 0x00,
+];
+
 /// The Windows virtual-key code of the Mac key code `code`.
-pub(crate) fn windows_vk(_code: u16) -> u16 {
-    0
+pub(crate) fn windows_vk(code: u16) -> u16 {
+    VIRTUAL_KEYS.get(usize::from(code)).copied().map_or(0, u16::from)
 }
 
 /// The modifiers the event flags `flags` say are held.
-pub(crate) fn modifiers_of(_flags: u64) -> KeyModifiers {
-    KeyModifiers::default()
+pub(crate) fn modifiers_of(flags: u64) -> KeyModifiers {
+    let held = |flag| flags & flag != 0;
+    KeyModifiers {
+        shift: held(SHIFT),
+        control: held(CONTROL),
+        option: held(OPTION),
+        command: held(COMMAND),
+        caps_lock: held(CAPS_LOCK),
+        numeric_pad: held(NUMERIC_PAD),
+        function: held(FUNCTION),
+    }
 }
 
-/// The stroke of one event of the keyboard.
-pub(crate) fn stroke(_heard: Heard, code: u16, _flags: u64, _characters: &str, _unmodified: &str) -> Option<KeyStroke> {
-    Some(KeyStroke {
-        code,
-        vk: 0,
-        character: 0,
-        unmodified: 0,
-        modifiers: KeyModifiers::default(),
-        kind: StrokeKind::Down,
+/// The flag of the modifier key `code`, the bit of the flags that a real keyboard sets for this key alone
+/// (`NX_DEVICE…KEYMASK` of `IOLLEvent.h`) and that of its twin on the other side; `None` for any other key.
+fn modifier_of(code: u16) -> Option<(u64, u64, u64)> {
+    Some(match code {
+        // Right and left Command.
+        54 => (COMMAND, 0x10, 0x08),
+        55 => (COMMAND, 0x08, 0x10),
+        // Left Shift, Caps Lock, left Option, left Control.
+        56 => (SHIFT, 0x02, 0x04),
+        57 => (CAPS_LOCK, 0, 0),
+        58 => (OPTION, 0x20, 0x40),
+        59 => (CONTROL, 0x01, 0x2000),
+        // Right Shift, right Option, right Control.
+        60 => (SHIFT, 0x04, 0x02),
+        61 => (OPTION, 0x40, 0x20),
+        62 => (CONTROL, 0x2000, 0x01),
+        _ => return None,
     })
 }
 
-/// [`stroke`] for one event after another.
+/// The one UTF-16 unit of `text`, 0 when it has none or more than one.
+fn one_unit(text: &str) -> u16 {
+    let mut units = text.encode_utf16();
+    match (units.next(), units.next()) {
+        (Some(unit), None) => unit,
+        _ => 0,
+    }
+}
+
+/// The stroke of one event of the keyboard: `code` and `flags` as the event says them, `characters` and `unmodified` as
+/// NSEvent says them for a key that went down or up, both empty for the flags. `None` for what no page hears: a dead key,
+/// which types nothing by itself (D-65 (9)), and a change of the flags that is no modifier key's (Fn).
+pub(crate) fn stroke(heard: Heard, code: u16, flags: u64, characters: &str, unmodified: &str) -> Option<KeyStroke> {
+    let (kind, flags, character, unmodified) = match heard {
+        Heard::Flags => {
+            let (flag, own, twin) = modifier_of(code)?;
+            let either = flags & flag != 0;
+            let mine = flags & own != 0;
+            // Where the side's own bit agrees with the flag it decides, else the flag (a posted event has no such bit).
+            // Chromium reads a release this way (`ui/events/cocoa/cocoa_event_utils.mm`).
+            let down = if either == (mine || flags & twin != 0) {
+                mine
+            } else {
+                either
+            };
+            // The engines tell a release from a press by the flag, so a released key's flag is not held.
+            let flags = if down { flags } else { flags & !flag };
+            (StrokeKind::Modifier { down }, flags, 0, 0)
+        }
+        Heard::Down | Heard::Up => {
+            if characters.is_empty() {
+                return None;
+            }
+            let kind = if heard == Heard::Down {
+                StrokeKind::Down
+            } else {
+                StrokeKind::Up
+            };
+            (kind, flags, one_unit(characters), one_unit(unmodified))
+        }
+    };
+    Some(KeyStroke {
+        code,
+        vk: windows_vk(code),
+        character,
+        unmodified,
+        modifiers: modifiers_of(flags),
+        kind,
+    })
+}
+
+/// [`stroke`] for one event after another: the release of a dead key is left out with its press, whatever macOS says it
+/// types then.
 #[derive(Debug, Default)]
-pub(crate) struct KeyReader;
+pub(crate) struct KeyReader {
+    /// A bit for each key code below 128 whose press was a dead key and whose release has not come.
+    dead: u128,
+}
 
 impl KeyReader {
     /// The stroke of the next event.
@@ -51,7 +156,18 @@ impl KeyReader {
         characters: &str,
         unmodified: &str,
     ) -> Option<KeyStroke> {
-        stroke(heard, code, flags, characters, unmodified)
+        let bit = 1_u128.checked_shl(u32::from(code)).unwrap_or(0);
+        let stroke = stroke(heard, code, flags, characters, unmodified);
+        match heard {
+            Heard::Down if stroke.is_none() => self.dead |= bit,
+            Heard::Down => self.dead &= !bit,
+            Heard::Up if self.dead & bit != 0 => {
+                self.dead &= !bit;
+                return None;
+            }
+            Heard::Up | Heard::Flags => {}
+        }
+        stroke
     }
 }
 
@@ -59,13 +175,7 @@ impl KeyReader {
 mod tests {
     use super::*;
 
-    const CAPS: u64 = 1 << 16;
-    const SHIFT: u64 = 1 << 17;
-    const CONTROL: u64 = 1 << 18;
-    const OPTION: u64 = 1 << 19;
-    const COMMAND: u64 = 1 << 20;
-    const NUMERIC_PAD: u64 = 1 << 21;
-    const FUNCTION: u64 = 1 << 23;
+    const CAPS: u64 = CAPS_LOCK;
 
     /// The key codes of `kVK_…` (HIToolbox `Events.h`) beside the Windows codes of Chromium's table.
     #[test]
