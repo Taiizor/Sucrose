@@ -22,8 +22,9 @@
 //! The mouse tests post events with the fixture, which does so on a CI runner only. `SUCROSE_TEST_MOUSE` is `closed` on an
 //! image whose probe run heard no such events (06-PROBE.md, `d_mouse_free`).
 //!
-//! The keyboard tests, whose names begin with `perm_`, need the permission rows that the step "macOS input and capture
-//! tests (Round D)" writes before them, so the Round C step leaves them out. `SUCROSE_TEST_KEYS` is `closed` on an image
+//! The keyboard and focus tests, whose names begin with `perm_`, need the permission rows that the step "macOS input and
+//! capture tests (Round D)" writes before them, so the Round C step leaves them out. The focus tests also open a window of
+//! the Finder and refuse to run outside CI. `SUCROSE_TEST_KEYS` is `closed` on an image
 //! whose probe run found that a process started after the grant hears no key (06-PROBE.md, `d_keys_newproc`). What they
 //! type is fixed, and they print none of it.
 //!
@@ -70,7 +71,7 @@ use common::{
         says_pause_changed, sync_problem, went_by,
     },
     renderer_logs_by_slot, rules_resume_except, service_log, tone_video_file, use_theme, wait_for_engines,
-    wait_until_gone, write_video_theme,
+    wait_for_service_log, wait_until_gone, write_video_theme,
 };
 use serde_json::{Value, json};
 use sucrose_core::{
@@ -5097,6 +5098,332 @@ fn perm_keys_reach_a_page_on_cef() {
 #[ignore = "types into a Url theme with WKWebView on the runner's desktop; rust.yml runs it in the input step"]
 fn perm_keys_reach_a_page_on_wkwebview() {
     keys_reach_a_page(&WEBKIT, "perm_keys_reach_a_page_on_wkwebview", "keys-wkwebview");
+}
+
+/// The log filter of the focus tests: the platform's debug lines say what the Finder answered.
+const FOCUS_FILTER: &str = "info,sucrose=debug,sucrose_engine_cef=debug,sucrose_platform=debug";
+
+/// The Mac key code of W.
+const KEY_W: u16 = 13;
+
+/// The programs whose window over a whole display takes no press: the Dock keeps one (runner images), and the window
+/// server and the window manager may.
+const PASSED_THROUGH: [&str; 3] = ["Dock", "Window Server", "WindowManager"];
+
+/// How far the drag on the desktop goes to the right, in points; half as far down.
+const DRAG: f64 = 60.0;
+
+/// One window of the fixture's `windows`, in points.
+#[derive(Debug)]
+struct ScreenWindow {
+    owner: String,
+    layer: i64,
+    rect: [f64; 4],
+}
+
+/// Every window on screen, the front one first.
+fn screen_windows(fixture: &mut Fixture) -> Vec<ScreenWindow> {
+    let answer = fixture.send_unprinted("windows");
+    let list = answer
+        .strip_prefix("windows ")
+        .unwrap_or_else(|| panic!("the fixture answered: {answer}"));
+    list.split("; ")
+        .filter_map(|window| {
+            let (owner, rest) = window.split_once(" pid=")?;
+            let mut words = rest.split(' ').skip(1);
+            let layer = words.next()?.strip_prefix("layer=")?.parse().ok()?;
+            let mut numbers = words.next()?.split(',').map(str::parse::<f64>);
+            let mut rect = [0.0; 4];
+            for value in &mut rect {
+                *value = numbers.next()?.ok()?;
+            }
+            Some(ScreenWindow {
+                owner: owner.to_owned(),
+                layer,
+                rect,
+            })
+        })
+        .collect()
+}
+
+/// A point of `display` from which a drag meets no window of level 0 or above. The Finder puts the desktop's icons on
+/// the right, so the left is looked at.
+fn free_place(windows: &[ScreenWindow], display: &FixtureDisplay) -> Option<(f64, f64)> {
+    let [left, top, width, height] = display.bounds;
+    let whole = |[x, y, w, h]: [f64; 4]| x <= left && y <= top && x + w >= left + width && y + h >= top + height;
+    let covered = |(px, py): (f64, f64)| {
+        windows.iter().any(|window| {
+            let [x, y, w, h] = window.rect;
+            window.layer >= 0
+                && !(whole(window.rect) && PASSED_THROUGH.contains(&window.owner.as_str()))
+                && (x..x + w).contains(&px)
+                && (y..y + h).contains(&py)
+        })
+    };
+    // Below the menu bar and above the Dock.
+    let mut y = top + 60.0;
+    while y < top + height - 130.0 {
+        let mut x = left + 20.0;
+        while x < left + width * 0.7 {
+            let corners = [(x, y), (x + DRAG, y), (x, y + DRAG / 2.0), (x + DRAG, y + DRAG / 2.0)];
+            if !corners.into_iter().any(covered) {
+                return Some((x, y));
+            }
+            x += 20.0;
+        }
+        y += 20.0;
+    }
+    None
+}
+
+fn yes_no(holds: bool) -> &'static str {
+    if holds { "yes" } else { "no" }
+}
+
+/// What the two focus tests share (D-13): a window of the Finder in front, over a service that plays a Web theme and
+/// silences it unless the desktop has the focus.
+struct FocusScene {
+    stage: Stage,
+    fixture: Fixture,
+    display: FixtureDisplay,
+    /// The scratch folder whose window the Finder shows.
+    folder: PathBuf,
+    test: &'static str,
+}
+
+impl FocusScene {
+    fn start(test: &'static str, name: &str) -> Self {
+        assert!(
+            env::var("CI").is_ok_and(|value| value == "true"),
+            "refused: {test} opens a window of the Finder and posts input; it runs on a CI runner only"
+        );
+        desktop_in_front(test);
+        let mut fixture = Fixture::start();
+        let display = main_display(&mut fixture);
+        let program = Path::new(env!("CARGO_BIN_EXE_sucrose"));
+        // The Interaction Method stays as it comes, Mouse Only, so macOS is asked nothing.
+        let extra = json!({ "Engine": { "VolumeDesktop": true } });
+        let mut stage = Stage::launch_logging(program, name, &CEF, &extra, FOCUS_FILTER);
+        write_needle_web_theme(&stage.library(), "needle-focus");
+        stage.apply("needle-focus");
+        stage.playing(1, &CEF);
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        fs::create_dir_all(&folder).expect("the scratch folder can be made");
+        let mut scene = Self {
+            stage,
+            fixture,
+            display,
+            folder,
+            test,
+        };
+        scene.open_the_folder();
+        if scene.finder_windows() > 1 {
+            // A window an earlier test left open would stay after this test closed its own.
+            scene.tap(KEY_W, COMMAND_FLAG | OPTION_FLAG);
+            wait_until("no window of the Finder", 15, || match scene.finder_windows() {
+                0 => Ok(()),
+                count => Err(format!("{count}")),
+            });
+            scene.open_the_folder();
+        }
+        scene
+    }
+
+    /// The windows of the Finder at level 0, the level of an ordinary window. The list gives no opacity, so a window too
+    /// small to be a folder's is left out.
+    fn finder_windows(&mut self) -> usize {
+        screen_windows(&mut self.fixture)
+            .iter()
+            .filter(|window| window.owner == "Finder" && window.layer == 0)
+            .filter(|window| window.rect[2] >= 100.0 && window.rect[3] >= 100.0)
+            .count()
+    }
+
+    /// Brings the window of the scratch folder to the front, opening it where it is not open.
+    fn open_the_folder(&mut self) {
+        let (opened, said) = run_tool("/usr/bin/open", &[&self.folder.to_string_lossy()]);
+        assert!(opened, "{}: /usr/bin/open failed: {said}", self.test);
+        wait_until("a window of the Finder at level 0", 30, || {
+            match self.finder_windows() {
+                0 => Err("none".to_owned()),
+                _ => Ok(()),
+            }
+        });
+        thread::sleep(Duration::from_secs(2));
+    }
+
+    fn tap(&mut self, code: u16, flags: u64) {
+        post_key_at_once(&mut self.fixture, code, "down", flags);
+        thread::sleep(POSTED_GAP);
+        post_key_at_once(&mut self.fixture, code, "up", flags);
+    }
+
+    /// Command with W, until no window of the Finder is listed.
+    fn close_the_window(&mut self) {
+        self.tap(KEY_W, COMMAND_FLAG);
+        wait_until("the window of the Finder gone from the list", 15, || {
+            match self.finder_windows() {
+                0 => Ok(()),
+                count => Err(format!("{count} windows of the Finder")),
+            }
+        });
+    }
+
+    /// A short drag on the free desktop. It is a drag and not a click, because a posted click does not give the desktop
+    /// the Finder's focus on the runner images and a drag does (06-PROBE.md, `d_focus_desktop`).
+    fn drag_on_the_desktop(&mut self) {
+        let windows = screen_windows(&mut self.fixture);
+        let (x, y) = free_place(&windows, &self.display)
+            .unwrap_or_else(|| panic!("{}: no free place on the desktop: {windows:?}", self.test));
+        let mut events = vec![format!("move {x} {y}"), format!("press left {x} {y} 1")];
+        let along = |step: f64| format!("{} {}", x + DRAG * step, y + DRAG / 2.0 * step);
+        events.extend([0.25, 0.5, 1.0].map(|step| format!("drag left {}", along(step))));
+        events.push(format!("release left {}", along(1.0)));
+        for event in events {
+            let answer = self.fixture.send(&format!("input {event}"));
+            assert_eq!(
+                answer, "input access=true",
+                "{}: macOS keeps the fixture's events back, so the row of kTCCServicePostEvent does not count for it",
+                self.test
+            );
+            thread::sleep(POSTED_GAP);
+        }
+        if let Some(problem) = screenshot_problem(
+            "macos engines",
+            1,
+            &shot_folder(&self.stage.service.dir).join(format!("{}.png", self.test)),
+        ) {
+            println!(
+                "macos engines: {}: no picture of the desktop after the drag: {problem}",
+                self.test
+            );
+        }
+    }
+
+    /// Whether the sound rule mutes the wallpapers now, as the service told them last.
+    fn muted(&self) -> bool {
+        service_log(&self.stage.service)
+            .lines()
+            .rev()
+            .find(|line| line.contains("sound rules muted="))
+            .is_some_and(|line| line.contains("muted=true") && line.contains("reason=desktop"))
+    }
+
+    fn wait_muted(&self, want: bool, seconds: u64) {
+        wait_until(&format!("sound rules muted={want}"), seconds, || {
+            if self.muted() == want {
+                Ok(())
+            } else {
+                Err(service_log(&self.stage.service))
+            }
+        });
+    }
+
+    /// What the service logged of the Finder's answers: the word and how long the look took, in milliseconds.
+    fn finder_said(&self) -> Vec<(String, u64)> {
+        service_log(&self.stage.service)
+            .lines()
+            .filter_map(|line| {
+                let (_, said) = line.split_once("the Finder says ")?;
+                let mut words = said.split_whitespace();
+                let word = words.next()?.to_owned();
+                (words.next()? == "after").then_some(())?;
+                Some((word, words.next()?.parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// Waits until the last answer the service logged is `word` and the wallpapers are muted as `muted` says.
+    fn wait_finder(&self, word: &str, muted: bool, seconds: u64) {
+        wait_until(
+            &format!("\"the Finder says {word}\" and muted={muted}"),
+            seconds,
+            || {
+                let said = self.finder_said();
+                if said.last().is_some_and(|(last, _)| last == word) && self.muted() == muted {
+                    Ok(())
+                } else {
+                    Err(format!("{said:?}; {}", service_log(&self.stage.service)))
+                }
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "opens a window of the Finder on the runner's desktop while Accessibility is refused; rust.yml runs it in the input step"]
+fn perm_refused_focus_is_the_close_guess() {
+    const NAME: &str = "perm_refused_focus_is_the_close_guess";
+    let mut scene = FocusScene::start(NAME, "focus-refused");
+    wait_for_service_log(&scene.stage.service, "permission accessibility state=denied", 30);
+    scene.wait_muted(true, 30);
+
+    // The guess: the Finder in front with a window is not the desktop, wherever its focus is.
+    scene.drag_on_the_desktop();
+    let since = Instant::now();
+    thread::sleep(Duration::from_secs(2));
+    let (listed, muted) = loop {
+        let seen = wait_until("muted as long as a window of the Finder is listed", 3, || {
+            let (listed, muted) = (scene.finder_windows() > 0, scene.muted());
+            if listed == muted {
+                Ok((listed, muted))
+            } else {
+                Err(format!("listed={listed} muted={muted}"))
+            }
+        });
+        if since.elapsed() >= Duration::from_secs(5) {
+            break seen;
+        }
+        thread::sleep(Duration::from_millis(500));
+    };
+    println!(
+        "macos engines: {NAME}: listed={} muted={}",
+        yes_no(listed),
+        yes_no(muted)
+    );
+
+    // In front again: a click at its old place would miss a window that macOS has moved aside (D-26).
+    scene.open_the_folder();
+    scene.wait_muted(true, 15);
+    scene.close_the_window();
+    scene.drag_on_the_desktop();
+    scene.wait_muted(false, 15);
+    let said = scene.finder_said();
+    assert!(
+        said.is_empty(),
+        "{NAME}: the Finder was asked without Accessibility: {said:?}"
+    );
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "opens a window of the Finder on the runner's desktop with Accessibility; rust.yml runs it in the input step"]
+fn perm_allowed_focus_tells_the_desktop_from_a_finder_window() {
+    const NAME: &str = "perm_allowed_focus_tells_the_desktop_from_a_finder_window";
+    let mut scene = FocusScene::start(NAME, "focus-allowed");
+    wait_for_service_log(&scene.stage.service, "permission accessibility state=granted", 30);
+    // Wide: a first answer that is slow costs a rest of ten seconds.
+    scene.wait_finder("window", true, 60);
+
+    scene.drag_on_the_desktop();
+    scene.wait_finder("desktop", false, 30);
+    let (listed, muted) = (scene.finder_windows() > 0, scene.muted());
+    println!(
+        "macos engines: {NAME}: listed={} muted={}",
+        yes_no(listed),
+        yes_no(muted)
+    );
+    assert!(
+        listed,
+        "{NAME}: the window of the Finder left the list, so the desktop was not told from it"
+    );
+
+    scene.open_the_folder();
+    scene.wait_finder("window", true, 30);
+    scene.close_the_window();
+    let look_ms = scene.finder_said().into_iter().map(|(_, ms)| ms).max().unwrap_or(0);
+    println!("macos engines: focus measurement look_ms={look_ms}");
+    passed(NAME);
 }
 
 #[test]

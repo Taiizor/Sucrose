@@ -92,6 +92,10 @@ jobs:
           # key_events: whether a process started after the grant of Input Monitoring hears the keys, the d_keys_newproc
           # line of 06-PROBE.md (probe run 51989344290): `yes` on the three, so it is `open`. Where it is `closed` the two
           # tests that need the grant say that they are left out.
+          # focus_exact: whether the Finder's focused window reads differently when the desktop has the focus and when a
+          # window of it has, the d_focus_desktop and d_focus_window lines of 06-PROBE.md (probe runs 51997365085 and
+          # 52011350663): AXScrollArea and AXWindow on every image. Where it is false the test of the precise answer says
+          # that it is left out.
           - os: macos-latest
             arch: aarch64
             limit: 120
@@ -103,6 +107,7 @@ jobs:
             mouse_events: open
             shell_rows: true
             key_events: open
+            focus_exact: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -120,6 +125,7 @@ jobs:
             mouse_events: open
             shell_rows: true
             key_events: open
+            focus_exact: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -136,6 +142,7 @@ jobs:
             mouse_events: open
             shell_rows: true
             key_events: open
+            focus_exact: true
             tracer_screenshot: true
             virtual_display: true
             virtual_display_2x: true
@@ -1446,14 +1453,16 @@ jobs:
             exit 1
           fi
           echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
-      # The keys of the Mac with Input Monitoring refused and then granted (06-67); 06-68 to 06-72 add their tests here.
-      # Each change of a row goes through `row`, which starts the permission service anew, because it keeps the answer it
-      # has read. Accessibility is refused together with Input Monitoring: the step that allows gave it to these clients,
-      # and a refusal that macOS overrides through it would prove nothing. A test that fails is kept and ends the step
-      # after its last test, so that one run shows every failure; the row that follows is written either way.
+      # The keys of the Mac with Input Monitoring refused and then granted (06-67), and the desktop's focus with
+      # Accessibility refused and then granted (06-68); 06-69 to 06-72 add their tests here. Each change of a row goes
+      # through `row`, which starts the permission service anew, because it keeps the answer it has read. Accessibility is
+      # refused together with Input Monitoring: the step that allows gave it to these clients, and a refusal that macOS
+      # overrides through it would prove nothing. The clicks of the focus tests go through the row of PostEvent, which
+      # stays. A test that fails is kept and ends the step after its last test, so that one run shows every failure; the
+      # row that follows is written either way, and Accessibility is allowed again for the steps behind this one.
       - name: macOS input and capture tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
-        timeout-minutes: 20
+        timeout-minutes: 25
         shell: bash
         env:
           SUCROSE_DESKTOP_CHECK: "1"
@@ -1544,14 +1553,24 @@ jobs:
             else
               run_tests perm_keys_reach_a_page_on_cef perm_keys_reach_a_page_on_wkwebview
             fi
+            row kTCCServiceAccessibility 0
+            run_tests perm_refused_focus_is_the_close_guess
+            row kTCCServiceAccessibility 2
+            if [ "${{ matrix.focus_exact }}" = true ]; then
+              run_tests perm_allowed_focus_tells_the_desktop_from_a_finder_window
+            else
+              echo "macos engines: perm_allowed_focus_tells_the_desktop_from_a_finder_window left out on this image"
+            fi
           else
             for name in perm_refused_keys_stay_out_of_every_page perm_keys_reach_a_page_on_cef \
               perm_keys_reach_a_page_on_wkwebview; do
               echo "macos engines: $name left out on this image"
             done
+            echo "macos engines: perm_refused_focus_is_the_close_guess left out on this image"
+            echo "macos engines: perm_allowed_focus_tells_the_desktop_from_a_finder_window left out on this image"
           fi
           # The logs of the scratch services of these tests; the evidence of the Round C engine tests is collected already.
-          for log in target/tmp/portal/macos-engines-keys*/Log; do
+          for log in target/tmp/portal/macos-engines-keys*/Log target/tmp/portal/macos-engines-focus*/Log; do
             [ -d "$log" ] || continue
             folder="$SUCROSE_DESKTOP_EVIDENCE/$(basename "$(dirname "$log")")"
             mkdir -p "$folder"

@@ -1,6 +1,8 @@
 //! Which window of the frontmost application is "the window in front" on macOS, free of OS calls so that every build
 //! host tests it. The OS side (`os_macos/foreground.rs`) reads the frontmost application, the window server's list of
-//! windows on screen and the displays; the choice is made here, for the fullscreen and focus rules.
+//! windows on screen and the displays; the choice is made here, for the fullscreen and focus rules. So is the choice
+//! between the Finder's own answer about its focus, where Accessibility allows asking (D-13), and the guess from the
+//! window list, and how often the Finder is asked at all.
 
 use std::time::{Duration, Instant};
 
@@ -53,53 +55,112 @@ const TOLERANCE: f64 = 1.0;
 /// The application whose windowless presence in front means the desktop is in front.
 const FINDER: &str = "com.apple.finder";
 
+/// How long all calls of one look at the Finder may take together. The service asks on its main thread.
+const LOOK_LIMIT: Duration = Duration::from_millis(250);
+
+/// The least time a call is started with; macOS reads a limit of 0 as its own, of several seconds.
+const CALL_LEAST: Duration = Duration::from_millis(20);
+
+/// How long the Finder's answer is given again before it is asked anew.
+const ANSWER_KEPT: Duration = Duration::from_secs(1);
+
+/// How long the Finder is not asked after a look without an answer.
+const REST: Duration = Duration::from_secs(10);
+
 /// What the Finder answered about its focused window, asked through Accessibility.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FinderAnswer {
+    /// The role and subrole of what has the focus, and nothing else of it.
     Focused { role: String, subrole: Option<String> },
+    /// An error of Accessibility, by its number.
     Error(i32),
+    /// A call was not answered in time.
     TooLate,
 }
 
 /// What of the Finder has the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FinderFocus {
+    /// Its desktop.
     Desktop,
+    /// One of its windows.
     Window,
 }
 
+/// What an answer of the Finder says, `None` where it says nothing and the guess decides. The roles are those the four
+/// runner images answered (06-PROBE.md, `d_focus_desktop` and `d_focus_window`): the desktop with the focus is a scroll
+/// area, a window is a window.
 pub(crate) fn finder_focus(answer: &FinderAnswer) -> Option<FinderFocus> {
-    let _ = answer;
-    None
+    match answer {
+        FinderAnswer::Focused { role, .. } => match role.as_str() {
+            "AXScrollArea" => Some(FinderFocus::Desktop),
+            "AXWindow" => Some(FinderFocus::Window),
+            _ => None,
+        },
+        FinderAnswer::Error(_) | FinderAnswer::TooLate => None,
+    }
 }
 
+/// The time the next call of a look may take, `elapsed` after its first one began; `None` when too little is left for
+/// one.
 pub(crate) fn time_left(elapsed: Duration) -> Option<Duration> {
-    let _ = elapsed;
-    Some(Duration::ZERO)
+    LOOK_LIMIT.checked_sub(elapsed).filter(|left| *left >= CALL_LEAST)
 }
 
+/// The Finder's process when it may be asked about its focus: it is in front and none of its windows covers a display.
 pub(crate) fn finder_to_ask(front: Option<&Front>, windows: &[Listed], displays: &[DisplayGeom]) -> Option<u32> {
-    let _ = (front, windows, displays);
-    None
+    let front = front.filter(|front| front.bundle_id.as_deref() == Some(FINDER))?;
+    covering_window(front.pid, windows, displays)
+        .is_none()
+        .then_some(front.pid)
 }
 
-pub(crate) struct FinderWatch;
+/// How often the Finder is asked: one of these serves all readers of a process. The last answer is given again for a
+/// second after it came, and a look that got none is followed by ten seconds without a question.
+#[derive(Debug)]
+pub(crate) struct FinderWatch {
+    /// When the last answer came and what it said.
+    answer: Option<(Instant, Option<FinderFocus>)>,
+    /// Until when nobody asks.
+    rest_until: Option<Instant>,
+}
 
 impl FinderWatch {
     pub(crate) const fn new() -> Self {
-        Self
+        Self {
+            answer: None,
+            rest_until: None,
+        }
     }
 
+    /// What the Finder says of its focus: the answer of the last second, else what `ask` brings, else `None`. `now` is
+    /// read before and after `ask`.
     pub(crate) fn look(
         &mut self,
         now: impl Fn() -> Instant,
         ask: impl FnOnce() -> FinderAnswer,
     ) -> Option<FinderFocus> {
-        let _ = now;
-        finder_focus(&ask())
+        let at = now();
+        if self.rest_until.is_some_and(|until| at < until) {
+            return None;
+        }
+        if let Some((came, focus)) = self.answer
+            && at.saturating_duration_since(came) < ANSWER_KEPT
+        {
+            return focus;
+        }
+        let answer = ask();
+        let came = now();
+        let focus = finder_focus(&answer);
+        self.answer = Some((came, focus));
+        self.rest_until = (answer == FinderAnswer::TooLate).then(|| came + REST);
+        focus
     }
 
-    pub(crate) fn elsewhere(&mut self) {}
+    /// The Finder is not in front: its answer is forgotten. A rest goes on.
+    pub(crate) fn elsewhere(&mut self) {
+        self.answer = None;
+    }
 }
 
 /// The window in front, one of the frontmost application's own windows that can be seen: the front-most of those that
@@ -108,16 +169,16 @@ impl FinderWatch {
 /// shielding level); a smaller window up there, a panel or a menu, is not the answer. The rectangle of a covering window
 /// holds every display it covers whole. `windows` is the list on screen, front to back.
 ///
-/// `None` when no application is in front, and when Finder is in front without a covering window or one of level 0: both
-/// are the desktop. Another application without one gives an invisible window with an empty rectangle, which is not the
-/// desktop.
+/// `None` when no application is in front, and when the desktop is: the Finder in front without a covering window, where
+/// `finder` says that its desktop has the focus, also with its windows open, or, where `finder` says nothing, without a
+/// window of level 0. Another application without one gives an invisible window with an empty rectangle, which is not
+/// the desktop, and so does the Finder where `finder` says that a window has the focus and none is listed.
 pub(crate) fn foreground_of(
     front: Option<&Front>,
     windows: &[Listed],
     displays: &[DisplayGeom],
     finder: Option<FinderFocus>,
 ) -> Option<ForegroundWindow> {
-    let _ = finder;
     let front = front?;
     let answer = |rect: RectPx, visible: bool| ForegroundWindow {
         rect,
@@ -127,24 +188,42 @@ pub(crate) fn foreground_of(
         minimized: false,
         cloaked: false,
     };
-    // An application in native fullscreen also has a window of alpha 0 above its display, in front of the one that
-    // is seen (run 51208480858), so what cannot be seen is left out before anything is chosen.
-    let own = windows
-        .iter()
-        .filter(|window| window.owner_pid == front.pid && window.alpha > 0.0);
-    // Below level 0 lies the desktop with its own windows, which cover every display without being in front.
-    let covered = own
-        .clone()
-        .filter(|window| window.layer >= 0)
-        .find_map(|window| covering(window.bounds, windows, displays));
-    let ordinary = || own.clone().find(|window| window.layer == 0).map(|window| window.bounds);
+    let covered = covering_window(front.pid, windows, displays);
+    let is_finder = front.bundle_id.as_deref() == Some(FINDER);
+    // The Finder's own answer decides only where no window of it covers a display.
+    let said = finder.filter(|_| is_finder && covered.is_none());
+    if said == Some(FinderFocus::Desktop) {
+        return None;
+    }
+    let ordinary = || {
+        seen_windows(front.pid, windows)
+            .find(|window| window.layer == 0)
+            .map(|window| window.bounds)
+    };
     let Some(chosen) = covered.or_else(ordinary) else {
-        if front.bundle_id.as_deref() == Some(FINDER) {
+        if is_finder && said.is_none() {
             return None;
         }
         return Some(answer(RectPx::default(), false));
     };
     Some(answer(pixel_rect(chosen, virtual_factor(displays)), true))
+}
+
+/// The windows of the process `pid` that can be seen, front to back. An application in native fullscreen also has a
+/// window of alpha 0 above its display, in front of the one that is seen (run 51208480858), so what cannot be seen is
+/// left out before anything is chosen.
+fn seen_windows(pid: u32, windows: &[Listed]) -> impl Iterator<Item = &Listed> {
+    windows
+        .iter()
+        .filter(move |window| window.owner_pid == pid && window.alpha > 0.0)
+}
+
+/// The front-most window of `pid` that covers a display, widened to the whole of every display it covers.
+fn covering_window(pid: u32, windows: &[Listed], displays: &[DisplayGeom]) -> Option<PointRect> {
+    // Below level 0 lies the desktop with its own windows, which cover every display without being in front.
+    seen_windows(pid, windows)
+        .filter(|window| window.layer >= 0)
+        .find_map(|window| covering(window.bounds, windows, displays))
 }
 
 /// `window` widened to the whole of every display it covers; `None` when it covers none.
