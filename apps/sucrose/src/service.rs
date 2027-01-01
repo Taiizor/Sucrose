@@ -4150,6 +4150,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                 // The Portal's window became active: the person may have been in the system settings (06-61). The
                                 // next reading of a listening page looks; without one no cause can hold.
                                 PortalRequest::ReadPermissions => look_at_permissions(),
+                                PortalRequest::AskAccessibility => {}
                                 // Start Wallpaper Again (SVC-05, D-31): every monitor of the renderer notice gets its renderer back with a
                                 // fresh budget, and the notice is gone.
                                 PortalRequest::StartWallpaperAgain => {
@@ -4452,7 +4453,7 @@ pub fn run(portal_wanted: bool) -> anyhow::Result<()> {
                                     // "Restart now" of the restart prompt: only the wallpapers on the listed engines
                                     // restart, with the settings as saved now (T-04-38).
                                     match restart_wallpapers(
-                                        &engines,
+                                        |_, engine| restart_affects(Some(engine), &engines),
                                         &host,
                                         &mut fleet,
                                         data_root.as_deref(),
@@ -9439,12 +9440,12 @@ fn restart_affects(running: Option<EngineType>, listed: &[EngineType]) -> bool {
 /// What the Portal is told when a restart is asked for while the library moves.
 const RESTART_BUSY: &str = "Another change is still running. Try again in a moment.";
 
-/// The restart of the Portal's prompt: when the wallpaper plays on one of `engines` its job is built again from the
-/// settings as saved now (so the new certificate switch, arguments or hardware acceleration are read) and the renderers
-/// restart on it, through the path of the engine change. Wallpapers on other engines and no wallpaper at all restart
-/// nothing. Returns how many renderers were closed to come back.
+/// The restart of the Portal's prompt and of a permission: when a wallpaper is `wanted` by its type and engine its job is
+/// built again from the settings as saved now (so the new certificate switch, arguments or hardware acceleration are
+/// read) and the renderers restart on it, through the path of the engine change. Other wallpapers and no wallpaper at all
+/// restart nothing. Returns how many renderers were closed to come back.
 fn restart_wallpapers(
-    engines: &[EngineType],
+    wanted: impl Fn(WallpaperType, EngineType) -> bool,
     host: &SettingsHost,
     fleet: &mut Fleet,
     data_root: Option<&Path>,
@@ -9453,7 +9454,7 @@ fn restart_wallpapers(
     let affected: Vec<String> = fleet
         .jobs
         .iter()
-        .filter(|(_, job)| restart_affects(Some(job.engine), engines))
+        .filter(|(_, job)| wanted(job.kind, job.engine))
         .map(|(folder, _)| folder.clone())
         .collect();
     if affected.is_empty() {
@@ -10218,7 +10219,8 @@ fn reload_wallpapers(
     renderers: &SharedRenderers,
 ) -> Result<usize, String> {
     let engines: Vec<EngineType> = fleet.jobs.values().map(|job| job.engine).collect();
-    restart_wallpapers(&engines, host, fleet, data_root, renderers)
+    let wanted = |_, engine| restart_affects(Some(engine), &engines);
+    restart_wallpapers(wanted, host, fleet, data_root, renderers)
 }
 
 /// The wallpaper type whose engine `change` sets, `None` for every other setting.
@@ -17325,7 +17327,8 @@ mod tests {
         let host = SettingsHost::unsaved(Settings::default());
 
         // The job plays on mpv: a restart of the CEF wallpapers leaves it alone.
-        let untouched = restart_wallpapers(&[EngineType::CefSharpLive], &host, &mut fleet, None, &renderers);
+        let on = |listed: EngineType| move |_, engine| restart_affects(Some(engine), &[listed]);
+        let untouched = restart_wallpapers(on(EngineType::CefSharpLive), &host, &mut fleet, None, &renderers);
         assert_eq!(untouched, Ok(0));
         let slot = fleet.slots.slot_of("D1").expect("a slot");
         assert!(
@@ -17335,9 +17338,93 @@ mod tests {
         assert!(!fleet.rule_closed.is_closed(slot));
 
         // Listed, but the library has no folder to build the job from.
-        let no_library = restart_wallpapers(&[EngineType::MpvPlayerLive], &host, &mut fleet, None, &renderers);
+        let no_library = restart_wallpapers(on(EngineType::MpvPlayerLive), &host, &mut fleet, None, &renderers);
         assert!(no_library.is_err());
         assert!(sent_to(&renderers, &logs, slot).is_empty());
+    }
+
+    #[test]
+    fn a_restart_after_a_permission_takes_web_and_url_pages_and_leaves_a_library_move_alone() {
+        use crate::permissions::takes_keys;
+
+        let monitors = ["D1", "D2", "D3", "D4"].map(|id| monitor_at(id, id == "D1", [0, 0, 100, 100]));
+        let (mut fleet, renderers, _logs) = recording_fleet(&monitors);
+        let root = std::env::temp_dir().join(format!("sucrose-keys-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let themes = [
+            (
+                "D1",
+                "web-page",
+                2,
+                "index.html",
+                WallpaperType::Web,
+                EngineType::CefSharpLive,
+            ),
+            (
+                "D2",
+                "url-page",
+                1,
+                "https://example.com/",
+                WallpaperType::Url,
+                EngineType::WebViewLive,
+            ),
+            (
+                "D3",
+                "youtube-page",
+                4,
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                WallpaperType::YouTube,
+                EngineType::CefSharpLive,
+            ),
+            (
+                "D4",
+                "video",
+                3,
+                "video.mp4",
+                WallpaperType::Video,
+                EngineType::MpvPlayerLive,
+            ),
+        ];
+        for (monitor, folder, number, source, kind, engine) in themes {
+            let dir = root.join("Library").join(folder);
+            std::fs::create_dir_all(&dir).expect("the theme folder is made");
+            let info = format!(
+                r#"{{"AppVersion":"1.0.0.0","Title":"{folder}","Type":{number},"Source":"{source}","License":null}}"#
+            );
+            std::fs::write(dir.join("SucroseInfo.json"), info).expect("the info file is written");
+            std::fs::write(dir.join("index.html"), b"<!doctype html>").expect("the page is written");
+            std::fs::write(dir.join("video.mp4"), b"no real video").expect("the video is written");
+            let mut job = fleet.job().expect("a job").clone();
+            (job.theme_dir, job.kind, job.engine) = (dir.to_string_lossy().into_owned(), kind, engine);
+            fleet.adopt_job(job);
+            fleet.targets.insert(monitor.to_owned(), folder.to_owned());
+        }
+        let mut settings = Settings::default();
+        settings.engine.web = EngineType::CefSharpLive;
+        settings.engine.url = EngineType::WebViewLive;
+        settings.engine.youtube = EngineType::CefSharpLive;
+        settings.engine.video = EngineType::MpvPlayerLive;
+        let host = SettingsHost::unsaved(settings);
+        let closed = |fleet: &Fleet| {
+            ["D1", "D2", "D3", "D4"].map(|id| {
+                let slot = fleet.slots.slot_of(id).expect("a slot");
+                fleet.rule_closed.is_closed(slot)
+            })
+        };
+
+        // While the library moves nothing restarts, and nothing is kept for later: the move brings every renderer back.
+        fleet.library_move = Some(a_move());
+        let moving = restart_wallpapers(takes_keys, &host, &mut fleet, Some(&root), &renderers);
+        assert_eq!(moving, Err(RESTART_BUSY.to_owned()));
+        assert_eq!(closed(&fleet), [false; 4]);
+        fleet.library_move = None;
+        assert_eq!(closed(&fleet), [false; 4]);
+        assert!(!fleet.rule_closed.any_awaiting());
+
+        let restarted = restart_wallpapers(takes_keys, &host, &mut fleet, Some(&root), &renderers);
+        assert_eq!(restarted, Ok(2));
+        assert_eq!(closed(&fleet), [true, true, false, false]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

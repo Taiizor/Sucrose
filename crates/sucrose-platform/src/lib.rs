@@ -238,6 +238,12 @@ pub enum SettingsPane {
     /// macOS System Settings, Privacy & Security, Screen & System Audio Recording, where the person allows or refuses
     /// what [`Permission::SystemAudio`] stands for (06-61).
     SystemAudio,
+    /// macOS System Settings, Privacy & Security, Input Monitoring ([`Permission::InputMonitoring`], D-11).
+    InputMonitoring,
+    /// macOS System Settings, Privacy & Security, Accessibility ([`Permission::Accessibility`], D-13).
+    Accessibility,
+    /// macOS System Settings, Desktop & Dock, where "Click wallpaper to reveal desktop" stands (D-26).
+    DesktopAndDock,
 }
 
 impl SettingsPane {
@@ -249,6 +255,7 @@ impl SettingsPane {
             Self::SystemAudio => {
                 "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture"
             }
+            Self::InputMonitoring | Self::Accessibility | Self::DesktopAndDock => "",
         }
     }
 
@@ -1571,6 +1578,27 @@ mod tests {
             [address, "file:///System/Applications/System%20Settings.app"]
         );
         assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
+    }
+
+    #[test]
+    fn the_input_panes_have_addresses_and_a_fallback() {
+        use super::SettingsPane;
+        const PRIVACY: &str = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?";
+        for (pane, address) in [
+            (SettingsPane::InputMonitoring, format!("{PRIVACY}Privacy_ListenEvent")),
+            (SettingsPane::Accessibility, format!("{PRIVACY}Privacy_Accessibility")),
+            (
+                SettingsPane::DesktopAndDock,
+                "x-apple.systempreferences:com.apple.Desktop-Settings.extension".to_owned(),
+            ),
+        ] {
+            assert_eq!(pane.url(), address);
+            assert_eq!(
+                pane.targets(),
+                [pane.url(), "file:///System/Applications/System%20Settings.app"]
+            );
+            assert!(pane.targets().iter().all(|target| !super::is_https_url(target)));
+        }
     }
 
     #[test]

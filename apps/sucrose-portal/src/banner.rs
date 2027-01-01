@@ -216,6 +216,12 @@ pub fn permission_text(cause: PermissionCause) -> SharedString {
             let reopen = tr("Portal.Permission.Reopen");
             SharedString::from(i18n::composed_line(&format!("{denied} {reopen}")))
         }
+        // These have no banner: their notes come with the rows they belong to (06-69).
+        PermissionCause::InputMonitoringNotAsked
+        | PermissionCause::InputMonitoringDenied
+        | PermissionCause::AccessibilityMissing
+        | PermissionCause::AccessibilityGranted
+        | PermissionCause::RevealDesktop => SharedString::default(),
     }
 }
 
@@ -350,6 +356,34 @@ mod tests {
         assert_eq!(permission_banner(&refused, false, 2), None, "never the third banner");
         assert_eq!(permission_banner(&refused, true, 0), None, "dismissed");
         assert_eq!(permission_banner(&[], false, 0), None, "no cause");
+    }
+
+    #[test]
+    fn only_the_refused_sound_has_a_banner() {
+        let others = [
+            PermissionCause::InputMonitoringNotAsked,
+            PermissionCause::InputMonitoringDenied,
+            PermissionCause::AccessibilityMissing,
+            PermissionCause::AccessibilityGranted,
+            PermissionCause::RevealDesktop,
+        ];
+        for cause in others {
+            assert_eq!(permission_banner(&[cause], false, 0), None, "{cause:?}");
+        }
+        // Beside a refused sound they neither take its place nor count as notices.
+        let mut all = others.to_vec();
+        all.insert(0, PermissionCause::SystemAudioDenied);
+        let backwards: Vec<PermissionCause> = all.iter().rev().copied().collect();
+        for causes in [&all, &backwards] {
+            for notices in [0, 1] {
+                assert_eq!(
+                    permission_banner(causes, false, notices),
+                    Some(PermissionCause::SystemAudioDenied),
+                    "beside {notices} notices"
+                );
+            }
+            assert_eq!(permission_banner(causes, false, 2), None);
+        }
     }
 
     #[test]

@@ -5,7 +5,15 @@
 use crate::{
     ForegroundWindow, RectPx,
     geometry::mac::{DisplayGeom, PointRect, pixel_rect, virtual_factor},
+    icons_mac::PreferenceValue,
 };
+
+/// Whether macOS moves the windows aside at a click on the wallpaper, as the value of its preference
+/// `EnableStandardClickToShowDesktop` says.
+pub(crate) fn reveals(value: Option<PreferenceValue>) -> bool {
+    let _ = value;
+    false
+}
 
 /// One window on screen, as far as the choice needs it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -369,6 +377,30 @@ mod tests {
         };
         let answer = foreground_of(Some(&unbundled), &windows, &runner()).expect("an application is in front");
         assert_eq!(answer.class_name, "");
+    }
+
+    #[test]
+    fn a_missing_reveal_setting_counts_as_always() {
+        let text = |value: &str| Some(PreferenceValue::Text(value.to_owned()));
+        // Absent is macOS's own default, "Always"; a value that says neither yes nor no is read as absent.
+        for always in [
+            None,
+            Some(PreferenceValue::Bool(true)),
+            Some(PreferenceValue::Number(1.0)),
+            text("yes"),
+            text("maybe"),
+            Some(PreferenceValue::Other),
+        ] {
+            assert!(reveals(always.clone()), "{always:?}");
+        }
+        for only_in_stage_manager in [
+            Some(PreferenceValue::Bool(false)),
+            Some(PreferenceValue::Number(0.0)),
+            text("NO"),
+            text("false"),
+        ] {
+            assert!(!reveals(only_in_stage_manager.clone()), "{only_in_stage_manager:?}");
+        }
     }
 
     #[test]

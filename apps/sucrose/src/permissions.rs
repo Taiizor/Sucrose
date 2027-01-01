@@ -7,6 +7,10 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
+use sucrose_core::{
+    settings::{EngineType, InputType},
+    theme::WallpaperType,
+};
 use sucrose_ipc::portal::{PermissionCause, PermissionsView};
 use sucrose_platform::{Permission, PermissionState};
 
@@ -148,6 +152,44 @@ impl AudioGate {
     }
 }
 
+/// Whether a wallpaper takes the keys typed: a Web or Url page on a web engine.
+pub fn takes_keys(kind: WallpaperType, engine: EngineType) -> bool {
+    let _ = (kind, engine);
+    false
+}
+
+/// What a state of Input Monitoring calls for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeysNow {
+    /// Ask the person.
+    Ask,
+    /// Start the pages that take keys again.
+    Restart,
+    /// Nothing.
+    Nothing,
+}
+
+/// When the keyboard is asked for.
+#[derive(Debug, Default)]
+pub struct KeyboardAsk;
+
+impl KeyboardAsk {
+    pub fn method_changed(&mut self, before: Option<InputType>, after: InputType) -> bool {
+        let _ = (before, after);
+        false
+    }
+
+    pub fn page_starts(&mut self, takes_input: bool, method: InputType) -> bool {
+        let _ = (takes_input, method);
+        false
+    }
+
+    pub fn answered(&mut self, state: Option<PermissionState>, method: InputType) -> KeysNow {
+        let _ = (state, method);
+        KeysNow::Nothing
+    }
+}
+
 /// What holds now of the causes the Portal is told about. The service keeps one on its main thread.
 #[derive(Debug, Default)]
 pub struct PermissionBoard {
@@ -171,6 +213,18 @@ impl PermissionBoard {
     pub fn set_audio(&mut self, state: Option<PermissionState>) {
         self.audio = state;
         self.told = true;
+    }
+
+    pub fn set_keyboard(&mut self, state: Option<PermissionState>, method: InputType) {
+        let _ = (state, method);
+    }
+
+    pub fn set_accessibility(&mut self, state: Option<PermissionState>) {
+        let _ = state;
+    }
+
+    pub fn set_reveal(&mut self, on: Option<bool>, method: InputType) {
+        let _ = (on, method);
     }
 
     /// The causes that hold now.
@@ -239,6 +293,11 @@ pub mod fake {
             *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
         }
 
+        /// What the OS says now, without counting a reading of the gate.
+        pub fn state_now(&self) -> Option<PermissionState> {
+            *self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         pub fn answer_at_once(&self, granted: bool) {
             *self.at_once.lock().unwrap_or_else(PoisonError::into_inner) = Some(granted);
         }
@@ -288,10 +347,292 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use sucrose_ipc::portal::{PermissionCause, PermissionsView};
-    use sucrose_platform::PermissionState::{Denied, Granted, NotAsked};
+    use sucrose_core::{
+        settings::{
+            EngineType,
+            InputType::{self, Close, MouseKeyboard, OnlyKeyboard, OnlyMouse},
+        },
+        theme::WallpaperType,
+    };
+    use sucrose_ipc::portal::{
+        PermissionCause::{
+            self, AccessibilityGranted, AccessibilityMissing, InputMonitoringDenied, InputMonitoringNotAsked,
+            RevealDesktop, SystemAudioDenied,
+        },
+        PermissionsView,
+    };
+    use sucrose_platform::PermissionState::{self, Denied, Granted, NotAsked};
 
-    use super::{AudioGate, GateStep, PermissionBoard, fake::FakePermission};
+    use super::{AudioGate, GateStep, KeyboardAsk, KeysNow, PermissionBoard, fake::FakePermission, takes_keys};
+
+    /// A page that takes the keys, as the service asks about the job of a renderer that connects.
+    fn a_page_starts(keys: &mut KeyboardAsk, method: InputType) -> bool {
+        keys.page_starts(takes_keys(WallpaperType::Web, EngineType::CefSharpLive), method)
+    }
+
+    /// The state of Input Monitoring as the fake permission says it, read as the service does.
+    fn read(fake: &FakePermission, keys: &mut KeyboardAsk, method: InputType) -> KeysNow {
+        keys.answered(fake.state_now(), method)
+    }
+
+    #[test]
+    fn the_keyboard_is_asked_for_when_its_method_is_chosen_and_once() {
+        let fake = FakePermission::new(Some(NotAsked));
+        let mut keys = KeyboardAsk::default();
+        assert!(keys.method_changed(Some(OnlyMouse), MouseKeyboard));
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Ask);
+        assert_eq!(
+            read(&fake, &mut keys, MouseKeyboard),
+            KeysNow::Nothing,
+            "the question is open"
+        );
+        // The same again: one process asks once.
+        assert!(!keys.method_changed(Some(MouseKeyboard), OnlyMouse));
+        assert!(!keys.method_changed(Some(OnlyMouse), MouseKeyboard));
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+
+        // A change between two methods with the keyboard turns nothing on.
+        let mut keys = KeyboardAsk::default();
+        assert!(!keys.method_changed(Some(MouseKeyboard), OnlyKeyboard));
+        assert_eq!(read(&fake, &mut keys, OnlyKeyboard), KeysNow::Nothing);
+
+        // Turned off again before the state was read.
+        let mut keys = KeyboardAsk::default();
+        assert!(keys.method_changed(Some(Close), OnlyKeyboard));
+        assert!(!keys.method_changed(Some(OnlyKeyboard), Close));
+        assert_eq!(read(&fake, &mut keys, Close), KeysNow::Nothing);
+
+        // Only a state not asked is asked about, and the look it answered is over.
+        for state in [Some(Denied), Some(Granted)] {
+            let mut keys = KeyboardAsk::default();
+            assert!(keys.method_changed(Some(OnlyMouse), MouseKeyboard));
+            assert_eq!(keys.answered(state, MouseKeyboard), KeysNow::Nothing, "{state:?}");
+            assert_ne!(keys.answered(Some(NotAsked), MouseKeyboard), KeysNow::Ask, "{state:?}");
+        }
+        // No answer from macOS is no state: the look is still due.
+        let mut keys = KeyboardAsk::default();
+        assert!(keys.method_changed(Some(OnlyMouse), MouseKeyboard));
+        assert_eq!(keys.answered(None, MouseKeyboard), KeysNow::Nothing);
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Ask);
+    }
+
+    #[test]
+    fn a_stored_keyboard_method_asks_with_the_first_page_that_takes_input() {
+        let fake = FakePermission::new(Some(NotAsked));
+        let mut keys = KeyboardAsk::default();
+        // The first pass of a service only learns the method.
+        assert!(!keys.method_changed(None, MouseKeyboard));
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+        // No page, and a Portal that looks: nothing is asked. A video takes no keys, on whatever engine.
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+        for engine in [EngineType::MpvPlayerLive, EngineType::CefSharpLive] {
+            assert!(!keys.page_starts(takes_keys(WallpaperType::Video, engine), MouseKeyboard));
+            assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+        }
+        assert!(!a_page_starts(&mut keys, OnlyMouse), "the method has no keyboard");
+        assert_eq!(read(&fake, &mut keys, OnlyMouse), KeysNow::Nothing);
+
+        assert!(a_page_starts(&mut keys, MouseKeyboard));
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Ask);
+        assert!(!a_page_starts(&mut keys, MouseKeyboard), "once for each run");
+        assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+        assert_eq!(fake.requests(), 0, "this type asks nobody itself");
+
+        // Which wallpapers take the keys: the Web and Url pages of the two web engines, no other.
+        let web = [EngineType::CefSharpLive, EngineType::WebViewLive];
+        for engine in web {
+            assert!(takes_keys(WallpaperType::Web, engine) && takes_keys(WallpaperType::Url, engine));
+            for kind in [
+                WallpaperType::Gif,
+                WallpaperType::Video,
+                WallpaperType::YouTube,
+                WallpaperType::Application,
+            ] {
+                assert!(!takes_keys(kind, engine), "{kind:?} {engine:?}");
+            }
+        }
+        assert!(!takes_keys(WallpaperType::Web, EngineType::MpvPlayerLive));
+    }
+
+    #[test]
+    fn an_allowed_keyboard_restarts_the_pages_that_want_keys() {
+        // Granted at the first reading: every renderer started with it.
+        let mut keys = KeyboardAsk::default();
+        for _ in 0..2 {
+            assert_eq!(keys.answered(Some(Granted), MouseKeyboard), KeysNow::Nothing);
+        }
+
+        for before in [NotAsked, Denied] {
+            let mut keys = KeyboardAsk::default();
+            assert_eq!(keys.answered(Some(before), MouseKeyboard), KeysNow::Nothing);
+            assert_eq!(
+                keys.answered(None, MouseKeyboard),
+                KeysNow::Nothing,
+                "no answer is no change"
+            );
+            assert_eq!(
+                keys.answered(Some(Granted), OnlyKeyboard),
+                KeysNow::Restart,
+                "{before:?}"
+            );
+            assert_eq!(keys.answered(Some(Granted), OnlyKeyboard), KeysNow::Nothing, "once");
+        }
+
+        // Without the keyboard in the method no page wants keys, also when it is turned on after.
+        for method in [OnlyMouse, Close] {
+            let mut keys = KeyboardAsk::default();
+            assert_eq!(keys.answered(Some(Denied), method), KeysNow::Nothing);
+            assert_eq!(keys.answered(Some(Granted), method), KeysNow::Nothing);
+            assert_eq!(keys.answered(Some(Granted), MouseKeyboard), KeysNow::Nothing);
+        }
+    }
+
+    #[test]
+    fn a_permission_given_later_restarts_the_pages_whoever_read_it() {
+        // The request ends without a yes: refused, or no answer in time, and macOS still says not asked.
+        for after_the_request in [Denied, NotAsked] {
+            let fake = FakePermission::new(Some(NotAsked));
+            let mut keys = KeyboardAsk::default();
+            assert!(a_page_starts(&mut keys, MouseKeyboard));
+            assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Ask);
+            fake.say(Some(after_the_request));
+            assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+
+            // A state granted later, read for ReadPermissions, for a new Portal or for the start of a page.
+            fake.say(Some(Granted));
+            assert_eq!(
+                read(&fake, &mut keys, MouseKeyboard),
+                KeysNow::Restart,
+                "{after_the_request:?}"
+            );
+            a_page_starts(&mut keys, MouseKeyboard);
+            assert_eq!(
+                read(&fake, &mut keys, MouseKeyboard),
+                KeysNow::Nothing,
+                "read once more"
+            );
+
+            // Refused in between and granted again.
+            fake.say(Some(Denied));
+            assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Nothing);
+            fake.say(Some(Granted));
+            assert!(!a_page_starts(&mut keys, MouseKeyboard), "asked once");
+            assert_eq!(read(&fake, &mut keys, MouseKeyboard), KeysNow::Restart);
+        }
+    }
+
+    /// The board of a service with a listening theme whose sound is refused.
+    fn refused_sound() -> PermissionBoard {
+        let mut board = PermissionBoard::default();
+        board.set_listening(true);
+        board.set_audio(Some(Denied));
+        board
+    }
+
+    #[test]
+    fn the_causes_of_input_and_focus_follow_their_states_in_the_order_of_the_table() {
+        let causes = |board: &PermissionBoard| board.causes().causes;
+        let keyboard = |state: Option<PermissionState>, method: InputType| {
+            let mut board = PermissionBoard::default();
+            board.set_keyboard(state, method);
+            causes(&board)
+        };
+        for method in [MouseKeyboard, OnlyKeyboard] {
+            assert_eq!(keyboard(Some(NotAsked), method), [InputMonitoringNotAsked]);
+            assert_eq!(keyboard(Some(Denied), method), [InputMonitoringDenied]);
+            assert!(keyboard(Some(Granted), method).is_empty());
+            assert!(keyboard(None, method).is_empty(), "not read yet");
+        }
+        for method in [OnlyMouse, Close] {
+            assert!(keyboard(Some(NotAsked), method).is_empty() && keyboard(Some(Denied), method).is_empty());
+        }
+
+        let accessibility = |state: Option<PermissionState>| {
+            let mut board = PermissionBoard::default();
+            board.set_accessibility(state);
+            causes(&board)
+        };
+        assert_eq!(accessibility(Some(Denied)), [AccessibilityMissing]);
+        assert_eq!(accessibility(Some(NotAsked)), [AccessibilityMissing]);
+        assert_eq!(accessibility(Some(Granted)), [AccessibilityGranted]);
+        assert!(accessibility(None).is_empty());
+
+        let reveal = |on: Option<bool>, method: InputType| {
+            let mut board = PermissionBoard::default();
+            board.set_reveal(on, method);
+            causes(&board)
+        };
+        for method in [MouseKeyboard, OnlyMouse] {
+            assert_eq!(reveal(Some(true), method), [RevealDesktop]);
+            assert!(reveal(Some(false), method).is_empty() && reveal(None, method).is_empty());
+        }
+        for method in [OnlyKeyboard, Close] {
+            assert!(reveal(Some(true), method).is_empty(), "{method:?}");
+        }
+
+        // Together, in the order of the table, and each one makes the view one that is told.
+        let mut board = refused_sound();
+        board.set_keyboard(Some(Denied), MouseKeyboard);
+        board.set_accessibility(Some(Denied));
+        board.set_reveal(Some(true), MouseKeyboard);
+        let all: [PermissionCause; 4] = [
+            SystemAudioDenied,
+            InputMonitoringDenied,
+            AccessibilityMissing,
+            RevealDesktop,
+        ];
+        assert_eq!(causes(&board), all);
+        board.set_keyboard(Some(NotAsked), MouseKeyboard);
+        board.set_accessibility(Some(Granted));
+        assert_eq!(
+            causes(&board),
+            [
+                SystemAudioDenied,
+                InputMonitoringNotAsked,
+                AccessibilityGranted,
+                RevealDesktop
+            ]
+        );
+        // A theme that ends takes the sound's cause alone: the others need no theme.
+        board.set_listening(false);
+        assert_eq!(
+            causes(&board),
+            [InputMonitoringNotAsked, AccessibilityGranted, RevealDesktop]
+        );
+        // The method changes and the causes follow without a new look.
+        board.set_keyboard(Some(NotAsked), OnlyMouse);
+        assert_eq!(causes(&board), [AccessibilityGranted, RevealDesktop]);
+        board.set_reveal(Some(true), OnlyKeyboard);
+        assert_eq!(causes(&board), [InputMonitoringNotAsked, AccessibilityGranted]);
+
+        // Any one of the three is a state the Portal is told from, without a theme.
+        let mut told = [
+            PermissionBoard::default(),
+            PermissionBoard::default(),
+            PermissionBoard::default(),
+        ];
+        told[0].set_keyboard(Some(Granted), OnlyMouse);
+        told[1].set_accessibility(Some(Denied));
+        told[2].set_reveal(Some(false), OnlyMouse);
+        assert!(told.iter().all(|board| board.view(true).is_some()));
+    }
+
+    #[test]
+    fn no_cause_exists_where_the_os_asks_nothing() {
+        // The service reads no state there: the board knows the method alone.
+        let mut board = PermissionBoard::default();
+        board.set_keyboard(None, MouseKeyboard);
+        board.set_reveal(None, MouseKeyboard);
+        board.set_accessibility(None);
+        assert_eq!(board.causes(), PermissionsView::default());
+        assert!(!board.told());
+        assert_eq!((board.view(false), board.view(true)), (None, None));
+        // And nothing is ever sent there, whatever the board holds.
+        board.set_keyboard(Some(Denied), MouseKeyboard);
+        board.set_accessibility(Some(Denied));
+        assert_eq!(board.view(false), None);
+        assert!(board.view(true).is_some());
+    }
 
     fn refused() -> PermissionsView {
         PermissionsView {

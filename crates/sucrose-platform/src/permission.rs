@@ -13,6 +13,9 @@ pub enum Permission {
     /// Reading the keys typed in other programs, for a web wallpaper played with the keyboard (macOS: Input
     /// Monitoring, D-11).
     InputMonitoring,
+    /// Asking another application which of its elements has the focus, for the exact answer to whether the desktop has
+    /// it (macOS: Accessibility, D-13).
+    Accessibility,
 }
 
 /// What the OS says about a [`Permission`].

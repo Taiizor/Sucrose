@@ -437,6 +437,10 @@ pub enum PortalRequest {
     /// active. A change comes back as [`PortalEvent::Permissions`]; without one there is no answer. Appended after
     /// [`PortalRequest::ApplyLockScreen`] (protocol 21).
     ReadPermissions,
+    /// The person pressed the button that asks for Accessibility (D-13), which gives the exact answer to whether the
+    /// desktop has the focus: the OS shows its question. Nothing else ever asks for it. A change comes back as
+    /// [`PortalEvent::Permissions`]. Appended after [`PortalRequest::ReadPermissions`] (protocol 22).
+    AskAccessibility,
 }
 
 /// What a [`PortalRequest::RestoreSettings`] reads.
@@ -665,6 +669,7 @@ impl PortalRequest {
             Self::GetLockScreen => "GetLockScreen",
             Self::ApplyLockScreen(..) => "ApplyLockScreen",
             Self::ReadPermissions => "ReadPermissions",
+            Self::AskAccessibility => "AskAccessibility",
         }
     }
 }
@@ -950,6 +955,17 @@ pub struct PermissionsView {
 pub enum PermissionCause {
     /// A running theme listens to the computer's sound and the person refused it: the theme gets silence.
     SystemAudioDenied,
+    /// The Interaction Method has the keyboard and nobody was asked for Input Monitoring yet (D-11). Appended after
+    /// [`PermissionCause::SystemAudioDenied`] (protocol 22), as the ones that follow.
+    InputMonitoringNotAsked,
+    /// The Interaction Method has the keyboard and Input Monitoring is refused: no page hears a key (D-11).
+    InputMonitoringDenied,
+    /// Accessibility is not given: whether the desktop has the focus is a close guess (D-13).
+    AccessibilityMissing,
+    /// Accessibility is given: the Finder itself says whether the desktop has the focus (D-13).
+    AccessibilityGranted,
+    /// The Interaction Method has the mouse and a click on the wallpaper moves the windows aside too (D-26).
+    RevealDesktop,
 }
 
 /// How a lock screen medium scales to the screen (Round F, DESK-10): the four modes of the dialog, in its order.
@@ -2670,13 +2686,26 @@ mod tests {
     }
 
     #[test]
-    fn the_portal_protocol_version_is_21_because_the_service_tells_what_macos_has_not_allowed() {
-        assert_eq!(PORTAL_PROTOCOL_VERSION, 21);
-        let request = PortalRequest::ReadPermissions;
-        let bytes = postcard::to_stdvec(&request).expect("encode");
-        assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
-        assert_eq!(request.kind(), "ReadPermissions");
-        for causes in [Vec::new(), vec![PermissionCause::SystemAudioDenied]] {
+    fn the_portal_protocol_version_is_22_because_input_and_focus_have_causes_and_the_portal_can_ask() {
+        assert_eq!(PORTAL_PROTOCOL_VERSION, 22);
+        for (request, kind) in [
+            (PortalRequest::ReadPermissions, "ReadPermissions"),
+            (PortalRequest::AskAccessibility, "AskAccessibility"),
+        ] {
+            let bytes = postcard::to_stdvec(&request).expect("encode");
+            assert_eq!(postcard::from_bytes::<PortalRequest>(&bytes).expect("decode"), request);
+            assert_eq!(request.kind(), kind);
+        }
+        let every = [
+            PermissionCause::SystemAudioDenied,
+            PermissionCause::InputMonitoringNotAsked,
+            PermissionCause::InputMonitoringDenied,
+            PermissionCause::AccessibilityMissing,
+            PermissionCause::AccessibilityGranted,
+            PermissionCause::RevealDesktop,
+        ];
+        let each = every.map(|cause| vec![cause]);
+        for causes in [Vec::new(), every.to_vec()].into_iter().chain(each) {
             let event = PortalEvent::Permissions(PermissionsView { causes });
             let bytes = postcard::to_stdvec(&event).expect("encode");
             assert_eq!(postcard::from_bytes::<PortalEvent>(&bytes).expect("decode"), event);
