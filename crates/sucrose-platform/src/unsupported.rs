@@ -143,6 +143,7 @@ pub(crate) fn show_error_box(_title: &str, _text: &str) -> bool {
 pub(crate) fn error_sound() {}
 
 /// The cursor position. Not available on this OS.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     None
 }
@@ -154,6 +155,7 @@ pub(crate) fn primary_button() -> MouseButton {
 
 /// Whether a press lands on the desktop. No desktop surface exists on this OS: always true, so nothing is kept from a
 /// page.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn press_lands_on_desktop(_at: (i32, i32)) -> bool {
     true
 }

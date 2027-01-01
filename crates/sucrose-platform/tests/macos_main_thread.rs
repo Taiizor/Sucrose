@@ -2189,11 +2189,15 @@ mod macos {
     /// middle of the main display and for its menu bar; what covers an image's screen then is not known, so both
     /// answers are expected.
     fn raw_input_checks(event_loop: &EventLoop) {
-        for (mouse, keyboard) in [(true, false), (true, true), (false, false)] {
-            event_loop
-                .register_raw_input(mouse, keyboard)
-                .unwrap_or_else(|error| panic!("raw input (mouse {mouse}, keyboard {keyboard}): {error}"));
-        }
+        event_loop
+            .register_raw_input(true, false)
+            .unwrap_or_else(|error| panic!("raw input, the mouse alone: {error}"));
+        event_loop
+            .register_raw_input(true, true)
+            .unwrap_or_else(|error| panic!("raw input, both devices: {error}"));
+        event_loop
+            .register_raw_input(false, false)
+            .unwrap_or_else(|error| panic!("raw input, none: {error}"));
         let monitors = sucrose_platform::current().monitors();
         let main = monitors.first().expect("a main display").rect;
         let across = main.left + (main.right - main.left) / 2;

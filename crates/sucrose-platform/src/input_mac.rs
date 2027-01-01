@@ -10,24 +10,32 @@ const LINE_PIXELS: f64 = 40.0;
 /// The pixel of the virtual screen ([`crate::RectPx`]) at `point`, a point of the screen as AppKit counts it: from the
 /// bottom-left corner of the main display, y upwards. `main_height` is that display's height in points and `factor` the
 /// one factor between points and pixels (`geometry::mac::virtual_factor`).
-pub(crate) fn pixel_of(_point: (f64, f64), _main_height: f64, _factor: f64) -> (i32, i32) {
-    (0, 0)
+pub(crate) fn pixel_of(point: (f64, f64), main_height: f64, factor: f64) -> (i32, i32) {
+    // `as` saturates, so an absurd value cannot wrap around.
+    let pixel = |points: f64| (points * factor).floor() as i32;
+    (pixel(point.0), pixel(main_height - point.1))
 }
 
 /// The inverse of [`pixel_of`]: the point of the screen in the middle of `pixel`, so that a pixel of the top or left
 /// edge of a display is a point of that display.
-pub(crate) fn point_of(_pixel: (i32, i32), _main_height: f64, _factor: f64) -> (f64, f64) {
-    (0.0, 0.0)
+pub(crate) fn point_of(pixel: (i32, i32), main_height: f64, factor: f64) -> (f64, f64) {
+    let middle = |pixel: i32| (f64::from(pixel) + 0.5) / factor;
+    (middle(pixel.0), main_height - middle(pixel.1))
 }
 
 /// The button of NSEvent's button number; `None` for one a page is not told.
-pub(crate) fn button_of(_number: isize) -> Option<MouseButton> {
-    None
+pub(crate) fn button_of(number: isize) -> Option<MouseButton> {
+    match number {
+        0 => Some(MouseButton::Left),
+        1 => Some(MouseButton::Right),
+        2 => Some(MouseButton::Middle),
+        _ => None,
+    }
 }
 
 /// The pixels of one scroll: `delta` itself when it is precise (a trackpad), else lines.
-pub(crate) fn wheel_pixels(_delta: f64, _precise: bool) -> f64 {
-    0.0
+pub(crate) fn wheel_pixels(delta: f64, precise: bool) -> f64 {
+    if precise { delta } else { delta * LINE_PIXELS }
 }
 
 /// What a trackpad's small steps leave over.
@@ -35,16 +43,30 @@ pub(crate) fn wheel_pixels(_delta: f64, _precise: bool) -> f64 {
 pub(crate) struct WheelRest(f64);
 
 impl WheelRest {
-    /// Adds `pixels` and takes the whole pixels there are now.
-    pub(crate) fn add(&mut self, _pixels: f64) -> i32 {
-        0
+    /// Adds `pixels` and takes the whole pixels there are now. What was left of the other direction is dropped.
+    pub(crate) fn add(&mut self, pixels: f64) -> i32 {
+        /// Less than this is the error of adding decimal fractions: ten steps of 0.3 are a hair under 3.
+        const NOTHING: f64 = 1e-6;
+        if !pixels.is_finite() {
+            return 0;
+        }
+        if pixels * self.0 < 0.0 {
+            self.0 = 0.0;
+        }
+        let sum = self.0 + pixels;
+        let whole = (sum + NOTHING.copysign(sum)).trunc();
+        self.0 = sum - whole;
+        if self.0.abs() < NOTHING {
+            self.0 = 0.0;
+        }
+        whole as i32
     }
 }
 
 /// One event of the monitors, as far as the page is told of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum MouseKind {
-    /// The pointer moved with no button down.
+    /// The pointer moved with no button down: one still held has been released without a word.
     Moved,
     /// The pointer moved with a button down.
     Dragged,
@@ -64,9 +86,36 @@ pub(crate) struct MouseReader {
 }
 
 impl MouseReader {
-    /// The events of one event of the monitors at the pixel `at`.
-    pub(crate) fn read(&mut self, _kind: MouseKind, _at: (i32, i32)) -> Vec<InputEvent> {
-        Vec::new()
+    /// The events of one event of the monitors at the pixel `at`. A move without a button releases what is still held
+    /// first, so that no page keeps a button pressed for ever.
+    pub(crate) fn read(&mut self, kind: MouseKind, (x, y): (i32, i32)) -> Vec<InputEvent> {
+        let button = |button, down| InputEvent::Button { button, down, x, y };
+        match kind {
+            MouseKind::Moved => {
+                let held = &mut self.held;
+                let mut events: Vec<InputEvent> = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+                    .into_iter()
+                    .filter(|&which| held.release(which))
+                    .map(|which| button(which, false))
+                    .collect();
+                events.push(InputEvent::MouseMove { x, y });
+                events
+            }
+            MouseKind::Dragged => vec![InputEvent::MouseMove { x, y }],
+            MouseKind::Down(which) => {
+                self.held.press(which);
+                vec![button(which, true)]
+            }
+            MouseKind::Up(which) => {
+                // Passed on also without its press, which was before the monitors: whoever holds the page decides.
+                self.held.release(which);
+                vec![button(which, false)]
+            }
+            MouseKind::Wheel { delta, precise } => match self.wheel.add(wheel_pixels(delta, precise)) {
+                0 => Vec::new(),
+                delta => vec![InputEvent::Wheel { delta, x, y }],
+            },
+        }
     }
 }
 
@@ -82,8 +131,12 @@ pub(crate) enum UnderPointer {
 }
 
 /// Whether a press goes to the desktop: to no window, or to one at the level of the desktop's icons or below.
-pub(crate) fn desktop_press(_under: UnderPointer, _icon_level: i32) -> bool {
-    false
+pub(crate) fn desktop_press(under: UnderPointer, icon_level: i32) -> bool {
+    match under {
+        UnderPointer::Nothing => true,
+        UnderPointer::Unknown => false,
+        UnderPointer::Level(level) => level <= icon_level,
+    }
 }
 
 #[cfg(test)]

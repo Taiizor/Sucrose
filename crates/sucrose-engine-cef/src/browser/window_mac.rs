@@ -8,6 +8,7 @@
 //! it the browser, alive.
 
 use std::{
+    cell::Cell,
     ffi::c_void,
     thread,
     time::{Duration, Instant},
@@ -19,7 +20,8 @@ use objc2::{
     rc::{Retained, autoreleasepool},
 };
 use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
-use objc2_foundation::{NSDate, NSRunLoop};
+use objc2_foundation::{NSDate, NSPoint, NSRunLoop};
+use sucrose_platform::input::{ClickCounter, HeldButtons, InputEvent, MouseButton};
 
 use super::{CefError, CefStart, SettingsPaths, utf8};
 use crate::loader::{self, Place};
@@ -243,13 +245,118 @@ pub(super) fn destroy(browser: &Browser) {
     });
 }
 
-/// No input reaches a page on macOS yet (Round D).
-#[derive(Debug, Default)]
-pub(super) struct Input {}
+/// CEF's name of a button, and the event flag that says it is held.
+fn cef_button(button: MouseButton) -> (MouseButtonType, u32) {
+    use cef::sys::cef_event_flags_t as Flags;
+    match button {
+        MouseButton::Left => (MouseButtonType::LEFT, Flags::EVENTFLAG_LEFT_MOUSE_BUTTON.0),
+        MouseButton::Right => (MouseButtonType::RIGHT, Flags::EVENTFLAG_RIGHT_MOUSE_BUTTON.0),
+        MouseButton::Middle => (MouseButtonType::MIDDLE, Flags::EVENTFLAG_MIDDLE_MOUSE_BUTTON.0),
+    }
+}
+
+/// The event flags of the buttons that are held.
+fn flags(held: HeldButtons) -> u32 {
+    [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+        .into_iter()
+        .zip(held.held())
+        .filter(|&(_, down)| down)
+        .fold(0, |flags, (button, _)| flags | cef_button(button).1)
+}
+
+/// The pixel `at` of the virtual screen as CEF counts in `view`: points from its top-left corner. The view knows where it
+/// is, so a 2x display beside a 1x one and one display's part of a Span need no arithmetic of their own. `None` for a
+/// view in no window.
+fn place_in(view: &NSView, at: (i32, i32)) -> Option<(i32, i32)> {
+    let window = view.window()?;
+    let (x, y) = sucrose_platform::macos::screen_point(at);
+    let point = view.convertPoint_fromView(window.convertPointFromScreen(NSPoint::new(x, y)), None);
+    let bounds = view.bounds();
+    let down = if view.isFlipped() {
+        point.y - bounds.origin.y
+    } else {
+        bounds.origin.y + bounds.size.height - point.y
+    };
+    // `as` saturates.
+    Some(((point.x - bounds.origin.x).floor() as i32, down.floor() as i32))
+}
+
+/// The forwarded input of a page: real events of Chromium through the browser host, which reach the page's widget without
+/// the window taking part (the wallpaper's window lets the mouse through and never has the keyboard).
+#[derive(Debug)]
+pub(super) struct Input {
+    /// The buttons the page was told are down.
+    held: Cell<HeldButtons>,
+    clicks: Cell<ClickCounter>,
+    /// The click count of each button's latest press (left, right, middle), which its release repeats.
+    counts: Cell<[u8; 3]>,
+    /// The clock of the click count.
+    since: Instant,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            held: Cell::default(),
+            clicks: Cell::default(),
+            counts: Cell::default(),
+            since: Instant::now(),
+        }
+    }
+}
 
 impl Input {
-    /// Always `false`: the message is a Windows one and nothing here takes it.
-    pub(super) fn post(&self, _browser: &Browser, _message: u32, _wparam: usize, _lparam: isize) -> bool {
-        false
+    /// Tells the page of one mouse event. Keys and the focus click are not passed on yet.
+    pub(super) fn send(&self, browser: &Browser, event: &InputEvent) {
+        let Some(at) = event.position() else {
+            return;
+        };
+        pooled(|| {
+            let Some(host) = browser.host() else {
+                return;
+            };
+            let Some((x, y)) = browser_view(browser).and_then(|view| place_in(&view, at)) else {
+                // Never the event's place or button (T-04-45).
+                tracing::debug!("the browser view is in no window, an input event is dropped");
+                return;
+            };
+            let mouse = |held| MouseEvent {
+                x,
+                y,
+                modifiers: flags(held),
+            };
+            let mut held = self.held.get();
+            match *event {
+                InputEvent::MouseMove { .. } => host.send_mouse_move_event(Some(&mouse(held)), 0),
+                InputEvent::Button { button, down: true, .. } => {
+                    held.press(button);
+                    let mut clicks = self.clicks.get();
+                    let count = clicks.press(
+                        button,
+                        (x, y),
+                        self.since.elapsed().as_secs_f64(),
+                        sucrose_platform::macos::double_click_interval(),
+                    );
+                    self.clicks.set(clicks);
+                    let mut counts = self.counts.get();
+                    counts[button as usize] = count;
+                    self.counts.set(counts);
+                    host.send_mouse_click_event(Some(&mouse(held)), cef_button(button).0, 0, i32::from(count));
+                }
+                InputEvent::Button {
+                    button, down: false, ..
+                } => {
+                    // A release of a button the page does not hold is dropped.
+                    if held.release(button) {
+                        let count = self.counts.get()[button as usize];
+                        host.send_mouse_click_event(Some(&mouse(held)), cef_button(button).0, 1, i32::from(count));
+                    }
+                }
+                // Whole pixels already; 40 of them are one tick of Chromium's wheel.
+                InputEvent::Wheel { delta, .. } => host.send_mouse_wheel_event(Some(&mouse(held)), 0, delta),
+                InputEvent::Key { .. } | InputEvent::FocusClick => {}
+            }
+            self.held.set(held);
+        });
     }
 }

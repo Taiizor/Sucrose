@@ -2,8 +2,8 @@
 //! monitors, the window in front, the desktop surface with the held frame of a Heavy pause, the power assertion of Stay
 //! Awake, the activity of a playing wallpaper, the GPUs, the language, addresses, known folders, device name and clock
 //! (shell.rs), the save panel, the thumbnail of a file, Finder's desktop icons, the desktop picture, the menu bar icon
-//! and start at login, which processes have sound (audio.rs), and what macOS says of a permission and its question
-//! (permission.rs); the rest is still unsupported.rs.
+//! and start at login, which processes have sound (audio.rs), what macOS says of a permission and its question
+//! (permission.rs) and the mouse a web wallpaper is played with (input.rs); the rest is still unsupported.rs.
 
 mod activity;
 mod application;
@@ -15,6 +15,7 @@ mod event_loop;
 mod foreground;
 mod gpu;
 mod hold;
+mod input;
 mod login_item;
 mod observers;
 mod os_wallpaper;
@@ -44,16 +45,17 @@ use crate::{
 
 pub use crate::unsupported::{AppProcess, RendererJob};
 pub(crate) use crate::unsupported::{
-    allow_set_foreground, current_session_id, cursor_position, error_sound, init_dpi_awareness, legacy_entry,
-    press_lands_on_desktop, primary_button, program_files_dir, provider_registered, read_current_picture,
-    receive_medium, refresh_desktop, run_verb, serve_medium, set_lock_picture, show_error_box, userinit_value,
-    windows_ubr,
+    allow_set_foreground, current_session_id, error_sound, init_dpi_awareness, legacy_entry, primary_button,
+    program_files_dir, provider_registered, read_current_picture, receive_medium, refresh_desktop, run_verb,
+    serve_medium, set_lock_picture, show_error_box, userinit_value, windows_ubr,
 };
 pub use activity::playing_activity;
 pub(crate) use audio::{core_audio_on_own_thread, own_sound_processes, sounds};
 pub use display::{WindowEntry, window_server_windows};
 pub use event_loop::{EventLoop, LoopProxy, LoopTimers};
 pub use foreground::foreground_description;
+pub(crate) use input::{cursor_position, press_lands_on_desktop};
+pub use input::{double_click_interval, screen_point};
 pub(crate) use login_item::{
     autostart_state, disable_autostart, enable_autostart, repair_autostart, replace_item_with_file, take_new_login_item,
 };
@@ -119,6 +121,12 @@ impl Platform for Current {
 
     fn foreground_window(&self) -> Option<ForegroundWindow> {
         foreground::foreground_window()
+    }
+
+    // No window in front is the desktop: Finder in front without a window (06-CONTEXT D-13).
+    fn desktop_in_front(&self) -> bool {
+        let front = self.foreground_window().map(|window| window.class_name);
+        crate::input::desktop_in_front(front.as_deref(), true)
     }
 
     fn session_snapshot(&self) -> Option<SessionSnapshot> {

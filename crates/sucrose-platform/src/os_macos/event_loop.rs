@@ -42,6 +42,7 @@ use objc2_foundation::NSPoint;
 
 use super::{
     application,
+    input::{self, MouseMonitors},
     observers::{Center, Observer},
     session::{self, LoopSignals},
 };
@@ -260,6 +261,8 @@ pub struct EventLoop {
     _power_off: Observer,
     /// Set by [`EventLoop::quit_on_termination`].
     termination: Option<Termination>,
+    /// Set by [`EventLoop::register_raw_input`].
+    mouse: RefCell<Option<MouseMonitors>>,
 }
 
 impl EventLoop {
@@ -300,13 +303,17 @@ impl EventLoop {
         Ok(Self {
             app,
             _delegate: delegate,
-            _display_changes: Observer::new(Center::Default, screens, || deliver(LoopEvent::DisplayChanged)),
+            _display_changes: Observer::new(Center::Default, screens, || {
+                input::forget_space();
+                deliver(LoopEvent::DisplayChanged);
+            }),
             // AppKit can ask applicationShouldTerminate: right after it posts this, in the same call, so the notice is
             // taken inside the post and not left to a queue.
             _power_off: Observer::on_posting_thread(Center::Workspace, power_off, || {
                 *power_off_notice() = Some(Instant::now());
             }),
             termination: None,
+            mouse: RefCell::new(None),
         })
     }
 
@@ -332,9 +339,26 @@ impl EventLoop {
         LoopSignals
     }
 
-    /// Always fails: nothing delivers raw input on macOS yet.
-    pub fn register_raw_input(&self, _mouse: bool, _keyboard: bool) -> Result<(), PlatformError> {
-        Err(PlatformError::Unsupported("raw input"))
+    /// Reads the mouse for as long as the loop lives: what goes to other programs arrives as [`LoopEvent::Input`], with
+    /// no permission (a global monitor of NSEvent). With `mouse` false there is no monitor, and a later call replaces what
+    /// an earlier one made. Keys are not read yet.
+    ///
+    /// # Errors
+    /// [`PlatformError::Failed`] when macOS gives no monitor.
+    pub fn register_raw_input(&self, mouse: bool, keyboard: bool) -> Result<(), PlatformError> {
+        // The old monitor goes first, so that no event is heard twice.
+        drop(self.mouse.take());
+        if mouse {
+            let monitors = MouseMonitors::new().ok_or_else(|| PlatformError::Failed {
+                context: "raw input",
+                message: "macOS gave no mouse monitor".to_owned(),
+            })?;
+            self.mouse.replace(Some(monitors));
+        }
+        if keyboard {
+            tracing::info!("keys are not read on macOS yet, the page gets no keyboard");
+        }
+        Ok(())
     }
 
     /// A handle that wakes or stops this loop from any thread, also before [`EventLoop::run`].

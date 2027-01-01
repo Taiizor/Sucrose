@@ -2,7 +2,8 @@
 //! Win32 messages they become and the filters that decide whether one is forwarded at all (WAPI-07, engines.md section 5).
 //!
 //! Nothing here touches the OS, so it is built and tested on every platform. The Windows side (RawInput registration and
-//! decoding) lives in `os_windows/raw_input.rs` and only produces [`InputEvent`]s.
+//! decoding) lives in `os_windows/raw_input.rs`, that of macOS (the global monitors of NSEvent) in `os_macos/input.rs`
+//! and `input_mac.rs`; both only produce [`InputEvent`]s.
 
 use std::time::Duration;
 
@@ -78,9 +79,10 @@ pub enum InputEvent {
         /// Cursor y on the virtual screen.
         y: i32,
     },
-    /// The wheel turned; `delta` is the raw amount (120 per notch, positive away from the user).
+    /// The wheel turned; `delta` is the amount in the unit of the OS, positive away from the user: 120 per notch on
+    /// Windows, whole pixels on macOS, where a line of a wheel counts 40.
     Wheel {
-        /// The raw wheel amount.
+        /// The wheel amount.
         delta: i32,
         /// Cursor x on the virtual screen.
         x: i32,
@@ -525,71 +527,152 @@ impl KeyboardBack {
 }
 
 /// Which mouse buttons are down, as far as the presses and releases seen so far say. Nothing asks the OS for the buttons
-/// of the moment, which can be past the event in hand (D-65 (9)).
+/// of the moment, which can be past the event in hand (06-CONTEXT D-65 (9)).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct HeldButtons([bool; 3]);
 
 impl HeldButtons {
     /// Notes a press of `button`.
-    pub fn press(&mut self, _button: MouseButton) {}
+    pub fn press(&mut self, button: MouseButton) {
+        self.0[button_slot(button)] = true;
+    }
 
     /// Notes the release of `button`; `false` when it was not held.
-    pub fn release(&mut self, _button: MouseButton) -> bool {
-        false
+    pub fn release(&mut self, button: MouseButton) -> bool {
+        std::mem::take(&mut self.0[button_slot(button)])
     }
 
     /// Whether the left, the right and the middle button are held.
     #[must_use]
     pub fn held(&self) -> [bool; 3] {
-        [false; 3]
+        self.0
     }
 }
 
-/// Counts the presses of a double or triple click for an OS whose events do not carry the count to the engine.
+/// How far apart, in each direction, the presses of a double click may be, in the unit of their places (points of the
+/// page on macOS).
+const CLICK_DISTANCE: u32 = 4;
+
+/// Counts the presses of a double or triple click, for an engine that has to tell its page the count itself (macOS).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
-pub struct ClickCounter;
+pub struct ClickCounter {
+    last: Option<Click>,
+}
+
+/// The latest press [`ClickCounter`] counted.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Click {
+    button: MouseButton,
+    at: (i32, i32),
+    seconds: f64,
+    count: u8,
+}
 
 impl ClickCounter {
-    /// The click count of a press of `button` at `at`, `seconds` on a clock that never goes back.
-    pub fn press(&mut self, _button: MouseButton, _at: (i32, i32), _seconds: f64, _interval: f64) -> u8 {
-        0
+    /// The click count of a press of `button` at `at`, at `seconds` of a clock that never goes back: one more than the
+    /// count of the press before it when that one was of the same button, at most 4 units away and at most `interval`
+    /// seconds earlier, else 1.
+    pub fn press(&mut self, button: MouseButton, at: (i32, i32), seconds: f64, interval: f64) -> u8 {
+        let near = |a: i32, b: i32| a.abs_diff(b) <= CLICK_DISTANCE;
+        let count = match self.last {
+            Some(last)
+                if last.button == button
+                    && near(last.at.0, at.0)
+                    && near(last.at.1, at.1)
+                    && seconds - last.seconds <= interval =>
+            {
+                last.count.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.last = Some(Click {
+            button,
+            at,
+            seconds,
+            count,
+        });
+        count
     }
 }
 
-/// The releases a page was not told.
+/// The releases a page was not told (06-CONTEXT D-65 (9)). A button pressed over the display and released elsewhere
+/// would stay pressed in the page for ever: macOS owes the page that release, and gives it with the next event that is
+/// posted. Windows and Linux drop it, as the legacy app does.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LateReleases {
     on: bool,
+    /// The buttons whose press was posted and whose release has not come.
+    posted: HeldButtons,
+    /// The buttons whose release came and was not posted.
+    owed: HeldButtons,
 }
 
 impl LateReleases {
     /// Gives the late releases when `on`, else never one.
     #[must_use]
-    pub fn new(_on: bool) -> Self {
-        Self { on: false }
+    pub fn new(on: bool) -> Self {
+        Self { on, ..Self::default() }
     }
 
-    /// The releases as this OS owes them.
+    /// The releases as this OS owes them: on for macOS only.
     #[must_use]
     pub fn for_this_os() -> Self {
-        Self::new(false)
+        Self::new(cfg!(target_os = "macos"))
     }
 
-    /// The releases that go to the page before `event`.
-    pub fn due(&mut self, _event: &InputEvent, _posted: bool) -> Vec<InputEvent> {
-        Vec::new()
+    /// Notes `event`, which the renderer posts or does not (`posted`), and gives the releases that go to the page before
+    /// it: those owed, at the place of a posted move, wheel or press. Every event is to be told here.
+    pub fn due(&mut self, event: &InputEvent, posted: bool) -> Vec<InputEvent> {
+        if !self.on {
+            return Vec::new();
+        }
+        if let InputEvent::Button {
+            button, down: false, ..
+        } = *event
+        {
+            let held = self.posted.release(button);
+            if posted {
+                self.owed.release(button);
+            } else if held {
+                self.owed.press(button);
+            }
+            return Vec::new();
+        }
+        let Some((x, y)) = event.position().filter(|_| posted) else {
+            return Vec::new();
+        };
+        let releases = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
+            .into_iter()
+            .filter(|&button| self.owed.release(button))
+            .map(|button| InputEvent::Button {
+                button,
+                down: false,
+                x,
+                y,
+            })
+            .collect();
+        if let InputEvent::Button { button, down: true, .. } = *event {
+            self.posted.press(button);
+        }
+        releases
     }
 }
 
-/// Whether the desktop is in front.
+/// Whether the desktop is in front, for `InputDesktop`: `foreground` is the class of the foreground window, `None` where
+/// there is none, which is the desktop where `none_is_desktop` (macOS).
 #[must_use]
-pub fn desktop_in_front(_foreground: Option<&str>, _none_is_desktop: bool) -> bool {
-    false
+pub fn desktop_in_front(foreground: Option<&str>, none_is_desktop: bool) -> bool {
+    foreground.map_or(none_is_desktop, is_desktop_class)
 }
 
-/// The Windows messages of one input event.
-pub fn legacy_messages(_event: &InputEvent, _origin: (i32, i32)) -> impl Iterator<Item = (u32, usize, isize)> {
-    std::iter::empty()
+/// The Windows messages of one input event, in their order, with a mouse position relative to `origin`: a mouse or key
+/// message, or the two of the focus click. None for the wheel, which goes to the browser itself.
+pub fn legacy_messages(event: &InputEvent, origin: (i32, i32)) -> impl Iterator<Item = (u32, usize, isize)> {
+    let messages = match event {
+        InputEvent::FocusClick => focus_click_messages().map(Some),
+        _ => [mouse_message(event, origin).or_else(|| key_message(event)), None],
+    };
+    messages.into_iter().flatten()
 }
 
 #[cfg(test)]

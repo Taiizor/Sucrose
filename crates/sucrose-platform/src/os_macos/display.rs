@@ -190,7 +190,7 @@ pub struct WindowEntry {
 /// The windows of the process `owner_pid`, on screen or not. Numbers, levels and bounds need no permission.
 pub fn window_server_windows(owner_pid: u32) -> Vec<WindowEntry> {
     autoreleasepool(|_| {
-        let mut windows = window_list(CGWindowListOption::OptionAll, window_entry);
+        let mut windows = window_list(CGWindowListOption::OptionAll, kCGNullWindowID, window_entry);
         windows.retain(|window| window.owner_pid == owner_pid);
         windows
     })
@@ -200,13 +200,22 @@ pub fn window_server_windows(owner_pid: u32) -> Vec<WindowEntry> {
 /// level, its bounds and its opacity, and nothing else (T-06-34). Needs no permission.
 pub(super) fn on_screen_windows() -> Vec<Listed> {
     let options = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    window_list(options, listed)
+    window_list(options, kCGNullWindowID, listed)
+}
+
+/// The level of the window `number`, from the window server's description of that one window; `None` when it gives
+/// none. Unlike [`on_screen_windows`] this also answers for the desktop's own windows. Needs no permission.
+pub(super) fn window_level(number: u32) -> Option<i32> {
+    window_list(CGWindowListOption::OptionIncludingWindow, number, window_entry)
+        .into_iter()
+        .find(|window| window.number == number)
+        .map(|window| window.layer)
 }
 
 /// What `read` makes of each window description of the window server's list, in the list's order; a window it makes
-/// nothing of is left out.
-fn window_list<T>(option: CGWindowListOption, read: fn(&CFDictionary) -> Option<T>) -> Vec<T> {
-    let Some(list) = CGWindowListCopyWindowInfo(option, kCGNullWindowID) else {
+/// nothing of is left out. `window` is the one `option` is about, `kCGNullWindowID` for none.
+fn window_list<T>(option: CGWindowListOption, window: u32, read: fn(&CFDictionary) -> Option<T>) -> Vec<T> {
+    let Some(list) = CGWindowListCopyWindowInfo(option, window) else {
         return Vec::new();
     };
     // SAFETY: the list holds Core Foundation objects; the type of each one is checked before it is used.

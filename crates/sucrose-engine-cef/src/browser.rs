@@ -22,6 +22,7 @@ use sucrose_engine_web::{
     pages,
     profile::ProfileLease,
 };
+use sucrose_platform::input::InputEvent;
 
 #[cfg(all(windows, has_cef))]
 #[path = "browser/window_win.rs"]
@@ -600,7 +601,7 @@ mod imp {
 
     use super::{
         Answers, CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, DocumentStart, FocusRequest, Freeze,
-        IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, KeyAction, LoadedCallback, PageCallsCallback,
+        IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, InputEvent, KeyAction, LoadedCallback, PageCallsCallback,
         ProfileLease, Pump, PumpGuard, Repainted, SCRIPT_TIMEOUT, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH,
         close_step, do_close_answer, document_script, key_action, set_focus_answer, settings_values, utf8, wait_until,
         window,
@@ -1584,15 +1585,33 @@ mod imp {
             window::resize(&self.browser, rect)
         }
 
-        /// Posts one legacy input message to the page; `false` when nothing took it (on macOS always, so far).
-        pub fn post_to_widget(&self, message: u32, wparam: usize, lparam: isize) -> bool {
-            self.input.post(&self.browser, message, wparam, lparam)
-        }
-
-        /// Turns the mouse wheel by `delta` (120 per notch) at `(x, y)` of the page, through the browser host.
-        pub fn send_mouse_wheel(&self, x: i32, y: i32, delta: i32) {
-            if let Some(host) = self.browser.host() {
-                host.send_mouse_wheel_event(Some(&MouseEvent { x, y, modifiers: 0 }), 0, delta);
+        /// Hands one input event to the page. On Windows the legacy messages go to Chromium's widget window, with
+        /// positions relative to `origin` (the left and top of the wallpaper on the virtual screen), and the wheel through
+        /// the browser host, as in the legacy CefSharp engine. On macOS the mouse goes through the browser host, placed by
+        /// the browser's own view; keys are not passed on there yet.
+        pub fn send_input(&self, event: &InputEvent, origin: (i32, i32)) {
+            #[cfg(windows)]
+            {
+                if let InputEvent::Wheel { delta, x, y } = *event {
+                    if let Some(host) = self.browser.host() {
+                        let at = MouseEvent {
+                            x: x.saturating_sub(origin.0),
+                            y: y.saturating_sub(origin.1),
+                            modifiers: 0,
+                        };
+                        host.send_mouse_wheel_event(Some(&at), 0, delta);
+                    }
+                    return;
+                }
+                for (message, wparam, lparam) in sucrose_platform::input::legacy_messages(event, origin) {
+                    self.input.post(&self.browser, message, wparam, lparam);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                // The view knows where it is.
+                let _ = origin;
+                self.input.send(&self.browser, event);
             }
         }
 
@@ -2053,7 +2072,7 @@ mod imp {
 /// [`CefError::Unsupported`].
 #[cfg(not(has_cef))]
 mod imp {
-    use super::{CefError, CefStart, Freeze, MAX_PUMP_DELAY_MS, Repainted};
+    use super::{CefError, CefStart, Freeze, InputEvent, MAX_PUMP_DELAY_MS, Repainted};
 
     /// Placeholder: no CEF host on this target.
     #[derive(Debug)]
@@ -2082,12 +2101,7 @@ mod imp {
         pub fn set_audio_muted(&self, _muted: bool) {}
 
         /// Does nothing: there is no browser.
-        pub fn send_mouse_wheel(&self, _x: i32, _y: i32, _delta: i32) {}
-
-        /// Does nothing: there is no browser window.
-        pub fn post_to_widget(&self, _message: u32, _wparam: usize, _lparam: isize) -> bool {
-            false
-        }
+        pub fn send_input(&self, _event: &InputEvent, _origin: (i32, i32)) {}
 
         /// Does nothing.
         pub fn set_page_volume(&self, _level: u8) -> bool {

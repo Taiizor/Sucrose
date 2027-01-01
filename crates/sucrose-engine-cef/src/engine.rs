@@ -32,10 +32,7 @@ use sucrose_engine_web::{
     profile::{self, ProfileKind, ProfileLease},
 };
 use sucrose_ipc::protocol::{Assignment, PlaybackSettings, WebOptions};
-use sucrose_platform::{
-    LoopTimers,
-    input::{InputEvent, focus_click_messages, key_message, mouse_message},
-};
+use sucrose_platform::{LoopTimers, input::InputEvent};
 
 use crate::browser::{CefError, CefHost, CefStart, Freeze, Repainted};
 
@@ -712,28 +709,9 @@ impl CefPump {
         self.host.execute_script(&call.script);
     }
 
-    /// Hands one input event to the page: the legacy message to the Chromium widget, positions relative to the
-    /// surface.
+    /// Hands one input event to the page, as this OS does it ([`CefHost::send_input`]).
     fn post_input(&mut self, event: &InputEvent) {
-        match *event {
-            // The wheel goes through the browser host, as in the legacy CefSharp engine.
-            InputEvent::Wheel { delta, x, y } => {
-                self.host
-                    .send_mouse_wheel(x.saturating_sub(self.origin.0), y.saturating_sub(self.origin.1), delta);
-            }
-            InputEvent::FocusClick => {
-                for (message, wparam, lparam) in focus_click_messages() {
-                    self.host.post_to_widget(message, wparam, lparam);
-                }
-            }
-            _ => {
-                if let Some((message, wparam, lparam)) =
-                    mouse_message(event, self.origin).or_else(|| key_message(event))
-                {
-                    self.host.post_to_widget(message, wparam, lparam);
-                }
-            }
-        }
+        self.host.send_input(event, self.origin);
     }
 
     /// Runs the templates with the newest data in the page: the non-data keys again and each data key that has a snapshot.

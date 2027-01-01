@@ -88,7 +88,10 @@ pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, Loo
 /// the desktop surface and what the read of the window in front sees.
 #[cfg(target_os = "macos")]
 pub mod macos {
-    pub use crate::imp::{WindowEntry, foreground_description, playing_activity, surface_level, window_server_windows};
+    pub use crate::imp::{
+        WindowEntry, double_click_interval, foreground_description, playing_activity, screen_point, surface_level,
+        window_server_windows,
+    };
 }
 pub use local_time::{LocalStamp, local_date_time, local_stamp};
 pub use permission::{Permission, PermissionState};
@@ -331,7 +334,8 @@ pub enum LoopEvent {
     ShellRestarted,
     /// The timer with this id (see [`LoopTimers::set`]) fired.
     Timer(u32),
-    /// A raw mouse or keyboard event arrived on the loop's window (see [`EventLoop::register_raw_input`]).
+    /// A raw mouse or keyboard event arrived on the loop's window, on macOS a mouse event another program got (see
+    /// [`EventLoop::register_raw_input`]).
     Input(input::InputEvent),
     /// The OS reported a change of this user's session (lock, user switch, log off, remote connection), see
     /// [`LoopSignals::watch_session`].
@@ -890,7 +894,7 @@ pub fn device_names() -> DeviceNames {
     imp::device_names()
 }
 
-/// The cursor position in physical pixels on the virtual screen, or `None` where the OS cannot tell (another OS, a locked
+/// The cursor position in pixels of the virtual screen ([`RectPx`]), or `None` where the OS cannot tell (Linux, a locked
 /// session).
 #[must_use]
 pub fn cursor_position() -> Option<(i32, i32)> {
@@ -904,9 +908,10 @@ pub fn primary_button() -> input::MouseButton {
     imp::primary_button()
 }
 
-/// Whether the window under the cursor at `at` (physical pixels on the virtual screen) belongs to the desktop: its root
-/// window is the shell's `Progman` or `WorkerW` (see [`input::PressGate`], `InputDesktop`). True where the OS has no
-/// desktop surface, so nothing is kept from a page there.
+/// Whether the window under the cursor at `at` (pixels of the virtual screen) belongs to the desktop (see
+/// [`input::PressGate`], `InputDesktop`): on Windows its root window is the shell's `Progman` or `WorkerW`; on macOS the
+/// window that would get the press is none, or lies at the level of the desktop's icons or below (main thread only, else
+/// false). True where the OS has no desktop surface, so nothing is kept from a page there.
 #[must_use]
 pub fn press_lands_on_desktop(at: (i32, i32)) -> bool {
     imp::press_lands_on_desktop(at)
@@ -995,6 +1000,13 @@ pub trait Platform: Send + Sync {
     /// The window the user is working in, or `None` where the OS cannot tell or there is none.
     fn foreground_window(&self) -> Option<ForegroundWindow> {
         None
+    }
+
+    /// Whether the desktop is in front, for `InputDesktop`: the window in front is one of the shell's desktop windows
+    /// (Windows), or there is no window in front (macOS).
+    fn desktop_in_front(&self) -> bool {
+        let front = self.foreground_window().map(|window| window.class_name);
+        input::desktop_in_front(front.as_deref(), false)
     }
 
     /// The state of this user's session now, or `None` where the OS cannot tell ([`Capabilities::performance_signals`]

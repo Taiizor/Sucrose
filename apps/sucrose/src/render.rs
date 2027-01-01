@@ -31,8 +31,8 @@ use sucrose_ipc::{
 use sucrose_platform::{
     DesktopSurface, DpiAwareness, EventLoop, Flow, LoopEnd, LoopEvent, LoopProxy, PlacementVerdict, Platform, RectPx,
     input::{
-        InputEvent, InputFilter, KeyboardBack, PressGate, SHELL_PRESS_LIMIT, ShellPress, cursor_inside, devices,
-        held_press, is_desktop_class, should_forward, should_post,
+        InputEvent, InputFilter, KeyboardBack, LateReleases, PressGate, SHELL_PRESS_LIMIT, ShellPress, cursor_inside,
+        devices, held_press, should_forward, should_post,
     },
     monotonic_ns,
 };
@@ -555,6 +555,8 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
     // With InputDesktop on, keeps a click that another window (the taskbar, Start, a menu, a program) receives from the
     // page (D14, debug session taskbar-click-reaches-page).
     let mut press_gate = PressGate::new(input_filter.desktop_only);
+    // macOS: a release that ended off the wallpaper's display goes to the page with the next event (06-CONTEXT D-65 (9)).
+    let mut late_releases = LateReleases::for_this_os();
     // A wake means a new rectangle or, for an engine with a pump, queued commands: the surface is moved here because
     // only this thread may touch it, and the pump is the only thing that calls an engine bound to this thread. The
     // loop ends when the reader thread asks for it, or when Windows destroys the surface (the surface posts the quit
@@ -619,6 +621,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
                         on_desktop
                     });
                 let posted = forwarded && should_post(&event, has_focus);
+                for release in late_releases.due(&event, posted) {
+                    engine.forward_input(&release);
+                }
                 let mut shell_press = None;
                 if posted {
                     if focus_click_due && matches!(event, InputEvent::Key { .. }) {
@@ -717,7 +722,7 @@ fn log_shell_press(press: ShellPress) {
 /// How long the answer to "is the desktop in front" is kept, as in the legacy app (it re-checks every second).
 const DESKTOP_RECHECK: Duration = Duration::from_secs(1);
 
-/// Whether the desktop is the foreground window, for `InputDesktop`. A lookup reads the foreground window's class, so
+/// Whether the desktop is in front, for `InputDesktop`. A lookup reads the foreground window, so
 /// the answer is kept for [`DESKTOP_RECHECK`] instead of being asked for every mouse movement.
 struct DesktopFocus {
     platform: Box<dyn Platform>,
@@ -738,10 +743,7 @@ impl DesktopFocus {
         {
             return answer;
         }
-        let answer = self
-            .platform
-            .foreground_window()
-            .is_some_and(|window| is_desktop_class(&window.class_name));
+        let answer = self.platform.desktop_in_front();
         self.last = Some((Instant::now(), answer));
         answer
     }
