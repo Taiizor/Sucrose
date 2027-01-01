@@ -1743,7 +1743,9 @@ document.title = 'ready';
         let from = so_far();
         button(MouseButton::Left, false, after_drag);
         settle(QUIET);
-        let late = heard(&web_view).split_off(from);
+        let mut late = heard(&web_view).split_off(from);
+        // WebKit may move an active page's pointer itself after a layout, which says nothing about the release.
+        late.retain(|event| event.kind != "mousemove");
         assert!(late.is_empty(), "a second release arrived: {late:?}");
 
         // The middle button, whose events macOS makes another way.
