@@ -1821,7 +1821,7 @@ fn picture_the_portal(app: &mut AppUnderTest, library: &str, general: Option<&st
         thread::sleep(Duration::from_secs(3));
         scroll_to_the_end(app, portal, "General");
         app.screenshot(general);
-        check_another_page(app, library, general);
+        check_another_page(app, library, general, 0.02);
     }
     app.end_portal();
 }
@@ -1846,15 +1846,15 @@ fn scroll_to_the_end(app: &mut AppUnderTest, portal: u32, page: &str) {
 }
 
 /// A Portal that stayed where it was gives the same page twice, and nothing but the pictures tells: records a failure
-/// unless the middle of the picture `after` differs from that of `before`.
-fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str) {
+/// unless at least the share `least` of the middle of the picture `after` differs from that of `before`.
+fn check_another_page(app: &mut AppUnderTest, before: &str, after: &str, least: f64) {
     let Some(folder) = app.evidence.clone() else {
         return;
     };
     match picture_change(&folder.join(before), &folder.join(after)) {
         Ok(changed) => {
             println!("macos app: from {before} to {after} {changed:.3} of the middle changed");
-            app.check(changed >= 0.02, || {
+            app.check(changed >= least, || {
                 format!("{after} shows the page of {before}: {changed:.4} changed")
             });
         }
@@ -2081,7 +2081,9 @@ fn input_lines(app: &mut AppUnderTest) -> String {
 }
 
 /// One connection of a Portal: waits for the view of the permissions with the causes `wanted`, asks for a new look with
-/// nothing changed and returns the views the service sends in the 5 s after that.
+/// nothing changed and returns the views the service sends in the 5 s after that. Then it asks for the lock screen,
+/// which the service answers at once: every event it sent before arrives before that answer, so nothing here waits for
+/// an event that may never come.
 fn look_again(endpoint: &str, wanted: &[PermissionCause]) -> Result<Vec<PermissionsView>, String> {
     let failed = |error: &dyn std::fmt::Display| error.to_string();
     let mut connection = connect(endpoint).map_err(|error| failed(&error))?;
@@ -2095,26 +2097,27 @@ fn look_again(endpoint: &str, wanted: &[PermissionCause]) -> Result<Vec<Permissi
         PortalEvent::Welcome { .. } => {}
         _ => return Err("the hello was not answered with a Welcome".to_owned()),
     }
-    // A connected Portal is told the memory about once a second, so each read returns and the limits are looked at.
-    let since = Instant::now();
     loop {
         match connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
             PortalEvent::Permissions(view) if view.causes == wanted => break,
-            _ if since.elapsed() > Duration::from_secs(30) => return Err(format!("no view with {wanted:?}")),
             _ => {}
         }
     }
     connection
         .send(&PortalRequest::ReadPermissions)
         .map_err(|error| failed(&error))?;
-    let asked = Instant::now();
+    thread::sleep(Duration::from_secs(5));
+    connection
+        .send(&PortalRequest::GetLockScreen)
+        .map_err(|error| failed(&error))?;
     let mut again = Vec::new();
-    while asked.elapsed() < Duration::from_secs(5) {
-        if let PortalEvent::Permissions(view) = connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
-            again.push(view);
+    loop {
+        match connection.recv::<PortalEvent>().map_err(|error| failed(&error))? {
+            PortalEvent::Permissions(view) => again.push(view),
+            PortalEvent::LockScreen(_) => return Ok(again),
+            _ => {}
         }
     }
-    Ok(again)
 }
 
 /// Records a failure unless a new look with nothing changed tells the Portal nothing.
@@ -2164,7 +2167,8 @@ fn picture_the_notes(app: &mut AppUnderTest, stem: &str) {
         scroll_to_the_end(app, portal, name);
         let picture = format!("{stem}-{}.png", name.to_lowercase());
         app.screenshot(&picture);
-        check_another_page(app, &before, &picture);
+        // Two settings pages differ in their texts alone, and on a large display the window fills less of the middle.
+        check_another_page(app, &before, &picture, 0.01);
         before = picture;
     }
     app.end_portal();
