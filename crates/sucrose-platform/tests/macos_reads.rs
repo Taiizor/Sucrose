@@ -343,38 +343,57 @@ fn has_an_output_device() -> bool {
 
 #[test]
 fn the_sounding_processes_of_this_mac_are_read_without_a_permission() {
+    // A read is far inside this on an image with a device; the player needs a moment to open its output.
+    const OPENS: Duration = Duration::from_secs(10);
+    const PLAYERS: u32 = 3;
+
     let scratch = Scratch::new("tone");
     let tone = scratch.0.join("tone.wav");
     write_tone(&tone, 30);
-    let mut player = Ended(
-        Command::new("/usr/bin/afplay")
-            .arg(&tone)
-            .spawn()
-            .expect("afplay starts"),
-    );
-    let pid = player.0.id();
-
-    // A read is far inside this on an image with a device; the player needs a moment to open its output.
-    let end = Instant::now() + Duration::from_secs(10);
-    let (found, count, took) = loop {
-        let asked = Instant::now();
-        let sounds = sucrose_platform::sounds();
-        let took = asked.elapsed();
-        if let Ok(sounds) = &sounds
-            && let Some(found) = sounds.iter().find(|sound| sound.process == pid && sound.running)
-        {
-            break (found.clone(), sounds.len(), took);
+    let mut started = 0;
+    // On a hosted Mac a player sometimes starts and opens no output (run 53119116036): another one is tried. A reader that
+    // misses a player that does play misses all of them.
+    let (player, found, count, took) = loop {
+        started += 1;
+        let mut player = Ended(
+            Command::new("/usr/bin/afplay")
+                .arg(&tone)
+                .spawn()
+                .expect("afplay starts"),
+        );
+        let pid = player.0.id();
+        let end = Instant::now() + OPENS;
+        let listed = loop {
+            let asked = Instant::now();
+            let sounds = sucrose_platform::sounds();
+            let took = asked.elapsed();
+            if let Ok(sounds) = &sounds
+                && let Some(found) = sounds.iter().find(|sound| sound.process == pid && sound.running)
+            {
+                break Ok((found.clone(), sounds.len(), took));
+            }
+            if Instant::now() >= end {
+                break Err(sounds.map(|sounds| (sounds.len(), sounds.iter().filter(|sound| sound.running).count())));
+            }
+            thread::sleep(Duration::from_millis(100));
+        };
+        match listed {
+            Ok((found, count, took)) => break (player, found, count, took),
+            Err(listed) => {
+                assert!(has_an_output_device(), "no output device on this image");
+                let ended = player.0.try_wait();
+                report(format_args!(
+                    "afplay {started} of {PLAYERS} (pid {pid}, ended: {ended:?}) has no running output after 10 s; processes \
+                     and running: {listed:?}"
+                ));
+                assert!(
+                    started < PLAYERS,
+                    "no afplay of {PLAYERS} is read with a running output"
+                );
+            }
         }
-        if Instant::now() >= end {
-            assert!(has_an_output_device(), "no output device on this image");
-            let listed = sounds.map(|sounds| (sounds.len(), sounds.iter().filter(|sound| sound.running).count()));
-            panic!(
-                "afplay (pid {pid}, ended: {:?}) has no running output after 10 s; processes and running: {listed:?}",
-                player.0.try_wait()
-            );
-        }
-        thread::sleep(Duration::from_millis(100));
     };
+    let pid = player.0.id();
     // The one line 06-62 looks for, without the prefix of `report`.
     writeln!(
         std::io::stderr(),

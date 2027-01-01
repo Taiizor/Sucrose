@@ -564,6 +564,51 @@ pub fn wait_seen<T>(what: &str, seconds: u64, mut read: impl FnMut() -> Result<T
     }
 }
 
+/// Another program that plays a sound file, macOS's `afplay`, ended when dropped.
+pub struct Tone(Child);
+
+impl Tone {
+    /// `afplay` playing `wav`, once macOS says that its output runs (`sucrose_platform::sounds`, which asks for no
+    /// permission). On a hosted Mac a player sometimes starts and opens no output (run 53119116036, twice). Such a one is
+    /// shown and another is started, so that a proof that fails afterwards speaks of Sucrose. It panics when three in a row
+    /// stay mute.
+    pub fn heard(wav: &Path) -> Self {
+        const PLAYERS: u32 = 3;
+        const OPENS: Duration = Duration::from_secs(10);
+        for player in 1..=PLAYERS {
+            let tone = Self(Command::new("/usr/bin/afplay").arg(wav).spawn().expect("afplay starts"));
+            let started = Instant::now();
+            while started.elapsed() < OPENS {
+                let runs = sucrose_platform::sounds()
+                    .is_ok_and(|sounds| sounds.iter().any(|sound| sound.process == tone.pid() && sound.running));
+                if runs {
+                    return tone;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            let (_, threads) = run_tool("/usr/bin/sample", &[&tone.pid().to_string(), "1"]);
+            let threads: Vec<&str> = threads.lines().take(60).collect();
+            println!(
+                "macos audio: player {player} of {PLAYERS} opened no output within {} s: {}",
+                OPENS.as_secs(),
+                threads.join("\n")
+            );
+        }
+        panic!("{PLAYERS} players of macOS in a row opened no output: this Mac plays nothing");
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.0.id()
+    }
+}
+
+impl Drop for Tone {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// How long a tool of macOS may take before it is ended; `find` over a home folder is the slow one.
 const TOOL_LIMIT: Duration = Duration::from_secs(120);
 

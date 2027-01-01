@@ -7236,18 +7236,6 @@ fn wait_for_sound(
     started.elapsed()
 }
 
-/// A program this test started, ended when it drops.
-#[cfg(target_os = "macos")]
-struct Ended(std::process::Child);
-
-#[cfg(target_os = "macos")]
-impl Drop for Ended {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// Sucrose's own sound never silences the wallpaper, whichever engine plays it, and another program's does (06-CONTEXT
 /// D-09). With VolumeSilent on and a sensitivity of 1, a theme with sound plays on CEF, WKWebView, mpv, libVLC and the
 /// built-in player, one after the other (the first three with `SUCROSE_ENGINE_TESTS=short`). For each the wallpaper's
@@ -7259,12 +7247,9 @@ impl Drop for Ended {
 #[ignore = "plays quiet tones from scratch data folders; rust.yml runs it on the macOS legs"]
 #[allow(clippy::print_stderr)]
 fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
-    use std::{
-        process::Command,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
-    use common::{h264_video_file, write_tone_wav, write_video_theme};
+    use common::{h264_video_file, macos::Tone, write_tone_wav, write_video_theme};
     use sucrose_platform::audio::ALERT_SOUNDS;
 
     const NAME: &str = "own_sound_never_silences_the_wallpaper_and_another_program_does";
@@ -7375,14 +7360,9 @@ fn own_sound_never_silences_the_wallpaper_and_another_program_does() {
 
         let tone = service.dir.join("other.wav");
         write_tone_wav(&tone, 60);
-        let other = Ended(
-            Command::new("/usr/bin/afplay")
-                .arg(&tone)
-                .spawn()
-                .expect("afplay starts"),
-        );
+        let other = Tone::heard(&tone);
         // The 5 s are the rule's: a player's own start can take seconds on an image that draws in software.
-        let player = other.0.id();
+        let player = other.pid();
         let sounds_after = wait_for_sound(&service, "the output of afplay", Duration::from_secs(20), || {
             sucrose_platform::sounds()
                 .is_ok_and(|sounds| sounds.iter().any(|sound| sound.process == player && sound.running))

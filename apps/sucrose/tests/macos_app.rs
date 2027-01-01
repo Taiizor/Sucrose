@@ -30,7 +30,6 @@ use std::{
     os::unix::fs::MetadataExt as _,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::{Child, Command},
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
@@ -39,9 +38,9 @@ use std::{
 use common::{
     log_instant, log_span,
     macos::{
-        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, bundle_processes, connected_renderer,
-        crashes, evidence_dir, free_developer_port, launch_services, page_value, picture_change, process_table,
-        program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
+        APP, APP_THEME, AppUnderTest, Fixture, LSREGISTER, Program, TIMED_OUT, Tone, bundle_processes,
+        connected_renderer, crashes, evidence_dir, free_developer_port, launch_services, page_value, picture_change,
+        process_table, program_name, refuse_outside_ci, run_tool, send_signal, wait_seen,
     },
     readings::names_a_portal_that_left,
     write_tone_wav,
@@ -1626,23 +1625,6 @@ const AUDIO_PAGE_LIMIT: u64 = 120;
 /// The programs that show macOS's questions (as `macos_engines.rs` looks for them).
 const QUESTION_OWNERS: [&str; 3] = ["SecurityAgent", "CoreAuthUI", "UserNotificationCenter"];
 
-/// Another program that plays a 440 Hz tone, ended when dropped.
-struct Tone(Child);
-
-impl Tone {
-    /// `afplay` playing `wav`.
-    fn play(wav: &Path) -> Self {
-        Self(Command::new("/usr/bin/afplay").arg(wav).spawn().expect("afplay starts"))
-    }
-}
-
-impl Drop for Tone {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// The app with the audio theme in its library, set to play Web themes with CEF behind a free developer port; the port,
 /// and a tone file of ten minutes, more than a test lasts.
 fn audio_app(test: &'static str) -> (AppUnderTest, u16, PathBuf) {
@@ -1867,7 +1849,7 @@ fn picture_the_portal(app: &mut AppUnderTest, library: &str, general: Option<&st
 fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
     const DENIED: &str = "permission system-audio state=denied";
     let (mut app, port, wav) = audio_app("system_audio_refused_leaves_the_theme_silent_and_tells_the_portal");
-    let _tone = Tone::play(&wav);
+    let _tone = Tone::heard(&wav);
     let earlier: BTreeSet<u32> = question_windows().iter().map(|(_, window)| window.number).collect();
     app.open_and_wait();
     end_the_portal_of_the_opening(&app);
@@ -1968,8 +1950,8 @@ fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
     if let Err(problem) = page_audio(port, "an Audio group in the page", AUDIO_PAGE_LIMIT, |_| true) {
         app.fail(problem);
     }
-    let tone = Tone::play(&wav);
     let started = Instant::now();
+    let tone = Tone::heard(&wav);
     // The band comes within a second. A tap that is deaf from its start (macos-26-intel, d_tap_hears) is built again only
     // after 5 to 10 s, and the new one can be deaf too.
     match page_audio(port, "a band above 0", 30, |audio| highest(audio) > 0.0) {
@@ -2008,7 +1990,7 @@ fn system_audio_allowed_moves_the_page_with_the_sound_of_the_mac() {
 
     // Killed and opened again: the new processes read the row, and the tap of the old one is no obstacle.
     app.end_all();
-    let _tone = Tone::play(&wav);
+    let _tone = Tone::heard(&wav);
     app.open_and_wait();
     // With a wallpaper to play the service starts no Portal, so none is waited for.
     app.end_portal();
