@@ -4,10 +4,10 @@ current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
 stopped_at: Completed 06-63-PLAN.md
-last_updated: "2026-12-27T03:45:41.158Z"
+last_updated: "2027-01-01T00:07:50.491Z"
 last_activity: 2026-12-26
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: 39be2be311692c8baddb790e818945d6df58fc80
+state_head: 3fd664b6a0f2aeca4ebf0e5a96530151e1568151
 progress:
   total_phases: 8
   completed_phases: 5
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
 Plan: 62 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51); Round D 06-52..06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Ready to execute Round D
-Last activity: 2026-12-26 - Planned Phase 6 Round D (06-52..06-75): system data, system audio, media session, input forwarding, desktop focus, Remote and Virtual rules, microphone and camera, permission notes; the end-of-round questions of Round C are answered (06-CONTEXT D-63, 06-51-SUMMARY.md)
+Last activity: 2027-01-01 - Completed quick task 261231-xbv: zbus and zvariant updated, the cargo deny job is clear again
 Next step: `/gsd-execute-phase 6` for Round D, starting with the probe 06-52 to 06-54 (push 1). The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. 06-54 stops for the maintainer when the probe meets one of its stops (M, S, T). MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [███████░░░] 73%
@@ -1081,6 +1081,7 @@ Recent decisions affecting current work:
 | 261216-mow | The 'notice dismissed' log line writes kind once; 05-UI-SPEC states the shipped tooltip rule for the notice line | 2026-12-16 | 9c907c2b | [261216-mow-the-notice-dismissed-log-line-writes-kind-once-apps-sucrose](./quick/261216-mow-the-notice-dismissed-log-line-writes-kind-once-apps-sucrose/) |
 | 261216-mox | Setup --update: a stop before the setup lock waits for the lock decision, so nothing starts beside another setup | 2026-12-16 | 1a60673f | [261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th](./quick/261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th/) |
 | 261217-quu | Two load-sensitive tests hold under load: a process-wide tracing interest guard for every unit-test log capture, EXIT_TIMEOUT (10 s) for the portal exit waits | 2026-12-17 | d8de148d | [261217-quu-make-the-portal-rs-278-and-power-overrid](./quick/261217-quu-make-the-portal-rs-278-and-power-overrid/) |
+| 261231-xbv | zbus 5.19.3 and 6.12.0 and zvariant 5.15.3 clear the cargo deny job (RUSTSEC-2026-0724, -0740, -0741) | 2027-01-01 | ee27a525 | [261231-xbv-clear-the-cargo-deny-failures-of-zbus-an](./quick/261231-xbv-clear-the-cargo-deny-failures-of-zbus-an/) |
 
 ## Deferred Items
 
