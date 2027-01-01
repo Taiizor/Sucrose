@@ -39,9 +39,10 @@ mod macos {
 
     use block2::RcBlock;
     use objc2::{
-        MainThreadOnly,
+        MainThreadOnly, msg_send,
         rc::{Retained, autoreleasepool},
-        runtime::AnyObject,
+        runtime::{AnyObject, Bool, NSObjectProtocol},
+        sel,
     };
     use objc2_app_kit::{NSApplication, NSView};
     use objc2_foundation::{NSError, NSString};
@@ -59,7 +60,7 @@ mod macos {
     };
     use sucrose_engine_webkit::{
         engine,
-        host::{Host, HostStart, Page, new_identifier},
+        host::{CaptureSwitch, Host, HostStart, Page, capture_switch, new_identifier},
         store::{self, DataStore},
     };
     use sucrose_ipc::protocol::{Assignment, InputSettings, PlaybackSettings, WebOptions};
@@ -175,6 +176,7 @@ window.addEventListener('load', async function () {
         settings_checks();
         store_checks();
         refusal_checks(&log);
+        capture_checks(&log);
         type_checks(&log);
         youtube_checks();
         certificate_checks(&log);
@@ -460,8 +462,9 @@ document.title = 'kept seen=' + found;
         eprintln!("macos_page: store checks passed");
     }
 
-    /// The page of the refusal check: everything a page could ask a person for, or open beside itself. A refusal says who
-    /// answered: Sucrose's script by its own words, or WebKit.
+    /// The page of the refusal check: what a page does not get, and what it could open beside itself. A refusal says who
+    /// answered: Sucrose's script by its own words, or WebKit. It asks for no microphone and no camera, which a page may
+    /// have and which macOS would ask a person about.
     const REFUSED_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>asking</title>
@@ -503,8 +506,6 @@ window.addEventListener('load', async function () {
   say('prompt=' + prompt('sucrose'));
   say('open=' + (window.open('frame.html') === null ? 'null' : 'window'));
   say('devices=' + (navigator.mediaDevices ? 'there' : 'missing'));
-  say('camera=' + await answer(() => navigator.mediaDevices.getUserMedia({ video: true })));
-  say('microphone=' + await answer(() => navigator.mediaDevices.getUserMedia({ audio: true })));
   say('screen=' + await answer(() => navigator.mediaDevices.getDisplayMedia()));
   say('frame=' + await fromFrame());
   say('fullscreen=' + await answer(() => document.documentElement.requestFullscreen()));
@@ -533,7 +534,8 @@ try {
 </script>
 "#;
 
-    /// A page asks for everything a wallpaper does not get, and every answer comes at once without a person.
+    /// A page asks for the screen, in itself and in a frame, and for the rest a wallpaper does not get, and every answer
+    /// comes at once without a person.
     fn refusal_checks(log: &Log) {
         begin("refusal");
         let scratch = Scratch::new("refusal");
@@ -564,7 +566,7 @@ try {
                 .find_map(|word| word.strip_prefix(prefix.as_str()))
                 .unwrap_or("nothing")
         };
-        for asked in ["camera", "microphone", "screen", "frame", "fullscreen"] {
+        for asked in ["screen", "frame", "fullscreen"] {
             let answer = answer_to(asked);
             assert!(
                 answer.starts_with("refused:"),
@@ -578,13 +580,14 @@ try {
                 && said.contains("a navigation to another program is refused");
             (both, said)
         });
-        // The first line of defence is the script; the second, the delegate, only hears of a request that got past it,
-        // so this check never exercises it. WebKit gives a program without a usage text and without a grant of macOS no
-        // navigator.mediaDevices at all (a person's Terminal; a runner's has the grant), and then neither line answers.
-        let reached = said.contains("a page asked for the camera or the microphone, refused");
+        // The page's line of defence is the script; the delegate only hears of a request that got past it, so this check
+        // never exercises it (the switch of the view is the business of the capture check). WebKit gives a program without
+        // a usage text and without a grant of macOS no navigator.mediaDevices at all (a person's Terminal; a runner's has
+        // the grant), and then neither answers.
+        let reached = said.contains("a page asked for the picture of the screen, refused");
         if answer_to("devices") == "there" {
             eprintln!("macos_page: refusal answered by the script, the request reached the delegate={reached}");
-            for asked in ["camera", "microphone", "screen", "frame"] {
+            for asked in ["screen", "frame"] {
                 assert_eq!(answer_to(asked), "refused:NotAllowedError:script", "{asked}: {title}");
             }
             assert!(!reached, "a request got past the script to the delegate");
@@ -602,6 +605,113 @@ try {
         assert_eq!(answer, "2", "the page is gone");
         shown.close();
         eprintln!("macos_page: refusal checks passed");
+    }
+
+    /// The page of the capture check. Its title says what the screen function is in the page and in the empty document of
+    /// a new frame, whether both have media devices, and what a request for each device gave.
+    const CAPTURE_PAGE: &str = r#"<!doctype html>
+<meta charset="utf-8">
+<title>capture starting</title>
+<body></body>
+<script>
+function screenOf(view) {
+  const devices = view.navigator.mediaDevices;
+  if (!devices || devices.getDisplayMedia === undefined) { return 'gone'; }
+  return String(devices.getDisplayMedia).indexOf('A wallpaper gets no ') > 0 ? 'refusing' : 'open';
+}
+async function track(kind) {
+  if (!navigator.mediaDevices) { return 'nodevices'; }
+  try {
+    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('pending')), 15000));
+    const stream = await Promise.race([navigator.mediaDevices.getUserMedia({ [kind]: true }), late]);
+    const states = stream.getTracks().map(each => each.readyState).join('+');
+    stream.getTracks().forEach(each => each.stop());
+    return states;
+  } catch (error) {
+    return error.name === 'Error' ? error.message : error.name;
+  }
+}
+window.addEventListener('load', async function () {
+  // The empty document of a new frame: nothing is loaded in it and no script of Sucrose ran there.
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const inner = frame.contentWindow;
+  const words = [
+    'screen=' + screenOf(window),
+    'frame=' + screenOf(inner),
+    'devices=' + (navigator.mediaDevices ? 'there' : 'missing'),
+    'framedevices=' + (inner.navigator.mediaDevices ? 'there' : 'missing'),
+  ];
+  words.push('audio=' + await track('audio'));
+  words.push('video=' + await track('video'));
+  document.title = 'capture done ' + words.join(' ');
+});
+</script>
+"#;
+
+    /// A view whose pages have media devices: the screen function is Sucrose's refusing one in the page and does not
+    /// exist in the empty document of a new frame, and the microphone and the camera reach the page. WebKit's own made-up
+    /// devices stand in, for which it asks macOS nothing and then asks the delegate, so the check needs no permission row,
+    /// no device and no person and is the same on every image. Where WebKit lacks the screen capture switch the host
+    /// takes the devices from the view, and the check asks for that instead.
+    fn capture_checks(log: &Log) {
+        begin("capture");
+        let scratch = Scratch::new("capture");
+        let surface = desktop();
+        let (_, address) = theme_in(
+            &scratch.0,
+            &[
+                ("index.html", "<!doctype html><title>before</title>"),
+                ("capture.html", CAPTURE_PAGE),
+            ],
+        );
+        let shown = show(&surface, plain(&scratch.0, &address));
+        // SAFETY: main thread; plain getters of the live view, whose preferences are the ones it reads.
+        let preferences = unsafe { shown.web_view.configuration().preferences() };
+        let devices_stay = capture_switch(
+            preferences.respondsToSelector(sel!(_setScreenCaptureEnabled:)),
+            preferences.respondsToSelector(sel!(_setMediaDevicesEnabled:)),
+        ) == CaptureSwitch::Screen;
+        if devices_stay {
+            // Safari's own switches for its tests; they hold for the documents that are loaded after them.
+            // SAFETY: main thread; each message takes one BOOL and returns nothing. A WebKit without one of them ends the
+            // check here.
+            unsafe {
+                let () = msg_send![&*preferences, _setMediaDevicesEnabled: Bool::YES];
+                let () = msg_send![&*preferences, _setMockCaptureDevicesEnabled: Bool::YES];
+                // A page that another window covers would wait for ever.
+                let () = msg_send![&*preferences, _setGetUserMediaRequiresFocus: Bool::NO];
+            }
+        }
+        let mark = log.text().len();
+        evaluate(&shown.web_view, "location.href = 'capture.html'");
+        let title = wait_for("the answers of the capture page", || {
+            let title = title_of(&shown.web_view);
+            (title.starts_with("capture done "), title)
+        });
+        eprintln!("macos_page: {title}");
+        let words: Vec<&str> = title.split(' ').collect();
+        if devices_stay {
+            for word in ["screen=refusing", "frame=gone", "devices=there", "framedevices=there"] {
+                assert!(words.contains(&word), "not {word}: {title}");
+            }
+            eprintln!("macos_page: capture screen page=refusing frame=gone mediaDevices=there");
+            for word in ["audio=live", "video=live"] {
+                assert!(words.contains(&word), "not {word}: {title}");
+            }
+            wait_for("the delegate's word in the log", || {
+                let said = log.text().split_off(mark);
+                (said.contains("a page gets the camera or the microphone"), said)
+            });
+            eprintln!("macos_page: capture made-up devices audio=live video=live delegate=asked");
+        } else {
+            for word in ["devices=missing", "framedevices=missing"] {
+                assert!(words.contains(&word), "not {word}: {title}");
+            }
+            eprintln!("macos_page: capture no page of this view has devices");
+        }
+        shown.close();
+        eprintln!("macos_page: capture checks passed");
     }
 
     /// A first page of a type WebKit cannot show is a failed page: the engine hears of it and the view is shown. Once a

@@ -58,11 +58,11 @@ use common::{
         QUADRANTS, STEP_MS, STEPS, SoftGl, TOLERANCE, WEBKIT_PROGRAMS, WRONG, WebServer, add_display, blocks_problem,
         changed_share, connected_renderer, crash_reports, crashes, desktop_in_front, differs, displays_rest, drawn_by,
         end_problem, evidence_dir, free_developer_port, helpers_of, last_run, main_display, needle_apng, needle_gif,
-        needle_page, needle_theme, new_webkit_processes, ordered, page_value, picture_change, pid_of, process_table,
-        program_name, quadrant_blocks, region, remove_display, require_web_content, run_tool, screenshot_problem,
-        sees_steps, send_signal, step_now, step_seen, steps_few_frames_video, steps_video, steps_webm, stop_service,
-        virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration, write_needle_gif_theme,
-        write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
+        needle_page, needle_theme, new_webkit_processes, ordered, page_value, page_value_at, picture_change, pid_of,
+        process_table, program_name, quadrant_blocks, region, remove_display, require_web_content, run_tool,
+        screenshot_problem, sees_steps, send_signal, step_now, step_seen, steps_few_frames_video, steps_video,
+        steps_webm, stop_service, virtual_displays, wait_seen, webkit_processes, webm_fixture, with_duration,
+        write_needle_gif_theme, write_needle_video_theme, write_needle_web_theme, write_steps_gif_theme, wrong_blocks,
     },
     process_alive,
     readings::{
@@ -78,6 +78,7 @@ use sucrose_core::{
     settings::{EngineType, PauseKind, Stretch},
     theme::WallpaperType,
 };
+use sucrose_engine_web::args::legacy_defaults_cef;
 use sucrose_ipc::{
     connect,
     portal::{
@@ -1913,17 +1914,14 @@ fn a_killed_cef_renderer_leaves_no_helper() {
     passed(NAME);
 }
 
-/// A page that asks for the screen, the microphone and the camera when `askAll()` is called, says what each answer was
-/// and turns its centre [`ARRIVED`] only when all three were refused. The screen comes first: it needs the gesture of the
-/// call, which is over after a few seconds.
+/// A page that asks for the screen when `askAll()` is called, says what the answer was and turns its centre [`ARRIVED`]
+/// only when it was refused. The screen needs the gesture of the call.
 fn asking_page() -> String {
     let script = r#"
 async function askAll() {
   const media = navigator.mediaDevices;
   const asks = {
     screen: () => media.getDisplayMedia({ video: true }),
-    microphone: () => media.getUserMedia({ audio: true }),
-    camera: () => media.getUserMedia({ video: true }),
   };
   const answers = {};
   for (const name in asks) {
@@ -1947,7 +1945,7 @@ async function askAll() {
 }
 
 #[test]
-#[ignore = "plays a Web theme that asks for the microphone, camera and screen; rust.yml runs it on the macOS legs"]
+#[ignore = "plays a Web theme that asks for the screen and shows dialogs; rust.yml runs it on the macOS legs"]
 fn cef_asks_the_person_nothing() {
     const NAME: &str = "cef_asks_the_person_nothing";
     let mut fixture = Fixture::start();
@@ -1963,15 +1961,8 @@ fn cef_asks_the_person_nothing() {
     page_until(port, "typeof askAll === 'function'");
     let answers = page_value(port, "askAll()").unwrap_or_else(|problem| panic!("{problem}"));
     println!("macos engines: {NAME}: the page got {answers}");
-    for name in ["microphone", "camera", "screen"] {
-        let answer = answers[name].as_str().unwrap_or("no answer");
-        assert!(
-            answer != "granted" && !answer.contains("no answer"),
-            "{name} was not refused: {answer}"
-        );
-    }
-    // A runner has no microphone and no camera, which Chromium answers without asking anybody ("NotFoundError"). A screen
-    // it has, so that answer and the line of the log prove that Sucrose's handler refuses.
+    // A runner has a screen, so this answer and the line of the log prove that Sucrose's handler refuses. The microphone
+    // and the camera are the page's to ask for (06-CONTEXT D-65 (1)); the `perm_…_capture_…` tests ask for them.
     let screen = answers["screen"].as_str().unwrap_or_default();
     assert!(
         screen.starts_with("NotAllowedError"),
@@ -5426,6 +5417,398 @@ fn perm_allowed_focus_tells_the_desktop_from_a_finder_window() {
     let look_ms = scene.finder_said().into_iter().map(|(_, ms)| ms).max().unwrap_or(0);
     println!("macos engines: focus measurement look_ms={look_ms}");
     passed(NAME);
+}
+
+/// The script of the capture page and of its frames. `ask` gives the kinds of the tracks a request got, each with its
+/// state, or the name of its error, and never a label or an id of a device.
+const ASK_SCRIPT: &str = r#"
+async function ask(view, constraints) {
+  const media = view.navigator.mediaDevices;
+  if (!media) { return 'no mediaDevices'; }
+  try {
+    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
+    const stream = await Promise.race([media.getUserMedia(constraints), late]);
+    const tracks = stream.getTracks();
+    const got = tracks.map((track) => track.kind + '-' + track.readyState).sort().join('+');
+    tracks.forEach((track) => track.stop());
+    return got;
+  } catch (error) {
+    return error.message === 'no answer' ? 'no answer' : error.name;
+  }
+}
+"#;
+
+/// The page of the capture tests, a Url theme: it counts on, asks for the devices one request after another and posts each
+/// answer. Its query says how far it goes: `first` stops after the microphone and the camera, `visible` waits until the
+/// page is shown (WebKit keeps the request of a covered page waiting) and `screen` asks for the screen too. `OTHER` is
+/// the address of a frame of another origin.
+const CAPTURE_SCRIPT: &str = r#"
+function post(name, answer) { fetch('/post/' + name, { method: 'POST', body: answer }); }
+let count = 0;
+setInterval(() => post('count', String(++count)), 500);
+function framed(address, allow) {
+  return new Promise((done) => {
+    const frame = document.createElement('iframe');
+    if (allow) { frame.setAttribute('allow', allow); }
+    const late = setTimeout(() => done('no answer'), 20000);
+    addEventListener('message', function heard(event) {
+      if (event.source !== frame.contentWindow) { return; }
+      removeEventListener('message', heard);
+      clearTimeout(late);
+      done(String(event.data));
+    });
+    frame.src = address;
+    document.body.appendChild(frame);
+  });
+}
+function emptyFrame() {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  return frame.contentWindow;
+}
+async function askScreen(view) {
+  try {
+    const late = new Promise((_, failed) => setTimeout(() => failed(new Error('no answer')), 15000));
+    const stream = await Promise.race([view.navigator.mediaDevices.getDisplayMedia({ video: true }), late]);
+    stream.getTracks().forEach((track) => track.stop());
+    return 'granted';
+  } catch (error) {
+    return error.message === 'no answer' ? 'no answer' : error.name;
+  }
+}
+async function run() {
+  const query = new URLSearchParams(location.search);
+  while (query.has('visible') && document.visibilityState !== 'visible') {
+    await new Promise((done) => setTimeout(done, 200));
+  }
+  const microphone = await ask(window, { audio: true });
+  post('microphone', microphone);
+  const camera = await ask(window, { video: true });
+  post('camera', camera);
+  if (query.has('first')) { return; }
+  const has = { audio: microphone === 'audio-live', video: camera === 'video-live' };
+  if (has.audio || has.video) {
+    post('both', await ask(window, has));
+    const kinds = [has.audio ? { audio: true } : { video: true }, has.video ? { video: true } : { audio: true }];
+    post('two', (await Promise.all(kinds.map((kind) => ask(window, kind)))).join(' '));
+    const frame = '/frame?' + (has.audio ? 'audio&' : '') + (has.video ? 'video' : '');
+    post('same', await framed(frame, null));
+    post('other', await framed('OTHER' + frame, null));
+    post('allowed', await framed('OTHER' + frame, 'microphone; camera'));
+  }
+  if (query.has('screen')) {
+    const empty = emptyFrame();
+    const devices = empty.navigator.mediaDevices;
+    post('screen', [await askScreen(window), devices ? 'devices' : 'none', typeof devices?.getDisplayMedia].join(' '));
+  }
+  post('done', 'done');
+}
+document.getElementById('c').style.background = 'ARRIVED';
+run();
+"#;
+
+/// The page of a frame of the capture page: it asks for the devices its query names and tells the page around it.
+fn frame_page() -> Vec<u8> {
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>needle frame</title></head><body><script>{ASK_SCRIPT}\
+         const query = new URLSearchParams(location.search);\
+         ask(window, {{ audio: query.has('audio'), video: query.has('video') }})\
+         .then((got) => parent.postMessage(got, '*'));</script></body></html>"
+    )
+    .into_bytes()
+}
+
+/// The switch of Chromium that makes a microphone and a camera up, so that an image without one still shows what Sucrose
+/// does with a page's request. Only these tests hand it in, as a switch of the user's own.
+const MADE_UP_DEVICE_SWITCH: &str = "use-fake-device-for-media-stream";
+
+/// The settings that hand CEF [`MADE_UP_DEVICE_SWITCH`] beside the legacy default switches, which a dictionary of this
+/// one key would drop, in the scratch data folder of the test. The switch stands alone: Chromium reads a value as the
+/// configuration of its made-up cameras, and one it cannot read, such as `1`, leaves it with none.
+fn made_up_devices() -> Value {
+    let mut switches = legacy_defaults_cef();
+    switches.insert(MADE_UP_DEVICE_SWITCH.to_owned(), String::new());
+    json!({ "Engine": { "CefArguments": switches } })
+}
+
+/// A scratch service that plays the capture page of `server`, with the query `query`, as a Url theme with `engine`;
+/// `other` serves its frames of another origin.
+fn capture_stage(
+    engine: &Engine,
+    stage_name: &str,
+    server: &WebServer,
+    other: &WebServer,
+    query: &str,
+    extra: &Value,
+) -> (Stage, Renderer) {
+    let script = format!("{ASK_SCRIPT}{CAPTURE_SCRIPT}")
+        .replace("'OTHER'", &format!("'{}'", other.url("")))
+        .replace("ARRIVED", &format!("rgb({},{},{})", ARRIVED[0], ARRIVED[1], ARRIVED[2]));
+    server.put(
+        "/capture",
+        "text/html",
+        needle_page("needle capture", &script).into_bytes(),
+    );
+    server.put("/frame", "text/html", frame_page());
+    other.put("/frame", "text/html", frame_page());
+    let mut stage = Stage::start(stage_name, engine, extra);
+    needle_theme(
+        &stage.library(),
+        "needle-capture",
+        1,
+        &server.url(&format!("/capture{query}")),
+    );
+    stage.apply("needle-capture");
+    let renderer = stage.playing(1, engine)[0];
+    (stage, renderer)
+}
+
+/// What the capture page posted under `name`, once it has.
+fn answered(server: &WebServer, name: &str) -> String {
+    wait_until(&format!("the answer `{name}` of the capture page"), PAGE_LIMIT, || {
+        server
+            .latest_post(name)
+            .map(|body| String::from_utf8_lossy(&body).into_owned())
+            .ok_or_else(|| "nothing posted yet".to_owned())
+    })
+}
+
+/// Waits until the capture page has counted on: the wallpaper runs.
+fn counts_on(server: &WebServer) {
+    let count = || {
+        server
+            .latest_post("count")
+            .and_then(|body| String::from_utf8(body).ok()?.parse::<u64>().ok())
+            .ok_or_else(|| "no count yet".to_owned())
+    };
+    let before = wait_until("the count of the capture page", PAGE_LIMIT, count);
+    wait_until("the capture page counting on", 20, || {
+        let now = count()?;
+        (now > before + 1)
+            .then_some(())
+            .ok_or_else(|| format!("{before} then {now}"))
+    });
+}
+
+#[test]
+#[ignore = "asks for the microphone and the camera while both are refused; rust.yml runs it in the input step"]
+fn perm_refused_capture_leaves_the_wallpaper_running() {
+    const NAME: &str = "perm_refused_capture_leaves_the_wallpaper_running";
+    desktop_in_front(NAME);
+    let short = env::var("SUCROSE_ENGINE_TESTS").is_ok_and(|value| value == "short");
+    for (engine, stage_name, extra) in [
+        (&CEF, "capture-refused", made_up_devices()),
+        (&WEBKIT, "capture-refused-wkwebview", json!({})),
+    ] {
+        let webkit = engine.short == WEBKIT.short;
+        if webkit && short {
+            println!("macos engines: {NAME}: engine=wkwebview not asked on this leg (short set)");
+            continue;
+        }
+        let (server, other) = (WebServer::start(), WebServer::start());
+        let (stage, renderer) = capture_stage(engine, stage_name, &server, &other, "?first", &extra);
+        for device in ["microphone", "camera"] {
+            let answer = answered(&server, device);
+            println!("macos engines: {NAME}: engine={} {device}={answer}", engine.short);
+            // A program outside a bundle and without a grant gets no mediaDevices from WebKit at all.
+            assert!(
+                answer == "NotAllowedError" || (webkit && answer == "no mediaDevices"),
+                "{NAME}: {}: {device} was not refused: {answer}",
+                engine.short
+            );
+        }
+        if !webkit {
+            wait_until("the two refusals of Sucrose's handler in the log", 10, || {
+                let log = stage.slot_log(renderer.slot);
+                let refused = log.lines().filter(|line| line.contains("which is refused")).count();
+                (refused >= 2).then_some(()).ok_or(log)
+            });
+        }
+        counts_on(&server);
+        let folder = shot_folder(&stage.service.dir);
+        let questions = questions_raised(renderer.pid, &folder);
+        assert!(questions.is_empty(), "{NAME}: macOS asks the person: {questions:?}");
+        stage.stop();
+    }
+    passed(NAME);
+}
+
+/// What a request for the devices `audio` and `video` gets when it gets them, as the capture page says it.
+fn live(audio: bool, video: bool) -> String {
+    [(audio, "audio-live"), (video, "video-live")]
+        .into_iter()
+        .filter_map(|(asked, kind)| asked.then_some(kind))
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Checks what the capture page posted after its first two requests, where the image has the devices `audio` and `video`:
+/// both in one request, two requests at once, a frame of the same origin, and a frame of another origin without and with
+/// the page's word.
+fn further_requests_are_answered(test: &str, server: &WebServer, audio: bool, video: bool) {
+    let all = live(audio, video);
+    let two = format!("{} {}", live(audio, !audio), live(!video, video));
+    for (name, wanted) in [
+        ("both", all.as_str()),
+        ("two", two.as_str()),
+        ("same", all.as_str()),
+        ("other", "NotAllowedError"),
+        ("allowed", all.as_str()),
+    ] {
+        let answer = answered(server, name);
+        println!("macos engines: {test}: {name}={answer}");
+        assert_eq!(answer, wanted, "{test}: {name}");
+    }
+}
+
+#[test]
+#[ignore = "asks for the microphone, the camera and the screen with CEF; rust.yml runs it in the input step"]
+fn perm_allowed_capture_reaches_a_page_on_cef() {
+    const NAME: &str = "perm_allowed_capture_reaches_a_page_on_cef";
+    desktop_in_front(NAME);
+    // The image's own devices first: none of them is an image's, an error of another name is Sucrose's.
+    let (server, other) = (WebServer::start(), WebServer::start());
+    let (stage, _) = capture_stage(&CEF, "capture-real", &server, &other, "?first", &json!({}));
+    for (device, wanted) in [("microphone", live(true, false)), ("camera", live(false, true))] {
+        let answer = answered(&server, device);
+        assert!(
+            answer == wanted || answer == "NotFoundError",
+            "{NAME}: the image's {device}: {answer}"
+        );
+        let found = if answer == wanted { "real" } else { "none" };
+        println!("macos engines: {NAME}: engine=cef {device} device={found}");
+    }
+    stage.stop();
+
+    let (server, other) = (WebServer::start(), WebServer::start());
+    let (mut stage, renderer) = capture_stage(&CEF, "capture", &server, &other, "", &made_up_devices());
+    for (device, wanted) in [("microphone", live(true, false)), ("camera", live(false, true))] {
+        let answer = answered(&server, device);
+        println!("macos engines: {NAME}: {device}={answer}");
+        assert_eq!(answer, wanted, "{NAME}: the made-up {device}");
+    }
+    further_requests_are_answered(NAME, &server, true, true);
+    answered(&server, "done");
+
+    // The screen, although the developer port gives the page its gesture: in the page, and from the empty document of a
+    // new frame, which is made before the call that asks so that the gesture reaches it.
+    let port = stage.port_of(renderer.slot);
+    let page = server.url("/capture");
+    page_value_at(port, &page, "window.empty = emptyFrame(), true").unwrap_or_else(|problem| panic!("{problem}"));
+    let screens = page_value_at(
+        port,
+        &page,
+        "(async () => [await askScreen(window), await askScreen(window.empty)])()",
+    )
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    println!("macos engines: {NAME}: the screen in the page and in an empty frame: {screens}");
+    assert_eq!(screens[0], "NotAllowedError", "{NAME}: the screen in the page");
+    assert!(
+        screens[1] == "NotAllowedError" || screens[1] == "InvalidStateError",
+        "{NAME}: the screen in an empty frame: {screens}"
+    );
+    let refused = wait_until("the refusal of the screen in the log", 10, || {
+        let log = stage.slot_log(renderer.slot);
+        // The bits of the screen are 4 and 8.
+        let refused: Vec<String> = log
+            .lines()
+            .filter(|line| line.contains("which is refused"))
+            .filter(|line| field_number(line, "requested").is_some_and(|bits| bits >= 4.0))
+            .map(str::to_owned)
+            .collect();
+        if refused.is_empty() { Err(log) } else { Ok(refused) }
+    });
+    println!("macos engines: {NAME}: refused by Sucrose's handler: {refused:#?}");
+
+    // Sucrose's own page of a Gif theme asks for nothing by itself; asked through the developer port, it gets the devices
+    // as every page does.
+    write_moving_gif_theme(&stage.library(), "needle-gif");
+    stage.apply("needle-gif");
+    wait_until(
+        "Sucrose's own page of the Gif theme",
+        PAGE_LIMIT,
+        || match page_value(port, "document.readyState")? {
+            Value::String(state) if state == "complete" => Ok(()),
+            other => Err(format!("{other}")),
+        },
+    );
+    let got = page_value(
+        port,
+        &format!("(async () => {{ {ASK_SCRIPT} return ask(window, {{ audio: true, video: true }}); }})()"),
+    )
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    println!("macos engines: {NAME}: Sucrose's own Gif page: {got}");
+    assert_eq!(got, Value::String(live(true, true)), "{NAME}: Sucrose's own Gif page");
+
+    // A running CEF renderer shows no other page in place: a new one of the same slot plays the Gif theme.
+    let renderer = stage
+        .renderers()
+        .into_iter()
+        .find(|now| now.slot == renderer.slot)
+        .expect("a renderer of the slot");
+    let folder = shot_folder(&stage.service.dir);
+    let questions = questions_raised(renderer.pid, &folder);
+    assert!(questions.is_empty(), "{NAME}: macOS asks the person: {questions:?}");
+    stage.stop();
+    passed(NAME);
+}
+
+#[test]
+#[ignore = "asks for the microphone, the camera and the screen with WKWebView; rust.yml runs it in the input step"]
+fn perm_allowed_capture_reaches_a_page_on_wkwebview() {
+    const NAME: &str = "perm_allowed_capture_reaches_a_page_on_wkwebview";
+    desktop_in_front(NAME);
+    let mut fixture = Fixture::start();
+    let display = main_display(&mut fixture);
+    let (server, other) = (WebServer::start(), WebServer::start());
+    let (stage, renderer) = capture_stage(
+        &WEBKIT,
+        "capture-wkwebview",
+        &server,
+        &other,
+        "?visible&screen",
+        &json!({}),
+    );
+    let folder = shot_folder(&stage.service.dir);
+    // WebKit keeps the request of a covered page waiting: the screen has to show the page.
+    shows(
+        &mut fixture,
+        renderer.pid,
+        &display,
+        1,
+        &quadrant_blocks(Some(ARRIVED)),
+        &folder.join("wkwebview-capture.png"),
+    );
+    let has = [("microphone", live(true, false)), ("camera", live(false, true))].map(|(device, wanted)| {
+        let answer = answered(&server, device);
+        let found = answer == wanted;
+        // Another error than NotAllowedError is a device the image lacks.
+        assert!(
+            found || !["NotAllowedError", "no answer", "no mediaDevices"].contains(&answer.as_str()),
+            "{NAME}: the image's {device}: {answer}"
+        );
+        let word = if found { "real" } else { "none" };
+        println!("macos engines: {NAME}: engine=wkwebview {device} device={word} answer={answer}");
+        found
+    });
+    let [audio, video] = has;
+    if audio || video {
+        further_requests_are_answered(NAME, &server, audio, video);
+    }
+    let screen = answered(&server, "screen");
+    println!("macos engines: {NAME}: the screen in the page, then an empty frame: {screen}");
+    assert_eq!(
+        screen, "NotAllowedError devices undefined",
+        "{NAME}: the screen is refused in the page and an empty frame has no such function"
+    );
+    let questions = questions_raised(renderer.pid, &folder);
+    assert!(questions.is_empty(), "{NAME}: macOS asks the person: {questions:?}");
+    stage.stop();
+    if audio || video {
+        passed(NAME);
+    } else {
+        println!("macos engines: {NAME} real Mac only: no device");
+    }
 }
 
 #[test]

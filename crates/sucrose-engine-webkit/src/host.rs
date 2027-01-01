@@ -27,32 +27,25 @@ pub type PageCallsHook = Arc<dyn Fn(&str, i32) -> Vec<PageCall> + Send + Sync>;
 /// Called on the main thread when a page that had started can no longer be shown, with the reason.
 pub type FailedHook = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Takes the camera, the microphone and the picture of the screen away from every page (06-CONTEXT D-57 (1)). Both
-/// functions are replaced in every frame before the page's own scripts run, so a request ends in the page. WebKit looks
-/// for the devices and asks macOS before it asks its delegate, and on one hosted Mac the probe did not get past a page's
-/// request for the microphone (06-PROBE.md, macos-26-intel), so the delegate's refusal is only the second line. For the
-/// screen WebKit has no public delegate method.
+/// Takes the picture and the sound of the screen away from the pages (06-CONTEXT D-61, D-65 (2)). The microphone and the
+/// camera stay: every page may ask for them, and macOS asks the person (D-65 (1)).
 ///
-/// A page cannot undo it in a document it ran in, but WebKit runs no script of an application in the empty document a new
-/// frame starts with, and WebKit's own functions are still there. No public way to close that is known. What keeps a page
-/// of `Sucrose.app` from using them is that its `Info.plist` has no usage text for the camera or the microphone: WebKit
-/// then gives a page no `navigator.mediaDevices` at all.
+/// Three layers stand against the screen. The switch of WebKit's preferences ([`capture_switch`]) takes the function from
+/// every document of the view, also the empty one a new frame starts with, in which no script of an application runs. The
+/// delegate (`host/macos.rs`) refuses a request that reaches WebKit all the same, which WebKit would else answer with its
+/// own choice of a screen. This script refuses inside every document it runs in, whatever a WebKit has of the other two.
 pub const NO_SCREEN_CAPTURE: &str = r"(function () {
   'use strict';
   var devices = window.MediaDevices && window.MediaDevices.prototype;
   if (!devices) { return; }
-  function refuse(name, what) {
-    Object.defineProperty(devices, name, {
-      configurable: false,
-      enumerable: true,
-      writable: false,
-      value: function () {
-        return Promise.reject(new DOMException('A wallpaper gets no ' + what, 'NotAllowedError'));
-      }
-    });
-  }
-  refuse('getUserMedia', 'camera and no microphone');
-  refuse('getDisplayMedia', 'picture of the screen');
+  Object.defineProperty(devices, 'getDisplayMedia', {
+    configurable: false,
+    enumerable: true,
+    writable: false,
+    value: function () {
+      return Promise.reject(new DOMException('A wallpaper gets no picture of the screen', 'NotAllowedError'));
+    }
+  });
 })();";
 
 /// Which switch of WebKit's preferences closes the screen for every document of a view.
@@ -69,8 +62,13 @@ pub enum CaptureSwitch {
 /// The switch to set, by which of the two the preferences answer to.
 #[must_use]
 pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
-    let _ = (has_screen, has_devices);
-    CaptureSwitch::Missing
+    if has_screen {
+        CaptureSwitch::Screen
+    } else if has_devices {
+        CaptureSwitch::Devices
+    } else {
+        CaptureSwitch::Missing
+    }
 }
 
 /// Whether a page may navigate to an address of `scheme`: the web, the documents a page makes itself and Sucrose's own
@@ -129,7 +127,7 @@ impl Restarts {
 }
 
 /// What is registered to run in every new document and frame, before the page's own scripts, in this order: the refusal of
-/// every capture, the time base shim of a page in a theme group, the volume script of a theme page or website, and what
+/// the screen, the time base shim of a page in a theme group, the volume script of a theme page or website, and what
 /// hides YouTube's controls in the player's frame.
 #[derive(Debug, Clone)]
 pub struct DocumentScripts {

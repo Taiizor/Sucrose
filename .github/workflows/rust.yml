@@ -560,6 +560,11 @@ jobs:
             'macos_page: player property checks passed'
             # The mouse reaches a page as real events of WebKit (06-66).
             'macos_page: input checks passed'
+            # A view whose pages have media devices: the screen stays closed, also in the empty document of a new frame,
+            # and the made-up microphone and camera of WebKit reach the page through Sucrose's delegate (06-70).
+            'macos_page: capture screen page=refusing frame=gone mediaDevices=there'
+            'macos_page: capture made-up devices audio=live video=live delegate=asked'
+            'macos_page: capture checks passed'
           )
           status=0
           for line in "${lines[@]}"; do
@@ -1456,17 +1461,19 @@ jobs:
           fi
           echo "macos media session (Round D): $passed of ${#media_tests[@]} passed, none skipped"
       # The keys of the Mac with Input Monitoring refused and then granted (06-67), the desktop's focus with
-      # Accessibility refused and then granted (06-68), and the installed Sucrose.app with both refused and then both
-      # granted (06-69); 06-70 to 06-72 add their tests here. Each change of a row of the shell clients goes through
-      # `row`, which starts the permission service anew, because it keeps the answer it has read. Accessibility is
-      # refused together with Input Monitoring: the step that allows gave it to these clients, and a refusal that macOS
-      # overrides through it would prove nothing. The clicks of the focus tests go through the row of PostEvent, which
-      # stays. A test that fails is kept and ends the step after its last test, so that one run shows every failure; the
-      # row that follows is written either way, and Accessibility is allowed again for the steps behind this one. The two
-      # app tests at the end have rows of their own, by the app's bundle id and the path of its program, written out there
-      # as in the step of system audio: with the keyboard in the Interaction Method and no row at all macOS would put a
-      # real question on the screen, so the rows come before the app is started, and both run only where
-      # matrix.app_rows holds. The app has no row of these two services before this step, and no later step starts it.
+      # Accessibility refused and then granted (06-68), the installed Sucrose.app with both refused and then both granted
+      # (06-69) and the microphone and the camera of the web engines refused and then granted (06-70); 06-71 and 06-72
+      # add their tests here. Each change of a row of the shell clients goes through `row`, which starts the permission
+      # service anew, because it keeps the answer it has read. Accessibility is refused together with Input Monitoring:
+      # the step that allows gave it to these clients, and a refusal that macOS overrides through it would prove nothing.
+      # The clicks of the focus tests go through the row of PostEvent, which stays. A test that fails is kept and ends
+      # the step after its last test, so that one run shows every failure; the row that follows is written either way,
+      # and Accessibility is allowed again for the steps behind this one. The two app tests have rows of their own, by
+      # the app's bundle id and the path of its program, written out there as in the step of system audio: with the
+      # keyboard in the Interaction Method and no row at all macOS would put a real question on the screen, so the rows
+      # come before the app is started, and both run only where matrix.app_rows holds. The app has no row of these two
+      # services before this step, and no later step starts it. The tests of the microphone and the camera come last and
+      # run only where matrix.shell_rows holds: without their rows macOS would put a real question there too.
       - name: macOS input and capture tests (Round D)
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.test-build.outcome == 'success' }}
         timeout-minutes: 35
@@ -1542,6 +1549,11 @@ jobs:
               # Only a test that needs the grant may say that a closed image leaves it out.
               if [ "$SUCROSE_TEST_KEYS" = closed ] && [[ "$name" == perm_keys_* ]] \
                 && grep -qF "macos engines: $name left out on this image" "$log"; then
+                continue
+              fi
+              # Only WKWebView, which has no made-up device here, may say that the image has none.
+              if [ "$name" = perm_allowed_capture_reaches_a_page_on_wkwebview ] \
+                && grep -qF "macos engines: $name real Mac only: no device" "$log"; then
                 continue
               fi
               echo "::error::macos input tests: $name has no line that says how it ended"
@@ -1655,6 +1667,32 @@ jobs:
             echo "macos app: input and focus refused left out on this image"
             echo "macos app: input and focus allowed left out on this image"
           fi
+          # The microphone and the camera (06-70). The tests of CEF hand it Chromium's switch for made-up devices, as an
+          # image may have no camera; no product code knows the switch.
+          if [ "${{ matrix.shell_rows }}" = true ]; then
+            row kTCCServiceMicrophone 0
+            row kTCCServiceCamera 0
+            run_tests perm_refused_capture_leaves_the_wallpaper_running
+            row kTCCServiceMicrophone 2
+            row kTCCServiceCamera 2
+            run_tests perm_allowed_capture_reaches_a_page_on_cef
+            if [ "$SUCROSE_ENGINE_TESTS" = short ]; then
+              echo "macos engines: perm_allowed_capture_reaches_a_page_on_wkwebview not tested on this leg (short set)"
+            else
+              run_tests perm_allowed_capture_reaches_a_page_on_wkwebview
+            fi
+          else
+            for name in perm_refused_capture_leaves_the_wallpaper_running perm_allowed_capture_reaches_a_page_on_cef \
+              perm_allowed_capture_reaches_a_page_on_wkwebview; do
+              echo "macos engines: $name left out on this image"
+            done
+          fi
+          for log in target/tmp/portal/macos-engines-capture*/Log; do
+            [ -d "$log" ] || continue
+            folder="$SUCROSE_DESKTOP_EVIDENCE/$(basename "$(dirname "$log")")"
+            mkdir -p "$folder"
+            cp -R "$log" "$folder/" || true
+          done
           exit "$status"
       - name: Collect the macOS app evidence (Round B)
         if: ${{ always() && runner.os == 'macOS' }}

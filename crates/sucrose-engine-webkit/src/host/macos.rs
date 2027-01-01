@@ -46,8 +46,9 @@ use objc2_security::SecTrust;
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentWorld, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
-    WKPermissionDecision, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKPermissionDecision, WKPreferences, WKSecurityOrigin, WKUIDelegate, WKURLSchemeHandler, WKURLSchemeTask,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 use sucrose_engine_web::{
     origin::{self, Origin, WEBKIT_SCHEME},
@@ -61,8 +62,8 @@ use sucrose_platform::{
 };
 
 use super::{
-    DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts, given_up,
-    may_navigate,
+    CaptureSwitch, DocumentScripts, FailedHook, HostError, HostStart, LoadedHook, Page, PageCallsHook, Restarts,
+    capture_switch, given_up, may_navigate,
 };
 use crate::store::{self, DataStore};
 
@@ -84,6 +85,9 @@ const DOCUMENT_RELOADS: u8 = 3;
 /// Settles in the second animation frame of the page: two frames after it was shown again, it has painted.
 const TWO_FRAMES: &str =
     "await new Promise(function (done) { requestAnimationFrame(function () { requestAnimationFrame(done); }); });";
+
+/// `WKDisplayCapturePermissionDecisionDeny` of `WKUIDelegatePrivate.h`.
+const DENY_DISPLAY_CAPTURE: NSInteger = 0;
 
 /// The numbers of the hosts and of the requests of this process.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -445,18 +449,19 @@ define_class!(
             done.call((ptr::null_mut(),));
         }
 
-        /// Camera and microphone (06-CONTEXT D-57 (1)), for a request that got past [`super::NO_SCREEN_CAPTURE`].
+        /// The camera and the microphone (06-CONTEXT D-65 (1)): every page may have them. WebKit has checked the page's
+        /// own rule for the frame and asked macOS before it calls.
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
         fn media_capture(
             &self,
             _web_view: &WKWebView,
             _origin: &WKSecurityOrigin,
             _frame: &WKFrameInfo,
-            _kind: WKMediaCaptureType,
+            kind: WKMediaCaptureType,
             decide: &DynBlock<dyn Fn(WKPermissionDecision)>,
         ) {
-            tracing::debug!("a page asked for the camera or the microphone, refused");
-            decide.call((WKPermissionDecision::Deny,));
+            tracing::info!(kind = kind.0, "a page gets the camera or the microphone");
+            decide.call((WKPermissionDecision::Grant,));
         }
 
         #[unsafe(method(webView:requestDeviceOrientationAndMotionPermissionForOrigin:initiatedByFrame:decisionHandler:))]
@@ -469,6 +474,26 @@ define_class!(
         ) {
             tracing::debug!("a page asked for the motion of the device, refused");
             decide.call((WKPermissionDecision::Deny,));
+        }
+    }
+
+    // A method of no protocol the bindings know: WebKit looks for it by its name (`WKUIDelegatePrivate.h`).
+    impl Delegate {
+        /// The picture and the sound of the screen (06-CONTEXT D-61): refused. Without this method WebKit shows its own
+        /// choice of a screen.
+        // SAFETY: the signature is the one WebKit declares (a BOOL, then a block that takes an NSInteger), and the
+        // decision handler is called once.
+        #[unsafe(method(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:))]
+        fn display_capture(
+            &self,
+            _web_view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _system_audio: Bool,
+            decide: &DynBlock<dyn Fn(NSInteger)>,
+        ) {
+            tracing::debug!("a page asked for the picture of the screen, refused");
+            decide.call((DENY_DISPLAY_CAPTURE,));
         }
     }
 );
@@ -769,6 +794,42 @@ fn view_at(handle: u64) -> Option<Retained<NSView>> {
     // SAFETY: main thread (checked above). The handle is the one of a live DesktopSurface, the exposed address of the
     // view it owns, and the renderer drops the engine before the surface; null is answered with None.
     unsafe { Retained::retain(pointer) }
+}
+
+/// Closes the screen for every document of a view that is made with `preferences` (06-CONTEXT D-65 (2)): with the
+/// screen capture switch where WebKit has it, else with the switch of all media devices, which takes the microphone and
+/// the camera from the view's pages too. Both are private, so each is looked up before it is used.
+fn close_the_screen(preferences: &WKPreferences) {
+    let has_screen = preferences.respondsToSelector(sel!(_setScreenCaptureEnabled:));
+    let has_devices = preferences.respondsToSelector(sel!(_setMediaDevicesEnabled:));
+    match capture_switch(has_screen, has_devices) {
+        CaptureSwitch::Screen => {
+            // SAFETY: main thread; the preferences answer this message, looked up right above. It takes one BOOL and
+            // returns nothing.
+            let () = unsafe { msg_send![preferences, _setScreenCaptureEnabled: Bool::NO] };
+        }
+        CaptureSwitch::Devices => {
+            // SAFETY: main thread; the preferences answer this message, looked up right above. It takes one BOOL and
+            // returns nothing.
+            let () = unsafe { msg_send![preferences, _setMediaDevicesEnabled: Bool::NO] };
+            static SAID: Once = Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    "this WebKit has no switch against the screen capture alone, its pages get no microphone and no \
+                     camera either"
+                );
+            });
+        }
+        CaptureSwitch::Missing => {
+            static SAID: Once = Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    "this WebKit has no switch against the screen capture, only Sucrose's delegate and page script hold \
+                     it back"
+                );
+            });
+        }
+    }
 }
 
 /// A script that runs in every frame of every new document, before the page's own scripts.
@@ -1110,6 +1171,7 @@ impl Host {
                 let preferences = configuration.preferences();
                 preferences.setElementFullscreenEnabled(false);
                 preferences.setJavaScriptCanOpenWindowsAutomatically(false);
+                close_the_screen(&preferences);
                 let controller = configuration.userContentController();
                 for script in scripts.list() {
                     add_script(&controller, script, mtm);
