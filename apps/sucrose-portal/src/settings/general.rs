@@ -151,7 +151,7 @@ impl LocationProblem {
             Self::Nested => "Portal.GeneralSettingPage.PrivateLibrary.Nested",
             Self::Missing => "Portal.GeneralSettingPage.PrivateLibrary.Missing",
             Self::Busy => "Portal.GeneralSettingPage.PrivateLibrary.Busy",
-            Self::Denied => "Portal.GeneralSettingPage.PrivateLibrary.NoAccess",
+            Self::Denied => "Portal.Permission.Folders.MoveDenied",
         }
     }
 }
@@ -179,7 +179,15 @@ fn precheck_with(
     move_on: bool,
     refused: fn(&std::io::Error) -> bool,
 ) -> Result<Picked, LocationProblem> {
-    let _ = refused;
+    // macOS's refusal has its own sentence; every other error of the folder keeps the general one.
+    let problem = |error: std::io::Error| {
+        if refused(&error) {
+            tracing::warn!(%error, "macOS didn't let Sucrose use the picked folder");
+            LocationProblem::Denied
+        } else {
+            LocationProblem::NoAccess
+        }
+    };
     if !destination.is_dir() {
         return Err(LocationProblem::Missing);
     }
@@ -187,18 +195,13 @@ fn precheck_with(
     if resolved(current) == resolved(destination) {
         return Ok(Picked::Same);
     }
-    if move_on
-        && std::fs::read_dir(destination)
-            .map_err(|_| LocationProblem::NoAccess)?
-            .next()
-            .is_some()
-    {
+    if move_on && std::fs::read_dir(destination).map_err(problem)?.next().is_some() {
         return Err(LocationProblem::NotEmpty);
     }
     let probe = destination.join(format!(".sucrose-write-test-{}", std::process::id()));
     std::fs::write(&probe, b"")
         .and_then(|()| std::fs::remove_file(&probe))
-        .map_err(|_| LocationProblem::NoAccess)?;
+        .map_err(problem)?;
     Ok(Picked::Usable)
 }
 
@@ -227,7 +230,7 @@ pub fn move_effect(outcome: &MoveOutcome) -> MoveEffect {
             MoveRefusal::Missing => MoveEffect::Note(LocationProblem::Missing),
             // The picked folder is the library in use: nothing changes, nothing to say.
             MoveRefusal::Same => MoveEffect::Nothing,
-            MoveRefusal::Denied => MoveEffect::Nothing,
+            MoveRefusal::Denied => MoveEffect::Note(LocationProblem::Denied),
         },
         MoveOutcome::Failed { .. } => MoveEffect::Failed,
     }

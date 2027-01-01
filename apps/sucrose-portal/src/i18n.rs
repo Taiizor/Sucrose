@@ -529,6 +529,9 @@ pub const REQUIRED_KEYS: &[&str] = &[
     "Portal.Permission.RevealDesktop.Info",
     // 06-71
     "Portal.Permission.LocalNetwork.Denied",
+    "Portal.Permission.Folders.Denied",
+    "Portal.Permission.Folders.MoveDenied",
+    "Portal.Permission.Folders.Reload",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Title",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.Description",
     "Portal.GeneralSettingPage.NotifyIcon.Mac.NotifyExit",

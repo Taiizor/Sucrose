@@ -1737,6 +1737,9 @@ mod tests {
         "Portal.Permission.RevealDesktop.Info",
         // 06-71
         "Portal.Permission.LocalNetwork.Denied",
+        "Portal.Permission.Folders.Denied",
+        "Portal.Permission.Folders.MoveDenied",
+        "Portal.Permission.Folders.Reload",
     ];
 
     /// Whether `problem` is the "is missing" report of a Portal or setup translation file for a key that `awaited` lists.

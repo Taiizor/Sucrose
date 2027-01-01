@@ -307,13 +307,23 @@ fn check_with(
         if target.starts_with(&library) || library.starts_with(&target) {
             return Err(MoveRefusal::Nested);
         }
-        let _ = refused;
-        let empty = list(destination).unwrap_or(false);
+        // A listing that fails is asked about first: a folder macOS keeps from Sucrose is not one with files in it.
+        let empty = list(destination).map_err(|error| destination_refusal(&error, refused, MoveRefusal::NotEmpty))?;
         if !empty {
             return Err(MoveRefusal::NotEmpty);
         }
     }
-    probe(destination).map_err(|_| MoveRefusal::NotWritable)
+    probe(destination).map_err(|error| destination_refusal(&error, refused, MoveRefusal::NotWritable))
+}
+
+/// The refusal for an `error` of the new folder: macOS's own where `refused` says so, logged by its number and without
+/// the folder, else `otherwise`.
+fn destination_refusal(error: &io::Error, refused: Refused, otherwise: MoveRefusal) -> MoveRefusal {
+    if !refused(error) {
+        return otherwise;
+    }
+    tracing::warn!(%error, "macOS didn't let Sucrose use the new folder");
+    MoveRefusal::Denied
 }
 
 /// `path` with links and `..` resolved; the path itself when it does not exist (a library folder that was never created).
@@ -322,14 +332,14 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// Moves every top-level entry of `source` into `destination`: renamed when that works, else copied and verified by file
-/// count and size. Nothing in `source` is deleted here. A failure puts everything back before it returns.
+/// count and size. Nothing in `source` is deleted here. A failure puts everything back before it returns; `refused` says
+/// whether the error that ended a copy is the OS keeping the new folder from Sucrose.
 pub fn move_library(
     source: &Path,
     destination: &Path,
     ops: &dyn MoveOps,
     refused: fn(&io::Error) -> bool,
 ) -> Result<MovePlanDone, MoveFailure> {
-    let _ = refused;
     let entries = entries_of(source).map_err(|error| failure("the library folder cannot be read", &error))?;
     let mut done = MovePlanDone {
         source: source.to_path_buf(),
@@ -354,27 +364,31 @@ pub fn move_library(
             tracing::debug!("a link in the library stays in the old folder");
             continue;
         }
-        match copy_verified(ops, &from, &to) {
+        match copy_verified(ops, &from, &to, refused) {
             Ok(copied) => {
                 done.copied.push(entry.name);
                 done.stats.entries += 1;
                 done.stats.files += copied.files;
                 done.stats.bytes += copied.bytes;
             }
-            Err(error) => {
+            Err(CopyRefused { reason, refused }) => {
                 // Whatever the failed copy left in the destination was created by it: the destination was empty.
+                let mut left = false;
                 if to.symlink_metadata().is_ok()
                     && let Err(error) = ops.remove_entry(&to)
                 {
                     tracing::warn!(%error, "what the failed copy created could not be removed");
+                    left = true;
                 }
                 let restored = restore(&done, ops);
                 let reason = if restored {
-                    error
+                    reason
                 } else {
-                    format!("{error}; some of the content could not be put back")
+                    format!("{reason}; some of the content could not be put back")
                 };
-                return Err(MoveFailure { reason, refused: false });
+                // Only a move that is undone as a whole is told as a refusal: anything else has to keep its words.
+                let refused = refused && restored && !left;
+                return Err(MoveFailure { reason, refused });
             }
         }
     }
@@ -412,15 +426,31 @@ fn failure(what: &str, error: &io::Error) -> MoveFailure {
     }
 }
 
+/// Why a copy into the new folder did not hold.
+struct CopyRefused {
+    /// One sentence; it never holds a path.
+    reason: String,
+    /// The OS keeps the new folder from Sucrose.
+    refused: bool,
+}
+
 /// Copies `from` to `to` and compares file count and total size of both sides.
-fn copy_verified(ops: &dyn MoveOps, from: &Path, to: &Path) -> Result<CopyStats, String> {
+fn copy_verified(ops: &dyn MoveOps, from: &Path, to: &Path, refused: Refused) -> Result<CopyStats, CopyRefused> {
+    let failed = |what: &str, error: &io::Error, refused: bool| CopyRefused {
+        reason: format!("{what}: {error}"),
+        refused,
+    };
     let copied = ops
         .copy_tree(from, to)
-        .map_err(|error| format!("a file could not be copied to the new folder: {error}"))?;
-    let before = measure(from).map_err(|error| format!("the copy could not be verified: {error}"))?;
-    let after = measure(to).map_err(|error| format!("the copy could not be verified: {error}"))?;
+        .map_err(|error| failed("a file could not be copied to the new folder", &error, refused(&error)))?;
+    // The old folder was listed when the move began, so a refusal is looked for on the new side alone.
+    let before = measure(from).map_err(|error| failed("the copy could not be verified", &error, false))?;
+    let after = measure(to).map_err(|error| failed("the copy could not be verified", &error, refused(&error)))?;
     if before != after || copied != after {
-        return Err("the copy in the new folder does not match the original".to_owned());
+        return Err(CopyRefused {
+            reason: "the copy in the new folder does not match the original".to_owned(),
+            refused: false,
+        });
     }
     Ok(after)
 }

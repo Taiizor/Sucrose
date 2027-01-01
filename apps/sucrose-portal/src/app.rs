@@ -196,6 +196,8 @@ pub struct PortalApp {
     pending_editor: Option<String>,
     /// Follows the end of a library scan, for [`Self::pending_editor`].
     _scan_events: Subscription,
+    /// Open System Settings on the Library's page of a refused folder.
+    _pane_events: Subscription,
     /// The main window was opened hidden (the tray started this Portal for Customize Wallpaper) and the user has not seen
     /// it yet; [`Self::show_main_window`] ends that. Mirrors [`UnseenWindow`], which the quit rule reads.
     hidden: bool,
@@ -323,6 +325,10 @@ impl PortalApp {
         });
         let library_events = cx.subscribe_in(&library, window, |this, _, _: &ChangeLocation, window, cx| {
             this.set_mode(Mode::Settings(SettingsTab::General), window, cx);
+        });
+        // The page of a library folder macOS keeps from Sucrose opens a pane, as the permission notes do.
+        let pane_events = cx.subscribe(&library, |this: &mut Self, _, button: &NoteButton, cx| {
+            this.on_note_button(*button, cx);
         });
         let customize_events = cx.subscribe_in(&library, window, |this, _, event: &Customize, window, cx| {
             this.open_editor(&event.0, false, window, cx);
@@ -470,6 +476,7 @@ impl PortalApp {
                 .filter(|folder| !folder.is_empty()),
             pending_editor: None,
             _scan_events: scan_events,
+            _pane_events: pane_events,
             hidden,
             editor_requested: false,
             _editor_wait: None,

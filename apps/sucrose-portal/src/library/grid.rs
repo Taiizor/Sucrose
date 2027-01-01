@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle},
     scroll::{Scrollbar, ScrollbarAxis},
     v_flex,
@@ -126,14 +126,44 @@ pub fn load_error(
     )
 }
 
-/// macOS didn't let Sucrose open the library folder.
+/// macOS didn't let Sucrose open the library folder (06-71, D-18): Reload Library scans it again, Open System Settings
+/// opens Files and Folders, Change Library Location opens the settings. The buttons wrap where the row is too narrow.
 pub fn folder_refused_error(
     on_reload: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_settings: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_change_location: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    let _ = (on_reload, on_settings, on_change_location);
-    div().into_any_element()
+    let reload = Button::new("library-reload")
+        .primary()
+        .label(tr("Portal.Permission.Folders.Reload"))
+        .on_click(on_reload);
+    let settings = Button::new("library-open-settings")
+        .label(tr("Portal.Permission.OpenSettings"))
+        .on_click(on_settings);
+    state(
+        IconName::FolderX,
+        tr("Portal.LibraryPage.LoadError.Title"),
+        tr("Portal.Permission.Folders.Denied"),
+        Some(
+            theme::row()
+                .w_full()
+                .flex_wrap()
+                .justify_center()
+                .gap_2()
+                .child(div().debug_selector(|| "library-reload".to_owned()).child(reload))
+                .child(
+                    div()
+                        .debug_selector(|| "library-open-settings".to_owned())
+                        .child(settings),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "library-change-location-button".to_owned())
+                        .child(change_location(on_change_location)),
+                )
+                .into_any_element(),
+        ),
+    )
 }
 
 /// How the cards of a page are placed.

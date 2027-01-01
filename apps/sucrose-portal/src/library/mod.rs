@@ -40,6 +40,7 @@ use sucrose_ipc::portal::{
     LockScreenView, MaintainReport, PortalRequest, PortalSettings, PublishStageView, RuntimeState, SettingChange,
     StoreIndexView, UseOutcome,
 };
+use sucrose_platform::SettingsPane;
 
 use card::{CardData, Thumb};
 pub use card::{EngineChoices, customizable};
@@ -56,6 +57,7 @@ use crate::dialogs::{
 };
 use crate::i18n::{applied_locale, tr, tr_with};
 use crate::ipc::ServiceLink;
+use crate::settings::row::NoteButton;
 use crate::theme::own_direction;
 use crate::toast;
 use thumbs::{Bucket, CACHE_BYTES, CACHE_IMAGES, DECODE_SLOTS, DecodeQueue, ThumbCache, ThumbKey, decode_thumbnail};
@@ -223,9 +225,15 @@ fn judge_scan(result: Result<Scanned, ScanFailure>, maintained: bool) -> ScanVer
             );
             ScanVerdict::NotCreatedYet
         }
-        Err(ScanFailure::Missing(error) | ScanFailure::Unreadable(error) | ScanFailure::Refused(error)) => {
+        Err(ScanFailure::Missing(error) | ScanFailure::Unreadable(error)) => {
             tracing::warn!(%error, "the library folder cannot be read");
             ScanVerdict::Unreadable
+        }
+        // Whatever the maintenance said: a refusal is never a folder that is still to be created. The error ends with
+        // the OS's number, which a real Mac is asked to confirm.
+        Err(ScanFailure::Refused(error)) => {
+            tracing::warn!(%error, "macOS didn't let Sucrose open the library folder");
+            ScanVerdict::Refused
         }
     }
 }
@@ -239,9 +247,10 @@ fn scan_library(
     language: &str,
     refused: fn(&io::Error) -> bool,
 ) -> Result<Scanned, ScanFailure> {
-    let _ = refused;
     let mut scan = library::scan(location, &app_version()).map_err(|error| {
-        if library::folder_missing(location, &error) {
+        if refused(&error) {
+            ScanFailure::Refused(error)
+        } else if library::folder_missing(location, &error) {
             ScanFailure::Missing(error)
         } else {
             ScanFailure::Unreadable(error)
@@ -303,6 +312,8 @@ impl EventEmitter<Customize> for LibraryView {}
 pub struct ScanFinished;
 
 impl EventEmitter<ScanFinished> for LibraryView {}
+/// Open System Settings on the page of a folder the OS keeps from Sucrose.
+impl EventEmitter<NoteButton> for LibraryView {}
 
 /// The library page: owned by the Portal's root entity, which feeds it the settings the service reports.
 pub struct LibraryView {
@@ -364,6 +375,8 @@ pub struct LibraryView {
     focus: Vec<FocusHandle>,
     /// What Show in Folder hands the theme's folder to: the OS file manager (tests record the path instead).
     opener: Opener,
+    /// The last scan failed because the OS keeps the folder from Sucrose: the error page says so.
+    refused: bool,
     /// Whether an error of the scan is the OS keeping the folder from Sucrose (tests hand in another answer).
     refused_rule: fn(&io::Error) -> bool,
     /// The Delete Theme dialog that is open, with the folder it is for: it learns when that theme starts or stops playing.
@@ -445,6 +458,7 @@ impl LibraryView {
             pending_use: None,
             focus: Vec::new(),
             opener: Rc::new(|path, cx| cx.open_with_system(path)),
+            refused: false,
             refused_rule: sucrose_platform::folder_refused,
             delete_dialog: None,
             deleting: Vec::new(),
@@ -1034,9 +1048,10 @@ impl LibraryView {
         }
         let (location, mode, kind) = (settings.location, settings.sort_mode, settings.sort_kind);
         let language = applied_locale();
+        let refused_rule = self.refused_rule;
         let scan = cx
             .background_executor()
-            .spawn(async move { scan_library(&location, mode, kind, &language, sucrose_platform::folder_refused) });
+            .spawn(async move { scan_library(&location, mode, kind, &language, refused_rule) });
         self.scan_task = Some(cx.spawn(async move |this, cx| {
             let result = scan.await;
             this.update(cx, |this, cx| this.on_scanned(generation, (mode, kind), result, cx))
@@ -1083,7 +1098,8 @@ impl LibraryView {
                 self.folder_missing = true;
                 self.show_scanned(Scanned::default(), sorted_by, cx);
             }
-            ScanVerdict::Unreadable | ScanVerdict::Refused => {
+            verdict @ (ScanVerdict::Unreadable | ScanVerdict::Refused) => {
+                self.refused = matches!(verdict, ScanVerdict::Refused);
                 self.folder_missing = false;
                 self.themes.clear();
                 self.refilter();
@@ -1604,14 +1620,22 @@ impl Render for LibraryView {
                     grid::LibraryState::LoadError => {
                         let this = cx.entity().downgrade();
                         let change = cx.entity().downgrade();
-                        grid::load_error(
-                            move |_, _, cx| {
-                                this.update(cx, |view, cx| view.reload(cx)).ok();
-                            },
-                            move |_, _, cx| {
-                                change.update(cx, |_, cx| cx.emit(ChangeLocation)).ok();
-                            },
-                        )
+                        let retry = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            this.update(cx, |view, cx| view.reload(cx)).ok();
+                        };
+                        let relocate = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                            change.update(cx, |_, cx| cx.emit(ChangeLocation)).ok();
+                        };
+                        if self.refused {
+                            let settings = cx.entity().downgrade();
+                            let open = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                                let pane = NoteButton(SettingsPane::FilesAndFolders);
+                                settings.update(cx, |_, cx| cx.emit(pane)).ok();
+                            };
+                            grid::folder_refused_error(retry, open, relocate)
+                        } else {
+                            grid::load_error(retry, relocate)
+                        }
                     }
                     grid::LibraryState::Empty => {
                         let change = cx.entity().downgrade();

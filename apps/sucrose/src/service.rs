@@ -1004,6 +1004,16 @@ struct MoveEnv<'a> {
     quitting: bool,
 }
 
+/// How a move ends whose copy failed: macOS keeping the new folder from Sucrose, with everything put back, is a refusal
+/// of that folder (06-71, D-18); anything else failed.
+fn failed_move(failure: MoveFailure) -> MoveOutcome {
+    if failure.refused {
+        MoveOutcome::Refused(MoveRefusal::Denied)
+    } else {
+        MoveOutcome::Failed { reason: failure.reason }
+    }
+}
+
 /// What a step of a library move changed for the main loop.
 #[derive(Default)]
 struct MoveProgress {
@@ -1213,8 +1223,9 @@ impl MoveEnv<'_> {
         match step {
             MoveStep::Copied(Ok(done)) => self.commit(done),
             MoveStep::Copied(Err(failure)) => {
+                // The reason holds the OS's error number and no path.
                 tracing::warn!(reason = %failure.reason, "the library move failed and was rolled back");
-                self.end(MoveOutcome::Failed { reason: failure.reason })
+                self.end(failed_move(failure))
             }
             MoveStep::Finished { moved, finish } => {
                 tracing::info!(
@@ -18604,6 +18615,22 @@ mod tests {
         let mut last = None;
         assert!(!publish_permissions(&mut portals, &mut last, board.view(false)));
         assert_eq!(written_to(&written, 1).len(), 1);
+    }
+
+    #[test]
+    fn a_move_that_macos_stopped_ends_as_a_refusal_of_the_folder() {
+        let failure = |refused| MoveFailure {
+            reason: "a file could not be copied to the new folder: (os error 1)".to_owned(),
+            refused,
+        };
+
+        assert_eq!(failed_move(failure(true)), MoveOutcome::Refused(MoveRefusal::Denied));
+        assert_eq!(
+            failed_move(failure(false)),
+            MoveOutcome::Failed {
+                reason: failure(false).reason
+            }
+        );
     }
 
     #[test]

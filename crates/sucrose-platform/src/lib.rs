@@ -107,11 +107,15 @@ pub use userinit::ElevatedVerb;
 /// The file name of the elevated helper executable, which sits beside the running executable (D-054).
 pub const ELEVATE_EXE: &str = "sucrose-elevate.exe";
 
-/// Whether an error number of a file call is macOS keeping a folder from Sucrose, on the system named `os`.
+/// Whether an error number of a file call is macOS keeping a folder from Sucrose, on the system named `os` (D-18). For
+/// Documents, Desktop, Downloads and other volumes macOS answers a privacy refusal with EPERM (1) and plain file
+/// permissions with EACCES (13). That is the word of Apple's support in its developer forum, not measured here: no
+/// hosted image refuses a folder. The real-Mac row of 06-72 about a refused folder reads the number from the log; should
+/// it be another one, this is the place to change.
 #[must_use]
 pub fn refused_by_macos(os: &str, raw: Option<i32>) -> bool {
-    let _ = (os, raw);
-    false
+    const EPERM: i32 = 1;
+    os == "macos" && raw == Some(EPERM)
 }
 
 /// [`refused_by_macos`] for `error`, on the running system.
