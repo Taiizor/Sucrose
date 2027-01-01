@@ -9,7 +9,7 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicU8},
     time::Duration,
 };
 
@@ -529,15 +529,36 @@ pub enum MediaAnswer {
 }
 
 /// The answer to a request for `requested` with what [`sucrose_platform::Platform::permission_state`] says of the two
-/// devices.
+/// devices (06-CONTEXT D-61, D-65 (1)). A bit of the screen, an unknown one and no bit at all refuse, as does a refused
+/// device or one the OS says nothing about.
 #[must_use]
 pub fn media_answer(
     requested: u32,
     microphone: Option<PermissionState>,
     camera: Option<PermissionState>,
 ) -> MediaAnswer {
-    let _ = (requested, microphone, camera);
-    MediaAnswer::Refuse
+    if requested == 0 || requested & !(DEVICE_AUDIO_CAPTURE | DEVICE_VIDEO_CAPTURE) != 0 {
+        return MediaAnswer::Refuse;
+    }
+    let mut ask = Vec::new();
+    for (bit, device, state) in [
+        (DEVICE_AUDIO_CAPTURE, Permission::Microphone, microphone),
+        (DEVICE_VIDEO_CAPTURE, Permission::Camera, camera),
+    ] {
+        if requested & bit == 0 {
+            continue;
+        }
+        match state {
+            Some(PermissionState::Granted) => {}
+            Some(PermissionState::NotAsked) => ask.push(device),
+            Some(PermissionState::Denied) | None => return MediaAnswer::Refuse,
+        }
+    }
+    if ask.is_empty() {
+        MediaAnswer::Grant(requested)
+    } else {
+        MediaAnswer::Ask(ask)
+    }
 }
 
 /// What answers one waiting media request: CEF's callback, a fake in the tests.
@@ -561,8 +582,17 @@ pub struct Answered<R> {
 impl<R: MediaReply> Answered<R> {
     /// Tells the page, and the log, without the page's address.
     pub fn send(self) {
-        let _ = (self.requested, self.granted);
-        let _ = self.reply;
+        let requested = self.requested;
+        if self.granted {
+            tracing::info!(requested, "a page gets the microphone or the camera");
+            self.reply.allow(requested);
+        } else {
+            tracing::info!(
+                requested,
+                "a page asked for the microphone, the camera or the screen, which is refused"
+            );
+            self.reply.refuse();
+        }
     }
 }
 
@@ -575,19 +605,63 @@ pub struct Taken<R> {
     pub ask: Vec<Permission>,
 }
 
+/// macOS has not answered about a device.
+const NO_WORD: u8 = 0;
+/// macOS answered yes.
+const SAID_YES: u8 = 1;
+/// macOS answered no.
+const SAID_NO: u8 = 2;
+
+/// What macOS answered in this process about each device, written on the thread of the answer. It is kept because the
+/// "no" for a program without a usage text leaves the state of the device at "not asked".
+#[derive(Debug)]
+struct Words {
+    microphone: AtomicU8,
+    camera: AtomicU8,
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Self {
+            microphone: AtomicU8::new(NO_WORD),
+            camera: AtomicU8::new(NO_WORD),
+        }
+    }
+}
+
+/// `state` with macOS's word in place of "not asked"; every other state counts more than an earlier word.
+fn with_word(word: &AtomicU8, state: Option<PermissionState>) -> Option<PermissionState> {
+    match (state, word.load(std::sync::atomic::Ordering::SeqCst)) {
+        (Some(PermissionState::NotAsked), SAID_YES) => Some(PermissionState::Granted),
+        (Some(PermissionState::NotAsked), SAID_NO) => Some(PermissionState::Denied),
+        _ => state,
+    }
+}
+
 /// The media requests that wait for the person's answer to macOS's question, and what macOS answered in this process.
 pub struct CaptureRequests<R> {
-    replies: Vec<R>,
+    /// The waiting requests: the bits and what answers them.
+    waiting: Vec<(u32, R)>,
+    /// The devices macOS was asked about.
+    asked: Vec<Permission>,
+    words: Arc<Words>,
+    /// The page is gone.
+    closed: bool,
 }
 
 impl<R> Default for CaptureRequests<R> {
     fn default() -> Self {
-        Self { replies: Vec::new() }
+        Self {
+            waiting: Vec::new(),
+            asked: Vec::new(),
+            words: Arc::default(),
+            closed: false,
+        }
     }
 }
 
 impl<R: MediaReply> CaptureRequests<R> {
-    /// Takes a new request: answered at once where the two states say enough, else kept.
+    /// Takes a new request with the two states as they are now: answered at once where they say enough, else kept.
     pub fn add(
         &mut self,
         requested: u32,
@@ -595,10 +669,26 @@ impl<R: MediaReply> CaptureRequests<R> {
         microphone: Option<PermissionState>,
         camera: Option<PermissionState>,
     ) -> Taken<R> {
-        let _ = (requested, microphone, camera);
-        self.replies.push(reply);
+        let answer = if self.closed {
+            MediaAnswer::Refuse
+        } else {
+            self.answer_of(requested, microphone, camera)
+        };
+        if let MediaAnswer::Ask(devices) = answer {
+            self.waiting.push((requested, reply));
+            let ask: Vec<Permission> = devices
+                .into_iter()
+                .filter(|device| !self.asked.contains(device))
+                .collect();
+            self.asked.extend_from_slice(&ask);
+            return Taken { answered: None, ask };
+        }
         Taken {
-            answered: None,
+            answered: Some(Answered {
+                reply,
+                requested,
+                granted: answer != MediaAnswer::Refuse,
+            }),
             ask: Vec::new(),
         }
     }
@@ -606,25 +696,67 @@ impl<R: MediaReply> CaptureRequests<R> {
     /// Whether a request waits.
     #[must_use]
     pub fn waiting(&self) -> bool {
-        !self.replies.is_empty()
+        !self.waiting.is_empty()
     }
 
     /// What takes macOS's answer about `device`, on any thread.
-    #[must_use]
     pub fn hearer(&self, device: Permission) -> Box<dyn FnOnce(bool) + Send> {
-        let _ = device;
-        Box::new(|_| {})
+        let words = Arc::clone(&self.words);
+        Box::new(move |yes| {
+            let word = match device {
+                Permission::Microphone => &words.microphone,
+                Permission::Camera => &words.camera,
+                // No page asks for anything else.
+                _ => return,
+            };
+            word.store(
+                if yes { SAID_YES } else { SAID_NO },
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        })
     }
 
     /// The requests that wait no longer, with the two states as they are now.
     pub fn answer(&mut self, microphone: Option<PermissionState>, camera: Option<PermissionState>) -> Vec<Answered<R>> {
-        let _ = (microphone, camera);
-        Vec::new()
+        let mut answered = Vec::new();
+        for (requested, reply) in std::mem::take(&mut self.waiting) {
+            match self.answer_of(requested, microphone, camera) {
+                MediaAnswer::Ask(_) => self.waiting.push((requested, reply)),
+                answer => answered.push(Answered {
+                    reply,
+                    requested,
+                    granted: answer != MediaAnswer::Refuse,
+                }),
+            }
+        }
+        answered
     }
 
     /// The page is gone: every waiting request is refused, and so is every one that comes after this.
     pub fn close(&mut self) -> Vec<Answered<R>> {
-        Vec::new()
+        self.closed = true;
+        std::mem::take(&mut self.waiting)
+            .into_iter()
+            .map(|(requested, reply)| Answered {
+                reply,
+                requested,
+                granted: false,
+            })
+            .collect()
+    }
+
+    /// [`media_answer`] with the words macOS has given meanwhile.
+    fn answer_of(
+        &self,
+        requested: u32,
+        microphone: Option<PermissionState>,
+        camera: Option<PermissionState>,
+    ) -> MediaAnswer {
+        media_answer(
+            requested,
+            with_word(&self.words.microphone, microphone),
+            with_word(&self.words.camera, camera),
+        )
     }
 }
 
@@ -730,11 +862,11 @@ mod imp {
     };
 
     use super::{
-        Answers, CONTEXT_TIMEOUT, CefError, CefStart, CloseProgress, CloseStep, DocumentStart, FocusRequest, Freeze,
-        IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, InputEvent, KeyAction, LoadedCallback, PageCallsCallback,
-        ProfileLease, Pump, PumpGuard, Repainted, SCRIPT_TIMEOUT, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH,
-        close_step, devtools_open, do_close_answer, document_script, key_action, set_focus_answer, settings_values,
-        utf8, wait_until, window,
+        Answered, Answers, CONTEXT_TIMEOUT, CaptureRequests, CefError, CefStart, CloseProgress, CloseStep,
+        DocumentStart, FocusRequest, Freeze, IGNORE_CERTIFICATE_ERRORS_SWITCH, INSPECT_COMMAND_ID, InputEvent,
+        KeyAction, LoadedCallback, MediaReply, PageCallsCallback, Permission, ProfileLease, Pump, PumpGuard, Repainted,
+        SCRIPT_TIMEOUT, THROTTLE_RATE, TWO_FRAMES, USER_DATA_DIR_SWITCH, close_step, devtools_open, do_close_answer,
+        document_script, key_action, set_focus_answer, settings_values, utf8, wait_until, window,
     };
 
     /// `EVENTFLAG_SHIFT_DOWN` and `EVENTFLAG_CONTROL_DOWN` of a CEF key event's modifiers.
@@ -762,6 +894,67 @@ mod imp {
         page_volume: Mutex<Option<u8>>,
         /// A page has loaded that applies the volume itself: its script is there, from the document start or late.
         volume_in_page: AtomicBool,
+        /// The media requests that wait for macOS's question (D-61). The lock is never held while macOS or CEF is
+        /// called.
+        captures: Mutex<CaptureRequests<MediaAccessCallback>>,
+        /// Wakes the surface thread, so that the pump answers what waits.
+        wake: Arc<dyn Fn() + Send + Sync>,
+    }
+
+    impl MediaReply for MediaAccessCallback {
+        fn allow(&self, bits: u32) {
+            self.cont(bits);
+        }
+
+        fn refuse(&self) {
+            self.cancel();
+        }
+    }
+
+    impl Shared {
+        fn captures(&self) -> MutexGuard<'_, CaptureRequests<MediaAccessCallback>> {
+            self.captures.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// A page asks for the devices of `requested` (D-61, D-65 (1)): answered at once where macOS has said enough,
+        /// else kept while macOS asks the person.
+        fn media_request(&self, requested: u32, callback: MediaAccessCallback) {
+            let platform = sucrose_platform::current();
+            let (microphone, camera) = (
+                platform.permission_state(Permission::Microphone),
+                platform.permission_state(Permission::Camera),
+            );
+            let taken = self.captures().add(requested, callback, microphone, camera);
+            if let Some(answered) = taken.answered {
+                answered.send();
+            }
+            for device in taken.ask {
+                let heard = self.captures().hearer(device);
+                let wake = Arc::clone(&self.wake);
+                platform.request_permission(
+                    device,
+                    Box::new(move |yes| {
+                        heard(yes);
+                        wake();
+                    }),
+                );
+            }
+        }
+
+        /// Answers the requests that wait no longer. macOS's answer comes on another thread, which only keeps it and
+        /// wakes this one.
+        fn answer_captures(&self) {
+            if !self.captures().waiting() {
+                return;
+            }
+            let platform = sucrose_platform::current();
+            let (microphone, camera) = (
+                platform.permission_state(Permission::Microphone),
+                platform.permission_state(Permission::Camera),
+            );
+            let answered = self.captures().answer(microphone, camera);
+            answered.into_iter().for_each(Answered::send);
+        }
     }
 
     wrap_browser_process_handler! {
@@ -1383,13 +1576,17 @@ mod imp {
     }
 
     wrap_permission_handler! {
-        struct PagePermissions;
+        struct PagePermissions {
+            shared: Arc<Shared>,
+        }
 
         impl PermissionHandler {
-            // On macOS no page gets the microphone, the camera or the picture or sound of the screen (06-CONTEXT D-57
-            // (1)): macOS would ask for them in Sucrose's name, or end the process for a missing usage text. Windows keeps
-            // CEF's default, which with the Alloy style refuses; the legacy switches that grant without asking never reach
-            // this handler. Permission prompts keep CEF's default on both, which refuses them without any UI.
+            // On macOS every page may ask for the microphone and the camera, whatever its wallpaper type (06-CONTEXT
+            // D-61, D-65 (1)): the person's answer to macOS's own question decides, once for each device. A request with
+            // a bit of the screen is refused, also beside a device (`media_answer`). Windows keeps CEF's default, which
+            // with the Alloy style refuses. The legacy switches that grant without asking never reach this handler
+            // (Sucrose drops them on macOS). Permission prompts keep CEF's default on both, which refuses them without
+            // any UI.
             fn on_request_media_access_permission(
                 &self,
                 _browser: Option<&mut Browser>,
@@ -1402,11 +1599,7 @@ mod imp {
                     return 0;
                 }
                 let Some(callback) = callback else { return 0 };
-                callback.cancel();
-                tracing::info!(
-                    requested = requested_permissions,
-                    "a page asked for the microphone, the camera or the screen, which is refused"
-                );
+                self.shared.media_request(requested_permissions, callback.clone());
                 1
             }
         }
@@ -1455,11 +1648,11 @@ mod imp {
         struct HostClient {
             life_span: LifeSpanHandler,
             load: LoadHandler,
-            download: DownloadHandler,
             menu: ContextMenuHandler,
             keys: KeyboardHandler,
             focus: FocusHandler,
             requests: RequestHandler,
+            permissions: PermissionHandler,
         }
 
         impl Client {
@@ -1471,8 +1664,9 @@ mod imp {
                 Some(self.load.clone())
             }
 
+            // The handler keeps nothing, so one is made when CEF asks for it.
             fn download_handler(&self) -> Option<DownloadHandler> {
-                Some(self.download.clone())
+                Some(NoDownloads::new())
             }
 
             fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
@@ -1491,9 +1685,8 @@ mod imp {
                 Some(self.requests.clone())
             }
 
-            // The handler keeps nothing, so one is made when CEF asks for it.
             fn permission_handler(&self) -> Option<PermissionHandler> {
-                Some(PagePermissions::new())
+                Some(self.permissions.clone())
             }
 
             // Windows keeps CEF's own dialogs.
@@ -1567,6 +1760,8 @@ mod imp {
                 late_script: Mutex::new(None),
                 page_volume: Mutex::new(start.page_volume),
                 volume_in_page: AtomicBool::new(false),
+                captures: Mutex::default(),
+                wake: Arc::clone(&start.wake),
             });
             // The persistent profile (primary monitor) or an ephemeral one (D-33); both paths name the same folder, so
             // CEF's process singleton lock and the profile never meet another running instance's.
@@ -1671,11 +1866,11 @@ mod imp {
             let mut client = HostClient::new(
                 SpanHandler::new(Arc::clone(&shared)),
                 PageLoadHandler::new(Arc::clone(&shared)),
-                NoDownloads::new(),
                 PageMenu::new(start.developer_mode, Arc::clone(&shared.devtools)),
                 PageKeys::new(start.developer_mode, Arc::clone(&shared.devtools)),
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
+                PagePermissions::new(Arc::clone(&shared)),
             );
             let first = if script.is_some() { BLANK_PAGE } else { url };
             if script.is_some() {
@@ -1753,7 +1948,11 @@ mod imp {
                 thread::current().id(),
                 "CEF is pumped on the thread that started it"
             );
-            window::pooled(|| self.guard.run(&self.pump, cef::do_message_loop_work))
+            window::pooled(|| {
+                let delay = self.guard.run(&self.pump, cef::do_message_loop_work);
+                self.shared.answer_captures();
+                delay
+            })
         }
 
         /// Fits the browser to the surface again after it moved: on Windows to the size of `rect` (left, top, right,
@@ -1956,6 +2155,9 @@ mod imp {
             } = self;
             // A CEF reference: it goes before the browser closes.
             drop(observer);
+            // A page that is gone leaves no request waiting: each is refused while its browser is still there.
+            let waiting = shared.captures().close();
+            window::pooled(|| waiting.into_iter().for_each(Answered::send));
             let started = Instant::now();
             let devtools = shared.devtools.open();
             if devtools > 0 {
@@ -2041,6 +2243,8 @@ mod imp {
                 late_script: Mutex::new(None),
                 page_volume: Mutex::new(None),
                 volume_in_page: AtomicBool::new(false),
+                captures: Mutex::default(),
+                wake: Arc::new(|| {}),
             })
         }
 
@@ -2056,7 +2260,8 @@ mod imp {
                 (DESKTOP_AUDIO_CAPTURE, MediaAccessPermissionTypes::DESKTOP_AUDIO_CAPTURE),
                 (DESKTOP_VIDEO_CAPTURE, MediaAccessPermissionTypes::DESKTOP_VIDEO_CAPTURE),
             ] {
-                assert_eq!(ours, theirs.get_raw());
+                // A number of another sign on Windows.
+                assert_eq!(i64::from(ours), i64::from(theirs.get_raw()));
             }
         }
 
@@ -2219,11 +2424,11 @@ mod imp {
             let client = HostClient::new(
                 SpanHandler::new(shared()),
                 PageLoadHandler::new(shared()),
-                NoDownloads::new(),
                 PageMenu::new(false, Arc::default()),
                 PageKeys::new(false, Arc::default()),
                 PageFocus::new(),
                 PageRequests::new(RefererFill::new()),
+                PagePermissions::new(shared()),
             );
             assert_eq!(client.jsdialog_handler().is_some(), cfg!(target_os = "macos"));
         }

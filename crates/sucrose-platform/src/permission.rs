@@ -37,8 +37,7 @@ pub enum PermissionState {
 /// text (`has_text`). macOS ends a program that asks without one.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn may_ask(state: PermissionState, has_text: bool) -> bool {
-    let _ = (state, has_text);
-    false
+    state == PermissionState::NotAsked && has_text
 }
 
 /// How long one step of [`wait_for_answer`] lasts.

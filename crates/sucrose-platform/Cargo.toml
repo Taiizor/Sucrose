@@ -60,6 +60,9 @@ objc2-app-kit = { workspace = true, features = [
     "objc2-core-graphics",
     "objc2-quartz-core",
 ] }
+# What macOS says of the microphone and the camera, and its question (os_macos/permission.rs). Not the feature
+# "objc2-core-media", whose weak features add packages.
+objc2-av-foundation = { workspace = true, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
 # The processes Core Audio knows and whether their output runs (os_macos/audio.rs). `AudioHardwareDeprecated` names only
 # the run loop property that hands the notifications of Core Audio to its own thread.
 objc2-core-audio = { workspace = true, features = [
@@ -107,6 +110,8 @@ objc2-core-graphics = { workspace = true, features = [
 objc2-foundation = { workspace = true, features = [
     "std",
     "NSArray",
+    # The usage texts of the microphone and the camera in the main bundle (os_macos/permission.rs).
+    "NSBundle",
     "NSDate",
     "NSDictionary",
     "NSDistributedNotificationCenter",

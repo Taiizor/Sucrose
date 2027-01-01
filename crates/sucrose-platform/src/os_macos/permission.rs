@@ -8,6 +8,10 @@
 //! nothing. Nor is Accessibility asked for in its place. Nothing here writes a permission.
 //!
 //! Accessibility has two states only (`accessibility.rs`): macOS does not tell a refusal from a question nobody got.
+//!
+//! The microphone and the camera have public functions of AVFoundation. macOS ends a program that asks for one of them
+//! without a usage text in its bundle, so the text is looked for first: a build that runs outside `Sucrose.app` refuses
+//! instead. Nothing here opens a device.
 
 use std::{
     ffi::{CStr, c_int, c_void},
@@ -18,13 +22,18 @@ use std::{
 };
 
 use block2::{Block, RcBlock};
-use objc2::rc::autoreleasepool;
+use objc2::{rc::autoreleasepool, runtime::Bool};
+use objc2_av_foundation::{AVAuthorizationStatus, AVCaptureDevice, AVMediaType, AVMediaTypeAudio, AVMediaTypeVideo};
 use objc2_core_foundation::{CFDictionary, CFString};
 use objc2_core_graphics::CGRequestListenEventAccess;
+use objc2_foundation::{NSBundle, NSString};
 use objc2_io_kit::{IOHIDAccessType, IOHIDCheckAccess, IOHIDRequestType};
 
 use super::accessibility;
-use crate::{Permission, PermissionState, permission::wait_for_answer};
+use crate::{
+    Permission, PermissionState,
+    permission::{may_ask, wait_for_answer},
+};
 
 /// How long the person's answer about Input Monitoring is looked for.
 const INPUT_ANSWER_LIMIT: Duration = Duration::from_secs(120);
@@ -94,7 +103,8 @@ pub(super) fn state(permission: Permission) -> Option<PermissionState> {
         Permission::SystemAudio => audio_state(),
         Permission::InputMonitoring => Some(input_state()),
         Permission::Accessibility => Some(accessibility_state()),
-        Permission::Microphone | Permission::Camera => None,
+        Permission::Microphone => capture_state(&microphone()),
+        Permission::Camera => capture_state(&camera()),
     }
 }
 
@@ -142,8 +152,94 @@ pub(super) fn request(permission: Permission, done: Box<dyn FnOnce(bool) + Send>
             // The person answers later, in System Settings: the caller hears what holds now and looks again later.
             done(accessibility::trusted());
         }
-        Permission::Microphone | Permission::Camera => done(false),
+        Permission::Microphone => request_capture(&microphone(), done),
+        Permission::Camera => request_capture(&camera(), done),
     }
+}
+
+/// A capture device as AVFoundation names it, with the key of `Info.plist` whose text macOS's question shows.
+struct Capture {
+    media: Option<&'static AVMediaType>,
+    usage_key: &'static str,
+}
+
+fn microphone() -> Capture {
+    Capture {
+        // SAFETY: a constant of AVFoundation that is never written.
+        media: unsafe { AVMediaTypeAudio },
+        usage_key: "NSMicrophoneUsageDescription",
+    }
+}
+
+fn camera() -> Capture {
+    Capture {
+        // SAFETY: a constant of AVFoundation that is never written.
+        media: unsafe { AVMediaTypeVideo },
+        usage_key: "NSCameraUsageDescription",
+    }
+}
+
+/// What macOS says about a capture device, without a question.
+fn capture_state(device: &Capture) -> Option<PermissionState> {
+    let media = device.media?;
+    autoreleasepool(|_| {
+        // SAFETY: one of the two media types the method takes; it raises an exception for every other.
+        let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
+        Some(match status {
+            AVAuthorizationStatus::Authorized => PermissionState::Granted,
+            AVAuthorizationStatus::NotDetermined => PermissionState::NotAsked,
+            // Refused by the person, or restricted by a rule of the computer.
+            _ => PermissionState::Denied,
+        })
+    })
+}
+
+/// Whether the main bundle holds a text under `key`. A program outside a bundle holds none.
+fn has_usage_text(key: &str) -> bool {
+    autoreleasepool(|_| {
+        NSBundle::mainBundle()
+            .objectForInfoDictionaryKey(&NSString::from_str(key))
+            .and_then(|value| value.downcast::<NSString>().ok())
+            .is_some_and(|text| text.length() > 0)
+    })
+}
+
+/// macOS's question for a capture device, shown once for the life of the permission. `done` gets a yes at once where the
+/// device is allowed already, and a no at once where nobody may be asked.
+fn request_capture(device: &Capture, done: Box<dyn FnOnce(bool) + Send>) {
+    let (Some(media), Some(state)) = (device.media, capture_state(device)) else {
+        done(false);
+        return;
+    };
+    if state == PermissionState::Granted {
+        done(true);
+        return;
+    }
+    let has_text = has_usage_text(device.usage_key);
+    if !may_ask(state, has_text) {
+        if !has_text {
+            tracing::warn!(
+                key = device.usage_key,
+                "the program has no usage text for this device, macOS is not asked and a page gets nothing"
+            );
+        }
+        done(false);
+        return;
+    }
+    // A block can be called through a shared reference only, so the closure that runs once lies behind a lock that
+    // nobody else holds.
+    let done = Mutex::new(Some(done));
+    let answered = RcBlock::new(move |granted: Bool| {
+        let done = done.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(done) = done {
+            done(granted.as_bool());
+        }
+    });
+    autoreleasepool(|_| {
+        // SAFETY: one of the two media types the method takes. The block is on the heap and AVFoundation copies it to
+        // call it later, on a queue of its own: what it holds is Send and reached through a Mutex only.
+        unsafe { AVCaptureDevice::requestAccessForMediaType_completionHandler(media, &answered) };
+    });
 }
 
 /// macOS answers the request for Input Monitoring at once and calls nobody later, so a thread asks and then reads the
