@@ -30,7 +30,7 @@ name: macOS probe
 # has an input too, as on the hosted Intel images. From the day Sucrose.app had a usage text for the microphone, a Video
 # wallpaper with sound raised that question there and every sound of the Mac stood still until it was answered
 # (CI run 53189167584).
-# `probe`, `round_b`, `round_c` and `round_d` no longer run: their verdicts are written down in 06-PROBE.md.
+# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -2715,6 +2715,8 @@ jobs:
 
   sound_output:
     name: sound output (${{ matrix.os }})
+    # Off: the answers are in 06-PROBE.md, "The sound output and the microphone (06-72)".
+    if: false
     strategy:
       fail-fast: false
       matrix:
