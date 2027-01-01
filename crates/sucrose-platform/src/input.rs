@@ -57,6 +57,70 @@ pub enum MouseButton {
     Middle,
 }
 
+/// The modifier keys that are held at a key of macOS, as its event says.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KeyModifiers {
+    /// A Shift key.
+    pub shift: bool,
+    /// A Control key.
+    pub control: bool,
+    /// An Option key.
+    pub option: bool,
+    /// A Command key.
+    pub command: bool,
+    /// Caps Lock is on.
+    pub caps_lock: bool,
+    /// The key lies on the number pad or among the arrows.
+    pub numeric_pad: bool,
+    /// The key is one of the function row or among those beside it.
+    pub function: bool,
+}
+
+/// What a key of macOS did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrokeKind {
+    /// A key went down; a key that repeats goes down again.
+    Down,
+    /// A key came up.
+    Up,
+    /// A modifier key (Shift, Control, Option, Command, Caps Lock) changed, which types nothing by itself.
+    Modifier {
+        /// `true` for a press (for Caps Lock: it is on now), `false` for a release.
+        down: bool,
+    },
+}
+
+/// One key of macOS with what it types (06-CONTEXT D-11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyStroke {
+    /// The key code of macOS (`kVK_…`), which says where the key lies.
+    pub code: u16,
+    /// The Windows virtual-key code of that place, 0 where Windows has none.
+    pub vk: u16,
+    /// The one UTF-16 unit the key types with the held modifiers, 0 where it types none or more than one.
+    pub character: u16,
+    /// As `character`, without what Control, Option and Command change.
+    pub unmodified: u16,
+    /// The held modifiers.
+    pub modifiers: KeyModifiers,
+    /// What the key did.
+    pub kind: StrokeKind,
+}
+
+impl KeyStroke {
+    /// The UTF-16 unit a press of this key types into the page.
+    #[must_use]
+    pub fn typed(&self) -> Option<u16> {
+        None
+    }
+
+    /// The two characters for an engine that takes a key with neither of them for a modifier (CEF).
+    #[must_use]
+    pub fn engine_characters(&self) -> (u16, u16) {
+        (self.character, self.unmodified)
+    }
+}
+
 /// One input event from the OS. Coordinates are physical pixels on the virtual screen (the cursor position when the
 /// event arrived), not relative to any wallpaper.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -103,6 +167,8 @@ pub enum InputEvent {
     /// The one click a keyboard-only wallpaper needs before its first key, so the page has the keyboard focus. The
     /// renderer makes it itself; it never comes from the OS.
     FocusClick,
+    /// A key of macOS, which has no Windows message.
+    KeyStroke(KeyStroke),
 }
 
 /// A key event prints only whether it was a press or a release, never which key it was: a log or a panic message must not
@@ -125,6 +191,7 @@ impl std::fmt::Debug for InputEvent {
                 .finish_non_exhaustive(),
             Self::Key { down, .. } => f.debug_struct("Key").field("down", &down).finish_non_exhaustive(),
             Self::FocusClick => f.write_str("FocusClick"),
+            Self::KeyStroke(stroke) => std::fmt::Debug::fmt(&stroke, f),
         }
     }
 }
@@ -135,8 +202,14 @@ impl InputEvent {
     pub fn position(&self) -> Option<(i32, i32)> {
         match *self {
             Self::MouseMove { x, y } | Self::Button { x, y, .. } | Self::Wheel { x, y, .. } => Some((x, y)),
-            Self::Key { .. } | Self::FocusClick => None,
+            Self::Key { .. } | Self::FocusClick | Self::KeyStroke(_) => None,
         }
+    }
+
+    /// Whether this is a key, of whatever OS.
+    #[must_use]
+    pub fn is_key(&self) -> bool {
+        false
     }
 }
 
@@ -183,7 +256,7 @@ pub fn mouse_message(event: &InputEvent, origin: (i32, i32)) -> Option<(u32, usi
                 mouse_lparam(x.saturating_sub(origin.0), y.saturating_sub(origin.1)),
             ))
         }
-        InputEvent::Wheel { .. } | InputEvent::Key { .. } | InputEvent::FocusClick => None,
+        InputEvent::Wheel { .. } | InputEvent::Key { .. } | InputEvent::FocusClick | InputEvent::KeyStroke(_) => None,
     }
 }
 
@@ -331,6 +404,7 @@ pub fn should_forward(filter: &InputFilter, event: &InputEvent, cursor_inside: b
     let device_on = match event {
         InputEvent::MouseMove { .. } | InputEvent::Button { .. } | InputEvent::Wheel { .. } => mouse,
         InputEvent::Key { .. } | InputEvent::FocusClick => keyboard,
+        InputEvent::KeyStroke(_) => mouse,
     };
     device_on && cursor_inside
 }
@@ -409,7 +483,8 @@ impl PressGate {
             InputEvent::MouseMove { .. }
             | InputEvent::Wheel { .. }
             | InputEvent::Key { .. }
-            | InputEvent::FocusClick => forwarded,
+            | InputEvent::FocusClick
+            | InputEvent::KeyStroke(_) => forwarded,
         }
     }
 }
@@ -767,6 +842,86 @@ mod tests {
         down: true,
         extended: false,
     };
+
+    const STROKE_OF_A: KeyStroke = KeyStroke {
+        code: 12,
+        vk: 0x41,
+        character: b'a' as u16,
+        unmodified: b'a' as u16,
+        modifiers: KeyModifiers {
+            shift: false,
+            control: false,
+            option: false,
+            command: false,
+            caps_lock: false,
+            numeric_pad: false,
+            function: false,
+        },
+        kind: StrokeKind::Down,
+    };
+
+    /// The log must not carry what the person types (T-06-143): a stroke says what it did and nothing of the key.
+    #[test]
+    fn a_key_stroke_prints_whether_it_went_down_and_nothing_else() {
+        for (kind, printed) in [
+            (StrokeKind::Down, "KeyStroke { kind: Down, .. }"),
+            (StrokeKind::Up, "KeyStroke { kind: Up, .. }"),
+            (
+                StrokeKind::Modifier { down: true },
+                "KeyStroke { kind: Modifier { down: true }, .. }",
+            ),
+        ] {
+            let stroke = KeyStroke { kind, ..STROKE_OF_A };
+
+            assert_eq!(format!("{stroke:?}"), printed);
+            assert_eq!(format!("{:?}", InputEvent::KeyStroke(stroke)), printed);
+        }
+    }
+
+    #[test]
+    fn a_key_stroke_follows_the_rules_of_a_key() {
+        for kind in [StrokeKind::Down, StrokeKind::Up, StrokeKind::Modifier { down: false }] {
+            let event = InputEvent::KeyStroke(KeyStroke { kind, ..STROKE_OF_A });
+
+            assert!(event.is_key(), "{event:?}");
+            assert_eq!(event.position(), None);
+            for input_type in [
+                InputType::Close,
+                InputType::OnlyMouse,
+                InputType::OnlyKeyboard,
+                InputType::MouseKeyboard,
+            ] {
+                for (desktop_only, inside, desktop) in [
+                    (false, true, false),
+                    (false, false, true),
+                    (true, true, false),
+                    (true, true, true),
+                ] {
+                    let filter = filter(input_type, desktop_only);
+
+                    assert_eq!(
+                        should_forward(&filter, &event, inside, desktop),
+                        should_forward(&filter, &KEY_EVENT, inside, desktop),
+                        "{input_type:?} desktop_only={desktop_only} inside={inside} desktop={desktop}"
+                    );
+                }
+            }
+            assert!(!should_post(&event, || true), "the page has the real key already");
+            assert!(should_post(&event, || false));
+            let mut gate = PressGate::new(true);
+            assert!(gate.forwards(&event, true, never_asked));
+            assert!(!gate.forwards(&event, false, never_asked));
+            let mut back = KeyboardBack::default();
+            assert!(!back.after(&event, true, None, || panic!("no press to name a button for")));
+            assert_eq!(mouse_message(&event, (0, 0)), None);
+            assert_eq!(key_message(&event), None);
+            assert_eq!(legacy_messages(&event, (0, 0)).count(), 0);
+            assert!(LateReleases::new(true).due(&event, true).is_empty());
+            assert_eq!(held_press(&event), None);
+        }
+        assert!(KEY_EVENT.is_key());
+        assert!(!MOUSE_EVENT.is_key() && !WHEEL_EVENT.is_key() && !InputEvent::FocusClick.is_key());
+    }
 
     fn filter(input_type: InputType, desktop_only: bool) -> InputFilter {
         InputFilter {

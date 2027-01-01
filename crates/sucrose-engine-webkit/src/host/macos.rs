@@ -879,7 +879,7 @@ impl Mouse {
                 }
             }
             InputEvent::Wheel { delta, .. } => wheel(view, place, delta),
-            InputEvent::Key { .. } | InputEvent::FocusClick => {}
+            InputEvent::Key { .. } | InputEvent::FocusClick | InputEvent::KeyStroke(_) => {}
         }
         self.held.set(held);
     }

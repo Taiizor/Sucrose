@@ -25,6 +25,8 @@ mod icons_mac;
 #[cfg(any(target_os = "macos", test))]
 mod input_mac;
 #[cfg(any(target_os = "macos", test))]
+mod keys_mac;
+#[cfg(any(target_os = "macos", test))]
 mod known_mac;
 #[cfg(any(target_os = "macos", test))]
 mod login_mac;
