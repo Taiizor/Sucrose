@@ -30,7 +30,10 @@ name: macOS probe
 # has an input too, as on the hosted Intel images. From the day Sucrose.app had a usage text for the microphone, a Video
 # wallpaper with sound raised that question there and every sound of the Mac stood still until it was answered
 # (CI run 53189167584).
-# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# Job `reveal` (plan 06-72): what AppKit and WebKit say of a wallpaper window while "Click wallpaper to reveal desktop" has
+# moved the other windows aside. In CI runs 53189167584 and 53209680868 a page in WKWebView was white then on
+# macos-26-intel.
+# No other job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3134,3 +3137,172 @@ jobs:
         with:
           name: sound-output-${{ matrix.os }}
           path: sound-out/
+
+  reveal:
+    name: reveal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 15
+    env:
+      OUT: ${{ github.workspace }}/reveal-out
+    steps:
+      - name: Build the program
+        id: build
+        shell: bash
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/Reveal.swift" <<'SWIFT'
+          // Reveal click <x> <y> | cover | wall <log file> <seconds>: the steps of the engine tests, one program for each. "click"
+          // posts a click on the wallpaper, "cover" is the tests' green window over the whole screen, shown and closed again, and
+          // "wall" is a wallpaper window with WKWebView as Sucrose makes one, which writes what AppKit and the page say of it.
+          import AppKit
+          import WebKit
+
+          let way = CommandLine.arguments[1]
+          let app = NSApplication.shared
+          let screen = NSScreen.main!.frame
+
+          func overlays() -> String {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            return list.compactMap { window -> String? in
+              guard let owner = window[kCGWindowOwnerName as String] as? String, let layer = window[kCGWindowLayer as String] as? Int,
+                let bounds = window[kCGWindowBounds as String] as? [String: Double] else { return nil }
+              return layer > 23 ? nil : "\(owner)/\(layer)/\(Int(bounds["X"]!)),\(Int(bounds["Y"]!)),\(Int(bounds["Width"]!))x\(Int(bounds["Height"]!))"
+            }.joined(separator: " ")
+          }
+
+          // A window that says it can be seen whatever macOS counts it as.
+          final class SeenWindow: NSWindow {
+            override var occlusionState: NSWindow.OcclusionState { [.visible] }
+          }
+
+          switch way {
+          case "click":
+            // Below the middle, where neither the ordinary window nor the Dock is.
+            let at = CGPoint(x: screen.width / 2, y: screen.height - 250)
+            for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+              CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+              usleep(60000)
+            }
+            sleep(2)
+            print("clicked, windows: \(overlays())")
+          case "windows": print("windows: \(overlays())")
+          case "hold":
+            // An ordinary window of a program that is not in front, gone with the program after so many seconds.
+            app.setActivationPolicy(.accessory)
+            let window = NSWindow(contentRect: NSRect(x: 500, y: 400, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.backgroundColor = .systemYellow
+            window.orderFrontRegardless()
+            Timer.scheduledTimer(withTimeInterval: Double(CommandLine.arguments[2])!, repeats: false) { _ in exit(0) }
+            app.run()
+          case "cover":
+            app.setActivationPolicy(.regular)
+            app.finishLaunching()
+            let window = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = .green
+            window.setFrame(screen, display: true)
+            window.orderFrontRegardless()
+            app.activate(ignoringOtherApps: true)
+            func pump(_ seconds: Double) {
+              let end = Date().addingTimeInterval(seconds)
+              while Date() < end {
+                if let event = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { app.sendEvent(event) }
+              }
+            }
+            pump(1.5)
+            print("covered, active=\(app.isActive), windows: \(overlays())")
+            window.orderOut(nil)
+            window.close()
+            pump(1)
+            print("uncovered, windows: \(overlays())")
+          default:
+            app.setActivationPolicy(.accessory)
+            let path = CommandLine.arguments[2], seconds = Double(CommandLine.arguments[3])!
+            let began = Date()
+            FileManager.default.createFile(atPath: path, contents: nil)
+            let file = FileHandle(forWritingAtPath: path)!
+            func say(_ words: String) {
+              file.write((String(format: "%5.2f ", Date().timeIntervalSince(began)) + words + "\n").data(using: .utf8)!)
+            }
+            let page = """
+            <!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#2850c8}canvas{position:fixed;left:0;top:0;width:100%;height:100%}</style>
+            <canvas id="c" width="640" height="360"></canvas><script>
+            let n = 0; const c = document.getElementById('c').getContext('2d');
+            setInterval(() => { n += 1; c.fillStyle = '#c83232'; c.fillRect(0, 0, 640, 360); c.fillStyle = n % 2 ? '#dc0000' : '#28b43c'; c.fillRect(270, 0, 100, 60); }, 250);
+            let frames = 0; (function next() { frames += 1; requestAnimationFrame(next); })();
+            window.state = () => document.visibilityState + ' ticks=' + n + ' frames=' + frames;
+            </script>
+            """
+            let kind: NSWindow.Type = way == "wall-seen" ? SeenWindow.self : NSWindow.self
+            let window = kind.init(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+            window.ignoresMouseEvents = true
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = .black
+            let settings = WKWebViewConfiguration()
+            settings.websiteDataStore = .nonPersistent()
+            let content = NSView(frame: NSRect(origin: .zero, size: screen.size))
+            let view = WKWebView(frame: content.bounds, configuration: settings)
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+            window.contentView = content
+            window.orderFrontRegardless()
+            view.loadHTMLString(page, baseURL: nil)
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+              say("window \(window.occlusionState.contains(.visible) ? "visible" : "covered") windows: \(overlays())")
+              if way == "flat" { return }
+              view.evaluateJavaScript("window.state()") { answer, problem in say("page \(answer ?? problem?.localizedDescription ?? "no answer")") }
+            }
+            Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in exit(0) }
+            app.run()
+          }
+          SWIFT
+          swiftc -swift-version 5 -O "$RUNNER_TEMP/Reveal.swift" -o "$RUNNER_TEMP/reveal" -framework AppKit -framework WebKit
+      - name: Reveal the desktop twice
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sw_vers
+          caffeinate -d -i &
+          awake=$!
+          defaults read com.apple.WindowManager
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
+          killall WindowManager
+          sleep 4
+          # round <name> <way> [click]: a wallpaper window made now, a picture about every second, and a click half way.
+          round() {
+            echo "== $1"
+            "$RUNNER_TEMP/reveal" "$2" "$OUT/$1.log" 20 &
+            local program=$! n
+            for n in $(seq -w 1 16); do
+              kill -0 "$program" 2> /dev/null || break
+              screencapture -x "$OUT/$1-$n.png"
+              [ "$n" = 08 ] && [ "${3:-}" = click ] && "$RUNNER_TEMP/reveal" click
+              sleep 0.6
+            done
+            wait "$program"
+            "$RUNNER_TEMP/reveal" windows
+          }
+          "$RUNNER_TEMP/reveal" hold 200 &
+          sleep 4
+          round before wall
+          "$RUNNER_TEMP/reveal" click
+          round shown-1 wall
+          round shown-seen wall-seen
+          round shown-2 wall click
+          round back wall
+          "$RUNNER_TEMP/reveal" click
+          round again-seen wall-seen click
+          ls -l "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reveal-${{ matrix.os }}
+          path: reveal-out/
