@@ -3,16 +3,16 @@ gsd_state_version: "1.0"
 current_phase: 06
 current_phase_name: M5 — macOS
 status: executing
-stopped_at: Completed 06-74-PLAN.md
-last_updated: "2027-01-01T19:49:16.991Z"
+stopped_at: Completed 06-72-PLAN.md
+last_updated: "2027-01-02T03:23:48.467Z"
 last_activity: 2027-01-01
 last_activity_desc: Planned Phase 6 Round D (06-52..06-75)
-state_head: d91a8f777cda172dace7004e921162ea98f18e60
+state_head: 0c66492d88e07801a999c2284e372c8d8487bb07
 progress:
   total_phases: 8
   completed_phases: 5
   total_plans: 367
-  completed_plans: 365
+  completed_plans: 366
   percent: 75
 ---
 
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 ## Current Position
 
 Phase: 06 (M5 — macOS) — Rounds A to C executed; Round D planned; Rounds E and F not planned yet
-Plan: 73 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-71, 06-73 and 06-74); 06-72 waits for push 6, Round D 06-75 is planned, not executed; Rounds E and F are planned one at a time (06-CONTEXT D-38)
+Plan: 74 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D up to 06-74); 06-75 is under way, its documents are written and push 7 is missing; Rounds E and F are planned one at a time (06-CONTEXT D-38)
 Status: Executing Round D
-Last activity: 2027-01-01 - Completed 06-69 (push 5: keys, desktop focus and their notes on the three hosted Macs), 06-70 (microphone and camera), 06-71 (local network and protected folders) 06-73 and 06-74 (the Portal's texts of the round in 24 languages); the code of 06-72 is pushed
-Next step: `/gsd-execute-phase 6` for Round D, going on with 06-72 (push 6 and its documents; the code is done), then 06-75; pushes 1 to 5 are done. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Last activity: 2027-01-02 - Completed 06-72 (the reasons of macOS's questions in 25 languages; push 6, CI run 53229126560, green on the three hosted Macs); Task 1 of 06-75 (the documents of the round) is done
+Next step: `/gsd-execute-phase 6` for Round D, going on with Task 2 of 06-75 (push 7 and the close of the round); pushes 1 to 6 are done. The orchestrator may push `develop-rust` for Round D (D-60); seven pushes are planned: 06-54, 06-58, 06-62, 06-66, 06-69, 06-72, 06-75. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [████████░░] 75%
 
@@ -422,6 +422,7 @@ Progress: [████████░░] 75%
 | Phase 06 P71 | 35 min | 2 tasks | 16 files |
 | Phase 06 P73 | 2 h 20 min | 2 tasks | 14 files |
 | Phase 06 P74 | 1 h 40 min | 2 tasks | 15 files |
+| Phase 06 P72 | 3 CI runs | 3 tasks | 30 files |
 
 ## Accumulated Context
 
@@ -1011,6 +1012,9 @@ Recent decisions affecting current work:
 - [Phase 06]: 06-74: System Audio Recording Only stays English inside the language's quotation marks: none of the Apple pages read names that list, in any language
 - [Phase 06]: 06-74: The Turkish texts write Sucrose'nin, the inflection of the C# app's Turkish texts that the Portal's tests require; macOS's three questions follow (d91a8f77)
 - [Phase 06]: 06-74: The Turkish review list holds only the 14 keys of this round; the older Turkish texts the maintainer approved stay unmarked
+- [Phase 06]: 06-72: D-67, the maintainer keeps the microphone for web wallpapers: on a Mac whose sound output has an input too, macOS asks for it at the first sound of mpv, libVLC, the built-in player or CEF, and the text of the question says so
+- [Phase 06]: 06-72: WKWebView's screen is closed by WebKit's switch alone and by Sucrose's script, which also runs in the empty document of a frame (CI run 53229126560)
+- [Phase 06]: 06-72: The macOS jobs refuse Sucrose.app the microphone before the first app test and keep "Click wallpaper to reveal desktop" off from their start; either one left open can spoil every later test of the job
 
 ### Pending Todos
 
@@ -1081,8 +1085,9 @@ Recent decisions affecting current work:
 - [Phase 6]: OPEN, watched (the maintainer's decision, 2026-12-23): launchd sometimes does not start the login item inside Sucrose.app on the hosted Intel images (7 of 16 attempts over four runs, 0 of 8 on macos-latest; seen again in run 51434798707 with the item's new label). Cause not known; the LaunchAgent file takes over and stays. Next look: a real Intel Mac (RM-35)
 - [Phase 6]: FIXED 2026-12-24 (/gsd-debug, `.planning/debug/resolved/http-upload-conn-reset-flaky.md`; 8f13541e, tests only): `upload_refuses_what_the_server_refuses` failed once on macos-15-intel, most likely because the test server closed a connection that was silent for 5 s (the server's part is proven, the stall on the runner is not). The macOS confirmation comes with push 5 (06-29). Known limitation accepted by the maintainer: an upload that the server refuses before it has read the whole file loses the refusal (06 deferred-items.md)
 - [Phase 6]: the next push also starts macos-probe.yml once (xtask/data/macos-probe/RoundBApp.swift is in its path filter); it is no gate, but it takes macOS runners beside push 5
-- Push 5 of Round D ended red on two legs after its three allowed runs (run 53174266354; 06-69-SUMMARY "Remaining failures"): macOS revealed the desktop under the pictures of the Portal (macos-26-intel), and a libmpv renderer hung at its end (macos-15-intel). Both fixes are in push 6; the cause of the second is not known (`.planning/debug/mpv-renderer-hangs-at-its-end.md`)
-- The silent WKWebView page of 06-62 is explained: WebKit leaves a looping sound standing now and then (`.planning/debug/webkit-loop-stands-still.md`). Push 6 measures WebKit with and without Sucrose's script
+- Push 5 of Round D ended red on two legs after its three allowed runs (run 53174266354; 06-69-SUMMARY "Remaining failures"): macOS revealed the desktop under the pictures of the Portal (macos-26-intel), and a libmpv renderer hung at its end (macos-15-intel). Push 6 (run 53229126560) is green with both fixes in it; the cause of the second is not known (`.planning/debug/mpv-renderer-hangs-at-its-end.md`)
+- RESOLVED 2027-01-02: the silent WKWebView page of 06-62. WebKit leaves a looping sound standing now and then; a script of Sucrose starts it again, proven beside WebKit alone in run 53229126560 (`.planning/debug/resolved/webkit-loop-stands-still.md`)
+- [Phase 6]: OPEN until push 7: on macos-26-intel a WKWebView page and the Portal stopped drawing in some runs, most probably because macOS counted windows in view as covered; not reproduced by the probes, and green in run 53229126560 with "Click wallpaper to reveal desktop" off (`.planning/debug/portal-window-stops-drawing.md`)
 
 ### Quick Tasks Completed
 
@@ -1137,6 +1142,6 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 ## Session Continuity
 
-Last session: 2027-01-01T19:49:14.426Z
-Stopped at: Completed 06-74-PLAN.md
+Last session: 2027-01-02T03:23:46.237Z
+Stopped at: Completed 06-72-PLAN.md
 Resume file: None
