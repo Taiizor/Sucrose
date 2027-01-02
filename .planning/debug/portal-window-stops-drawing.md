@@ -2,7 +2,7 @@
 status: awaiting_recurrence
 trigger: "CI run 53189167584, macos-26-intel, input_and_focus_*: input-focus-refused-general.png shows the page of input-focus-refused-wallpaper.png: 0.0000 changed"
 created: 2027-01-01T22:20:00.000Z
-updated: 2027-01-02T04:10:00.000Z
+updated: 2027-01-02T03:25:00.000Z
 ---
 
 ## Current Focus

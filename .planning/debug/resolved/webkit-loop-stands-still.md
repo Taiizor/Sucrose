@@ -2,7 +2,7 @@
 status: resolved
 trigger: "a WKWebView page went silent after a volume change (STATE, RM-130): CI run 53057872477 and again 53146296465, both macos-26-intel, a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level"
 created: 2027-01-01T15:24:00.000Z
-updated: 2027-01-02T04:10:00.000Z
+updated: 2027-01-02T03:25:00.000Z
 ---
 
 ## Current Focus
