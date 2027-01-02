@@ -3175,9 +3175,15 @@ jobs:
             }.joined(separator: " ")
           }
 
+          // A window that says it can be seen whatever macOS counts it as.
+          final class SeenWindow: NSWindow {
+            override var occlusionState: NSWindow.OcclusionState { [.visible] }
+          }
+
           switch way {
           case "click":
-            let at = CGPoint(x: Double(CommandLine.arguments[2])!, y: Double(CommandLine.arguments[3])!)
+            // Below the middle, where neither the ordinary window nor the Dock is.
+            let at = CGPoint(x: screen.width / 2, y: screen.height - 250)
             for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
               CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
               usleep(60000)
@@ -3188,7 +3194,7 @@ jobs:
           case "hold":
             // An ordinary window of a program that is not in front, gone with the program after so many seconds.
             app.setActivationPolicy(.accessory)
-            let window = NSWindow(contentRect: NSRect(x: 500, y: 300, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 500, y: 400, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.backgroundColor = .systemYellow
             window.orderFrontRegardless()
             Timer.scheduledTimer(withTimeInterval: Double(CommandLine.arguments[2])!, repeats: false) { _ in exit(0) }
@@ -3232,7 +3238,8 @@ jobs:
             window.state = () => document.visibilityState + ' ticks=' + n + ' frames=' + frames;
             </script>
             """
-            let window = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+            let kind: NSWindow.Type = way == "wall-seen" ? SeenWindow.self : NSWindow.self
+            let window = kind.init(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
             window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
             window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
             window.ignoresMouseEvents = true
@@ -3249,6 +3256,7 @@ jobs:
             view.loadHTMLString(page, baseURL: nil)
             Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
               say("window \(window.occlusionState.contains(.visible) ? "visible" : "covered") windows: \(overlays())")
+              if way == "flat" { return }
               view.evaluateJavaScript("window.state()") { answer, problem in say("page \(answer ?? problem?.localizedDescription ?? "no answer")") }
             }
             Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in exit(0) }
@@ -3268,39 +3276,30 @@ jobs:
           defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
           killall WindowManager
           sleep 4
-          # One round: the tests' covering window, then the wallpaper, with a picture about every second.
+          # round <name> <way> [click]: a wallpaper window made now, a picture about every second, and a click half way.
           round() {
             echo "== $1"
-            "$RUNNER_TEMP/reveal" cover
-            "$RUNNER_TEMP/reveal" wall "$OUT/$1.log" 16 &
+            "$RUNNER_TEMP/reveal" "$2" "$OUT/$1.log" 20 &
             local program=$! n
-            for n in $(seq -w 1 12); do
+            for n in $(seq -w 1 16); do
               kill -0 "$program" 2> /dev/null || break
               screencapture -x "$OUT/$1-$n.png"
-              sleep 0.7
+              [ "$n" = 08 ] && [ "${3:-}" = click ] && "$RUNNER_TEMP/reveal" click
+              sleep 0.6
             done
             wait "$program"
+            "$RUNNER_TEMP/reveal" windows
           }
-          # The desktop is revealed while another program has a window, and that window goes away before the desktop is
-          # taken back.
-          "$RUNNER_TEMP/reveal" hold 9 &
-          held=$!
+          "$RUNNER_TEMP/reveal" hold 200 &
           sleep 4
-          "$RUNNER_TEMP/reveal" click 512 518
-          wait "$held"
-          sleep 1
-          "$RUNNER_TEMP/reveal" windows
-          round left-1
-          "$RUNNER_TEMP/reveal" windows
-          round left-2
-          "$RUNNER_TEMP/reveal" windows
-          "$RUNNER_TEMP/reveal" wall "$OUT/uncovered.log" 20 &
-          sleep 6
-          "$RUNNER_TEMP/reveal" cover
-          for n in 1 2 3 4 5 6; do screencapture -x "$OUT/uncovered-0$n.png"; sleep 1; done
-          sleep 10
-          "$RUNNER_TEMP/reveal" click 512 518
-          round back
+          round before wall
+          "$RUNNER_TEMP/reveal" click
+          round shown-1 wall
+          round shown-seen wall-seen
+          round shown-2 wall click
+          round back wall
+          "$RUNNER_TEMP/reveal" click
+          round again-seen wall-seen click
           ls -l "$OUT"
       - uses: actions/upload-artifact@v7
         if: always()
