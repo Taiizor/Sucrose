@@ -3184,17 +3184,14 @@ jobs:
             }
             sleep(2)
             print("clicked, windows: \(overlays())")
+          case "windows": print("windows: \(overlays())")
           case "hold":
-            // An ordinary window of another program, closed with the program after so many seconds.
-            app.setActivationPolicy(.regular)
-            let window = NSWindow(contentRect: NSRect(x: 900, y: 300, width: 600, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.backgroundColor = .green
-            window.makeKeyAndOrderFront(nil)
-            app.activate(ignoringOtherApps: true)
-            Timer.scheduledTimer(withTimeInterval: Double(CommandLine.arguments[2])!, repeats: false) { _ in
-              if CommandLine.arguments.count > 3 { window.orderOut(nil); window.close(); print("closed while revealed, windows: \(overlays())") }
-              exit(0)
-            }
+            // An ordinary window of a program that is not in front, gone with the program after so many seconds.
+            app.setActivationPolicy(.accessory)
+            let window = NSWindow(contentRect: NSRect(x: 500, y: 300, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.backgroundColor = .systemYellow
+            window.orderFrontRegardless()
+            Timer.scheduledTimer(withTimeInterval: Double(CommandLine.arguments[2])!, repeats: false) { _ in exit(0) }
             app.run()
           case "cover":
             app.setActivationPolicy(.regular)
@@ -3266,6 +3263,7 @@ jobs:
           set +e +o pipefail
           sw_vers
           caffeinate -d -i &
+          awake=$!
           defaults read com.apple.WindowManager
           defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
           killall WindowManager
@@ -3285,22 +3283,24 @@ jobs:
           }
           # The desktop is revealed while another program has a window, and that window goes away before the desktop is
           # taken back.
-          "$RUNNER_TEMP/reveal" hold 40 &
+          "$RUNNER_TEMP/reveal" hold 9 &
           held=$!
-          sleep 3
-          "$RUNNER_TEMP/reveal" click 380 350
-          round held
+          sleep 4
+          "$RUNNER_TEMP/reveal" click 512 518
           wait "$held"
+          sleep 1
+          "$RUNNER_TEMP/reveal" windows
           round left-1
+          "$RUNNER_TEMP/reveal" windows
           round left-2
-          "$RUNNER_TEMP/reveal" hold 8 close &
-          sleep 3
-          "$RUNNER_TEMP/reveal" click 380 350
+          "$RUNNER_TEMP/reveal" windows
+          "$RUNNER_TEMP/reveal" wall "$OUT/uncovered.log" 20 &
           sleep 6
-          round closed-1
-          round closed-2
-          "$RUNNER_TEMP/reveal" click 380 350
-          round last
+          "$RUNNER_TEMP/reveal" cover
+          for n in 1 2 3 4 5 6; do screencapture -x "$OUT/uncovered-0$n.png"; sleep 1; done
+          sleep 10
+          "$RUNNER_TEMP/reveal" click 512 518
+          round back
           ls -l "$OUT"
       - uses: actions/upload-artifact@v7
         if: always()
