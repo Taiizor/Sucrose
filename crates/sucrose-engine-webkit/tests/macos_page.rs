@@ -1662,7 +1662,7 @@ document.getElementById('video').play().then(
     /// which Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them
     /// moves, and keeps every time one stood still for 0.4 s or more: how long, where, how often it was sought meanwhile, and
     /// what its element said then. The wait for a tone's first move is not counted. A pause is needless where the tone has
-    /// lost its length and is not sought again and again: it plays its round then, although its place stands.
+    /// lost its length, is not sought again and again and its round cannot be over: it plays then, although its place stands.
     const LOOP_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>starting</title>
@@ -1696,7 +1696,9 @@ for (let n = 0; n < TONES; n += 1) {
   const tone = { audio, place: -1, since: now(), seeks: [] };
   audio.addEventListener('seeked', () => { window.rounds += 1; tone.seeks.push(now()); });
   audio.addEventListener('pause', () => {
-    if (audio.duration < CLIP / 2 && tone.seeks.filter(at => now() - at < 4000).length < 4) { window.needless += 1; }
+    const quiet = tone.seeks.filter(at => now() - at < 4000).length < 4;
+    const over = now() - Math.max(tone.since, ...tone.seeks) > (CLIP + 1) * 1000;
+    if (audio.duration < CLIP / 2 && quiet && !over) { window.needless += 1; }
   });
   window.tones.push(tone);
 }

@@ -89,8 +89,9 @@ pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
 /// ask for, two seeks each, or not at all although its round has to be over, it is paused and started again. Every such
 /// start waits until the element seeks no more: a player that stands still at the end of a seek is not taken for one at
 /// its end, and a start right after a seek can lock macOS 15's own player up, and the page with it (probe run
-/// 53278055992). An element that has not moved since it was started is left alone: it may be loading, or the sound device
-/// may be opening. The elements of the page are heard on the document, those outside it from their first `play()` on.
+/// 53278055992). A page that pauses the element meanwhile is obeyed. An element that has not moved since it was started is
+/// left alone: it may be loading, or the sound device may be opening. The elements of the page are heard on the document,
+/// those outside it from their first `play()` on.
 pub const LOOP_GOES_ON: &str = r"(function () {
   'use strict';
   var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
@@ -105,11 +106,16 @@ pub const LOOP_GOES_ON: &str = r"(function () {
   }
   function again(element, facts, rewind) {
     var left = 40;
+    facts.wanted = true;
     pause.call(element);
     if (rewind) { element.currentTime = 0; }
     (function wait() {
       later(function () {
         left -= 1;
+        if (!facts.wanted) {
+          facts.watched = false;
+          return;
+        }
         if (element.seeking && left > 0) { wait(); return; }
         start(element);
         look(element, facts);
@@ -198,6 +204,11 @@ pub const LOOP_GOES_ON: &str = r"(function () {
       listen(this, false);
     }
     return play.apply(this, arguments);
+  };
+  media.pause = function () {
+    var facts = known.get(this);
+    if (facts) { facts.wanted = false; }
+    return pause.apply(this, arguments);
   };
 })();";
 
