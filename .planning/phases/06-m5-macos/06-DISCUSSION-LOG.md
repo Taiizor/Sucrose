@@ -363,6 +363,50 @@ The questions were asked in Turkish; option labels are quoted as shown, descript
 
 ---
 
+## Round E: packages, update, uninstall (2027-01-02)
+
+Asked after Round D; what D-02 to D-08, D-44, D-50, D-57 (3) and D-68 (4) had settled was not asked again.
+
+### Sucrose opened outside the Applications folder
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Taşımayı önersin (Önerilen) | A window offers to move the app; after a no it runs without update and start at login | ✓ |
+| Yalnızca uyarsın | The user is told to drag it |  |
+| Oradan çalışmasın | It says so and ends |  |
+
+**User's choice:** Taşımayı önersin (Önerilen)
+
+### Names of the three packages
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Herkesin anlayacağı ad (Önerilen) | `Sucrose_macOS_Apple_Silicon_…dmg` |  |
+| Windows'takiyle aynı kalıp | `Sucrose_Bundle_macOS_arm64_…dmg` | ✓ |
+
+**User's choice:** Windows'takiyle aynı kalıp
+
+### When the signing certificate is made
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| E turunun sonunda (Önerilen) | The last run of the round and the real-Mac session use the final signature | ✓ |
+| İlk sürümden hemen önce | The real-Mac session runs with a throwaway signature |  |
+
+**User's choice:** E turunun sonunda (Önerilen)
+
+### What Uninstall and Delete Data takes with it
+
+| Option | Description | Selected |
+|--------|-------------|----------|
+| Verilerle birlikte silinsin (Önerilen) | Permissions and page data go with the data, and stay with Keep Data | ✓ |
+| İzinler her durumda silinsin | Permissions always go |  |
+| İzinlere dokunulmasın | Only Sucrose's own files |  |
+
+**User's choice:** Verilerle birlikte silinsin (Önerilen)
+
+---
+
 ## Claude's Discretion
 
 - Battery saver rule → Low Power Mode; a Portal note when "Allow in the Background" is off (D-19).

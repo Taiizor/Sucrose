@@ -89,7 +89,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** found by the macOS app test in run 51370611473. The code is shared, so Windows had it too: `no monitor of the shell is a monitor that plays`, and the Portal was told of no display until a display change or a restart. Not run on a Windows desktop. DESK-09 is marked Complete and its real-desktop check had wallpapers already playing, so it did not cover this case: for /gsd-verify-work.
 
 - The files Sucrose leaves outside its data folder on macOS
-  status: open
+  status: Round E; they go with Uninstall and Delete Data (06-CONTEXT D-69 (4))
   **What:** for the uninstaller of Round E. `~/Library/LaunchAgents/dev.sucrose.Sucrose.plist` (the file entry), and by the review of 06-22 and 06-23 also `~/Library/Preferences/dev.sucrose.Sucrose.plist` (GPUI writes a default in the standard user defaults, with a delay) and perhaps `~/Library/Saved Application State/dev.sucrose.Sucrose.savedState`; the app test also allows the `Caches` and `HTTPStorages` folders of the identifier. The search right after the first opening found none of them on any leg. From 06-39 also the page data of WKWebView: `~/Library/WebKit/dev.sucrose.Sucrose` (`~/Library/WebKit/sucrose` for the program of a build folder, which has no bundle identifier) holds the lasting data store, and the uninstall of Round E removes that folder too (06-CONTEXT D-57 (3)); `<data>/Web/WebKit/Store.id` says which store there belongs to a data folder.
 
 - The Portal logs two font lines at every start on macOS
