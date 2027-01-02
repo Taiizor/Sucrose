@@ -3316,11 +3316,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+        os: [macos-15, macos-15-intel]
         part: [1, 2]
         exclude:
-          - { os: macos-latest, part: 2 }
-          - { os: macos-26-intel, part: 2 }
+          - { os: macos-15-intel, part: 2 }
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 35
@@ -3617,16 +3616,31 @@ jobs:
           about='subsystem == "com.apple.WebKit" AND category == "Media" AND (eventMessage CONTAINS "looping"'
           about+=' OR eventMessage CONTAINS "cached duration" OR eventMessage CONTAINS "::didEnd" OR eventMessage CONTAINS "seekCompleted"'
           about+=' OR eventMessage CONTAINS "::seekToTarget" OR eventMessage CONTAINS "platformP")'
-          for turn in 1 2 3; do
-            for what in audio1,1:20 audio1,1,poke:30 audio5,1:32 audio5,1,poke:32 audio1,12:24 audio0.4,12:30; do
-              for way in now final; do
+          for turn in 1 2 3 4; do
+            for what in audio5,1,poke:32 audio5,1:24 audio1,12:20; do
+              for way in final alone now; do
                 script="$way.js"
                 [ "$way" = alone ] && script=-
                 begun=$(date '+%Y-%m-%d %H:%M:%S')
                 echo "== $turn ${what%:*} $way"
                 name="$turn-${what%:*}-$way"
-                ./loop "$PWD/loop.html" "${what%:*}" "$script" "${what#*:}" | tee "$OUT/$name.json" | cut -c 1-1500
-                if [ "$turn" = 1 ] && [ "${what%:*}" = audio1,1 ]; then
+                ./loop "$PWD/loop.html" "${what%:*}" "$script" "${what#*:}" > "$OUT/$name.json" &
+                program=$!
+                # A page that answers no more: what its processes do, then the end of them.
+                for left in $(seq $((${what#*:} + 8)) -1 0); do kill -0 "$program" 2> /dev/null || break; sleep 1; done
+                if [ "$left" = 0 ]; then
+                  echo "hangs: $name"
+                  echo "$name" >> "$OUT/hangs.txt"
+                  for pid in "$program" $(pgrep -f 'com.apple.WebKit.(WebContent|GPU)'); do
+                    sample "$pid" 2 -file "$OUT/$name-$pid.txt" > /dev/null 2>&1
+                  done
+                  log show --last 50s --info --style compact --predicate 'subsystem == "com.apple.WebKit"' 2>&1 | tail -400 > "$OUT/$name-hang.log"
+                  kill -9 "$program"
+                  pkill -9 -f 'com.apple.WebKit.(WebContent|GPU)'
+                fi
+                wait "$program" 2> /dev/null
+                cut -c 1-900 "$OUT/$name.json"
+                if [ "$turn" = 1 ] && [ "${what%:*}" = audio5,1 ]; then
                   log show --start "$begun" --info --style compact --predicate "$about" > "$OUT/$name.log" 2>&1
                   grep -c looping "$OUT/$name.log"
                   grep 'cached duration' "$OUT/$name.log" | cut -c 1-260 | tail -4
