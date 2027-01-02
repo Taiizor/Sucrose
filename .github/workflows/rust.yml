@@ -487,7 +487,7 @@ jobs:
       # The lines before and after say what the image had set. This does not keep macos-26-intel from going black after about
       # an hour (runs 51847276534 and 51877372415): there the display was on and the desktop gone. SUCROSE_DESKTOP_CHECK in
       # the steps below looks for that before each test, says it in a warning and tries to bring the desktop back
-      # (desktop_in_front in apps/sucrose/tests/common/macos.rs); display.txt of the engine evidence says what the system did.
+      # (desktop_in_front in apps/sucrose/tests/common/macos.rs); display.txt of the app evidence says what the system did.
       # The same step looks for the sound: "Test" already plays a tone (tests/macos_reads.rs of sucrose-platform), and an
       # image without a default output device plays nothing. There the audio daemon is started again once.
       - name: Keep the display on (macOS)
@@ -963,9 +963,12 @@ jobs:
             exit 1
           fi
       # The pictures are in target/macos-engines already; the logs of the engine tests' scratch services, CEF's own among
-      # them, go beside them, a folder per test.
+      # them, go beside them, a folder per test. Nothing here asks the system anything, and the upload follows at once: in
+      # run 53241736049 macos-26-intel stood still in this step right after a failed engine test, until the job's time was
+      # up, and GitHub keeps no log of such a job. What the display did is asked for after the upload.
       - name: Collect the macOS engine evidence (Round C)
         if: ${{ always() && runner.os == 'macOS' }}
+        timeout-minutes: 5
         shell: bash
         run: |
           mkdir -p target/macos-engines
@@ -976,37 +979,69 @@ jobs:
             cp -R "$log" "$folder/" || true
           done
           cp target/macos-player-tests.log target/macos-page-test.log target/macos-engines/ || true
-          # Whether the display was on and showed the desktop while the pictures were taken: the programs of macOS that started
-          # in the last two hours (run for, started, process, parent), the windows on screen, the front one first, the Spaces
-          # as the Dock keeps them and what the programs that manage the screen logged about them. Every part is bounded;
-          # perl's alarm ends a "log show" that takes too long.
-          about='(process == "Dock" OR process == "WindowManager" OR process == "loginwindow")'
-          about+=' AND (eventMessage CONTAINS[c] "space" OR eventMessage CONTAINS[c] "fullscreen"'
-          about+=' OR eventMessage CONTAINS[c] "full screen")'
-          {
-            pmset -g log | grep -E 'Display is turned' | tail -20 || true
-            pgrep -lf 'ScreenSaverEngine|caffeinate' || true
-            echo '== programs of macOS that started in the last two hours'
-            ps -axww -o etime=,lstart=,pid=,ppid=,comm= | grep -E ' /(System|usr|Applications)/' \
-              | awk '$1 !~ /-/ && (split($1, ran, ":") < 3 || ran[1] < 2) { print length($1), $0 }' \
-              | sort -k1,1n -k2,2 | cut -d ' ' -f 2- | cut -c 1-200 | sed -n 1,250p || true
-            echo '== windows on screen'
-            echo windows | target/debug/examples/macos_fixture | tr ';' '\n' | sed -n 1,100p || true
-            echo '== Spaces'
-            defaults read com.apple.spaces SpacesDisplayConfiguration | sed -n 1,200p || true
-            echo '== the system log about Spaces and full screen'
-            perl -e 'alarm shift; exec @ARGV' 120 \
-              log show --last 2h --info --style compact --predicate "$about" | tail -200 | cut -c 1-300 || true
-          } > target/macos-engines/display.txt 2>&1
-          cat target/macos-engines/display.txt
           ls -lR target/macos-engines
       - name: Upload the macOS engine evidence
         if: ${{ always() && runner.os == 'macOS' }}
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           name: macos-engines-${{ matrix.os }}
           path: target/macos-engines/
           if-no-files-found: warn
+      # Whether the display was on and showed the desktop while the pictures were taken: the programs of macOS that started
+      # in the last two hours (run for, started, process, parent), the windows on screen, the front one first, the Spaces as
+      # the Dock keeps them, what the programs that manage the screen logged about them and the system's own crash reports.
+      # Every question has a time limit and is not waited for after it, also when its process cannot be ended.
+      - name: What the display did during the engine tests (macOS)
+        if: ${{ always() && runner.os == 'macOS' }}
+        timeout-minutes: 8
+        continue-on-error: true
+        shell: bash
+        run: |
+          mkdir -p target/macos-app "$RUNNER_TEMP/display"
+          said="$RUNNER_TEMP/display/said.txt"
+          asked=0
+          ask() {
+            local limit=$1 pid left
+            shift
+            asked=$((asked + 1))
+            said="$RUNNER_TEMP/display/said-$asked.txt"
+            "$@" > "$said" 2>&1 < /dev/null &
+            pid=$!
+            for ((left = limit * 2; left > 0; left--)); do
+              kill -0 "$pid" 2> /dev/null || return 0
+              sleep 0.5
+            done
+            echo "== no answer within $limit s: $*" | cut -c 1-200
+            kill -9 "$pid" 2> /dev/null || true
+          }
+          about='(process == "Dock" OR process == "WindowManager" OR process == "loginwindow")'
+          about+=' AND (eventMessage CONTAINS[c] "space" OR eventMessage CONTAINS[c] "fullscreen"'
+          about+=' OR eventMessage CONTAINS[c] "full screen")'
+          {
+            ask 30 pmset -g log
+            grep -E 'Display is turned' "$said" | tail -20 || true
+            ask 10 pgrep -lf 'ScreenSaverEngine|caffeinate'
+            cat "$said"
+            echo '== programs of macOS that started in the last two hours'
+            ask 20 ps -axww -o etime=,lstart=,pid=,ppid=,comm=
+            grep -E ' /(System|usr|Applications)/' "$said" \
+              | awk '$1 !~ /-/ && (split($1, ran, ":") < 3 || ran[1] < 2) { print length($1), $0 }' \
+              | sort -k1,1n -k2,2 | cut -d ' ' -f 2- | cut -c 1-200 | sed -n 1,250p || true
+            echo '== windows on screen'
+            ask 20 bash -c 'echo windows | target/debug/examples/macos_fixture'
+            tr ';' '\n' < "$said" | sed -n 1,100p || true
+            echo '== Spaces'
+            ask 20 defaults read com.apple.spaces SpacesDisplayConfiguration
+            sed -n 1,200p "$said" || true
+            echo '== crash reports of the system'
+            ask 20 ls -lt /Library/Logs/DiagnosticReports
+            sed -n 1,30p "$said" || true
+            echo '== the system log about Spaces and full screen'
+            ask 120 log show --last 2h --info --style compact --predicate "$about"
+            tail -200 "$said" | cut -c 1-300 || true
+          } > target/macos-app/display.txt 2>&1
+          cat target/macos-app/display.txt
       # The service tests of apps/sucrose that waited for Round C's engines (06-48), each by its exact name, so that a
       # name that runs nothing shows in the count and a test that skipped itself fails the step. The three that need two
       # displays run on the legs with the full engine set. They are in these three files and in no other. It runs after
