@@ -3312,11 +3312,16 @@ jobs:
           name: reveal-${{ matrix.os }}
           path: reveal-out/
   loop:
-    name: loop (${{ matrix.os }})
+    name: loop (${{ matrix.os }}, ${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel, macos-26-intel]
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
+        part: [1, 2]
+        exclude:
+          - { os: macos-latest, part: 2 }
+          - { os: macos-15, part: 2 }
+          - { os: macos-26-intel, part: 2 }
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 30
@@ -3390,7 +3395,8 @@ jobs:
             Object.assign(tone.stand, { ms, seeks: tone.seeks - tone.seeksThen, frames: tone.frames - tone.framesThen, frame: tone.last,
               lengthNow: length, seeking: tone.element.seeking, paused: tone.element.paused });
           });
-          window.report = () => JSON.stringify(window.tones.map(tone => ({ seeks: tone.seeks, frames: tone.frames,
+          window.report = () => JSON.stringify(window.tones.map(tone => ({ seeks: tone.seeks,
+            storms: tone.stands.filter(stand => stand.seeks >= 3).map(stand => [stand.from, stand.ms, stand.seeks, stand.lengthNow]), frames: tone.frames,
             still: tone.stands.reduce((sum, stand) => sum + stand.ms, 0), longest: Math.max(0, ...tone.stands.map(stand => stand.ms)),
             place: tone.element.currentTime, length: tone.element.duration,
             lengths: tone.lengths.slice(0, 40), stands: tone.stands.slice().sort((a, b) => b.ms - a.ms).slice(0, 6), events: tone.events.slice(0, 30) })));
@@ -3454,110 +3460,185 @@ jobs:
             };
           })();
           SCRIPT
-          cat > next.js <<'SCRIPT'
+          cat > restart.js <<'SCRIPT'
           (function () {
             'use strict';
             var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
             if (!media) { return; }
-            var WAY = '@WAY@';
             var play = media.play;
             var pause = media.pause;
-            var load = media.load;
             var later = window.setTimeout;
-            var watched = new WeakMap();
-            var heard = new WeakSet();
-            window.mended = [];
+            var known = new WeakMap();
+            var names = ['playing', 'timeupdate', 'durationchange', 'seeked'];
             function start(element) {
               play.call(element).catch(function () {});
             }
-            function mend(element, state) {
-              window.mended.push(Math.round(performance.now()));
-              state.mends += 1;
-              if (WAY === 'load' || state.mends > 2) {
-                var rate = element.playbackRate;
-                load.call(element);
-                element.playbackRate = rate;
-                start(element);
-                return;
-              }
-              state.held = true;
+            function again(element, fromStart) {
               pause.call(element);
-              (function wait(left) {
-                later(function () {
-                  if (element.seeking && left > 0) { wait(left - 1); return; }
-                  state.held = false;
-                  start(element);
-                }, 50);
-              })(40);
+              if (fromStart) { element.currentTime = 0; }
+              start(element);
             }
-            function look(element, state) {
+            function look(element, facts) {
               later(function () {
-                if (state.held) { look(element, state); return; }
                 if (!element.loop || element.paused) {
-                  watched.delete(element);
+                  facts.watched = false;
                   return;
                 }
                 var now = element.currentTime;
                 var length = element.duration;
-                var seeks = state.seeks;
-                state.seeks = 0;
-                if (length < state.length / 2) {
-                  state.lost += 1;
-                  state.storm = seeks > 0 ? state.storm + 1 : 0;
-                  if (state.storm === 2 || state.lost * 500 > state.length * 1000 + 3000) {
-                    state.lost = 0;
-                    state.storm = 0;
-                    mend(element, state);
-                  } else {
+                var seeks = facts.seeks;
+                facts.seeks = 0;
+                if (length < facts.length / 2) {
+                  facts.stood = 0;
+                  facts.storm = seeks > 0 ? facts.storm + 1 : 0;
+                  if (facts.storm < 2) {
                     start(element);
+                  } else {
+                    facts.storm = 0;
+                    (window.mended = window.mended || []).push(Math.round(performance.now())); again(element, true);
                   }
-                  look(element, state);
-                  return;
+                } else if (now !== facts.position || !facts.moved || element.playbackRate === 0) {
+                  facts.moved = facts.moved || now !== facts.position;
+                  facts.position = now;
+                  facts.stood = 0;
+                  facts.storm = 0;
+                } else {
+                  facts.stood += 1;
+                  if (facts.stood < 4) {
+                    start(element);
+                  } else if ((facts.stood & (facts.stood - 1)) === 0 && !element.seeking) {
+                    var ended = now >= length - 0.25;
+                    if (ended || element.readyState >= 3) { again(element, ended); }
+                  }
                 }
-                if (length > 0) { state.length = length; }
-                state.lost = 0;
-                state.storm = 0;
-                if (now !== state.position || !state.moved || element.playbackRate === 0) {
-                  state.moved = state.moved || now !== state.position;
-                  state.position = now;
-                  state.stood = 0;
-                  state.mends = 0;
-                  look(element, state);
-                  return;
-                }
-                state.stood += 1;
-                if (state.stood < 4) { start(element); } else if ((state.stood & (state.stood - 1)) === 0) { mend(element, state); }
-                look(element, state);
+                look(element, facts);
               }, 500);
             }
-            function plays(event) {
+            function hears(event) {
               var element = event.target;
-              if (!(element instanceof HTMLMediaElement) || !element.loop || element.paused || watched.has(element)) { return; }
-              var state = { position: element.currentTime, moved: false, stood: 0, length: 0, lost: 0, storm: 0, seeks: 0, mends: 0, held: false };
-              watched.set(element, state);
-              look(element, state);
+              if (!(element instanceof HTMLMediaElement)) { return; }
+              var facts = known.get(element);
+              if (!facts) {
+                facts = { length: element.duration || 0, position: 0, moved: false, stood: 0, seeks: 0, storm: 0, watched: false };
+                known.set(element, facts);
+              }
+              if (event.type === 'durationchange') {
+                facts.length = element.duration || 0;
+              } else if (event.type === 'seeked') {
+                facts.seeks += 1;
+              } else if (element.loop && !element.paused && !facts.watched) {
+                facts.watched = true;
+                facts.position = element.currentTime;
+                facts.moved = false;
+                look(element, facts);
+              }
             }
-            function counts(event) {
-              var state = watched.get(event.target);
-              if (state) { state.seeks += 1; }
+            function listen(target, early) {
+              names.forEach(function (name) { target.addEventListener(name, hears, early); });
             }
-            ['playing', 'timeupdate'].forEach(function (name) { document.addEventListener(name, plays, true); });
-            document.addEventListener('seeked', counts, true);
+            listen(document, true);
+            var heard = new WeakSet();
             media.play = function () {
               if (!heard.has(this)) {
                 heard.add(this);
-                if (!this.isConnected) {
-                  this.addEventListener('playing', plays);
-                  this.addEventListener('timeupdate', plays);
-                  this.addEventListener('seeked', counts);
-                }
+                listen(this, false);
               }
               return play.apply(this, arguments);
             };
           })();
           SCRIPT
-          sed 's/@WAY@/calm/' next.js > calm.js
-          sed 's/@WAY@/load/' next.js > load.js
+          cat > calm.js <<'SCRIPT'
+          (function () {
+            'use strict';
+            var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+            if (!media) { return; }
+            var play = media.play;
+            var pause = media.pause;
+            var later = window.setTimeout;
+            var known = new WeakMap();
+            var names = ['playing', 'timeupdate', 'durationchange', 'seeked'];
+            function start(element) {
+              play.call(element).catch(function () {});
+            }
+            function again(element, fromStart) {
+              pause.call(element);
+              if (fromStart) { element.currentTime = 0; }
+              start(element);
+            }
+            function look(element, facts) {
+              later(function () {
+                if (!element.loop || element.paused) {
+                  facts.watched = false;
+                  return;
+                }
+                var now = element.currentTime;
+                var length = element.duration;
+                var seeks = facts.seeks;
+                facts.seeks = 0;
+                if (length < facts.length / 2) {
+                  facts.stood = 0;
+                  facts.storm = seeks > 0 ? facts.storm + 1 : 0;
+                  if (facts.storm < 2) {
+                    start(element);
+                  } else {
+                    facts.storm = 0;
+                    (window.mended = window.mended || []).push(Math.round(performance.now())); pause.call(element);
+                    var left = 40;
+                    (function wait() {
+                      later(function () { left -= 1; if (element.seeking && left > 0) { wait(); } else { start(element); look(element, facts); } }, 50);
+                    })();
+                    return;
+                  }
+                } else if (now !== facts.position || !facts.moved || element.playbackRate === 0) {
+                  facts.moved = facts.moved || now !== facts.position;
+                  facts.position = now;
+                  facts.stood = 0;
+                  facts.storm = 0;
+                } else {
+                  facts.stood += 1;
+                  if (facts.stood < 4) {
+                    start(element);
+                  } else if ((facts.stood & (facts.stood - 1)) === 0 && !element.seeking) {
+                    var ended = now >= length - 0.25;
+                    if (ended || element.readyState >= 3) { again(element, ended); }
+                  }
+                }
+                look(element, facts);
+              }, 500);
+            }
+            function hears(event) {
+              var element = event.target;
+              if (!(element instanceof HTMLMediaElement)) { return; }
+              var facts = known.get(element);
+              if (!facts) {
+                facts = { length: element.duration || 0, position: 0, moved: false, stood: 0, seeks: 0, storm: 0, watched: false };
+                known.set(element, facts);
+              }
+              if (event.type === 'durationchange') {
+                facts.length = element.duration || 0;
+              } else if (event.type === 'seeked') {
+                facts.seeks += 1;
+              } else if (element.loop && !element.paused && !facts.watched) {
+                facts.watched = true;
+                facts.position = element.currentTime;
+                facts.moved = false;
+                look(element, facts);
+              }
+            }
+            function listen(target, early) {
+              names.forEach(function (name) { target.addEventListener(name, hears, early); });
+            }
+            listen(document, true);
+            var heard = new WeakSet();
+            media.play = function () {
+              if (!heard.has(this)) {
+                heard.add(this);
+                listen(this, false);
+              }
+              return play.apply(this, arguments);
+            };
+          })();
+          SCRIPT
           cat > Loop.swift <<'SWIFT'
           // Loop <page> <fragment> <script file or -> <seconds>: a web view behind the windows, as a wallpaper has one, that plays the
           // page for so long and prints what the page noted. Its data store is the ordinary one: WebKit logs nothing of a private one.
@@ -3610,15 +3691,15 @@ jobs:
           about+=' OR eventMessage CONTAINS "cached duration" OR eventMessage CONTAINS "::didEnd" OR eventMessage CONTAINS "seekCompleted"'
           about+=' OR eventMessage CONTAINS "::seekToTarget" OR eventMessage CONTAINS "platformP")'
           for turn in 1 2; do
-            for what in audio1,1:16 audio5,1:32 video,1:38 audio1,12:20; do
-              for way in alone now calm load; do
+            for what in audio0.4,12:50 audio1,1:20 audio5,1:32; do
+              for way in alone now restart calm; do
                 script="$way.js"
                 [ "$way" = alone ] && script=-
                 begun=$(date '+%Y-%m-%d %H:%M:%S')
                 echo "== $turn ${what%:*} $way"
                 name="$turn-${what%:*}-$way"
                 ./loop "$PWD/loop.html" "${what%:*}" "$script" "${what#*:}" | tee "$OUT/$name.json" | cut -c 1-1500
-                if [ "$turn" = 1 ] || [ "$way" = alone ]; then
+                if [ "$turn" = 1 ] && [ "${what%:*}" = audio1,1 ]; then
                   log show --start "$begun" --info --style compact --predicate "$about" > "$OUT/$name.log" 2>&1
                   grep -c looping "$OUT/$name.log"
                   grep 'cached duration' "$OUT/$name.log" | cut -c 1-260 | tail -4
@@ -3631,5 +3712,5 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: loop-${{ matrix.os }}
+          name: loop-${{ matrix.os }}-${{ matrix.part }}
           path: loop-out/
