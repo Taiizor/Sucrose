@@ -1,8 +1,8 @@
 ---
-status: awaiting_ci
+status: resolved
 trigger: "a WKWebView page went silent after a volume change (STATE, RM-130): CI run 53057872477 and again 53146296465, both macos-26-intel, a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level"
 created: 2027-01-01T15:24:00.000Z
-updated: 2027-01-01T23:35:00.000Z
+updated: 2027-01-02T04:10:00.000Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: race in WebKit at the end of a looping clip
 hypothesis: WebKit seeks a looping element back to its start, and the player's pause at the end of the clip arrives after that seek; WebKit then never starts it again
 test: `macos_page: loop` plays one tone of one second by WebKit alone, then one and twelve with Sucrose's script, and keeps every time one of them stood still for 0.4 s or more
 expecting: no tone stands still for more than 6 s with the script
-next_action: "read the loop lines of the three Macs in run 3 of push 6; green there, this file goes to resolved"
+next_action: none
 
 ## Symptoms
 
@@ -44,9 +44,13 @@ reproduction: rare; two of more than twenty readings in CI, both on macos-26-int
   found: one tone, WebKit alone: one round, then still at 0 for the remaining 9.6 s, `paused false, seeking false, ready 4`. One tone with the script: 4 rounds in 10 s, 1.4 s at the longest. Twelve tones, WebKit alone: 79 rounds in 16 s, 1.1 s at the longest. Twelve with the script: 55 rounds in 24 s (122 with the second form), standstills of 3 to 5 s, one of 8.0 s, so the check failed
   implication: the fault is WebKit's and comes with a single tone; the script is what keeps it going. The longer wait only lengthened the standstills, so the worry of the entry before was wrong and the second form is back. Why twelve tones that start by `autoplay` outside the document did not stall once is not known
 
+- checked: run 53229126560, the second form again beside WebKit alone, the three Macs
+  found: passed on all three. The longest standstill, WebKit alone with one tone: 443 ms (macos-latest), 1427 ms (macos-15-intel), 4220 ms (macos-26-intel); with the script and one tone: 813, 3047 and 833 ms; with twelve tones: 1603, 4252 and 2660 ms. No tone was still standing at the end
+  implication: the script keeps every tone going within the 6 s the check allows. It does not remove the short standstills, which WebKit has without it too, and on macos-15-intel it was slower than WebKit alone in this run, so a loop may be heard with a gap of some seconds on a slow Mac without a GPU. How it sounds is for the real Mac (RM-130)
+
 ## Resolution
 
 root_cause: WebKit's (see Evidence); read in its sources and in the page's own facts, not watched in a debugger.
 fix: `LOOP_GOES_ON` in `sucrose-engine-webkit/src/host.rs`, in every frame before the page's own scripts: twice a second it looks at each element with `loop` that plays; one that stands still gets `play()`, and one that still stands two seconds later a pause and a start, from the beginning where it stands at its end. Sucrose's own Video page (`<video loop>`) gets it too.
-verification: pending
+verification: CI run 53229126560, `macos_page: loop checks passed` on macos-latest, macos-15-intel and macos-26-intel, and `a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level` on the same three
 files_changed: [crates/sucrose-engine-webkit/src/host.rs, crates/sucrose-engine-webkit/tests/macos_page.rs, .github/workflows/rust.yml]

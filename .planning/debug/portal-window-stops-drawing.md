@@ -2,7 +2,7 @@
 status: awaiting_recurrence
 trigger: "CI run 53189167584, macos-26-intel, input_and_focus_*: input-focus-refused-general.png shows the page of input-focus-refused-wallpaper.png: 0.0000 changed"
 created: 2027-01-01T22:20:00.000Z
-updated: 2027-01-02T01:45:00.000Z
+updated: 2027-01-02T04:10:00.000Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: a window in full view that draws nothing after its first second
 hypothesis: after the posted clicks of the engine tests macOS counts every later window of the job as covered (`NSWindow.occlusionState`), also one in full view; GPUI then stops its display link and WebKit its painting
 test: the Portal watches a page the service asks for (`apps/sucrose-portal/src/drawing.rs`): without a frame within 2 s it logs GPUI's own account of the window and tells the window once more that it is visible, which makes GPUI ask for a new link
 expecting: nothing of it while "Click wallpaper to reveal desktop" is off from the start of the job; else `the window draws nothing, the OS counts it as not in view`, or `although it is in view`
-next_action: "see that macos-26-intel passes with the setting off; if it does not, read those lines and `macOS counts the desktop surface as covered or in view` in the renderers' logs"
+next_action: "the run of push 7 is the second with the setting off; green there too, this file goes to resolved with the root cause named as not proven"
 
 ## Symptoms
 
@@ -35,6 +35,10 @@ started: run 53146296465 (the allowed half), 53174266354 (both), 53189167584 (bo
 - checked: five probe runs of the revealed desktop (06-PROBE.md, "The revealed desktop (06-72)")
   found: windows made before and during it are called visible and drawn, on the three images
   implication: a person who reveals the desktop does not meet this; the state of the job was not reproduced
+
+- checked: run 53229126560, macos-26-intel, with the setting off from the start of the job
+  found: every picture shows its page, `wkwebview_plays_every_type_it_supports` passed, and the watch said nothing
+  implication: fits the hypothesis and does not prove it; run 53161041161 was green without any of this
 
 ## Resolution
 
