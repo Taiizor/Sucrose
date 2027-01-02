@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 9th December 2026
+Last updated: 2nd January 2027
 
 Welcome, and thank you for choosing Sucrose (hereinafter referred to as the "App"). Sucrose is a free and open-source wallpaper engine for Windows that supports Gif, Url, Web, Video, YouTube, and Application wallpapers, together with audio-reactive and system-status features. We care about your privacy, and this Privacy Policy explains what information the App handles, how it is used, where it is stored, and the choices you have. Please read it carefully. By continuing to use the App, you agree to the practices described here.
 
@@ -36,6 +36,17 @@ Every message the new app sends to our servers carries a **random installation I
 ### What is sent only when you press a button
 
 Reporting a Store wallpaper and publishing a wallpaper (Sections 1 and 5) are things you do on purpose, so they do not depend on the two switches; they carry the installation ID. Nothing else leaves your device.
+
+### What the app reads on a Mac
+
+On a Mac the app reads the following to draw and pause your wallpapers. Sucrose itself does not store any of it, except for the line in its own log that is named below, and sends none of it to us or to anyone else. What is given to a web wallpaper reaches the page you chose, and what that page does with it is up to its maker (Section 6).
+
+- **The sound of your Mac:** only while a wallpaper that reacts to sound is running, and only after you allowed it. The app turns the sound into the heights of 128 bands in memory and gives those to the wallpaper. It does not record the sound.
+- **What is playing:** only while a wallpaper asks for it, the title, artist, album and cover of the song or video that your Mac says is playing. They are given to the wallpaper.
+- **Key presses:** only when you set the Interaction Method to include the keyboard, and only after you allowed Input Monitoring. While the pointer is over the wallpaper, your key presses are passed to the web wallpaper under it, also those you type in another app. macOS keeps what you type in password fields from the app. Mouse movements and clicks are passed on in the same way and need no permission.
+- **Microphone and camera:** only when a web wallpaper asks for them, and only after you allowed it. Your answer to macOS counts for every wallpaper, not for one. The app does not open the microphone or the camera itself.
+- **Your running programs:** only while you use the Remote Desktop or Virtualization rule of the Performance page. The app compares the names of your running programs with a list of remote access and virtual machine programs, and looks whether one of these is in use. If one is on the list, its name from the list is written to the app's log on your Mac. While "Play sound only when all applications are silent" is on, the app also looks which programs play sound.
+- **The window in front:** only while a rule or an option needs it, which app is in front, and the size and place of the windows, for example to pause wallpapers behind full screen apps. The app never reads the titles of windows. If you allow Accessibility, it also asks the Finder whether the desktop has the focus.
 
 ### Retention and deletion
 

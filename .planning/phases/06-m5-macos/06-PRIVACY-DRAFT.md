@@ -1,6 +1,6 @@
-# Draft: what the privacy policy says about a Mac
+# What the privacy policy says about a Mac
 
-Status: waits for the maintainer's yes (06-CONTEXT D-68 (3)). Nothing of it is in `.github/PRIVACY_POLICY.md` yet.
+Status: approved by the maintainer and put into `.github/PRIVACY_POLICY.md` on 2027-01-02 (06-CONTEXT D-68 (3)), with one exception added to its first paragraph, the line in the log, which the text already named further down. The policy is the text that counts; this file keeps its Turkish reading and the source of each sentence.
 
 Place: in the section "The new app (Windows, macOS and Linux)", after "What is sent only when you press a button". The setup shows that whole section on its consent page (`apps/sucrose-setup/src/ui/policy.rs`), so the people on Windows read this part too.
 
@@ -8,7 +8,7 @@ Place: in the section "The new app (Windows, macOS and Linux)", after "What is s
 
 ### What the app reads on a Mac
 
-On a Mac the app reads the following to draw and pause your wallpapers. Sucrose itself does not store any of it, and sends none of it to us or to anyone else. What is given to a web wallpaper reaches the page you chose, and what that page does with it is up to its maker (Section 6).
+On a Mac the app reads the following to draw and pause your wallpapers. Sucrose itself does not store any of it, except for the line in its own log that is named below, and sends none of it to us or to anyone else. What is given to a web wallpaper reaches the page you chose, and what that page does with it is up to its maker (Section 6).
 
 - **The sound of your Mac:** only while a wallpaper that reacts to sound is running, and only after you allowed it. The app turns the sound into the heights of 128 bands in memory and gives those to the wallpaper. It does not record the sound.
 - **What is playing:** only while a wallpaper asks for it, the title, artist, album and cover of the song or video that your Mac says is playing. They are given to the wallpaper.
@@ -19,7 +19,7 @@ On a Mac the app reads the following to draw and pause your wallpapers. Sucrose 
 
 ## Anlamı (Türkçe)
 
-- **Giriş:** Uygulama bunları duvar kağıtlarını çizmek ve duraklatmak için okur; kendisi saklamaz ve kimseye göndermez. Bir web duvar kağıdına verilen bilgi, seçtiğin sayfaya ulaşır; sayfanın onunla ne yaptığı yapımcısına bağlıdır.
+- **Giriş:** Uygulama bunları duvar kağıtlarını çizmek ve duraklatmak için okur; günlükteki tek satır dışında kendisi saklamaz ve kimseye göndermez. Bir web duvar kağıdına verilen bilgi, seçtiğin sayfaya ulaşır; sayfanın onunla ne yaptığı yapımcısına bağlıdır.
 - **Mac'in sesi:** Yalnızca sese tepki veren bir duvar kağıdı çalışırken ve izin verdiysen. Ses bellekte 128 bandın yüksekliğine çevrilir, kaydedilmez.
 - **Çalan parça:** Yalnızca bir duvar kağıdı istediğinde; başlık, sanatçı, albüm ve kapak.
 - **Tuş basışları:** Yalnızca Etkileşim Yöntemi klavyeyi içeriyorsa ve “Giriş İzleme” izni verdiysen. İmleç duvar kağıdının üzerindeyken başka bir uygulamada yazdıkların da sayfaya gider; parola alanları gitmez. Fare hareketleri ve tıklamalar da gider, izin gerekmez.
