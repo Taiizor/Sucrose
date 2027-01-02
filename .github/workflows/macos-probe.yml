@@ -3156,104 +3156,95 @@ jobs:
         run: |
           mkdir -p "$OUT"
           cat > "$RUNNER_TEMP/Reveal.swift" <<'SWIFT'
-          // Reveal <folder>: three windows at the level of Sucrose's wallpaper window and one ordinary window. A click on the
-          // wallpaper makes macOS move the windows aside ("Click wallpaper to reveal desktop"). Twice a second the program writes
-          // what AppKit says of each window's visibility and what the two web pages say of theirs; the shell takes the pictures.
+          // Reveal click <x> <y> | cover | wall <log file> <seconds>: the steps of the engine tests, one program for each. "click"
+          // posts a click on the wallpaper, "cover" is the tests' green window over the whole screen, shown and closed again, and
+          // "wall" is a wallpaper window with WKWebView as Sucrose makes one, which writes what AppKit and the page say of it.
           import AppKit
           import WebKit
 
-          let folder = CommandLine.arguments[1]
-          let began = Date()
-          FileManager.default.createFile(atPath: folder + "/reveal.log", contents: nil)
-          let file = FileHandle(forWritingAtPath: folder + "/reveal.log")!
-          func say(_ words: String) {
-            let line = String(format: "%6.2f ", Date().timeIntervalSince(began)) + words + "\n"
-            file.write(line.data(using: .utf8)!)
-            print(line, terminator: "")
-            fflush(stdout)
-          }
-
-          // A window that says it can be seen whatever covers it.
-          final class SeenWindow: NSWindow {
-            override var occlusionState: NSWindow.OcclusionState { [.visible] }
-          }
-
+          let way = CommandLine.arguments[1]
           let app = NSApplication.shared
-          app.setActivationPolicy(.accessory)
           let screen = NSScreen.main!.frame
-          let level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
-          let page = """
-          <!doctype html><body style="margin:0;background:#2850c8"><canvas id="c" width="200" height="200"></canvas><script>
-          let n = 0; const c = document.getElementById('c').getContext('2d');
-          setInterval(() => { n += 1; c.fillStyle = n % 2 ? '#dc0000' : '#28b43c'; c.fillRect(0, 0, 200, 200); }, 250);
-          let frames = 0; (function next() { frames += 1; requestAnimationFrame(next); })();
-          window.state = () => document.visibilityState + ' ticks=' + n + ' frames=' + frames;
-          </script></body>
-          """
 
-          func wallpaper(_ made: NSWindow, _ name: String) {
-            made.level = level
-            made.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
-            made.ignoresMouseEvents = true
-            made.isReleasedWhenClosed = false
-            made.title = name
-          }
-          let third = screen.width / 3
-          func part(_ n: CGFloat) -> NSRect { NSRect(x: screen.minX + third * n, y: screen.minY, width: third, height: screen.height) }
-          let plain = NSWindow(contentRect: part(0), styleMask: [.borderless], backing: .buffered, defer: false)
-          let seen = SeenWindow(contentRect: part(1), styleMask: [.borderless], backing: .buffered, defer: false)
-          let flat = NSWindow(contentRect: part(2), styleMask: [.borderless], backing: .buffered, defer: false)
-          let views = [plain, seen].map { window -> WKWebView in
-            let view = WKWebView(frame: NSRect(origin: .zero, size: window.frame.size))
-            view.loadHTMLString(page, baseURL: nil)
-            window.contentView = view
-            return view
-          }
-          flat.backgroundColor = NSColor(srgbRed: 0.6, green: 0.24, blue: 0.67, alpha: 1)
-          for (window, name) in [(plain, "plain"), (seen, "seen"), (flat, "flat")] { wallpaper(window, name); window.orderFrontRegardless() }
-          let ordinary = NSWindow(contentRect: NSRect(x: 500, y: 400, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-          ordinary.title = "ordinary"
-          ordinary.backgroundColor = .systemYellow
-          ordinary.orderFrontRegardless()
-
-          func click(_ x: CGFloat, _ y: CGFloat) {
-            let at = CGPoint(x: x, y: y)
-            for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-              CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
-              usleep(60000)
-            }
-            say("clicked \(Int(x)),\(Int(y)), may post=\(CGPreflightPostEventAccess())")
-          }
           func overlays() -> String {
             let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
             return list.compactMap { window -> String? in
               guard let owner = window[kCGWindowOwnerName as String] as? String, let layer = window[kCGWindowLayer as String] as? Int,
                 let bounds = window[kCGWindowBounds as String] as? [String: Double] else { return nil }
-              return layer > 30 || owner == "Window Server" ? nil : "\(owner)/\(layer)/\(Int(bounds["X"]!)),\(Int(bounds["Y"]!)),\(Int(bounds["Width"]!))x\(Int(bounds["Height"]!))"
+              return layer > 23 ? nil : "\(owner)/\(layer)/\(Int(bounds["X"]!)),\(Int(bounds["Y"]!)),\(Int(bounds["Width"]!))x\(Int(bounds["Height"]!))"
             }.joined(separator: " ")
           }
-          Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            let windows = [plain, seen, flat, ordinary]
-            let states = windows.map { window -> String in
-              // The word of AppKit itself, also for the window that answers for itself.
-              let listed = window.occlusionState.contains(.visible)
-              return "\(window.title)=\(listed ? "visible" : "covered")@\(Int(window.frame.minX)),\(Int(window.frame.minY))"
-            }.joined(separator: " ")
-            say("windows \(states)")
-            for (view, name) in zip(views, ["plain", "seen"]) {
-              view.evaluateJavaScript("window.state()") { answer, _ in say("page \(name) \(answer ?? "no answer")") }
+
+          switch way {
+          case "click":
+            let at = CGPoint(x: Double(CommandLine.arguments[2])!, y: Double(CommandLine.arguments[3])!)
+            for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+              CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+              usleep(60000)
             }
-          }
-          let places = [CGPoint(x: screen.width / 2, y: screen.height - 250), CGPoint(x: screen.width - 200, y: 300)]
-          for (when, what) in [(5.0, 0), (25.0, 0), (35.0, 1), (55.0, 1)] {
-            Timer.scheduledTimer(withTimeInterval: when, repeats: false) { _ in
-              say("before the click: \(overlays())")
-              click(places[what].x, places[what].y)
+            sleep(2)
+            print("clicked, windows: \(overlays())")
+          case "cover":
+            app.setActivationPolicy(.regular)
+            app.finishLaunching()
+            let window = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = .green
+            window.setFrame(screen, display: true)
+            window.orderFrontRegardless()
+            app.activate(ignoringOtherApps: true)
+            func pump(_ seconds: Double) {
+              let end = Date().addingTimeInterval(seconds)
+              while Date() < end {
+                if let event = app.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05), inMode: .default, dequeue: true) { app.sendEvent(event) }
+              }
             }
-            Timer.scheduledTimer(withTimeInterval: when + 2, repeats: false) { _ in say("two seconds after it: \(overlays())") }
+            pump(1.5)
+            print("covered, active=\(app.isActive), windows: \(overlays())")
+            window.orderOut(nil)
+            window.close()
+            pump(1)
+            print("uncovered, windows: \(overlays())")
+          default:
+            app.setActivationPolicy(.accessory)
+            let path = CommandLine.arguments[2], seconds = Double(CommandLine.arguments[3])!
+            let began = Date()
+            FileManager.default.createFile(atPath: path, contents: nil)
+            let file = FileHandle(forWritingAtPath: path)!
+            func say(_ words: String) {
+              file.write((String(format: "%5.2f ", Date().timeIntervalSince(began)) + words + "\n").data(using: .utf8)!)
+            }
+            let page = """
+            <!doctype html><style>html,body{margin:0;height:100%;overflow:hidden;background:#2850c8}canvas{position:fixed;left:0;top:0;width:100%;height:100%}</style>
+            <canvas id="c" width="640" height="360"></canvas><script>
+            let n = 0; const c = document.getElementById('c').getContext('2d');
+            setInterval(() => { n += 1; c.fillStyle = '#c83232'; c.fillRect(0, 0, 640, 360); c.fillStyle = n % 2 ? '#dc0000' : '#28b43c'; c.fillRect(270, 0, 100, 60); }, 250);
+            let frames = 0; (function next() { frames += 1; requestAnimationFrame(next); })();
+            window.state = () => document.visibilityState + ' ticks=' + n + ' frames=' + frames;
+            </script>
+            """
+            let window = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+            window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+            window.ignoresMouseEvents = true
+            window.isReleasedWhenClosed = false
+            window.backgroundColor = .black
+            let settings = WKWebViewConfiguration()
+            settings.websiteDataStore = .nonPersistent()
+            let content = NSView(frame: NSRect(origin: .zero, size: screen.size))
+            let view = WKWebView(frame: content.bounds, configuration: settings)
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+            window.contentView = content
+            window.orderFrontRegardless()
+            view.loadHTMLString(page, baseURL: nil)
+            Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+              say("window \(window.occlusionState.contains(.visible) ? "visible" : "covered") windows: \(overlays())")
+              view.evaluateJavaScript("window.state()") { answer, problem in say("page \(answer ?? problem?.localizedDescription ?? "no answer")") }
+            }
+            Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in exit(0) }
+            app.run()
           }
-          Timer.scheduledTimer(withTimeInterval: 65, repeats: false) { _ in say("end"); exit(0) }
-          app.run()
           SWIFT
           swiftc -swift-version 5 -O "$RUNNER_TEMP/Reveal.swift" -o "$RUNNER_TEMP/reveal" -framework AppKit -framework WebKit
       - name: Reveal the desktop twice
@@ -3267,15 +3258,29 @@ jobs:
           defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
           killall WindowManager
           sleep 4
-          "$RUNNER_TEMP/reveal" "$OUT" &
-          program=$!
-          for n in $(seq -w 1 34); do
-            kill -0 "$program" 2> /dev/null || break
-            screencapture -x "$OUT/shot-$n.png"
-            echo "shot $n at $(date +%H:%M:%S)"
-            sleep 1.6
-          done
-          wait "$program"
+          # One round: the tests' covering window, then the wallpaper, with a picture about every second.
+          round() {
+            echo "== $1"
+            "$RUNNER_TEMP/reveal" cover
+            "$RUNNER_TEMP/reveal" wall "$OUT/$1.log" 16 &
+            local program=$! n
+            for n in $(seq -w 1 12); do
+              kill -0 "$program" 2> /dev/null || break
+              screencapture -x "$OUT/$1-$n.png"
+              sleep 0.7
+            done
+            wait "$program"
+          }
+          round before
+          "$RUNNER_TEMP/reveal" click 380 350
+          round revealed-1
+          round revealed-2
+          round revealed-3
+          "$RUNNER_TEMP/reveal" click 380 350
+          round after-1
+          "$RUNNER_TEMP/reveal" click 480 350
+          round again-1
+          round again-2
           ls -l "$OUT"
       - uses: actions/upload-artifact@v7
         if: always()
