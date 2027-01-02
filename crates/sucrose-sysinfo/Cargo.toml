@@ -48,8 +48,8 @@ objc2-foundation = { workspace = true, features = [
     "NSUUID",
     "NSValue",
 ] }
-# `libc` is for the registry calls of IOKit, `ps` for the power sources.
-objc2-io-kit = { workspace = true, features = ["libc", "ps"] }
+# `libc` is for the registry calls of IOKit, `ps` for the power sources, `pwr_mgt` for the processes that keep the Mac awake.
+objc2-io-kit = { workspace = true, features = ["libc", "ps", "pwr_mgt"] }
 objc2-system-configuration = { workspace = true, features = ["SCDynamicStore", "SCNetworkConfiguration"] }
 # The one place that gives Core Audio's notifications a thread of their own, shared with the reader of the sounding
 # processes (`core_audio_on_own_thread`).

@@ -4,8 +4,9 @@
 //!
 //! D-36 outcome: a non-elevated session may not subscribe to `Win32_ProcessStartTrace` (access denied, 0x80041003, on
 //! the maintainer's medium-integrity session), so on Windows the file names come from a ToolHelp snapshot of the
-//! processes. macOS gives the program paths of the signed-in user's processes (06-CONTEXT D-64 (5)). Only the caller's
-//! match against the lists leaves this module's result: the names and paths themselves are never logged here.
+//! processes. macOS gives the program paths of the signed-in user's processes (06-CONTEXT D-64 (5)), and those of a remote
+//! tool that waits in the background only while the tool is in use (D-68 (1)). Only the caller's match against the lists
+//! leaves this module's result: the names and paths themselves are never logged here.
 
 use crate::SysInfoError;
 
@@ -33,7 +34,8 @@ impl ProcessWatch {
     }
 
     /// The processes running now, in no particular order: on Windows the file names of all of them as the OS reports them
-    /// (UTF-16 converted), on macOS the program paths of those of the signed-in user.
+    /// (UTF-16 converted), on macOS the program paths of those of the signed-in user, without AnyDesk, TeamViewer and
+    /// RustDesk while nobody uses them.
     pub fn names(&mut self) -> Result<Vec<String>, SysInfoError> {
         #[cfg(windows)]
         {
@@ -62,6 +64,82 @@ impl ProcessWatch {
             Err(SysInfoError::Unsupported("an incoming Screen Sharing session"))
         }
     }
+}
+
+/// A remote-control program of macOS whose processes can wait in the background as the signed-in user for as long as it is
+/// installed. By its name alone it would hold the Remote rule all the time, so it counts only while it is in use: while a
+/// process of it keeps the Mac awake. RustDesk does so on both sides of a session and not while it waits, and AnyDesk's
+/// program holds the words "Awake display for incoming Anydesk connection" for it (06-PROBE.md, "Remote tools that wait").
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaitingTool {
+    /// The name of its executable, as `REMOTE_TOOLS_MACOS` of `sucrose-core` has it, and of its app.
+    name: &'static str,
+    /// Whether a window of it on screen counts as use too. A session that nobody has watched on a Mac would otherwise be
+    /// missed: one out of this Mac with AnyDesk, any with TeamViewer.
+    by_window: bool,
+}
+
+/// The waiting tools.
+#[cfg(any(target_os = "macos", test))]
+const WAITING_TOOLS: &[WaitingTool] = &[
+    WaitingTool {
+        name: "AnyDesk",
+        by_window: true,
+    },
+    WaitingTool {
+        name: "TeamViewer",
+        by_window: true,
+    },
+    WaitingTool {
+        name: "RustDesk",
+        by_window: false,
+    },
+];
+
+#[cfg(any(target_os = "macos", test))]
+impl WaitingTool {
+    /// Whether the program at `path` is the tool itself, by the file name the list of remote tools has.
+    fn is(self, path: &str) -> bool {
+        path.rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(self.name))
+    }
+
+    /// Whether the program at `path` is the tool itself or another program inside its app.
+    fn owns(self, path: &str) -> bool {
+        let app = format!("/{}.app/", self.name.to_ascii_lowercase());
+        self.is(path) || path.to_ascii_lowercase().contains(&app)
+    }
+}
+
+/// The paths of `programs`, process ids and program paths, without the waiting tools that are not in use. `awake` gives
+/// the paths of the processes that keep the Mac awake, whoever they belong to, and `shows_window` says whether a process
+/// has a window on screen. Both are asked only while a waiting tool runs.
+#[cfg(any(target_os = "macos", test))]
+fn in_use(
+    programs: Vec<(u32, String)>,
+    awake: impl FnOnce() -> Vec<String>,
+    shows_window: impl Fn(u32) -> bool,
+) -> Vec<String> {
+    let mut idle: Vec<WaitingTool> = WAITING_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| programs.iter().any(|(_, path)| tool.is(path)))
+        .collect();
+    if !idle.is_empty() {
+        let awake = awake();
+        idle.retain(|tool| {
+            let held = awake.iter().any(|path| tool.owns(path));
+            let shown = || programs.iter().any(|(pid, path)| tool.owns(path) && shows_window(*pid));
+            !(held || tool.by_window && shown())
+        });
+    }
+    programs
+        .into_iter()
+        .map(|(_, path)| path)
+        .filter(|path| !idle.iter().any(|tool| tool.is(path)))
+        .collect()
 }
 
 // The table `sysctlbyname("net.inet.tcp.pcblist_n")` gives. Its structures are private: the XNU headers
@@ -150,8 +228,12 @@ fn established(table: &[u8], local_port: u16) -> Option<bool> {
 mod mac {
     use std::{
         ffi::{CStr, c_int, c_void},
-        io, ptr,
+        io,
+        ptr::{self, NonNull},
     };
+
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFType};
+    use objc2_io_kit::{IOPMCopyAssertionsByProcess, kIOReturnSuccess};
 
     use crate::SysInfoError;
 
@@ -200,7 +282,36 @@ mod mac {
         Some(String::from_utf8_lossy(buffer.get(..length)?).into_owned())
     }
 
-    /// The program paths of the processes of the signed-in user.
+    /// The paths of the programs whose processes hold a power assertion now, which is what `pmset -g assertions` lists: they
+    /// keep the Mac or its display awake. Of every user, and without a permission. Empty when macOS does not answer.
+    pub(super) fn awake() -> Vec<String> {
+        let mut held: *const CFDictionary = ptr::null();
+        // SAFETY: `held` is writable; on success the call stores a dictionary there that the caller owns.
+        let status = unsafe { IOPMCopyAssertionsByProcess(&raw mut held) };
+        let Some(held) = NonNull::new(held.cast_mut()).filter(|_| status == kIOReturnSuccess) else {
+            tracing::debug!(status, "macOS does not say which processes keep it awake");
+            return Vec::new();
+        };
+        // SAFETY: the dictionary is the caller's to release, which the retained pointer does once.
+        let held = unsafe { CFRetained::from_raw(held) };
+        // SAFETY: every key and value of a dictionary of IOKit is a Core Foundation object; the type of a key is checked
+        // before it is used.
+        let held = unsafe { held.cast_unchecked::<CFType, CFType>() };
+        let (pids, _) = held.to_vecs();
+        pids.iter()
+            .filter_map(|pid| pid.downcast_ref::<CFNumber>()?.as_i32())
+            .filter_map(path_of)
+            .collect()
+    }
+
+    /// Whether the process `pid` has an ordinary window on screen. A window of the menu bar or a panel is of another level.
+    fn shows_window(pid: u32) -> bool {
+        sucrose_platform::macos::window_server_windows(pid)
+            .iter()
+            .any(|window| window.onscreen && window.layer == 0)
+    }
+
+    /// The program paths of the processes of the signed-in user, without the waiting tools that are not in use.
     pub(super) fn user_programs() -> Result<Vec<String>, SysInfoError> {
         // SAFETY: no preconditions.
         let user = unsafe { libc::getuid() };
@@ -209,14 +320,18 @@ mod mac {
             let written = unsafe { libc::proc_listpids(PROC_UID_ONLY, user, buffer, bytes) };
             usize::try_from(written).unwrap_or(0) / size_of::<libc::pid_t>()
         })?;
-        let paths: Vec<String> = own.into_iter().filter(|pid| *pid > 0).filter_map(path_of).collect();
-        if paths.is_empty() {
+        let programs: Vec<(u32, String)> = own
+            .into_iter()
+            .filter(|pid| *pid > 0)
+            .filter_map(|pid| Some((u32::try_from(pid).ok()?, path_of(pid)?)))
+            .collect();
+        if programs.is_empty() {
             return Err(SysInfoError::Os {
                 call: "proc_pidpath",
                 message: "no process of this user has a path".to_owned(),
             });
         }
-        Ok(paths)
+        Ok(super::in_use(programs, awake, shows_window))
     }
 
     /// Whether the program at `path` runs, whoever the user is.
@@ -393,6 +508,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         assert!(appeared, "the running process is listed");
         assert!(gone, "the ended process is not listed");
+    }
+}
+
+/// Which waiting tools count, on lists made here: it runs on every OS.
+#[cfg(test)]
+mod waiting_tests {
+    use std::cell::Cell;
+
+    use super::in_use;
+
+    const FINDER: &str = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder";
+    const ANYDESK: &str = "/Applications/AnyDesk.app/Contents/MacOS/AnyDesk";
+    const TEAMVIEWER: &str = "/Applications/TeamViewer.app/Contents/MacOS/TeamViewer";
+    const RUSTDESK: &str = "/Applications/RustDesk.app/Contents/MacOS/RustDesk";
+
+    /// What counts of `programs`, whose process ids are 1, 2 and so on, while the programs `awake` keep the Mac awake and
+    /// the processes `windows` show a window.
+    fn counted(programs: &[&str], awake: &[&str], windows: &[u32]) -> Vec<String> {
+        let programs = (1..).zip(programs.iter().map(|path| (*path).to_owned())).collect();
+        in_use(
+            programs,
+            || awake.iter().map(|path| (*path).to_owned()).collect(),
+            |pid| windows.contains(&pid),
+        )
+    }
+
+    #[test]
+    fn a_tool_that_waits_does_not_count() {
+        let programs = [FINDER, ANYDESK, TEAMVIEWER, RUSTDESK, RUSTDESK];
+        assert_eq!(counted(&programs, &[], &[]), [FINDER]);
+        // A process of its own keeps no other tool in use, and neither does somebody else's.
+        assert_eq!(counted(&programs, &["/usr/bin/caffeinate"], &[1]), [FINDER]);
+    }
+
+    #[test]
+    fn a_tool_that_keeps_the_mac_awake_counts_alone() {
+        for tool in [ANYDESK, TEAMVIEWER, RUSTDESK] {
+            let programs = [ANYDESK, TEAMVIEWER, RUSTDESK];
+            assert_eq!(counted(&programs, &[tool], &[]), [tool]);
+        }
+        // The request can come from another program of the app, also from one of root that is not among the programs.
+        let helper = "/Applications/TeamViewer.app/Contents/MacOS/TeamViewer_Service";
+        assert_eq!(counted(&[TEAMVIEWER], &[helper], &[]), [TEAMVIEWER]);
+        assert_eq!(counted(&[TEAMVIEWER], &["/opt/TeamViewer.app.old/x"], &[]), [""; 0]);
+    }
+
+    #[test]
+    fn a_window_counts_where_no_session_was_watched() {
+        let programs = [ANYDESK, TEAMVIEWER, RUSTDESK];
+        assert_eq!(counted(&programs, &[], &[1]), [ANYDESK]);
+        assert_eq!(counted(&programs, &[], &[2]), [TEAMVIEWER]);
+        assert_eq!(counted(&programs, &[], &[3]), [""; 0], "RustDesk says it itself");
+    }
+
+    #[test]
+    fn nothing_is_asked_while_none_of_them_runs() {
+        let asked = Cell::new(0);
+        let count = || asked.set(asked.get() + 1);
+        // A name that only begins like one of them is another program.
+        let others = ["/usr/local/bin/vncviewer".to_owned(), format!("{ANYDESK} Helper")];
+        let programs = (1..).zip(others.clone()).collect();
+        let counted = in_use(
+            programs,
+            || {
+                count();
+                Vec::new()
+            },
+            |_| {
+                count();
+                false
+            },
+        );
+        assert_eq!(counted, others);
+        assert_eq!(asked.get(), 0);
     }
 }
 
@@ -588,6 +777,26 @@ mod macos_tests {
             "{} is not on this Mac",
             mac::SCREEN_SHARING
         );
+    }
+
+    #[test]
+    fn a_process_that_keeps_this_mac_awake_is_named() {
+        let own = std::env::current_exe().expect("the test program has a path");
+        let named = || {
+            mac::awake()
+                .iter()
+                .any(|path| std::path::Path::new(path).file_name() == own.file_name())
+        };
+        let platform = sucrose_platform::current();
+        let before = named();
+        platform.set_thread_awake(true).expect("macOS takes the request");
+        let held = named();
+        platform.set_thread_awake(false).expect("and lets it go");
+        let after = named();
+        crate::report(format_args!(
+            "macos system: keeps the mac awake before={before} held={held} after={after}"
+        ));
+        assert_eq!((before, held, after), (false, true, false));
     }
 
     #[test]

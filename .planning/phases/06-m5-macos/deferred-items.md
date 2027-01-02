@@ -218,8 +218,8 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** Round D, CI run 53174266354, macos-15-intel, the screen saver test: the renderer was still there 10 s after its service. Since `5153933e` such a renderer ends itself after 8 s and the test prints a sample of it; `.planning/debug/mpv-renderer-hangs-at-its-end.md`.
 
 - The Remote and Virtual rules and three remote tools that run all the time
-  status: open (the maintainer's question of 06-58)
-  **What:** RustDesk with its service, and probably AnyDesk and TeamViewer, hold the Remote rule all the time once installed; VMware's `vmware-vmx` is root's, so a machine without the Fusion window probably does not hold the Virtual rule. RM-121 asks a real Mac for the processes and their users.
+  status: mended (the maintainer's answer of 2027-01-02, 06-CONTEXT D-68 (1)); open for a real Mac (RM-121)
+  **What:** RustDesk with its service, and probably AnyDesk and TeamViewer, held the Remote rule all the time once installed. They count only while they are in use now (D-094). Nobody has watched a session of AnyDesk or TeamViewer on a Mac, so an open window of these two counts as well. VMware's `vmware-vmx` is root's, so a machine without the Fusion window probably does not hold the Virtual rule. RM-121 asks a real Mac for the processes and their users.
 
 - The name of macOS's list for the Mac's sound is English in every language
   status: open (RM-125)
@@ -242,11 +242,11 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
   **What:** 06-67: read in the sources of both engines, not seen. While it is on, other programs' hot keys stop and Sucrose hears no key.
 
 - The built-in player gives up while macOS waits for an answer about the microphone
-  status: open (RM-167)
+  status: Round E, before the first release (the maintainer's answer of 2027-01-02, 06-CONTEXT D-68 (4); RM-167)
   **What:** 06-72: while macOS's question of 06-CONTEXT D-67 stands, no sound output opens. mpv waits and goes on after the answer; AVFoundation shows no picture, so after 8 seconds Sucrose says that macOS's built-in player can't play the video and, after its further starts, leaves the wallpaper off. Seen in CI run 53189167584 (macos-15-intel), where nobody answered. A later round can hold that clock while `AVCaptureDevice` says "not asked" and the output device has an input.
 
 - The privacy policy does not speak of what Round D reads on macOS
-  status: open (the maintainer's)
+  status: drafted in 06-PRIVACY-DRAFT.md (06-CONTEXT D-68 (3)); waits for the maintainer's yes
   **What:** the section of `.github/PRIVACY_POLICY.md` about the new app speaks of what is sent, not of what the app reads on the device. Section 2.3 is the C# app's and says the sound is captured through Windows loopback; no line names the tap of the Mac's sound, its process list and table of connections (06-58), or the keys, the microphone and the camera that a web wallpaper gets on macOS.
 
 - A page that starts its own looping sound over can stop for good on macOS 15, with WKWebView

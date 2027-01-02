@@ -504,3 +504,17 @@ WebKit starts the element over at its end, and the player's word of that end com
 | 53280600434 | macos-15, two machines, macos-15-intel, macos-latest, macos-26-intel | the new script with every restart after the seek | one sound of 1 or 5 s: 30 runs, no endless seek, nothing paused, no page stopped. Twelve sounds at once: seven starts after a round that was overdue, all on macos-15, none still for more than 3.9 s. Where the page starts its sound over itself: 29 endless seeks, each ended, 3.0 s at the longest; on macos-15 the page still stopped in 2 of 6 runs with the sound of 5 s, in none elsewhere |
 
 Meaning: the two faults are WebKit's. The script still starts a player that stands still, on every macOS. On macOS 15 it must not take a standing place for a standing player, and the old form, which did, made the endless seeks far more frequent than WebKit does by itself. Looping video is not concerned.
+
+## Remote tools that wait (D-68)
+
+RustDesk, AnyDesk and TeamViewer can run in the background while nobody is connected, and their names then held the Remote rule all the time. Probe run 53307132018 (job `remote_tools`, macos-latest and macos-15-intel) installed the three with Homebrew and looked at their processes as a program of the signed-in user, without a permission. RustDesk's source was read at `0e8cfbf5`; of AnyDesk 9.8.2 and TeamViewer 15.85.6 the texts inside their packages.
+
+| Tool | While it waits | During a session | After it |
+|------|----------------|------------------|----------|
+| RustDesk 1.5.5 | `RustDesk --server` of its LaunchAgent, no power assertion | a real session from the runner into itself: `--server` holds `PreventUserIdleSystemSleep` and `PreventUserIdleDisplaySleep` ("User requested"), a second process `RustDesk --cm` runs, and the side that connects holds `NoDisplaySleepAssertion` ("Disabling display sleep") | `--server` alone again, no assertion |
+| AnyDesk 9.8.2 | opened by a person: one process with a window and one with an icon in the menu bar (`--control`), no assertion; its LaunchAgent (`com.philandro.anydesk.Frontend`) could not be installed on the runner | not tried; the program holds "AnyDesk user using this computer remotely" and "Awake display for incoming Anydesk connection" beside `NoDisplaySleepAssertion` | not tried |
+| TeamViewer 15 | not started at login as Homebrew installs it, and gone after Quit; opened by a person: one process with a window, no assertion | not tried; of the assertion calls its programs use `IOPMAssertionDeclareUserActivity` alone | not tried |
+
+Both images gave the same answers. `IOPMCopyAssertionsByProcess` needs no permission and names the processes of every user.
+
+Meaning: a power assertion tells a RustDesk session in both directions, and by its own words an AnyDesk session into the Mac. For AnyDesk and TeamViewer a window on screen counts as use too, because nobody has watched the other sessions; RM-121 looks at them on a real Mac. Not seen by this: a session into the Mac through RustDesk after its owner turned off "keep awake during incoming sessions" in RustDesk.

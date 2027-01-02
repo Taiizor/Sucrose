@@ -89,8 +89,8 @@ pub use icon::truncate_tooltip;
 pub use imp::end_process;
 pub use imp::{AppProcess, DesktopSurface, EventLoop, LoopProxy, LoopSignals, LoopTimers, RendererJob, Tray};
 
-/// Reads that exist on macOS only, for the runner test: the window server's list of a process's windows, the level of
-/// the desktop surface and what the read of the window in front sees.
+/// Reads that exist on macOS only: the window server's list of a process's windows, which the reader of the remote tools
+/// asks too, and for the runner tests the level of the desktop surface and what the read of the window in front sees.
 #[cfg(target_os = "macos")]
 pub mod macos {
     pub use crate::imp::{

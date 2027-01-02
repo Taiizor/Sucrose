@@ -44,6 +44,8 @@
 //!   sound. The reader's stream leaves out what its own test client publishes and reads only a process that macOS lists
 //!   as an application, so the fixture is the player of the runner tests
 //! - `player pause` → `player paused`, `player clear` → `player cleared`
+//! - `awake on|off` → `awake on|off`: asks macOS to keep the display on, as a remote tool does during a session, or
+//!   withdraws that
 //! - `quit` → `quitting`
 //!
 //! A command that fails answers `error <reason>`. The end of stdin quits, so a test that dies leaves no display and no
@@ -367,6 +369,10 @@ mod imp {
                     publish(&player.center, None, STOPPED);
                     Ok("player cleared".to_owned())
                 }
+                ["awake", word @ ("on" | "off")] => sucrose_platform::current()
+                    .set_thread_awake(*word == "on")
+                    .map(|()| format!("awake {word}"))
+                    .map_err(|error| error.to_string()),
                 _ => Err("unknown command".to_owned()),
             }
         }

@@ -40,7 +40,7 @@ name: macOS probe
 # Mac while nobody is connected, and what tells a session into the Mac without a permission. It installs the three with
 # Homebrew on the throwaway runner, opens one RustDesk session from the runner into itself, connects to nobody else, and
 # removes them again. While they run they register with their makers' servers, as on any Mac.
-# No other job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3674,6 +3674,8 @@ jobs:
           path: loop-out/
   remote_tools:
     name: remote_tools (${{ matrix.os }})
+    # Off: the answers are in 06-PROBE.md, "Remote tools that wait (D-68)".
+    if: false
     strategy:
       fail-fast: false
       matrix:

@@ -4871,6 +4871,13 @@ impl NamedProgram {
     fn runs(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
     }
+
+    /// One command of the fixture; the log of the service shows what it changed.
+    fn carry_out(&mut self, command: &str) {
+        use std::io::Write as _;
+        let stdin = self.0.stdin.as_mut().expect("the copy reads its commands");
+        writeln!(stdin, "{command}").expect("the copy takes a command");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -4904,8 +4911,10 @@ impl Drop for ProgramFolder {
 
 /// On macOS a program of the lists pauses the wallpaper and its end lets it go (PERF-09, D-14, D-64 (3)): a copy of the
 /// test fixture named UTM for the Virtual rule, then one named AnyDesk for the Remote rule, both rules on Pause and every
-/// other one on Resume. The worker reads the programs of this user every 2 s and the governor acts after 5 polls and
-/// recovers after 3. Before each copy starts, 15 s pass in which no rule acts: nothing on the image holds one by itself.
+/// other one on Resume. AnyDesk can wait in the background for ever, so its copy counts only while it keeps the Mac awake,
+/// as such a tool does during a session (D-68 (1)). The worker reads the programs of this user every 2 s and the governor
+/// acts after 5 polls and recovers after 3. Before each copy starts, 15 s pass in which no rule acts: nothing on the image
+/// holds one by itself. As long passes while the copy of AnyDesk only waits.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "plays a GIF wallpaper on the desktop from a scratch data folder and starts two programs; rust.yml runs it"]
@@ -4948,6 +4957,14 @@ fn a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper() {
         assert_eq!(acted(&log), round, "a rule acts without the program {program}: {log}");
 
         let mut running = NamedProgram::start(&programs.0, program);
+        let waits = program == "AnyDesk";
+        if waits {
+            std::thread::sleep(QUIET);
+            let log = service_log(&service);
+            assert_eq!(acted(&log), round, "{program} acts although it only waits: {log}");
+            eprintln!("{NAME}: {program} held nothing while it only waited");
+            running.carry_out("awake on");
+        }
         let started = std::time::Instant::now();
         let rule = format!("{condition:?}");
         let log = wait_for_service_log(&service, "the rule of the program becoming active", |log| {
@@ -4967,17 +4984,27 @@ fn a_remote_tool_and_a_virtual_machine_program_pause_the_wallpaper() {
         let runtime = wait_for_runtime(&portal, None, |runtime| runtime.rule == RuleState::Paused);
         assert_eq!(runtime.rule_condition, Some(condition));
 
-        drop(running);
+        if waits {
+            running.carry_out("awake off");
+        }
+        // The one that only had to run ends here, the other one waits on.
+        let waiting = waits.then_some(running);
         let ended = std::time::Instant::now();
-        wait_for_service_log(&service, "the rule recovering after the program ended", |log| {
-            log.lines()
-                .any(|line| line.contains("rule recovered") && line.contains(&rule))
-        });
+        wait_for_service_log(
+            &service,
+            "the rule recovering after the program or its use ended",
+            |log| {
+                log.lines()
+                    .any(|line| line.contains("rule recovered") && line.contains(&rule))
+            },
+        );
         wait_for_runtime(&portal, None, |runtime| runtime.rule != RuleState::Paused);
         eprintln!(
-            "{NAME}: the wallpaper went on {:.1} s after {program} ended",
-            ended.elapsed().as_secs_f64()
+            "{NAME}: the wallpaper went on {:.1} s after {program} {}",
+            ended.elapsed().as_secs_f64(),
+            if waits { "was no longer used" } else { "ended" }
         );
+        drop(waiting);
     }
 }
 

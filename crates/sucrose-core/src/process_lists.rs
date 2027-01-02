@@ -107,10 +107,10 @@ pub const VIRTUAL_APPS: &[&str] = &[
 
 /// The remote-control programs of macOS (06-CONTEXT D-64 (3)). The names are those of the executables. The programs in
 /// [`ALWAYS_RUNNING_MACOS`] are not here: a session into this Mac through one of them does not make the Remote rule true,
-/// one through macOS Screen Sharing does. Three names of this list also belong to a program that runs all the time as the
-/// signed-in user, and the Remote rule then holds all the time: RustDesk with its service installed (`RustDesk --server`,
-/// its LaunchAgent), and probably AnyDesk and TeamViewer (each installs a LaunchAgent; not checked on a Mac). Parsec stands with the end of
-/// its path, because a part of macOS has its name (`CoreParsec.framework/parsecd`, Siri Suggestions).
+/// one through macOS Screen Sharing does. Three names of this list also belong to a program that can wait in the background
+/// as the signed-in user all the time: AnyDesk, TeamViewer and RustDesk (`RustDesk --server`, its LaunchAgent). The reader
+/// of the processes names them only while they are in use (`sucrose-sysinfo`, `WAITING_TOOLS`; D-68 (1)). Parsec stands with
+/// the end of its path, because a part of macOS has its name (`CoreParsec.framework/parsecd`, Siri Suggestions).
 pub const REMOTE_TOOLS_MACOS: &[&str] = &[
     "AnyDesk",
     "TeamViewer",
@@ -167,7 +167,7 @@ pub const VIRTUAL_APPS_MACOS: &[&str] = &[
 ];
 
 /// What is left out of the macOS lists because it runs all the time once its product is installed or switched on and
-/// would hold a rule for ever (06-CONTEXT D-64 (3)); [`REMOTE_TOOLS_MACOS`] says which listed names still can: the Chrome Remote Desktop host and
+/// would hold a rule for ever (06-CONTEXT D-64 (3)); of the listed names that could, [`REMOTE_TOOLS_MACOS`] speaks: the Chrome Remote Desktop host and
 /// its helpers, the RealVNC servers and agents, Splashtop Streamer, JumpConnect, the NoMachine server, TeamViewer's
 /// service, Apple's Remote Management agent, and the Parallels and VirtualBox services.
 pub const ALWAYS_RUNNING_MACOS: &[&str] = &[
