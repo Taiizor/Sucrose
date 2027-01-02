@@ -86,10 +86,11 @@ pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
 /// changes nothing for an element that plays and fires no event; one that still stands two seconds later is paused and
 /// started again, from its start where it stands at its end, and after that at ever longer distances. One that has lost its
 /// length is left to play its round: to start it over would be heard. Only where it seeks more often than its rounds can
-/// ask for, two seeks each, it is paused until the seek is over and started then, because a player that stands still at the
-/// end of a seek is not taken for one at its end. An element that has not moved since it was started is left alone: it may
-/// be loading, or the sound device may be opening. The elements of the page are heard on the document, those outside it from
-/// their first `play()` on.
+/// ask for, two seeks each, or not at all although its round has to be over, it is paused and started again. Every such
+/// start waits until the element seeks no more: a player that stands still at the end of a seek is not taken for one at
+/// its end, and a start right after a seek can lock macOS 15's own player up, and the page with it (probe run
+/// 53278055992). An element that has not moved since it was started is left alone: it may be loading, or the sound device
+/// may be opening. The elements of the page are heard on the document, those outside it from their first `play()` on.
 pub const LOOP_GOES_ON: &str = r"(function () {
   'use strict';
   var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
@@ -102,10 +103,10 @@ pub const LOOP_GOES_ON: &str = r"(function () {
   function start(element) {
     play.call(element).catch(function () {});
   }
-  function calm(element, facts) {
+  function again(element, facts, rewind) {
     var left = 40;
-    facts.looks = [];
     pause.call(element);
+    if (rewind) { element.currentTime = 0; }
     (function wait() {
       later(function () {
         left -= 1;
@@ -120,6 +121,9 @@ pub const LOOP_GOES_ON: &str = r"(function () {
     var seeks = facts.looks.reduce(function (sum, one) { return sum + one; }, 0);
     return seeks > 2 * seconds * element.playbackRate / facts.length + 3;
   }
+  function overdue(element, facts) {
+    return facts.stood / 2 > facts.length / element.playbackRate + 1.5 && element.readyState >= 3;
+  }
   function look(element, facts) {
     later(function () {
       if (!element.loop || element.paused) {
@@ -128,11 +132,17 @@ pub const LOOP_GOES_ON: &str = r"(function () {
       }
       var now = element.currentTime;
       var length = element.duration;
-      facts.looks = facts.looks.slice(-3).concat(facts.seeks);
+      var seeks = facts.seeks;
+      facts.looks = facts.looks.slice(-3).concat(seeks);
       facts.seeks = 0;
       if (length < facts.length / 2) {
-        facts.stood = 0;
-        if (endless(element, facts)) { calm(element, facts); return; }
+        facts.stood = seeks > 0 ? 0 : facts.stood + 1;
+        if (endless(element, facts) || overdue(element, facts)) {
+          facts.looks = [];
+          facts.stood = 0;
+          again(element, facts, false);
+          return;
+        }
         start(element);
       } else if (now !== facts.position || !facts.moved || element.playbackRate === 0) {
         facts.moved = facts.moved || now !== facts.position;
@@ -145,9 +155,8 @@ pub const LOOP_GOES_ON: &str = r"(function () {
         } else if ((facts.stood & (facts.stood - 1)) === 0 && !element.seeking) {
           var ended = now >= length - 0.25;
           if (ended || element.readyState >= 3) {
-            pause.call(element);
-            if (ended) { element.currentTime = 0; }
-            start(element);
+            again(element, facts, ended);
+            return;
           }
         }
       }
@@ -173,6 +182,7 @@ pub const LOOP_GOES_ON: &str = r"(function () {
       facts.position = element.currentTime;
       facts.moved = false;
       facts.looks = [];
+      facts.stood = 0;
       look(element, facts);
     }
   }
