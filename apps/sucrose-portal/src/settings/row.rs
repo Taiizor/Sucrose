@@ -450,8 +450,8 @@ pub fn permission_note(
     note_with_button(id, look, text, button, true, cx)
 }
 
-/// [`permission_note`] for a cause the permission banner names as well: the banner says it when it appears, and a screen
-/// reader does not say the same words a second time when the page of the note opens, nor when the banner is dismissed.
+/// [`permission_note`] for a cause the permission banner names as well: the note takes the banner's place when that is
+/// dismissed, and a screen reader, which said the words with the banner, does not say them a second time.
 pub fn permission_note_below_banner(
     id: &'static str,
     look: NoteLook,

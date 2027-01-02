@@ -2264,8 +2264,8 @@ mod tests {
     }
 
     /// The language row is on the General page, so that page is on screen when the language changes: it is drawn again
-    /// in the new language and stays where it was scrolled to. The permission banner and the note of its Sound group
-    /// follow the language with it (06-62).
+    /// in the new language and stays where it was scrolled to. The permission banner follows the language with it, and so
+    /// does the note of its Sound group that takes the place of the dismissed banner (06-62).
     #[gpui_kit::test]
     fn live_switch_keeps_the_scroll_position_of_the_shown_general_page(cx: &mut TestAppContext) {
         use crate::{
@@ -2299,7 +2299,11 @@ mod tests {
         let noted = |window: &mut VisualTestContext| {
             ["permission-banner", "sound-audio-note"].map(|selector| window.debug_bounds(selector).is_some())
         };
-        assert_eq!(noted(window), [true, true], "the banner and the note are there");
+        assert_eq!(
+            noted(window),
+            [true, false],
+            "the banner is there, and the note leaves it the sentence"
+        );
         let offset = |window: &mut VisualTestContext| {
             app.read_with(window, |app, cx| app.general.read(cx).scroll_handle().offset())
         };
@@ -2322,7 +2326,7 @@ mod tests {
             window.update(|_, cx| crate::i18n::applied_language(cx)),
             Language::from_code("de").expect("German is one of the 25")
         );
-        assert_eq!(noted(window), [true, true], "and stay through the switch");
+        assert_eq!(noted(window), [true, false], "and stays through the switch");
         let shown = crate::i18n::test_log::take();
         for key in [
             "Portal.Crash.Dismiss",

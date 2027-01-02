@@ -1970,7 +1970,7 @@ fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
         None => app.fail("no monitor shows the audio theme"),
     }
 
-    // The theme runs again, and the real Portal shows the banner and the note.
+    // The theme runs again, and the real Portal shows the banner, on the General page without the note that says the same.
     use_in_the_app(&mut app, AUDIO_THEME);
     let views = permission_views(
         &mut app,
@@ -1984,7 +1984,7 @@ fn system_audio_refused_leaves_the_theme_silent_and_tells_the_portal() {
     picture_the_portal(
         &mut app,
         "system-audio-refused-banner.png",
-        Some("system-audio-refused-note.png"),
+        Some("system-audio-refused-general.png"),
     );
     let crashed = crashes(&app.service_log());
     app.check(crashed == 0, || format!("{crashed} renderers crashed"));

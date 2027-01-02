@@ -542,6 +542,8 @@ pub struct GeneralPage {
     open_pane: fn(SettingsPane) -> Result<(), PlatformError>,
     /// What the service told the OS has not allowed; empty until it told.
     permissions: PermissionsView,
+    /// Whether the banner above the page says that Sucrose can't hear the Mac's sound.
+    audio_banner: bool,
     /// The background image layer, whose decode error the Background image row shows.
     background: Entity<BackgroundImage>,
     /// The Application Language select over the 25 languages.
@@ -658,6 +660,7 @@ impl GeneralPage {
             os: std::env::consts::OS,
             open_pane: |pane| sucrose_platform::current().open_settings_pane(pane),
             permissions: PermissionsView::default(),
+            audio_banner: false,
             background,
             language,
             language_shown,
@@ -717,9 +720,20 @@ impl GeneralPage {
         }
     }
 
-    /// Whether the Sound group shows the note about the Mac's sound now: on macOS while the service tells the refusal.
+    /// Whether the banner above the page says the sentence of the audio note now; the note then steps aside.
+    pub fn set_audio_banner(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.audio_banner != shown {
+            self.audio_banner = shown;
+            cx.notify();
+        }
+    }
+
+    /// Whether the Sound group shows the note about the Mac's sound now: on macOS while the service tells the refusal and
+    /// no banner says the same sentence above the page (the maintainer, 2027-01-02).
     fn shows_audio_note(&self) -> bool {
-        self.os == "macos" && self.permissions.causes.contains(&PermissionCause::SystemAudioDenied)
+        self.os == "macos"
+            && !self.audio_banner
+            && self.permissions.causes.contains(&PermissionCause::SystemAudioDenied)
     }
 
     /// The service says whether the library is being moved: the row shows the progress text and its controls rest.
@@ -2864,6 +2878,15 @@ mod sound_tests {
         assert!(audio_note_drawn(&page, "macos", REFUSED, window));
         page.update_in(window, |page, window, cx| page.set_connected(false, window, cx));
         assert!(audio_note_drawn(&page, "macos", REFUSED, window));
+        // It steps aside for the banner that says the same, and is back without it.
+        for (banner, note) in [(true, false), (false, true)] {
+            page.update(window, |page, cx| page.set_audio_banner(banner, cx));
+            assert_eq!(
+                audio_note_drawn(&page, "macos", REFUSED, window),
+                note,
+                "banner: {banner}"
+            );
+        }
         // And it goes with its cause.
         assert!(!audio_note_drawn(&page, "macos", &[], window));
         let _ = requests(&queue);

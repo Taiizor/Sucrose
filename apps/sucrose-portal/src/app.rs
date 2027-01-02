@@ -9,8 +9,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use sucrose_core::settings::{Backdrop, EngineType, InputType, ThemeMode};
 use sucrose_ipc::portal::{
-    EngineReportView, FallbackCauseView, NoticesView, PermissionsView, PortalEvent, PortalRequest, PortalSettings,
-    RuntimeState, SettingChange,
+    EngineReportView, FallbackCauseView, NoticesView, PermissionCause, PermissionsView, PortalEvent, PortalRequest,
+    PortalSettings, RuntimeState, SettingChange,
 };
 
 use sucrose_ipc::portal::UseOutcome;
@@ -843,7 +843,7 @@ impl PortalApp {
         crate::crash::update_context(&settings);
         update::remember_time(&settings.update_time, cx);
         self.settings = Some(settings);
-        self.follow_theme_starts(&runtime);
+        self.follow_theme_starts(&runtime, cx);
         self.runtime = Some(runtime);
         // The language that started the Portal came from the same stored value, so this applies only
         // when it changed since or the Welcome came after the window opened.
@@ -904,8 +904,7 @@ impl PortalApp {
                     // The follow-up after this Welcome brings the current update state; one of an earlier connection is not it.
                     update::forget_state(cx);
                     // Nor is a permission the service of an earlier connection told: this one tells after its Welcome.
-                    self.permissions = None;
-                    self.show_permissions(&PermissionsView::default(), cx);
+                    self.show_permissions(None, cx);
                     self.load_pages(settings, runtime, true, window, cx);
                     // What the lock screen is (DESK-10): a read, so the card menu knows whether to offer Lock Screen and which card is
                     // the current medium. Nothing is changed by it.
@@ -1002,7 +1001,7 @@ impl PortalApp {
                         .update(cx, |display, cx| display.set_runtime(runtime.clone(), cx));
                     let cycling = self.header.read(cx).cycling();
                     cycling.update(cx, |cycling, cx| cycling.set_runtime(runtime.clone(), cx));
-                    self.follow_theme_starts(&runtime);
+                    self.follow_theme_starts(&runtime, cx);
                     self.runtime = Some(runtime);
                 }
                 PortalEvent::Startup(info) => {
@@ -1310,6 +1309,7 @@ impl PortalApp {
                         "the service sent the notices"
                     );
                     self.notices = notices;
+                    self.follow_audio_banner(cx);
                     cx.notify();
                 }
                 // What the OS has not allowed (06-61): the permission banner and the notes of three pages follow it.
@@ -1318,8 +1318,7 @@ impl PortalApp {
                         causes = view.causes.len(),
                         "the service sent what the OS has not allowed"
                     );
-                    self.show_permissions(&view, cx);
-                    self.permissions = Some(view);
+                    self.show_permissions(Some(view), cx);
                     cx.notify();
                 }
                 // macOS keeps the wallpaper from a device of the home network (06-71, D-18): one warning with the way
@@ -1450,11 +1449,22 @@ fn dwm_result_text(result: Option<&Result<(), sucrose_platform::PlatformError>>)
 }
 
 impl PortalApp {
-    /// Hands what the service told about the permissions to the pages whose notes follow it.
-    fn show_permissions(&mut self, view: &PermissionsView, cx: &mut Context<Self>) {
-        self.general.update(cx, |page, cx| page.set_permissions(view, cx));
-        self.wallpaper.update(cx, |page, cx| page.set_permissions(view, cx));
-        self.performance.update(cx, |page, cx| page.set_permissions(view, cx));
+    /// Keeps what the service told about the permissions, `None` before it told, and hands it to the pages whose notes
+    /// follow it.
+    fn show_permissions(&mut self, told: Option<PermissionsView>, cx: &mut Context<Self>) {
+        self.permissions = told;
+        let view = self.permissions.clone().unwrap_or_default();
+        self.general.update(cx, |page, cx| page.set_permissions(&view, cx));
+        self.wallpaper.update(cx, |page, cx| page.set_permissions(&view, cx));
+        self.performance.update(cx, |page, cx| page.set_permissions(&view, cx));
+        self.follow_audio_banner(cx);
+    }
+
+    /// Tells the General page whether the permission banner says the sentence of its Sound group now. To be called after
+    /// every change of what [`PortalApp::banner_cause`] reads.
+    fn follow_audio_banner(&mut self, cx: &mut Context<Self>) {
+        let shown = self.banner_cause() == Some(PermissionCause::SystemAudioDenied);
+        self.general.update(cx, |page, cx| page.set_audio_banner(shown, cx));
     }
 
     /// A button of a permission note on one of those pages. The button of the offer about Accessibility raises macOS's
@@ -1471,21 +1481,28 @@ impl PortalApp {
     }
 
     /// Where `now` runs a theme that the state before did not run, a dismissed permission banner may show again.
-    fn follow_theme_starts(&mut self, now: &RuntimeState) {
+    fn follow_theme_starts(&mut self, now: &RuntimeState, cx: &mut Context<Self>) {
         if theme_started(self.runtime.as_ref(), now) {
             self.audio_banner_dismissed = false;
+            self.follow_audio_banner(cx);
         }
     }
 
-    /// The permission banner, while a cause holds and there is room for it (06-UI-SPEC "Permission note").
-    fn permission_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let cause = banner::permission_banner(
+    /// The cause the permission banner names, while one holds and there is room for it (06-UI-SPEC "Permission note").
+    fn banner_cause(&self) -> Option<PermissionCause> {
+        banner::permission_banner(
             &self.permissions.as_ref()?.causes,
             self.audio_banner_dismissed,
             banner::notice_banners(&self.notices).len(),
-        )?;
+        )
+    }
+
+    /// The permission banner of [`PortalApp::banner_cause`].
+    fn permission_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cause = self.banner_cause()?;
         let dismiss = cx.listener(|this, _: &ClickEvent, _, cx| {
             this.audio_banner_dismissed = true;
+            this.follow_audio_banner(cx);
             cx.notify();
         });
         let open = cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -2823,8 +2840,8 @@ mod tests {
         assert_eq!(toasts(window), 1);
     }
 
-    /// The banner about the Mac's sound stays dismissed until a theme starts that did not run before; the note of the
-    /// General page stays, also where the banner would be the third notice.
+    /// The banner about the Mac's sound stays dismissed until a theme starts that did not run before. The note of the
+    /// General page says the same sentence and shows whenever the banner does not: dismissed, or the third notice.
     #[gpui_kit::test]
     fn a_dismissed_audio_banner_comes_back_with_the_next_theme(cx: &mut TestAppContext) {
         const REFUSED: &[PermissionCause] = &[PermissionCause::SystemAudioDenied];
@@ -2843,7 +2860,15 @@ mod tests {
             events.try_send(event).expect("the app takes the event");
             draw(window);
         };
-        let banner = |window: &mut VisualTestContext| window.debug_bounds("permission-banner").is_some();
+        app.update_in(window, |app, window, cx| {
+            app.set_mode(Mode::Settings(SettingsTab::General), window, cx);
+        });
+        let shown = |window: &mut VisualTestContext| {
+            ["permission-banner", "sound-audio-note"].map(|name| window.debug_bounds(name).is_some())
+        };
+        const BANNER: [bool; 2] = [true, false];
+        const NOTE: [bool; 2] = [false, true];
+        const NEITHER: [bool; 2] = [false, false];
         let press = |name: &'static str, window: &mut VisualTestContext| {
             let at = bounds_of(name, window).center();
             window.simulate_click(at, Modifiers::none());
@@ -2851,17 +2876,17 @@ mod tests {
         };
 
         draw(window);
-        assert!(!banner(window), "no cause, no banner");
+        assert_eq!(shown(window), NEITHER, "no cause");
         send(permissions(REFUSED), window);
-        assert!(banner(window));
+        assert_eq!(shown(window), BANNER, "the sentence stands once");
         let _ = requests.try_iter().count();
 
         press("permission-banner-button", window);
         assert_eq!(*BANNER_PANES.lock().expect("not poisoned"), [SettingsPane::SystemAudio]);
-        assert!(banner(window), "opening System Settings changes nothing");
+        assert_eq!(shown(window), BANNER, "opening System Settings changes nothing");
 
         press("permission-banner-dismiss", window);
-        assert!(!banner(window), "dismissed");
+        assert_eq!(shown(window), NOTE, "dismissed");
         assert_eq!(
             requests.try_iter().count(),
             0,
@@ -2870,18 +2895,18 @@ mod tests {
         // The same theme still runs, and the service tells the cause again: it stays dismissed.
         send(runtime_with(rain()), window);
         send(permissions(REFUSED), window);
-        assert!(!banner(window));
+        assert_eq!(shown(window), NOTE);
         // The next theme starts.
         send(runtime_with(vec![view(D1, Some("snow"))]), window);
-        assert!(banner(window), "the next theme shows it again");
+        assert_eq!(shown(window), BANNER, "the next theme shows it again");
 
         press("permission-banner-dismiss", window);
         send(runtime_with(vec![view(D1, None)]), window);
-        assert!(!banner(window), "a theme that ended is no theme that starts");
+        assert_eq!(shown(window), NOTE, "a theme that ended is no theme that starts");
         send(runtime_with(vec![view(D1, Some("snow"))]), window);
-        assert!(banner(window), "it did not run before");
+        assert_eq!(shown(window), BANNER, "it did not run before");
 
-        // Two notices are there: the permission would be the third banner. Its note stays.
+        // Two notices are there: the permission would be the third banner. Its note stands in.
         send(
             LinkEvent::Event(PortalEvent::Notices(NoticesView {
                 service: Some(ServiceNoticeView { report_saved: false }),
@@ -2889,24 +2914,17 @@ mod tests {
             })),
             window,
         );
-        assert!(!banner(window), "never the third");
-        app.update_in(window, |app, window, cx| {
-            app.set_mode(Mode::Settings(SettingsTab::General), window, cx);
-        });
-        draw(window);
-        assert!(window.debug_bounds("sound-audio-note").is_some(), "the note stays");
+        assert_eq!(shown(window), NOTE, "never the third");
 
         send(LinkEvent::Event(PortalEvent::Notices(NoticesView::default())), window);
-        assert!(banner(window));
+        assert_eq!(shown(window), BANNER);
         send(permissions(&[]), window);
-        assert!(!banner(window), "the cause is gone");
-        assert!(window.debug_bounds("sound-audio-note").is_none());
+        assert_eq!(shown(window), NEITHER, "the cause is gone");
 
         // A new connection starts with nothing told: a cause of the old service is not shown.
         send(permissions(REFUSED), window);
         send(welcome("", rain()), window);
-        assert!(!banner(window));
-        assert!(window.debug_bounds("sound-audio-note").is_none());
+        assert_eq!(shown(window), NEITHER);
     }
 
     /// The panes the buttons of the notes asked for, in the test below alone.
