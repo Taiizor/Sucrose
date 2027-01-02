@@ -4,7 +4,7 @@ Sucrose is an open-source live wallpaper engine (GIF, URL, Web, Video, YouTube a
 
 ## Status
 
-- M0 (workspace skeleton and CI) is in place; no product feature exists yet. The roadmap, current phase and requirements are in `.planning/` (see Planning below).
+- M0 to M4 are done: the app runs on Windows with its engines, Portal, Store, setup and update. M5 (macOS) is under way, M6 (Linux) comes next. What each OS has stands in `docs/FEATURES.md`; the roadmap, current phase and requirements are in `.planning/` (see Planning below).
 - `exp/GPUI/Sucrose.Portal` is a throwaway UI experiment (GPUI) that reads the real library, settings and store read-only. It is not the base of `apps/sucrose-portal`.
 - `src/` is the legacy C# app: a **read-only reference** for porting. `src/CLAUDE.md` (loaded when you open files there) explains its layout and the using-alias convention. Do not edit, build or reformat it unless the maintainer asks.
 

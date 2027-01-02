@@ -6,7 +6,7 @@ status: executing
 stopped_at: Completed 06-75-PLAN.md
 last_updated: "2027-01-02T12:11:47.493Z"
 last_activity: 2027-01-02
-last_activity_desc: Completed 06-75, the last plan of Round D
+last_activity_desc: The answers to the end-of-round question of Round D (D-68)
 state_head: 564c16ba3fbb4a50d10fc273bc2660bebf2f1093
 progress:
   total_phases: 8
@@ -29,9 +29,9 @@ See: .planning/PROJECT.md (updated 2026-12-17)
 
 Phase: 06 (M5 — macOS) — Rounds A to D executed; Rounds E and F not planned yet
 Plan: 75 of 75 planned plans done (Round A 06-01..06-08, Round B 06-09..06-29, Round C 06-30..06-51, Round D 06-52..06-75); Rounds E and F are planned one at a time (06-CONTEXT D-38)
-Status: Round D executed; the end-of-round question to the maintainer (pictures, Turkish texts, open points: 06-75-SUMMARY.md, "For the maintainer") is open
+Status: Round D executed and its end-of-round question answered (2027-01-02, 06-CONTEXT D-68); the privacy part about the Mac waits as a draft (06-PRIVACY-DRAFT.md)
 Last activity: 2027-01-02 - Completed 06-75 (the proof table of Round D and its last run; push 7, CI run 53282671280, commit 564c16ba, green on all ten jobs); with it Round D is executed
-Next step: the maintainer's answers to the end-of-round question of Round D, then the discussion and the planning of Round E (the packages and the update, MAC-05: `/gsd-discuss-phase 6`, then `/gsd-plan-phase 6`, for Round E alone). The leave to push of D-60 was for Round D; its seven pushes are used. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
+Next step: the discussion and the planning of Round E (the packages and the update, MAC-05: `/gsd-discuss-phase 6`, then `/gsd-plan-phase 6`, for Round E alone). The leave to push of D-60 was for Round D; its seven pushes are used. MAC-03 stays Pending with MAC-01, MAC-02 and MAC-04 until the one real-Mac session after Round F. Phase verification, code review and phase completion run after Round F (D-38), so do not follow a mechanical `/gsd-verify-work 6` before that. The decision coverage gate lists 5 decisions without a plan (D-02, D-03, D-06: Round E; D-28, D-30: Round F) and MAC-05 and MAC-06 are later rounds: the approved deferral of D-38. For Round E: the uninstall also removes the WebKit folder (D-57 (3)). And the built-in player that gives up after 8 s while macOS's question about the microphone stands, before the first release (D-68 (4)). For Round F: the generated preview of a Video theme created in the Portal on macOS (D-63). The open Phase 5 follow-ups (before the first signed release, the unrouted findings) are listed under Blockers/Concerns.
 
 Progress: [████████░░] 75%
 
@@ -1135,6 +1135,7 @@ Recent decisions affecting current work:
 | 261216-mox | Setup --update: a stop before the setup lock waits for the lock decision, so nothing starts beside another setup | 2026-12-16 | 1a60673f | [261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th](./quick/261216-mox-setup-a-stop-that-arrives-before-the-install-thread-takes-th/) |
 | 261217-quu | Two load-sensitive tests hold under load: a process-wide tracing interest guard for every unit-test log capture, EXIT_TIMEOUT (10 s) for the portal exit waits | 2026-12-17 | d8de148d | [261217-quu-make-the-portal-rs-278-and-power-overrid](./quick/261217-quu-make-the-portal-rs-278-and-power-overrid/) |
 | 261231-xbv | zbus 5.19.3 and 6.12.0 and zvariant 5.15.3 clear the cargo deny job (RUSTSEC-2026-0724, -0740, -0741) | 2027-01-01 | ee27a525 | [261231-xbv-clear-the-cargo-deny-failures-of-zbus-an](./quick/261231-xbv-clear-the-cargo-deny-failures-of-zbus-an/) |
+| 22 | The answers to the end-of-round question of Round D (06-CONTEXT D-68): the three remote tools that wait in the background hold the Remote rule on macOS only while in use (D-094), the sentence about the missing sound stands once, a privacy draft, CLAUDE.md status | 2027-01-02 | da39cc4d | — |
 
 ## Deferred Items
 
