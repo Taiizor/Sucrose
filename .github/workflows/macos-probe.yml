@@ -33,7 +33,10 @@ name: macOS probe
 # Job `reveal` (plan 06-72): what AppKit and WebKit say of a wallpaper window while "Click wallpaper to reveal desktop" has
 # moved the other windows aside. In CI runs 53189167584 and 53209680868 a page in WKWebView was white then on
 # macos-26-intel.
-# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# Job `loop` (plan 06-75): what WebKit says of a looping sound or video that stands still at its start, and which script of
+# Sucrose sets it going again. In CI run 53260748227 a looping tone stood for 6.6 s on macos-15-intel. It plays sounds and
+# videos it makes itself and contacts nobody.
+# The other jobs of this file run no more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3308,3 +3311,325 @@ jobs:
         with:
           name: reveal-${{ matrix.os }}
           path: reveal-out/
+  loop:
+    name: loop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/loop-out
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the programs
+        id: build
+        shell: bash
+        run: |
+          mkdir -p "$OUT" "$RUNNER_TEMP/loop"
+          cd "$RUNNER_TEMP/loop"
+          swiftc -swift-version 5 -O "$GITHUB_WORKSPACE/xtask/data/macos-fixtures/MakeVideo.swift" -o make-video
+          ./make-video videos
+          cp videos/tone.mp4 videos/short.mp4 .
+          cat > loop.html <<'PAGE'
+          <!doctype html>
+          <meta charset="utf-8">
+          <title>starting</title>
+          <body>
+          <script>
+          // loop.html#<kind>,<how many>: looping elements of one kind, and every 25 ms what each of them says of itself.
+          const [kind, count] = location.hash.slice(1).split(',');
+          const clip = seconds => {
+            const rate = 22050, size = Math.round(rate * seconds);
+            const view = new DataView(new ArrayBuffer(44 + size * 2));
+            const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+            text(0, 'RIFF'); view.setUint32(4, 36 + size * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true);
+            view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+            text(36, 'data'); view.setUint32(40, size * 2, true);
+            for (let n = 0; n < size; n += 1) { view.setInt16(44 + n * 2, Math.round(Math.sin(2 * Math.PI * 440 * n / rate) * 65), true); }
+            return URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
+          };
+          const source = kind === 'video' ? 'tone.mp4' : kind === 'short' ? 'short.mp4' : clip(Number(kind.replace('audio', '')));
+          const began = performance.now();
+          const at = () => Math.round(performance.now() - began);
+          window.tones = [];
+          for (let n = 0; n < Number(count); n += 1) {
+            const element = document.createElement(kind.startsWith('audio') ? 'audio' : 'video');
+            element.loop = true;
+            element.src = source;
+            document.body.appendChild(element);
+            const tone = { element, place: -1, since: 0, seeks: 0, frames: 0, last: 0, lengths: [], stands: [], events: [] };
+            element.addEventListener('seeked', () => { tone.seeks += 1; });
+            for (const name of ['pause', 'play', 'emptied', 'durationchange', 'ended', 'error']) {
+              element.addEventListener(name, () => { if (tone.events.length < 60) { tone.events.push(at() + ' ' + name); } });
+            }
+            if (element.requestVideoFrameCallback) {
+              const next = (_, facts) => { tone.frames += 1; tone.last = facts.mediaTime; element.requestVideoFrameCallback(next); };
+              element.requestVideoFrameCallback(next);
+            }
+            window.tones.push(tone);
+          }
+          const look = () => window.tones.forEach(tone => {
+            const { currentTime: place, duration: length } = tone.element;
+            const known = tone.lengths.length ? tone.lengths[tone.lengths.length - 1][1] : null;
+            if (!Object.is(known, length) && tone.lengths.length < 200) { tone.lengths.push([at(), length]); }
+            if (place !== tone.place) {
+              tone.moved = tone.place >= 0;
+              tone.place = place; tone.since = at(); tone.stand = null; tone.seeksThen = tone.seeks; tone.framesThen = tone.frames;
+              return;
+            }
+            const ms = at() - tone.since;
+            if (ms < 400 || !tone.moved) { return; }
+            if (!tone.stand) {
+              tone.stand = { from: tone.since, place, length };
+              tone.stands.push(tone.stand);
+            }
+            Object.assign(tone.stand, { ms, seeks: tone.seeks - tone.seeksThen, frames: tone.frames - tone.framesThen, frame: tone.last,
+              lengthNow: length, seeking: tone.element.seeking, paused: tone.element.paused });
+          });
+          window.report = () => JSON.stringify(window.tones.map(tone => ({ seeks: tone.seeks, frames: tone.frames,
+            still: tone.stands.reduce((sum, stand) => sum + stand.ms, 0), longest: Math.max(0, ...tone.stands.map(stand => stand.ms)),
+            place: tone.element.currentTime, length: tone.element.duration,
+            lengths: tone.lengths.slice(0, 40), stands: tone.stands.slice().sort((a, b) => b.ms - a.ms).slice(0, 6), events: tone.events.slice(0, 30) })));
+          Promise.all(window.tones.map(tone => tone.element.play())).then(
+            () => { document.title = 'ready'; setInterval(look, 25); }, error => { document.title = 'refused: ' + error.name; });
+          </script>
+          PAGE
+          cat > now.js <<'SCRIPT'
+          (function () {
+            'use strict';
+            var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+            if (!media) { return; }
+            var play = media.play;
+            var pause = media.pause;
+            var later = window.setTimeout;
+            var heard = new WeakSet();
+            var watched = new WeakSet();
+            function start(element) {
+              play.call(element).catch(function () {});
+            }
+            function look(element, position, moved, stood) {
+              later(function () {
+                if (!element.loop || element.paused) {
+                  watched.delete(element);
+                  return;
+                }
+                var now = element.currentTime;
+                if (now !== position || !moved || element.playbackRate === 0) {
+                  look(element, now, moved || now !== position, 0);
+                  return;
+                }
+                stood += 1;
+                if (stood < 4) {
+                  start(element);
+                } else if ((stood & (stood - 1)) === 0 && !element.seeking) {
+                  var ended = now >= element.duration - 0.25;
+                  if (ended || element.readyState >= 3) {
+                    pause.call(element);
+                    if (ended) { element.currentTime = 0; }
+                    start(element);
+                  }
+                }
+                look(element, now, true, stood);
+              }, 500);
+            }
+            function plays(event) {
+              var element = event.target;
+              if (element instanceof HTMLMediaElement && element.loop && !element.paused && !watched.has(element)) {
+                watched.add(element);
+                look(element, element.currentTime, false, 0);
+              }
+            }
+            ['playing', 'timeupdate'].forEach(function (name) { document.addEventListener(name, plays, true); });
+            media.play = function () {
+              if (!heard.has(this)) {
+                heard.add(this);
+                this.addEventListener('playing', plays);
+                this.addEventListener('timeupdate', plays);
+              }
+              return play.apply(this, arguments);
+            };
+          })();
+          SCRIPT
+          cat > next.js <<'SCRIPT'
+          (function () {
+            'use strict';
+            var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
+            if (!media) { return; }
+            var WAY = '@WAY@';
+            var play = media.play;
+            var pause = media.pause;
+            var load = media.load;
+            var later = window.setTimeout;
+            var watched = new WeakMap();
+            var heard = new WeakSet();
+            window.mended = [];
+            function start(element) {
+              play.call(element).catch(function () {});
+            }
+            function mend(element, state) {
+              window.mended.push(Math.round(performance.now()));
+              state.mends += 1;
+              if (WAY === 'load' || state.mends > 2) {
+                var rate = element.playbackRate;
+                load.call(element);
+                element.playbackRate = rate;
+                start(element);
+                return;
+              }
+              state.held = true;
+              pause.call(element);
+              (function wait(left) {
+                later(function () {
+                  if (element.seeking && left > 0) { wait(left - 1); return; }
+                  state.held = false;
+                  start(element);
+                }, 50);
+              })(40);
+            }
+            function look(element, state) {
+              later(function () {
+                if (state.held) { look(element, state); return; }
+                if (!element.loop || element.paused) {
+                  watched.delete(element);
+                  return;
+                }
+                var now = element.currentTime;
+                var length = element.duration;
+                var seeks = state.seeks;
+                state.seeks = 0;
+                if (length < state.length / 2) {
+                  state.lost += 1;
+                  state.storm = seeks > 0 ? state.storm + 1 : 0;
+                  if (state.storm === 2 || state.lost * 500 > state.length * 1000 + 3000) {
+                    state.lost = 0;
+                    state.storm = 0;
+                    mend(element, state);
+                  } else {
+                    start(element);
+                  }
+                  look(element, state);
+                  return;
+                }
+                if (length > 0) { state.length = length; }
+                state.lost = 0;
+                state.storm = 0;
+                if (now !== state.position || !state.moved || element.playbackRate === 0) {
+                  state.moved = state.moved || now !== state.position;
+                  state.position = now;
+                  state.stood = 0;
+                  state.mends = 0;
+                  look(element, state);
+                  return;
+                }
+                state.stood += 1;
+                if (state.stood < 4) { start(element); } else if ((state.stood & (state.stood - 1)) === 0) { mend(element, state); }
+                look(element, state);
+              }, 500);
+            }
+            function plays(event) {
+              var element = event.target;
+              if (!(element instanceof HTMLMediaElement) || !element.loop || element.paused || watched.has(element)) { return; }
+              var state = { position: element.currentTime, moved: false, stood: 0, length: 0, lost: 0, storm: 0, seeks: 0, mends: 0, held: false };
+              watched.set(element, state);
+              look(element, state);
+            }
+            function counts(event) {
+              var state = watched.get(event.target);
+              if (state) { state.seeks += 1; }
+            }
+            ['playing', 'timeupdate'].forEach(function (name) { document.addEventListener(name, plays, true); });
+            document.addEventListener('seeked', counts, true);
+            media.play = function () {
+              if (!heard.has(this)) {
+                heard.add(this);
+                if (!this.isConnected) {
+                  this.addEventListener('playing', plays);
+                  this.addEventListener('timeupdate', plays);
+                  this.addEventListener('seeked', counts);
+                }
+              }
+              return play.apply(this, arguments);
+            };
+          })();
+          SCRIPT
+          sed 's/@WAY@/calm/' next.js > calm.js
+          sed 's/@WAY@/load/' next.js > load.js
+          cat > Loop.swift <<'SWIFT'
+          // Loop <page> <fragment> <script file or -> <seconds>: a web view behind the windows, as a wallpaper has one, that plays the
+          // page for so long and prints what the page noted. Its data store is the ordinary one: WebKit logs nothing of a private one.
+          import AppKit
+          import WebKit
+
+          let words = CommandLine.arguments
+          let app = NSApplication.shared
+          app.setActivationPolicy(.accessory)
+          let screen = NSScreen.main!.frame
+          let window = NSWindow(contentRect: screen, styleMask: [.borderless], backing: .buffered, defer: false)
+          window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+          window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+          window.ignoresMouseEvents = true
+          window.isReleasedWhenClosed = false
+          let settings = WKWebViewConfiguration()
+          settings.mediaTypesRequiringUserActionForPlayback = []
+          if words[3] != "-" {
+            let source = try! String(contentsOfFile: words[3], encoding: .utf8)
+            settings.userContentController.addUserScript(
+              WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false))
+          }
+          let view = WKWebView(frame: NSRect(origin: .zero, size: screen.size), configuration: settings)
+          window.contentView = view
+          window.orderFrontRegardless()
+          let file = URL(fileURLWithPath: words[1])
+          var address = URLComponents(url: file, resolvingAgainstBaseURL: false)!
+          address.fragment = words[2]
+          view.loadFileURL(address.url!, allowingReadAccessTo: file.deletingLastPathComponent())
+          Timer.scheduledTimer(withTimeInterval: Double(words[4])!, repeats: false) { _ in
+            view.evaluateJavaScript("JSON.stringify([document.title, window.mended || null]) + window.report()") { answer, problem in
+              print("\(answer ?? problem?.localizedDescription ?? "no answer")")
+              exit(0)
+            }
+          }
+          app.run()
+          SWIFT
+          swiftc -swift-version 5 -O Loop.swift -o loop -framework AppKit -framework WebKit
+      - name: Play looping elements
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set +e +o pipefail
+          cd "$RUNNER_TEMP/loop"
+          sw_vers
+          defaults read /System/Library/Frameworks/WebKit.framework/Resources/Info CFBundleVersion
+          caffeinate -d -i &
+          awake=$!
+          about='subsystem == "com.apple.WebKit" AND category == "Media" AND (eventMessage CONTAINS "looping"'
+          about+=' OR eventMessage CONTAINS "cached duration" OR eventMessage CONTAINS "::didEnd" OR eventMessage CONTAINS "seekCompleted"'
+          about+=' OR eventMessage CONTAINS "::seekToTarget" OR eventMessage CONTAINS "platformP")'
+          for turn in 1 2; do
+            for what in audio1,1:16 audio5,1:32 video,1:38 audio1,12:20; do
+              for way in alone now calm load; do
+                script="$way.js"
+                [ "$way" = alone ] && script=-
+                begun=$(date '+%Y-%m-%d %H:%M:%S')
+                echo "== $turn ${what%:*} $way"
+                name="$turn-${what%:*}-$way"
+                ./loop "$PWD/loop.html" "${what%:*}" "$script" "${what#*:}" | tee "$OUT/$name.json" | cut -c 1-1500
+                if [ "$turn" = 1 ] || [ "$way" = alone ]; then
+                  log show --start "$begun" --info --style compact --predicate "$about" > "$OUT/$name.log" 2>&1
+                  grep -c looping "$OUT/$name.log"
+                  grep 'cached duration' "$OUT/$name.log" | cut -c 1-260 | tail -4
+                fi
+              done
+            done
+          done
+          kill "$awake"
+          ls -l "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: loop-${{ matrix.os }}
+          path: loop-out/
