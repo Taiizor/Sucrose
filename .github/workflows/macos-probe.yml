@@ -3316,10 +3316,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        os: [macos-latest, macos-15, macos-15-intel, macos-26-intel]
         part: [1, 2]
         exclude:
+          - { os: macos-latest, part: 2 }
           - { os: macos-15-intel, part: 2 }
+          - { os: macos-26-intel, part: 2 }
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 35
@@ -3475,11 +3477,11 @@ jobs:
             function start(element) {
               play.call(element).catch(function () {});
             }
-            function calm(element, facts) {
+            function again(element, facts, rewind) {
               (window.mended = window.mended || []).push(Math.round(performance.now()));
               var left = 40;
-              facts.looks = [];
               pause.call(element);
+              if (rewind) { element.currentTime = 0; }
               (function wait() {
                 later(function () {
                   left -= 1;
@@ -3494,6 +3496,9 @@ jobs:
               var seeks = facts.looks.reduce(function (sum, one) { return sum + one; }, 0);
               return seeks > 2 * seconds * element.playbackRate / facts.length + 3;
             }
+            function overdue(element, facts) {
+              return facts.stood / 2 > facts.length / element.playbackRate + 1.5 && element.readyState >= 3;
+            }
             function look(element, facts) {
               later(function () {
                 if (!element.loop || element.paused) {
@@ -3502,11 +3507,17 @@ jobs:
                 }
                 var now = element.currentTime;
                 var length = element.duration;
-                facts.looks = facts.looks.slice(-3).concat(facts.seeks);
+                var seeks = facts.seeks;
+                facts.looks = facts.looks.slice(-3).concat(seeks);
                 facts.seeks = 0;
                 if (length < facts.length / 2) {
-                  facts.stood = 0;
-                  if (endless(element, facts)) { calm(element, facts); return; }
+                  facts.stood = seeks > 0 ? 0 : facts.stood + 1;
+                  if (endless(element, facts) || overdue(element, facts)) {
+                    facts.looks = [];
+                    facts.stood = 0;
+                    again(element, facts, false);
+                    return;
+                  }
                   start(element);
                 } else if (now !== facts.position || !facts.moved || element.playbackRate === 0) {
                   facts.moved = facts.moved || now !== facts.position;
@@ -3519,9 +3530,8 @@ jobs:
                   } else if ((facts.stood & (facts.stood - 1)) === 0 && !element.seeking) {
                     var ended = now >= length - 0.25;
                     if (ended || element.readyState >= 3) {
-                      pause.call(element);
-                      if (ended) { element.currentTime = 0; }
-                      start(element);
+                      again(element, facts, ended);
+                      return;
                     }
                   }
                 }
@@ -3547,6 +3557,7 @@ jobs:
                 facts.position = element.currentTime;
                 facts.moved = false;
                 facts.looks = [];
+                facts.stood = 0;
                 look(element, facts);
               }
             }
@@ -3616,9 +3627,9 @@ jobs:
           about='subsystem == "com.apple.WebKit" AND category == "Media" AND (eventMessage CONTAINS "looping"'
           about+=' OR eventMessage CONTAINS "cached duration" OR eventMessage CONTAINS "::didEnd" OR eventMessage CONTAINS "seekCompleted"'
           about+=' OR eventMessage CONTAINS "::seekToTarget" OR eventMessage CONTAINS "platformP")'
-          for turn in 1 2 3 4; do
-            for what in audio5,1,poke:32 audio5,1:24 audio1,12:20; do
-              for way in final alone now; do
+          for turn in 1 2 3; do
+            for what in audio1,1:20 audio5,1:32 audio1,12:24 audio5,1,poke:32 audio1,1,poke:30; do
+              for way in final; do
                 script="$way.js"
                 [ "$way" = alone ] && script=-
                 begun=$(date '+%Y-%m-%d %H:%M:%S')
