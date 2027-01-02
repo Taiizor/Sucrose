@@ -540,3 +540,23 @@ Resolved debug sessions. Used by `gsd-debugger` to surface known-pattern hypothe
 - **Why not caught:** the first fix (06-48) was proven by green runs only, and nothing logged that the window was still there
 - **Recurrence guard:** browser.rs tests::a_devtools_window_is_open_until_its_page_and_its_window_are_gone, the log line, and the CI step that fails on a crash report. KB pattern: (1) a CEF crash report reads with the release symbols of the same build (cef-builds.spotifycdn.com, `*_release_symbols`; `llvm-nm` on the dSYM is enough where llvm-symbolizer fails); (2) for a window of Chrome's style CEF's callbacks speak of the page, never of the window
 ---
+
+## webkit-loop-stands-still — a looping sound in WKWebView fell silent, started over or stuttered, by two faults of WebKit and a script that took one for the other
+- **Date:** 2027-01-02
+- **Error patterns:** loop, looping audio, WKWebView, silent page, currentTime 0, currentTime 0.000027, duration tiny, paused false ended false seeking false, endless seeks, didEnd, m_cachedDuration, MediaToolbox lock, macos-15, macos_page: loop, RM-130, RM-168
+- **Root cause(s):** WebKit's, two apart: on every macOS the player's pause at the end of a clip can arrive after the loop's seek, and nobody starts it again; on macOS 15 WebKit takes the place after the seek for the length of the clip, so the sound plays and its place stands. Sucrose's first script looked at the place alone, started the playing sound over in every round and brought seeks without an end
+- **Fix:** 94435ba4, d8762a20, 564c16ba: `LOOP_GOES_ON` starts only a player that stands with its length kept, leaves one without a length alone, ends seeks that do not end, and waits for the end of every seek. Proven by probe run 53280600434 and CI run 53282671280
+- **Files changed:** crates/sucrose-engine-webkit/src/host.rs, crates/sucrose-engine-webkit/tests/macos_page.rs
+- **Why not caught:** the check allowed 6 s of standing and never asked what the sound did meanwhile; "WebKit alone" was measured beside the script but the seeks were not counted
+- **Recurrence guard:** `macos_page: loop` on the three Macs (rounds, longest standstill, seeks in one standstill, needless pauses). KB pattern: a page's `currentTime` is WebKit's belief and not the player's; before a script "helps", compare it with WebKit's own log (`log stream`, subsystem com.apple.WebKit)
+---
+
+## portal-window-stops-drawing — on a hosted macOS 26 Intel image a window in full view drew nothing after its first second; cause not proven
+- **Date:** 2027-01-02
+- **Error patterns:** macos-26-intel, 0.0000 changed, white WKWebView page, NSWindow.occlusionState, display link, CVDisplayLink, revealed desktop, Click wallpaper to reveal desktop, EnableStandardClickToShowDesktop, `the window draws nothing`
+- **Root cause(s):** not proven. Most probably macOS counted windows in view as covered after posted clicks on the wallpaper had revealed the desktop; five probe runs did not bring it back
+- **Fix:** the setting is off on the runners from the start of a job (rust.yml, "Keep the display on (macOS)"); the Portal watches a page it was asked for and logs GPUI's account of a window that draws nothing (apps/sucrose-portal/src/drawing.rs). Three complete runs without it since: 53229126560, 53260748227, 53282671280
+- **Files changed:** .github/workflows/rust.yml, apps/sucrose-portal/src/drawing.rs, apps/sucrose-portal/src/app.rs, crates/sucrose-platform/src/os_macos/window.rs, crates/sucrose-platform/src/lib.rs
+- **Why not caught:** the tests before 06-69 did not compare two pictures of one window
+- **Recurrence guard:** the picture comparisons of `input_and_focus_*` and the log line. KB pattern: a job image keeps the state an earlier step made; what a test does to the desktop reaches every later step
+---

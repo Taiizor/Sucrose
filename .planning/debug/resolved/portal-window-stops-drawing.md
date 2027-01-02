@@ -1,8 +1,8 @@
 ---
-status: awaiting_recurrence
+status: resolved
 trigger: "CI run 53189167584, macos-26-intel, input_and_focus_*: input-focus-refused-general.png shows the page of input-focus-refused-wallpaper.png: 0.0000 changed"
 created: 2027-01-01T22:20:00.000Z
-updated: 2027-01-02T06:33:00.000Z
+updated: 2027-01-02T12:20:00.000Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: a window in full view that draws nothing after its first second
 hypothesis: after the posted clicks of the engine tests macOS counts every later window of the job as covered (`NSWindow.occlusionState`), also one in full view; GPUI then stops its display link and WebKit its painting
 test: the Portal watches a page the service asks for (`apps/sucrose-portal/src/drawing.rs`): without a frame within 2 s it logs GPUI's own account of the window and tells the window once more that it is visible, which makes GPUI ask for a new link
 expecting: nothing of it while "Click wallpaper to reveal desktop" is off from the start of the job; else `the window draws nothing, the OS counts it as not in view`, or `although it is in view`
-next_action: "read the engine evidence of macos-26-intel in the second run of push 7: it is uploaded right after the tests now; green there too, this file goes to resolved with the root cause named as not proven"
+next_action: "none; a line `the window draws nothing` in a job log opens this again"
 
 ## Symptoms
 
@@ -44,9 +44,13 @@ started: run 53146296465 (the allowed half), 53174266354 (both), 53189167584 (bo
   found: "macOS engine tests (Round C)" failed after its usual 22 minutes, and the next step, which asks macOS about its display, never ended; the job ran out of its time and GitHub holds no log and no evidence of it, so the failed test is not known
   implication: nothing about this window; an image that stands still is open beside it
 
+- checked: runs 53260748227 and 53282671280, macos-26-intel, the setting off from the start of the job
+  found: both green, the tests that compare the pictures among them; no line `the window draws nothing`. The pictures of 53282671280 were looked at: each shows its page
+  implication: three complete runs with the setting off, and in none of them a window stopped drawing; of the five runs before it four show it (53146296465 in its allowed half)
+
 ## Resolution
 
 root_cause: not proven (see the hypothesis)
 fix: the setting is off on the runners from the start of the job (rust.yml, "Keep the display on (macOS)"); the watch stays, for a display link that falls silent in a window in view
-verification: pending
+verification: CI runs 53229126560, 53260748227 and 53282671280, macos-26-intel green. The symptom is gone; the cause is not proven
 files_changed: [apps/sucrose-portal/src/drawing.rs, apps/sucrose-portal/src/app.rs, crates/sucrose-platform/src/os_macos/window.rs, crates/sucrose-platform/src/lib.rs]

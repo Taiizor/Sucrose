@@ -1,8 +1,8 @@
 ---
-status: verifying
+status: resolved
 trigger: "a WKWebView page went silent after a volume change (STATE, RM-130): CI run 53057872477 and again 53146296465, both macos-26-intel, a_webview2_page_in_a_frame_plays_at_the_wallpaper_volume_with_its_sessions_at_full_level"
 created: 2027-01-01T15:24:00.000Z
-updated: 2027-01-02T10:03:00.000Z
+updated: 2027-01-02T12:20:00.000Z
 ---
 
 ## Current Focus
@@ -11,7 +11,7 @@ bug_class: race in WebKit at the end of a looping clip
 hypothesis: WebKit seeks a looping element back to its start, and the player's pause at the end of the clip arrives after that seek; WebKit then never starts it again
 test: `macos_page: loop` plays one tone of one second by WebKit alone, then one and twelve with Sucrose's script, and keeps every time one of them stood still for 0.4 s or more
 expecting: no tone stands still for more than 6 s with the script, none is sought without an end, and none that plays is paused
-next_action: "read `macos_page: loop` of the third run of push 7 on the three legs; green there, this file goes to resolved"
+next_action: "none here; how a loop sounds on a real Mac is RM-130, and a page that starts its own loop over on macOS 15 is RM-168"
 
 ## Symptoms
 
@@ -56,9 +56,13 @@ reproduction: rare; two of more than twenty readings in CI, both on macos-26-int
   found: a second fault, macOS 15's: WebKit takes the place after its seek for the length of the clip (its own log: `didEnd currentTime: 0.000027, seeking: false`). The sound plays on and its place stands. The script took that for a standing player and started the sound over after two seconds, in every round, and that brought the endless seeks in every run of one sound on macos-15
   implication: the "standstills" of 1.4 s at 0 in the entries above were whole rounds that played; the script made things worse on macOS 15. The player that truly stands is seen on macOS 26 with its length kept
 
+- checked: CI run 53282671280, the new script (`564c16ba`) beside WebKit alone, the three Macs
+  found: passed on all three, no needless pause in any case. One tone of a second with the script stood for 438 ms (macos-latest), 1432 ms (macos-15-intel) and 884 ms (macos-26-intel) at the longest, one of five seconds for 440, 5416 and 935 ms, twelve of a second for 2005, 3328 and 2054 ms; at most two seeks in one standstill
+  implication: the 5.4 s on macos-15-intel are one whole round of five seconds that played with its length lost
+
 ## Resolution
 
 root_cause: WebKit's (see Evidence); read in its sources and in the page's own facts, not watched in a debugger.
 fix: `LOOP_GOES_ON` in `sucrose-engine-webkit/src/host.rs`, in every frame before the page's own scripts, looks twice a second at each element with `loop` that plays. One that stands still gets `play()`, and after two seconds a pause and a start. One that has lost its length is left to play; it is paused and started only where it is sought more often than its rounds can ask for, or not at all although its round has to be over. Every start waits for the end of the seek.
-verification: probe run 53280600434 (30 runs of one sound, five machines: no endless seek, nothing paused); the CI run of push 7 is pending
+verification: probe run 53280600434 (30 runs of one sound, five machines: no endless seek, nothing paused) and CI run 53282671280 (the loop check green on the three Macs). Not covered: a page on macOS 15 that starts its own looping sound over can still lock macOS's player up (deferred-items.md)
 files_changed: [crates/sucrose-engine-webkit/src/host.rs, crates/sucrose-engine-webkit/tests/macos_page.rs, .github/workflows/rust.yml]
