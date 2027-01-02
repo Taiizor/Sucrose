@@ -377,19 +377,24 @@ mod macos {
                 gaps.len()
             );
             // Where late frames come from: the renderer's own work on the main thread, or a loop whose timers come late.
+            let gap = *TICK_GAP.lock().unwrap_or_else(PoisonError::into_inner);
             let shows = shown[..21].iter().map(|frame| frame.took.as_secs_f64() * 1000.0);
             eprintln!(
                 "macos_present: pace {name}: showing a frame took {:.1} ms at most and {:.1} ms on average, and the \
                  loop's own timer of 10 ms came {:.1} ms after the one before at most",
                 shows.clone().fold(0.0, f64::max),
                 shows.sum::<f64>() / 21.0,
-                TICK_GAP.lock().unwrap_or_else(PoisonError::into_inner).as_secs_f64() * 1000.0
+                gap.as_secs_f64() * 1000.0
             );
             // The first frame is noted a moment after the time its delay counts from. A frame that comes late moves the
-            // ones after it, so one stall of a loaded runner is added to the pass: 0.5 s is left for it.
+            // ones after it, and no frame can come sooner than the loop's timers do: on the hosted images these are up to
+            // 0.1 s late, whatever the process asks for (06-48). So each frame may be as late as the loop's own timer was
+            // at its worst in the same pass; a machine with timers on time leaves the renderer 0.1 s in all.
+            let late = gap.saturating_sub(Duration::from_millis(10));
+            let limit = delays + late * 20 + Duration::from_millis(100);
             assert!(
-                took + Duration::from_millis(5) >= delays && took <= delays * 2 + Duration::from_millis(500),
-                "{name}: {took:?} for delays of {delays:?}"
+                took + Duration::from_millis(5) >= delays && took <= limit,
+                "{name}: {took:?} for delays of {delays:?}, at most {limit:?} with timers up to {late:?} late"
             );
         }
         eprintln!("macos_present: pace checks passed");
