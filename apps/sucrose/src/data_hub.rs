@@ -590,8 +590,8 @@ struct NetworkState {
 
 /// What the system sampler keeps between readings: the processor counters (open while a page wants the Processor group),
 /// the GPU counters of the selected adapter (open while a page wants the Graphic group),
-/// the loopback capture of the Audio group (open while a page wants Audio), the BIOS and motherboard texts (read once from
-/// WMI) and which groups already logged a failure.
+/// the capture of what the computer plays (open while a page wants the Audio group), the BIOS and motherboard texts (read
+/// once) and which groups already logged a failure.
 struct SystemState {
     processor: Held<ProcessorSampler>,
     /// The GPU counters of the selected adapter, open while a page wants the Graphic group.
@@ -922,8 +922,8 @@ impl SystemState {
         }
     }
 
-    /// The Audio group: the loopback capture is opened by the first reading and kept until the group is released (D-24). A
-    /// device that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`]. While the person
+    /// The Audio group: the capture is opened by the first reading and kept until the group is released (D-24). A device
+    /// that cannot be captured gives the legacy default and is tried again after [`RETRY_AFTER`]. While the person
     /// refuses the capture or has not answered (D-10) there is none, and the page gets silence.
     fn audio(&mut self) -> Option<Value> {
         // Asked before anything of the capture: no tap is built while it is refused or the question is open.
