@@ -248,3 +248,7 @@ Statuses checked by 06-29 (2026-12-24), against the code and the records up to C
 - The privacy policy does not speak of what Round D reads on macOS
   status: open (the maintainer's)
   **What:** the section of `.github/PRIVACY_POLICY.md` about the new app speaks of what is sent, not of what the app reads on the device. Section 2.3 is the C# app's and says the sound is captured through Windows loopback; no line names the tap of the Mac's sound, its process list and table of connections (06-58), or the keys, the microphone and the camera that a web wallpaper gets on macOS.
+
+- A page that starts its own looping sound over can stop for good on macOS 15, with WKWebView
+  status: open (RM-168)
+  **What:** 06-75: `pause()`, `currentTime = 0` and `play()` one after the other can lock macOS 15's own player up: WebKit's GPU process waits for a lock inside `AVPlayerItem`'s `currentTime`, and the page waits for that process. Probe runs 53278055992 and 53280600434, macos-15 (Apple silicon): eight of eight runs without any script of Sucrose, three of fourteen with `LOOP_GOES_ON`, which ends the endless seeks that lead to it; none on macos-15-intel. The fault is Apple's. A later round can ask the page for an answer now and then and load it again when none comes; CEF does not play through macOS's player.

@@ -471,3 +471,36 @@ In CI runs 53189167584 and 53209680868 a Gif theme in WKWebView turned white on 
 | 53228269299 | the wallpaper's window made while the desktop is revealed, and the desktop taken back while it runs | drawn every time, AppKit says visible |
 
 Meaning: the revealed desktop by itself does no harm to a wallpaper, also not to one that starts while it is revealed. What macos-26-intel came to after the many posted clicks of the engine tests was not reproduced; that macOS then counts windows in view as covered fits all that was seen (WebKit and GPUI stop drawing by that word) and is not proven. The jobs keep the setting off from the start now, and the log of a renderer and of the Portal says what macOS counts their window as.
+
+## Looping sounds in WKWebView (06-75)
+
+In CI run 53260748227 a looping tone stood at its start for 6.6 s on macos-15-intel, with Sucrose's script in (`LOOP_GOES_ON` in `sucrose-engine-webkit/src/host.rs`). The job `loop` plays quiet WAV tones and the tone video in a small program with the web view of a wallpaper, looks at every element 40 times a second and keeps WebKit's own log. Five runs; the ways are WebKit alone, the script of 06-72 ("old") and the one of 06-75 ("new").
+
+What WebKit's log says at the end of a round on macOS 15 (run 53269370071):
+
+```
+seekCompleted finished = true
+didEnd currentTime: 0.000027, seeking: false
+current time (0.000027) is greater then duration (0.000027), looping
+```
+
+WebKit starts the element over at its end, and the player's word of that end comes after the seek. `MediaPlayerPrivateAVFoundation::didEnd` takes the place the element is at for its length, "since we are definitely at the end of the movie". From then on `duration` and `currentTime` are some millionths of a second, until the player truly reaches the end of its round. On macOS 26 the same word comes at 0 or at the true end, and the length stays.
+
+| Run | Images | What was played | Result |
+|-----|--------|-----------------|--------|
+| 53269370071 | macos-latest, macos-15-intel, macos-26-intel | WebKit alone | one sound stopped for good after a round: 5 s long, silent for 25.8 s, length kept (macos-26-intel). On macos-15-intel nearly every round loses the length; the sound plays on, its place stands |
+| 53269370071 | the same | the tone video | never stood or lost its length on any image |
+| 53269370071 | macos-15-intel | old script, a sound of 5 s | started over after about 2.4 s in every round, because its place stands |
+| 53271927999 | macos-15 (Apple silicon) | one sound of 1 or 5 s, 20 to 32 s | seeks without end, five a second: old 4 of 4 runs (13 to 23 s), alone 1 of 4 (25 s), pausing until the seek is over 1 short one in 4 |
+| 53271927999 | macos-15-intel, two machines | the same | old 3 of 8 runs (2 to 15 s), alone none of 8 |
+| 53271927999 | the five legs | ways out of the endless seeks | starting the element over brought them back up to four times; pausing it until the seek was over ended them at the first try |
+| 53273904492 | macos-15-intel, two machines | one sound of 1 s | old 3 of 6 runs endless (6 to 14 s), new none of 6 |
+| 53273904492 | macos-15, two machines | one sound of 1 or 5 s | old 4 of 4 runs endless (11 to 23 s), new none of 4 |
+| 53273904492 | the same four machines | a page that starts its sound of 1 s over itself | old 21 times endless (14 s at the longest); new 18 times, each ended at the first try, 2.4 s at the longest |
+| 53273904492 | macos-latest, macos-26-intel | everything | no length lost, no endless seek, old and new alike |
+| 53278055992 | macos-15, two machines | one sound of 5 s | old 8 of 8 runs endless (15 to 16 s), alone 1 of 8 (17 s), new none of 8 |
+| 53278055992 | macos-15, two machines | a page that pauses its sound of 5 s, sets it to its start and plays it | the page answered no more: alone 8 of 8 runs, old 8 of 8, new 1 of 8. WebKit's GPU process waits for a lock in `AVPlayerItem`'s `currentTime`, the page for that process |
+| 53278055992 | macos-15-intel | the same | no page stopped |
+| 53280600434 | macos-15, two machines, macos-15-intel, macos-latest, macos-26-intel | the new script with every restart after the seek | one sound of 1 or 5 s: 30 runs, no endless seek, nothing paused, no page stopped. Twelve sounds at once: seven starts after a round that was overdue, all on macos-15, none still for more than 3.9 s. Where the page starts its sound over itself: 29 endless seeks, each ended, 3.0 s at the longest; on macos-15 the page still stopped in 2 of 6 runs with the sound of 5 s, in none elsewhere |
+
+Meaning: the two faults are WebKit's. The script still starts a player that stands still, on every macOS. On macOS 15 it must not take a standing place for a standing player, and the old form, which did, made the endless seeks far more frequent than WebKit does by itself. Looping video is not concerned.

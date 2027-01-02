@@ -36,7 +36,7 @@ name: macOS probe
 # Job `loop` (plan 06-75): what WebKit says of a looping sound or video that stands still at its start, and which script of
 # Sucrose sets it going again. In CI run 53260748227 a looping tone stood for 6.6 s on macos-15-intel. It plays sounds and
 # videos it makes itself and contacts nobody.
-# The other jobs of this file run no more: their verdicts are written down in 06-PROBE.md.
+# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3313,6 +3313,8 @@ jobs:
           path: reveal-out/
   loop:
     name: loop (${{ matrix.os }}, ${{ matrix.part }})
+    # Off: the answers are in 06-PROBE.md, "Looping sounds in WKWebView (06-75)".
+    if: false
     strategy:
       fail-fast: false
       matrix:
