@@ -501,6 +501,12 @@ jobs:
           nohup caffeinate -d -i > /dev/null 2>&1 &
           sleep 1
           pmset -g assertions | grep -E 'PreventUserIdleDisplaySleep|caffeinate' || true
+          # "Click wallpaper to reveal desktop" is on by default, and the mouse tests click on the wallpaper. On
+          # macos-26-intel macOS went wrong over it in the middle of the engine tests and counted every later window as
+          # covered, so that a page in WKWebView stayed white and the Portal was never drawn again (runs 53189167584 and
+          # 53209680868). The setting is off from here on; the input step puts it back for the two tests that read it.
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false
+          killall WindowManager || true
           devices=$(system_profiler SPAudioDataType || true)
           printf '%s\n' "$devices"
           if ! grep -qF 'Default Output Device: Yes' <<< "$devices"; then

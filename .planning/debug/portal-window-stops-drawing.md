@@ -2,16 +2,16 @@
 status: awaiting_recurrence
 trigger: "CI run 53189167584, macos-26-intel, input_and_focus_*: input-focus-refused-general.png shows the page of input-focus-refused-wallpaper.png: 0.0000 changed"
 created: 2027-01-01T22:20:00.000Z
-updated: 2027-01-01T22:20:00.000Z
+updated: 2027-01-02T01:45:00.000Z
 ---
 
 ## Current Focus
 
 bug_class: a window in full view that draws nothing after its first second
-hypothesis: the display link that paces GPUI's drawing (`CADisplayLink` of the view) never fires, as gpui-pre-macos describes for a display that woke or reconnected (`rebuild_view_display_link`)
+hypothesis: after the posted clicks of the engine tests macOS counts every later window of the job as covered (`NSWindow.occlusionState`), also one in full view; GPUI then stops its display link and WebKit its painting
 test: the Portal watches a page the service asks for (`apps/sucrose-portal/src/drawing.rs`): without a frame within 2 s it logs GPUI's own account of the window and tells the window once more that it is visible, which makes GPUI ask for a new link
-expecting: `the window draws nothing although it is in view` with `frame_source` attached, active and not paused, then `the window draws again`
-next_action: "read both lines in the Portal's log of the next macos-26-intel leg"
+expecting: nothing of it while "Click wallpaper to reveal desktop" is off from the start of the job; else `the window draws nothing, the OS counts it as not in view`, or `although it is in view`
+next_action: "see that macos-26-intel passes with the setting off; if it does not, read those lines and `macOS counts the desktop surface as covered or in view` in the renderers' logs"
 
 ## Symptoms
 
@@ -29,9 +29,16 @@ started: run 53146296465 (the allowed half), 53174266354 (both), 53189167584 (bo
   found: in, and the picture still did not change
   implication: the reason given for run 53174266354 was not the whole one
 
+- checked: run 53209680868, macos-26-intel, with the watch in
+  found: the Portal drew neither page and the watch said nothing, so GPUI held the window for not visible (a silent return then, a line now); from the engine tests on every picture has the darkened edge of the revealed desktop, and pages in WKWebView were white
+  implication: the display link is not the fault, the word of macOS is
+- checked: five probe runs of the revealed desktop (06-PROBE.md, "The revealed desktop (06-72)")
+  found: windows made before and during it are called visible and drawn, on the three images
+  implication: a person who reveals the desktop does not meet this; the state of the job was not reproduced
+
 ## Resolution
 
-root_cause: not proven
-fix: the watch above, on macOS alone in effect
+root_cause: not proven (see the hypothesis)
+fix: the setting is off on the runners from the start of the job (rust.yml, "Keep the display on (macOS)"); the watch stays, for a display link that falls silent in a window in view
 verification: pending
 files_changed: [apps/sucrose-portal/src/drawing.rs, apps/sucrose-portal/src/app.rs, crates/sucrose-platform/src/os_macos/window.rs, crates/sucrose-platform/src/lib.rs]

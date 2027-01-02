@@ -33,7 +33,7 @@ name: macOS probe
 # Job `reveal` (plan 06-72): what AppKit and WebKit say of a wallpaper window while "Click wallpaper to reveal desktop" has
 # moved the other windows aside. In CI runs 53189167584 and 53209680868 a page in WKWebView was white then on
 # macos-26-intel.
-# No other job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3140,6 +3140,8 @@ jobs:
 
   reveal:
     name: reveal (${{ matrix.os }})
+    # Off: the answers are in 06-PROBE.md, "The revealed desktop (06-72)".
+    if: false
     strategy:
       fail-fast: false
       matrix:

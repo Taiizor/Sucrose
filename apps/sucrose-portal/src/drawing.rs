@@ -1,7 +1,8 @@
 //! Whether the window still draws. On macOS a display link of the window paces GPUI's drawing, and on a hosted Mac (CI run
-//! 53189167584, macos-26-intel) it fell silent: the service asked for another page, the Portal changed it and answered,
+//! 53189167584, macos-26-intel) nothing was drawn: the service asked for another page, the Portal changed it and answered,
 //! and the screen went on showing the old one, with the window in full view. A page the service asks for is therefore
-//! watched: when no frame came, the log gets GPUI's own account of the window, and the drawing is started again.
+//! watched: when no frame came, the log gets GPUI's own account of the window, and where the window counts as in view its
+//! drawing is started again.
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
@@ -30,12 +31,16 @@ fn watch_with(window: &Window, cx: &mut App, restart: impl FnOnce() -> bool + 's
         if drawn.get() {
             return;
         }
-        // A window that is covered, minimized or hidden draws nothing until it comes back; one that is gone answers nothing.
-        let shown = id.update(cx, |_, window, _| window.visibility() == WindowVisibility::Visible);
-        if !shown.unwrap_or(false) {
+        let Ok(visibility) = id.update(cx, |_, window, _| window.visibility()) else {
+            return;
+        };
+        let state = cx.update(|cx| cx.debug_state()["windows"].to_string());
+        if visibility != WindowVisibility::Visible {
+            // A window that is covered, minimized or hidden draws nothing until it comes back. The log says so, because
+            // macOS has also counted a window in full view as covered (CI run 53209680868, macos-26-intel).
+            tracing::info!(%state, "the window draws nothing, the OS counts it as not in view");
             return;
         }
-        let state = cx.update(|cx| cx.debug_state()["windows"].to_string());
         tracing::warn!(%state, "the window draws nothing although it is in view, its drawing is started again");
         if !restart() {
             return;

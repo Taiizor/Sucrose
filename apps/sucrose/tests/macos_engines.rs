@@ -974,7 +974,7 @@ fn sees_it_move(display: &FixtureDisplay, tolerance: u8, path: &Path) {
     let mut seen = [0_u32; 2];
     let mut captures = 0_u32;
     let since = Instant::now();
-    wait_until("both colours of the moving block", PICTURE_LIMIT, || {
+    let moved = wait_seen("both colours of the moving block", PICTURE_LIMIT, || {
         if let Some(problem) = screenshot_problem("macos engines", 1, path) {
             return Err(problem);
         }
@@ -993,6 +993,13 @@ fn sees_it_move(display: &FixtureDisplay, tolerance: u8, path: &Path) {
             Err(format!("seen {seen:?} times in {captures} captures"))
         }
     });
+    if let Err(problem) = moved {
+        println!(
+            "macos engines: the windows on screen: {}",
+            Fixture::start().expect("windows", "windows")
+        );
+        panic!("{problem}");
+    }
     println!(
         "macos engines: the moving block was seen in its colours {seen:?} times in {captures} captures, {} ms",
         since.elapsed().as_millis()

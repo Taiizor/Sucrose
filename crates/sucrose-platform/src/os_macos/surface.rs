@@ -27,7 +27,8 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationDidChangeScreenParametersNotification, NSAutoresizingMaskOptions, NSBackingStoreType,
     NSColor, NSEvent, NSResponder, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDidBecomeKeyNotification,
-    NSWindowStyleMask, NSWorkspaceActiveSpaceDidChangeNotification,
+    NSWindowDidChangeOcclusionStateNotification, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWorkspaceActiveSpaceDidChangeNotification,
 };
 use objc2_core_graphics::{CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_foundation::{NSInteger, NSNotificationCenter, NSPoint, NSRect, NSSize};
@@ -63,8 +64,8 @@ const FRAME_TOLERANCE: f64 = 0.5;
 /// A window behind the desktop icons of one display. It lives on the main thread (AppKit's windows are not `Send`).
 #[derive(Debug)]
 pub struct DesktopSurface {
-    /// The observers of display and Space changes; they go before the window does.
-    observers: ManuallyDrop<[Observer; 2]>,
+    /// The observers of display and Space changes and of the window's visibility; they go before the window does.
+    observers: ManuallyDrop<[Observer; 3]>,
     /// Released by `drop` inside its autorelease pool, as the other fields are.
     state: ManuallyDrop<Rc<State>>,
 }
@@ -322,8 +323,10 @@ impl State {
     }
 }
 
-/// Calls [`State::reassert`] when the displays or the active Space change, for as long as the surface lives.
-fn watch(state: &Rc<State>) -> [Observer; 2] {
+/// Calls [`State::reassert`] when the displays or the active Space change, for as long as the surface lives, and logs when
+/// macOS begins or ceases to count the window as covered: the web engines stop drawing by that word, also where it is
+/// wrong (CI run 53209680868, macos-26-intel: a page in WKWebView white over a wallpaper in full view).
+fn watch(state: &Rc<State>) -> [Observer; 3] {
     let handler = || {
         let state: Weak<State> = Rc::downgrade(state);
         move || {
@@ -333,15 +336,33 @@ fn watch(state: &Rc<State>) -> [Observer; 2] {
         }
     };
     // SAFETY: constants of AppKit that are never written.
-    let (displays, space) = unsafe {
+    let (displays, space, occlusion) = unsafe {
         (
             NSApplicationDidChangeScreenParametersNotification,
             NSWorkspaceActiveSpaceDidChangeNotification,
+            NSWindowDidChangeOcclusionStateNotification,
         )
+    };
+    let covered = {
+        let state: Weak<State> = Rc::downgrade(state);
+        // Posted for every window of the process.
+        let told = Cell::new(false);
+        move || {
+            let Some(state) = state.upgrade() else { return };
+            let covered = !state.window.occlusionState().contains(NSWindowOcclusionState::Visible);
+            if told.replace(covered) != covered {
+                tracing::debug!(
+                    window = state.window.windowNumber(),
+                    covered,
+                    "macOS counts the desktop surface as covered or in view"
+                );
+            }
+        }
     };
     [
         Observer::new(Center::Default, displays, handler()),
         Observer::new(Center::Workspace, space, handler()),
+        Observer::new(Center::Default, occlusion, covered),
     ]
 }
 

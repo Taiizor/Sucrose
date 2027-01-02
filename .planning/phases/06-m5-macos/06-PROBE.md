@@ -458,3 +458,16 @@ Six probe runs followed (job `sound_output`, small programs in bundles of their 
 | 53207558555, 53208047526 | the other program in a bundle of its own inside the first, without and with the entitlement | the same: macOS judges by the outer bundle |
 
 Meaning: in one app it is all or nothing. Either `Sucrose.app` may ask for the microphone, and then the first sound of mpv, libVLC, the built-in player or CEF raises the question on a Mac whose sound output has an input too, or it may not, and then no page gets the microphone. Only WKWebView's own sound raises nothing. Which real devices count is not measured: one Core Audio device with both directions, as USB headsets and audio interfaces often are. The camera has nothing to do with it.
+
+## The revealed desktop (06-72)
+
+In CI runs 53189167584 and 53209680868 a Gif theme in WKWebView turned white on macos-26-intel after its first picture, and later in the same jobs the Portal's window stood on the screen and was not drawn again. In the second run every picture from then on has the darkened edge that macOS 26 draws while "Click wallpaper to reveal desktop" has moved the windows aside; CEF's pages were drawn all the same. Five probe runs (job `reveal`, a small program with the window and the web view of a wallpaper, on macos-latest, macos-15-intel and macos-26-intel) asked whether that state does it.
+
+| Run | Step | Result on the three images |
+|-----|------|----------------------------|
+| 53223958400 | a click on the wallpaper with an ordinary window open, twice there and back | the desktop is revealed (the Dock puts a layer 18 over the whole display), AppKit calls every window visible, the pages go on and are drawn |
+| 53224367492, 53224957752 | the covering window of the engine tests, then a new wallpaper; another program's window gone meanwhile | drawn every time; the covering window takes the desktop back |
+| 53227684419 | the ordinary window gone while the desktop is revealed | drawn every time |
+| 53228269299 | the wallpaper's window made while the desktop is revealed, and the desktop taken back while it runs | drawn every time, AppKit says visible |
+
+Meaning: the revealed desktop by itself does no harm to a wallpaper, also not to one that starts while it is revealed. What macos-26-intel came to after the many posted clicks of the engine tests was not reproduced; that macOS then counts windows in view as covered fits all that was seen (WebKit and GPUI stop drawing by that word) and is not proven. The jobs keep the setting off from the start now, and the log of a renderer and of the Portal says what macOS counts their window as.
