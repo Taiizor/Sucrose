@@ -36,7 +36,11 @@ name: macOS probe
 # Job `loop` (plan 06-75): what WebKit says of a looping sound or video that stands still at its start, and which script of
 # Sucrose sets it going again. In CI run 53260748227 a looping tone stood for 6.6 s on macos-15-intel. It plays sounds and
 # videos it makes itself and contacts nobody.
-# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# Job `remote_tools` (the maintainer's decision of 2027-01-02): which processes of RustDesk, AnyDesk and TeamViewer run on a
+# Mac while nobody is connected, and what tells a session into the Mac without a permission. It installs the three with
+# Homebrew on the throwaway runner, opens one RustDesk session from the runner into itself, connects to nobody else, and
+# removes them again. While they run they register with their makers' servers, as on any Mac.
+# No other job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3668,3 +3672,226 @@ jobs:
         with:
           name: loop-${{ matrix.os }}-${{ matrix.part }}
           path: loop-out/
+  remote_tools:
+    name: remote_tools (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/remote-out
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - name: Build the program
+        id: build
+        shell: bash
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/Look.swift" <<'SWIFT'
+          // Look <words>: each process of the three tools as a program of the signed-in user sees it without a permission: its
+          // path, its arguments (KERN_PROCARGS2), how macOS counts it, its windows and the power assertions it holds.
+          import AppKit
+          import IOKit.pwr_mgt
+
+          func path(_ pid: pid_t) -> String {
+            var buffer = [CChar](repeating: 0, count: 4096)
+            return proc_pidpath(pid, &buffer, 4096) > 0 ? String(cString: buffer) : ""
+          }
+
+          func arguments(_ pid: pid_t) -> String {
+            var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+            var size = 0
+            guard sysctl(&mib, 3, nil, &size, nil, 0) == 0 else { return "refused, errno \(errno)" }
+            var bytes = [UInt8](repeating: 0, count: size)
+            guard sysctl(&mib, 3, &bytes, &size, nil, 0) == 0, size > 4 else { return "refused, errno \(errno)" }
+            let count = Int(bytes.withUnsafeBytes { $0.load(as: Int32.self) })
+            var parts = bytes[4..<size].split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+            parts.removeFirst()
+            var shown = Array(parts.prefix(count))
+            for at in shown.indices where at > 0 && shown[at - 1] == "--password" { shown[at] = "***" }
+            return "\(count) \(shown)"
+          }
+
+          func owner(_ pid: pid_t) -> String {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? "uid=\(info.pbi_uid) parent=\(info.pbi_ppid)" : "uid=unknown"
+          }
+
+          print("== \(CommandLine.arguments.dropFirst().joined(separator: " "))")
+          var pids = [pid_t](repeating: 0, count: 8192)
+          let found = Int(proc_listallpids(&pids, Int32(MemoryLayout<pid_t>.size * pids.count)))
+          let windows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
+          var copied: Unmanaged<CFDictionary>?
+          let asked = IOPMCopyAssertionsByProcess(&copied)
+          let held = copied?.takeRetainedValue() as? [NSNumber: [[String: Any]]] ?? [:]
+          var any = false
+          for pid in pids.prefix(found).sorted() {
+            let program = path(pid)
+            let low = program.lowercased()
+            guard ["anydesk", "teamviewer", "rustdesk"].contains(where: low.contains) else { continue }
+            any = true
+            let app = NSRunningApplication(processIdentifier: pid)
+            let policy = app.map { ["regular", "accessory", "prohibited"][$0.activationPolicy.rawValue] } ?? "no application"
+            print("\(pid) \(owner(pid)) \(program)")
+            print("    arguments \(arguments(pid))")
+            print("    \(policy) hidden=\(app?.isHidden ?? false) active=\(app?.isActive ?? false)")
+            for window in windows where (window[kCGWindowOwnerPID as String] as? pid_t) == pid {
+              let bounds = window[kCGWindowBounds as String] as? [String: Double] ?? [:]
+              print("    window layer=\(window[kCGWindowLayer as String] ?? "?") \(Int(bounds["Width"] ?? 0))x\(Int(bounds["Height"] ?? 0)) shown=\(window[kCGWindowIsOnscreen as String] != nil)")
+            }
+            for one in held[NSNumber(value: pid)] ?? [] {
+              print("    assertion \(one["AssertType"] ?? "?") name=\(one["AssertName"] ?? "?") details=\(one["Details"] ?? "-") reason=\(one["HumanReadableReason"] ?? "-")")
+            }
+          }
+          if !any { print("no process of the three") }
+          print("assertions asked: \(asked), processes that hold one: \(held.count)")
+          SWIFT
+          swiftc -swift-version 5 -O "$RUNNER_TEMP/Look.swift" -o "$RUNNER_TEMP/look" -framework AppKit -framework IOKit
+          "$RUNNER_TEMP/look" before anything
+      # The launch files are those of RustDesk's source at 0e8cfbf5 (src/platform/privileges_scripts), written here because its
+      # own installer asks for an administrator in a window. The password is a random one that is not printed, and the
+      # program is stopped and its files removed at the end of the step.
+      - name: RustDesk
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set +e +o pipefail
+          password=$(openssl rand -hex 10)
+          echo "::add-mask::$password"
+          exec > >(tee "$OUT/rustdesk.txt") 2>&1
+          look() { "$RUNNER_TEMP/look" "$@"; }
+          brew install --cask rustdesk 2>&1 | tail -3
+          bin=/Applications/RustDesk.app/Contents/MacOS/RustDesk
+          defaults read /Applications/RustDesk.app/Contents/Info CFBundleShortVersionString
+          xattr -dr com.apple.quarantine /Applications/RustDesk.app
+          id=$(defaults read /Applications/RustDesk.app/Contents/Info CFBundleIdentifier)
+          for service in kTCCServiceScreenCapture kTCCServiceAccessibility kTCCServiceListenEvent kTCCServicePostEvent kTCCServiceMicrophone; do
+            row="INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version,
+              csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier,
+              indirect_object_code_identity, flags, last_modified, pid, pid_version, boot_uuid, last_reminded)
+              VALUES ('$service', '$id', 0, 2, 4, 1, NULL, NULL, 0, 'UNUSED', NULL, 0, $(date +%s),
+              NULL, NULL, 'UNUSED', 0);"
+            sudo sqlite3 -cmd ".timeout 10000" "/Library/Application Support/com.apple.TCC/TCC.db" "$row"
+            sqlite3 -cmd ".timeout 10000" "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "$row"
+          done
+          sudo killall tccd
+          sleep 5
+          open -a RustDesk; sleep 15
+          look RustDesk, opened by a person, no service
+          osascript -e 'quit app "RustDesk"'; sleep 5
+          look RustDesk, quit, no service
+          agent=/Library/LaunchAgents/com.carriez.RustDesk_server.plist
+          daemon=/Library/LaunchDaemons/com.carriez.RustDesk_service.plist
+          sudo tee "$agent" > /dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>Label</key><string>com.carriez.RustDesk_server</string>
+          <key>AssociatedBundleIdentifiers</key><string>com.carriez.rustdesk</string>
+          <key>LimitLoadToSessionType</key><array><string>LoginWindow</string><string>Aqua</string></array>
+          <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/><key>AfterInitialDemand</key><false/></dict>
+          <key>ThrottleInterval</key><integer>1</integer><key>RunAtLoad</key><true/>
+          <key>ProgramArguments</key><array><string>/Applications/RustDesk.app/Contents/MacOS/RustDesk</string><string>--server</string></array>
+          <key>WorkingDirectory</key><string>/Applications/RustDesk.app/Contents/MacOS/</string>
+          <key>ProcessType</key><string>Interactive</string>
+          </dict></plist>
+          PLIST
+          sudo tee "$daemon" > /dev/null <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>Label</key><string>com.carriez.RustDesk_service</string>
+          <key>AssociatedBundleIdentifiers</key><string>com.carriez.rustdesk</string>
+          <key>KeepAlive</key><true/><key>ThrottleInterval</key><integer>1</integer>
+          <key>ProgramArguments</key><array><string>/Applications/RustDesk.app/Contents/MacOS/service</string></array>
+          <key>RunAtLoad</key><true/>
+          <key>WorkingDirectory</key><string>/Applications/RustDesk.app/Contents/MacOS/</string>
+          </dict></plist>
+          PLIST
+          sudo chown root:wheel "$agent" "$daemon"; sudo chmod 644 "$agent" "$daemon"
+          sudo launchctl bootstrap system "$daemon"
+          launchctl bootstrap "gui/$(id -u)" "$agent"
+          sleep 12
+          look RustDesk, its service waits
+          echo "password: $(sudo "$bin" --password "$password" | head -c 80)"
+          sudo "$bin" --option direct-server Y; sudo "$bin" --option allow-auto-disconnect N
+          echo "direct server: $(sudo "$bin" --option direct-server)"
+          sleep 5
+          sudo lsof -nP -iTCP -sTCP:LISTEN | grep -i rustdesk
+          ("$bin" --connect 127.0.0.1 --password "$password" > /dev/null 2>&1 &)
+          for n in 1 2 3 4; do
+            sleep 8
+            look "RustDesk, a session into this Mac from itself, look $n"
+          done
+          sudo lsof -nP -iTCP -sTCP:ESTABLISHED | grep -i rustdesk | sed -E 's/->[0-9.]+:/->address:/' | grep 127.0.0.1
+          screencapture -x "$OUT/rustdesk-session.png"
+          pkill -f 'RustDesk --connect'; osascript -e 'quit app "RustDesk"'
+          sleep 20
+          look RustDesk, after the session
+          launchctl bootout "gui/$(id -u)/com.carriez.RustDesk_server"; sudo launchctl bootout system/com.carriez.RustDesk_service
+          sudo rm -f "$agent" "$daemon"
+          sudo pkill -i rustdesk; brew uninstall --cask rustdesk 2>&1 | tail -1
+          sleep 2; look RustDesk, removed
+      - name: AnyDesk
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
+        shell: bash
+        run: |
+          set +e +o pipefail
+          exec > >(tee "$OUT/anydesk.txt") 2>&1
+          look() { "$RUNNER_TEMP/look" "$@"; }
+          files() { for f in /Library/Launch{Agents,Daemons}/com.philandro*; do echo "-- $f"; plutil -p "$f"; done; }
+          brew install --cask anydesk 2>&1 | tail -3
+          bin=/Applications/AnyDesk.app/Contents/MacOS/AnyDesk
+          "$bin" --version
+          xattr -dr com.apple.quarantine /Applications/AnyDesk.app
+          open -a AnyDesk; sleep 20
+          look AnyDesk, opened by a person
+          files
+          osascript -e 'quit app "AnyDesk"'; sleep 6
+          look AnyDesk, quit
+          for way in "--install /Applications --silent" "--install-service" "--start-service"; do
+            echo "-- $way"
+            # shellcheck disable=SC2086
+            sudo "$bin" $way < /dev/null > "$RUNNER_TEMP/way.txt" 2>&1 & way_pid=$!
+            sleep 12; sudo kill "$way_pid" 2> /dev/null
+            head -c 600 "$RUNNER_TEMP/way.txt"; echo
+            ls /Library/Launch{Agents,Daemons} | grep -i philandro && break
+          done
+          files
+          sleep 10
+          look AnyDesk, after the ways to install it
+          open -a AnyDesk; sleep 15
+          look AnyDesk, opened again
+          osascript -e 'quit app "AnyDesk"'; sleep 10
+          look AnyDesk, quit again
+          brew uninstall --cask --force anydesk 2>&1 | tail -1
+          sudo pkill -i anydesk; sleep 2
+      - name: TeamViewer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set +e +o pipefail
+          exec > >(tee "$OUT/teamviewer.txt") 2>&1
+          look() { "$RUNNER_TEMP/look" "$@"; }
+          brew install --cask teamviewer 2>&1 | tail -3
+          sleep 15
+          look TeamViewer, installed and not opened
+          for f in /Library/Launch{Agents,Daemons}/com.teamviewer*; do echo "-- $f"; plutil -p "$f"; done
+          open -a TeamViewer; sleep 20
+          look TeamViewer, opened by a person
+          osascript -e 'quit app "TeamViewer"'; sleep 15
+          look TeamViewer, quit
+          launchctl list | grep -i teamviewer; sudo launchctl list | grep -i teamviewer
+          brew uninstall --cask --force teamviewer 2>&1 | tail -1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: remote-tools-${{ matrix.os }}
+          path: remote-out/
