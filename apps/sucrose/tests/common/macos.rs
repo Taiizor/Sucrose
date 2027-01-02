@@ -65,8 +65,9 @@ const VIRTUAL_DISPLAY: &str = "SUCROSE_TEST_VIRTUAL_DISPLAY";
 /// The folder for screenshots, an absolute path.
 const EVIDENCE: &str = "SUCROSE_DESKTOP_EVIDENCE";
 
-/// Prints every log of the service and its renderers when the test fails, so that one CI run explains itself. It has to
-/// be dropped after the service was stopped: declared before it as a local, or after it as a field.
+/// Prints what stands on the screen and every log of the service and its renderers when the test fails, so that one CI run
+/// explains itself. It has to be dropped after the service was stopped: declared before it as a local, or after it as a
+/// field.
 pub struct LogsOnFailure {
     /// The `Log` folder of the service's data folder.
     pub folder: PathBuf,
@@ -78,6 +79,20 @@ impl Drop for LogsOnFailure {
     fn drop(&mut self) {
         if !thread::panicking() {
             return;
+        }
+        // A window of somebody else can take the mouse, and a question of macOS everything.
+        println!(
+            "{}: at the failure the pointer is at {:?}, {}",
+            self.who,
+            sucrose_platform::cursor_position(),
+            sucrose_platform::macos::foreground_description()
+        );
+        let stage = self.folder.parent().and_then(Path::file_name);
+        if let (Some(evidence), Some(stage)) = (env::var_os(EVIDENCE).filter(|value| !value.is_empty()), stage) {
+            let path = PathBuf::from(evidence).join(format!("failed-{}.png", stage.to_string_lossy()));
+            if let Some(problem) = screenshot_problem(self.who, 1, &path) {
+                println!("{}: no picture of the failure: {problem}", self.who);
+            }
         }
         let Ok(entries) = fs::read_dir(&self.folder) else {
             println!("{}: no log folder at {}", self.who, self.folder.display());

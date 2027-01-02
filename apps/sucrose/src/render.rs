@@ -552,6 +552,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
             Err(error) => tracing::warn!(%error, "cannot register raw input, the page gets no mouse or keyboard"),
         }
     }
+    // Whether the OS told this renderer any input yet, only to log the first: a page that hears nothing is then told from
+    // an OS that says nothing.
+    let mut input_told = false;
     let mut current_rect = assignment.rect;
     let mut desktop_focus = DesktopFocus::new();
     // A keyboard-only wallpaper gets one click before its first key so the page has the keyboard focus (legacy).
@@ -604,6 +607,9 @@ pub fn run(slot: u8) -> anyhow::Result<ExitCode> {
         // Only this renderer's own monitor gets input: the cursor must be inside its rectangle (WAPI-07).
         LoopEvent::Input(event) => {
             if forwards_input {
+                if !std::mem::replace(&mut input_told, true) {
+                    tracing::debug!("the OS told the first input");
+                }
                 let position = event.position().or_else(sucrose_platform::cursor_position);
                 let inside = position.is_some_and(|position| cursor_inside(current_rect, position));
                 // Only looked up while InputDesktop is on, and at most once a second.

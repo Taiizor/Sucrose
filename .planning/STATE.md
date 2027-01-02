@@ -1092,6 +1092,7 @@ Recent decisions affecting current work:
 - Push 5 of Round D ended red on two legs after its three allowed runs (run 53174266354; 06-69-SUMMARY "Remaining failures"): macOS revealed the desktop under the pictures of the Portal (macos-26-intel), and a libmpv renderer hung at its end (macos-15-intel). Push 6 (run 53229126560) is green with both fixes in it; the cause of the second is not known (`.planning/debug/mpv-renderer-hangs-at-its-end.md`)
 - RESOLVED 2027-01-02 (CI run 53282671280): looping sounds in WKWebView. WebKit leaves a player standing now and then, and on macOS 15 it also loses the length of a looping sound and may seek in it without an end; the script of Sucrose tells the two apart since 06-75 (`.planning/debug/resolved/webkit-loop-stands-still.md`, 06-PROBE.md)
 - RESOLVED 2027-01-02, cause not proven: on macos-26-intel a WKWebView page and the Portal stopped drawing in some runs, most probably because macOS counted windows in view as covered; not reproduced by the probes, and gone in the three complete runs with "Click wallpaper to reveal desktop" off (53229126560, 53260748227, 53282671280; `.planning/debug/resolved/portal-window-stops-drawing.md`)
+- [Phase 6]: OPEN: on macos-26-intel the posted mouse reached no renderer for some minutes in run 53308972802, so two mouse tests on CEF failed; they passed in the seven recorded runs before. The next one says more: a line in the renderer's log, the windows on screen and a picture (`.planning/debug/macos-26-intel-hears-no-mouse.md`)
 
 ### Quick Tasks Completed
 
