@@ -30,7 +30,10 @@ name: macOS probe
 # has an input too, as on the hosted Intel images. From the day Sucrose.app had a usage text for the microphone, a Video
 # wallpaper with sound raised that question there and every sound of the Mac stood still until it was answered
 # (CI run 53189167584).
-# No job of this file runs any more: their verdicts are written down in 06-PROBE.md.
+# Job `reveal` (plan 06-72): what AppKit and WebKit say of a wallpaper window while "Click wallpaper to reveal desktop" has
+# moved the other windows aside. In CI runs 53189167584 and 53209680868 a page in WKWebView was white then on
+# macos-26-intel.
+# No other job of this file runs any more: their verdicts are written down in 06-PROBE.md.
 # `round_c`, while it ran, contacted the project's store (six public themes, never committed or uploaded), youtube.com
 # with the public fixture video, and no other service of ours (06-CONTEXT D-56 and D-57 (7)). It downloaded CEF from its
 # maker's build server (cef-builds.spotifycdn.com) and VLC from download.videolan.org, each checked against a pinned
@@ -3134,3 +3137,148 @@ jobs:
         with:
           name: sound-output-${{ matrix.os }}
           path: sound-out/
+
+  reveal:
+    name: reveal (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 15
+    env:
+      OUT: ${{ github.workspace }}/reveal-out
+    steps:
+      - name: Build the program
+        id: build
+        shell: bash
+        run: |
+          mkdir -p "$OUT"
+          cat > "$RUNNER_TEMP/Reveal.swift" <<'SWIFT'
+          // Reveal <folder>: three windows at the level of Sucrose's wallpaper window and one ordinary window. A click on the
+          // wallpaper makes macOS move the windows aside ("Click wallpaper to reveal desktop"). Twice a second the program writes
+          // what AppKit says of each window's visibility and what the two web pages say of theirs; the shell takes the pictures.
+          import AppKit
+          import WebKit
+
+          let folder = CommandLine.arguments[1]
+          let began = Date()
+          FileManager.default.createFile(atPath: folder + "/reveal.log", contents: nil)
+          let file = FileHandle(forWritingAtPath: folder + "/reveal.log")!
+          func say(_ words: String) {
+            let line = String(format: "%6.2f ", Date().timeIntervalSince(began)) + words + "\n"
+            file.write(line.data(using: .utf8)!)
+            print(line, terminator: "")
+            fflush(stdout)
+          }
+
+          // A window that says it can be seen whatever covers it.
+          final class SeenWindow: NSWindow {
+            override var occlusionState: NSWindow.OcclusionState { [.visible] }
+          }
+
+          let app = NSApplication.shared
+          app.setActivationPolicy(.accessory)
+          let screen = NSScreen.main!.frame
+          let level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)))
+          let page = """
+          <!doctype html><body style="margin:0;background:#2850c8"><canvas id="c" width="200" height="200"></canvas><script>
+          let n = 0; const c = document.getElementById('c').getContext('2d');
+          setInterval(() => { n += 1; c.fillStyle = n % 2 ? '#dc0000' : '#28b43c'; c.fillRect(0, 0, 200, 200); }, 250);
+          let frames = 0; (function next() { frames += 1; requestAnimationFrame(next); })();
+          window.state = () => document.visibilityState + ' ticks=' + n + ' frames=' + frames;
+          </script></body>
+          """
+
+          func wallpaper(_ made: NSWindow, _ name: String) {
+            made.level = level
+            made.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
+            made.ignoresMouseEvents = true
+            made.isReleasedWhenClosed = false
+            made.title = name
+          }
+          let third = screen.width / 3
+          func part(_ n: CGFloat) -> NSRect { NSRect(x: screen.minX + third * n, y: screen.minY, width: third, height: screen.height) }
+          let plain = NSWindow(contentRect: part(0), styleMask: [.borderless], backing: .buffered, defer: false)
+          let seen = SeenWindow(contentRect: part(1), styleMask: [.borderless], backing: .buffered, defer: false)
+          let flat = NSWindow(contentRect: part(2), styleMask: [.borderless], backing: .buffered, defer: false)
+          let views = [plain, seen].map { window -> WKWebView in
+            let view = WKWebView(frame: NSRect(origin: .zero, size: window.frame.size))
+            view.loadHTMLString(page, baseURL: nil)
+            window.contentView = view
+            return view
+          }
+          flat.backgroundColor = NSColor(srgbRed: 0.6, green: 0.24, blue: 0.67, alpha: 1)
+          for (window, name) in [(plain, "plain"), (seen, "seen"), (flat, "flat")] { wallpaper(window, name); window.orderFrontRegardless() }
+          let ordinary = NSWindow(contentRect: NSRect(x: 500, y: 400, width: 500, height: 300), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+          ordinary.title = "ordinary"
+          ordinary.backgroundColor = .systemYellow
+          ordinary.orderFrontRegardless()
+
+          func click(_ x: CGFloat, _ y: CGFloat) {
+            let at = CGPoint(x: x, y: y)
+            for kind in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+              CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+              usleep(60000)
+            }
+            say("clicked \(Int(x)),\(Int(y)), may post=\(CGPreflightPostEventAccess())")
+          }
+          func overlays() -> String {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+            return list.compactMap { window -> String? in
+              guard let owner = window[kCGWindowOwnerName as String] as? String, let layer = window[kCGWindowLayer as String] as? Int,
+                let bounds = window[kCGWindowBounds as String] as? [String: Double] else { return nil }
+              return layer > 30 || owner == "Window Server" ? nil : "\(owner)/\(layer)/\(Int(bounds["X"]!)),\(Int(bounds["Y"]!)),\(Int(bounds["Width"]!))x\(Int(bounds["Height"]!))"
+            }.joined(separator: " ")
+          }
+          Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            let windows = [plain, seen, flat, ordinary]
+            let states = windows.map { window -> String in
+              // The word of AppKit itself, also for the window that answers for itself.
+              let listed = window.occlusionState.contains(.visible)
+              return "\(window.title)=\(listed ? "visible" : "covered")@\(Int(window.frame.minX)),\(Int(window.frame.minY))"
+            }.joined(separator: " ")
+            say("windows \(states)")
+            for (view, name) in zip(views, ["plain", "seen"]) {
+              view.evaluateJavaScript("window.state()") { answer, _ in say("page \(name) \(answer ?? "no answer")") }
+            }
+          }
+          let places = [CGPoint(x: screen.width / 2, y: screen.height - 250), CGPoint(x: screen.width - 200, y: 300)]
+          for (when, what) in [(5.0, 0), (25.0, 0), (35.0, 1), (55.0, 1)] {
+            Timer.scheduledTimer(withTimeInterval: when, repeats: false) { _ in
+              say("before the click: \(overlays())")
+              click(places[what].x, places[what].y)
+            }
+            Timer.scheduledTimer(withTimeInterval: when + 2, repeats: false) { _ in say("two seconds after it: \(overlays())") }
+          }
+          Timer.scheduledTimer(withTimeInterval: 65, repeats: false) { _ in say("end"); exit(0) }
+          app.run()
+          SWIFT
+          swiftc -swift-version 5 -O "$RUNNER_TEMP/Reveal.swift" -o "$RUNNER_TEMP/reveal" -framework AppKit -framework WebKit
+      - name: Reveal the desktop twice
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        shell: bash
+        run: |
+          set +e +o pipefail
+          sw_vers
+          caffeinate -d -i &
+          defaults read com.apple.WindowManager
+          defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool true
+          killall WindowManager
+          sleep 4
+          "$RUNNER_TEMP/reveal" "$OUT" &
+          program=$!
+          for n in $(seq -w 1 34); do
+            kill -0 "$program" 2> /dev/null || break
+            screencapture -x "$OUT/shot-$n.png"
+            echo "shot $n at $(date +%H:%M:%S)"
+            sleep 1.6
+          done
+          wait "$program"
+          ls -l "$OUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reveal-${{ matrix.os }}
+          path: reveal-out/
