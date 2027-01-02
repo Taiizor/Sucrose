@@ -1657,28 +1657,32 @@ document.getElementById('video').play().then(
         eprintln!("macos_page: volume checks passed");
     }
 
-    /// The page of the loop check: `TONES` quiet tones of one second, each of which starts over at its end, every second one
-    /// outside the document. With `ALONE` true none of them is ever in the document and each starts by its `autoplay`, which
-    /// Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them moves,
-    /// and keeps every time one stood still for 0.4 s or more: how long, where, and what its element said then. The wait for
-    /// a tone's first move is not counted.
+    /// The page of the loop check: `TONES` quiet tones of `CLIP` seconds, each of which starts over at its end, every second
+    /// one outside the document. With `ALONE` true none of them is ever in the document and each starts by its `autoplay`,
+    /// which Sucrose's script does not hear: that is WebKit by itself. Twenty times a second it looks whether each of them
+    /// moves, and keeps every time one stood still for 0.4 s or more: how long, where, how often it was sought meanwhile, and
+    /// what its element said then. The wait for a tone's first move is not counted. A pause is needless where the tone has
+    /// lost its length and is not sought again and again: it plays its round then, although its place stands.
     const LOOP_PAGE: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>starting</title>
 <body>
 <script>
 const rate = 22050;
-const view = new DataView(new ArrayBuffer(44 + rate * 2));
+const size = rate * CLIP;
+const view = new DataView(new ArrayBuffer(44 + size * 2));
 const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-text(0, 'RIFF'); view.setUint32(4, 36 + rate * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
+text(0, 'RIFF'); view.setUint32(4, 36 + size * 2, true); text(8, 'WAVEfmt '); view.setUint32(16, 16, true);
 view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, rate, true);
 view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-text(36, 'data'); view.setUint32(40, rate * 2, true);
-for (let n = 0; n < rate; n += 1) {
+text(36, 'data'); view.setUint32(40, size * 2, true);
+for (let n = 0; n < size; n += 1) {
   view.setInt16(44 + n * 2, Math.round(Math.sin(2 * Math.PI * 440 * n / rate) * 0.002 * 32767), true);
 }
 const source = URL.createObjectURL(new Blob([view.buffer], { type: 'audio/wav' }));
 window.rounds = 0;
+window.lost = 0;
+window.needless = 0;
 // The times a tone stood still: how long, where, and what its element said then.
 window.stands = [];
 window.tones = [];
@@ -1689,11 +1693,18 @@ for (let n = 0; n < TONES; n += 1) {
   audio.autoplay = ALONE;
   audio.src = source;
   if (!ALONE && n % 2 === 0) { document.body.appendChild(audio); }
-  audio.addEventListener('seeked', () => { window.rounds += 1; });
-  window.tones.push({ audio, place: -1, since: now() });
+  const tone = { audio, place: -1, since: now(), seeks: [] };
+  audio.addEventListener('seeked', () => { window.rounds += 1; tone.seeks.push(now()); });
+  audio.addEventListener('pause', () => {
+    if (audio.duration < CLIP / 2 && tone.seeks.filter(at => now() - at < 4000).length < 4) { window.needless += 1; }
+  });
+  window.tones.push(tone);
 }
 const look = () => window.tones.forEach((tone, n) => {
   const place = tone.audio.currentTime;
+  const lost = tone.audio.duration < CLIP / 2;
+  if (lost && !tone.lost) { window.lost += 1; }
+  tone.lost = lost;
   if (place !== tone.place) {
     tone.moved = tone.place >= 0;
     tone.place = place; tone.since = now(); tone.stand = null;
@@ -1703,10 +1714,11 @@ const look = () => window.tones.forEach((tone, n) => {
   if (long < 400 || !tone.moved) { return; }
   if (!tone.stand) {
     const { paused, seeking, ended, readyState } = tone.audio;
-    tone.stand = { tone: n, place: Number(place.toFixed(3)), paused, seeking, ended, readyState };
+    tone.stand = { tone: n, place: Number(place.toFixed(3)), paused, seeking, ended, readyState, lost };
     window.stands.push(tone.stand);
   }
   tone.stand.ms = long;
+  tone.stand.seeks = tone.seeks.filter(at => at > tone.since).length;
 });
 const begins = audio => ALONE ? new Promise(done => audio.addEventListener('playing', done, { once: true })) : audio.play();
 Promise.all(window.tones.map(tone => begins(tone.audio))).then(
@@ -1715,21 +1727,32 @@ Promise.all(window.tones.map(tone => begins(tone.audio))).then(
 </script>
 "#;
 
-    /// A looping sound goes on after its end, also where WebKit leaves the player standing (the page script `LOOP_GOES_ON`),
-    /// for one tone and for twelve at a time. How often a tone stands still is WebKit's and the machine's: the lines say it,
-    /// and nothing of it is asked for but the longest standstill. What one tone does without the script is only printed: on
-    /// the day it goes on by itself on every Mac, the script can go.
+    /// A looping sound goes on after its end, also where WebKit leaves the player standing or seeks without an end (the page
+    /// script `LOOP_GOES_ON`), for one tone, for a longer one and for twelve at a time, and a tone that plays is not paused.
+    /// How often a tone stands still is WebKit's and the machine's: the lines say it, and nothing of it is asked for but the
+    /// longest standstill. What one tone does without the script is only printed: on the day it goes on by itself on every
+    /// Mac, the script can go.
     fn loop_checks() {
-        /// The longest a tone may stand still, in milliseconds: the script starts it again after two seconds at the latest,
-        /// and once more after another two.
-        const LONGEST: u32 = 6000;
-        for (tones, seconds, alone) in [(1_u32, 10_u32, true), (1, 12, false), (12, 24, false)] {
+        /// How long a tone may stand still besides its own length, in milliseconds: the script starts it again after two
+        /// seconds at the latest, and once more after another two. Where WebKit has lost its length it plays while its place
+        /// stands, so a whole round comes to it.
+        const LONGEST: u32 = 5000;
+        /// How often a tone that stands still may have been sought. WebKit seeks five times a second where it does not end,
+        /// and the script ends it after two seconds.
+        const SEEKS: u32 = 25;
+        for (tones, clip, seconds, alone) in [
+            (1_u32, 1_u32, 10_u32, true),
+            (1, 1, 12, false),
+            (1, 5, 24, false),
+            (12, 1, 24, false),
+        ] {
             begin("loop");
             let scratch = Scratch::new("loop");
             fs::write(
                 scratch.0.join("index.html"),
                 LOOP_PAGE
                     .replace("TONES", &tones.to_string())
+                    .replace("CLIP", &clip.to_string())
                     .replace("ALONE", &alone.to_string()),
             )
             .expect("write the page");
@@ -1745,11 +1768,15 @@ Promise.all(window.tones.map(tone => begins(tone.audio))).then(
             settle(Duration::from_secs(seconds.into()));
             let number = |script: &str| -> u32 { evaluate(&web_view, script).parse().expect("a number of the page") };
             let rounds = number("String(window.rounds)");
+            let lost = number("String(window.lost)");
+            let needless = number("String(window.needless)");
             let stands = number("String(window.stands.length)");
             let longest = number("String(Math.max(0, ...window.stands.map(stand => stand.ms)))");
+            let seeks = number("String(Math.max(0, ...window.stands.map(stand => stand.seeks)))");
             eprintln!(
-                "macos_page: loop: {}, {tones} tone(s), {rounds} starts over in {seconds} s, {stands} times still for 0.4 s or \
-                 more, {longest} ms at the longest",
+                "macos_page: loop: {}, {tones} tone(s) of {clip} s, {rounds} starts over in {seconds} s, {stands} times still \
+                 for 0.4 s or more, {longest} ms at the longest, {seeks} seeks in one of them at the most, {lost} times without \
+                 a length, {needless} needless pauses",
                 if alone { "WebKit alone" } else { "with the script" }
             );
             let longer = evaluate(
@@ -1762,8 +1789,16 @@ Promise.all(window.tones.map(tone => begins(tone.audio))).then(
             if alone {
                 continue;
             }
-            assert!(rounds >= tones * seconds / 6, "the tones play their rounds: {rounds}");
-            assert!(longest <= LONGEST, "a tone stood still for {longest} ms: {longer}");
+            assert!(
+                rounds >= tones * seconds / (5 + clip),
+                "the tones play their rounds: {rounds}"
+            );
+            assert!(
+                longest <= LONGEST + clip * 1000,
+                "a tone stood still for {longest} ms: {longer}"
+            );
+            assert!(seeks <= SEEKS, "WebKit sought a tone {seeks} times: {longer}");
+            assert_eq!(needless, 0, "a tone that played was paused");
         }
         eprintln!("macos_page: loop checks passed");
     }

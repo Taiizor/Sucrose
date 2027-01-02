@@ -72,16 +72,24 @@ pub fn capture_switch(has_screen: bool, has_devices: bool) -> CaptureSwitch {
     }
 }
 
-/// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and when what its player
-/// says of the end of the clip crosses that seek, the player stands still while the element still says that it plays:
-/// nothing in WebKit starts it again (CI run 53146296465, macos-26-intel: a looping tone stood at 0.000 after its first
-/// round; run 53161041161: others a few millionths of a second after it; run 53209680868: the only tone of a page, without
-/// this script, never came back). The script looks at every looping element that plays twice a second. One that stands
-/// still is given a `play()`, which changes nothing for an element that plays and fires no event; one that still stands two
-/// seconds later is paused and started again, from its start where it stands at its end, and after that at ever longer
-/// distances. Waiting longer before the first `play()` was tried and made every round longer (run 53209680868). An element
-/// that has not moved since it was started is left alone: it may be loading, or the sound device may be opening. The
-/// elements of the page are heard on the document, those outside it from their first `play()` on.
+/// Keeps a sound or a video with `loop` going. WebKit starts a looping element over with a seek, and hears of the end of the
+/// clip from its player a moment after that seek (CI runs 53146296465 to 53260748227, probe runs 53269370071 and
+/// 53271927999). Two faults come of it:
+///
+/// - The player stands still while the element says that it plays, and nothing in WebKit starts it again. Every macOS has
+///   this; a sound of 5 s was silent after its first round.
+/// - On macOS 15 the length of the element becomes the place it is at then, some millionths of a second. Mostly the sound
+///   plays its round to the end all the same and only `currentTime` stands. But each time the seek is over WebKit can find
+///   the element at that end again, and seek again, five times a second and without an end.
+///
+/// The script looks at every looping element that plays twice a second. One that stands still is given a `play()`, which
+/// changes nothing for an element that plays and fires no event; one that still stands two seconds later is paused and
+/// started again, from its start where it stands at its end, and after that at ever longer distances. One that has lost its
+/// length is left to play its round: to start it over would be heard. Only where it seeks more often than its rounds can
+/// ask for, two seeks each, it is paused until the seek is over and started then, because a player that stands still at the
+/// end of a seek is not taken for one at its end. An element that has not moved since it was started is left alone: it may
+/// be loading, or the sound device may be opening. The elements of the page are heard on the document, those outside it from
+/// their first `play()` on.
 pub const LOOP_GOES_ON: &str = r"(function () {
   'use strict';
   var media = window.HTMLMediaElement && window.HTMLMediaElement.prototype;
@@ -89,49 +97,95 @@ pub const LOOP_GOES_ON: &str = r"(function () {
   var play = media.play;
   var pause = media.pause;
   var later = window.setTimeout;
+  var known = new WeakMap();
   var heard = new WeakSet();
-  var watched = new WeakSet();
   function start(element) {
     play.call(element).catch(function () {});
   }
-  function look(element, position, moved, stood) {
+  function calm(element, facts) {
+    var left = 40;
+    facts.looks = [];
+    pause.call(element);
+    (function wait() {
+      later(function () {
+        left -= 1;
+        if (element.seeking && left > 0) { wait(); return; }
+        start(element);
+        look(element, facts);
+      }, 50);
+    })();
+  }
+  function endless(element, facts) {
+    var seconds = facts.looks.length / 2;
+    var seeks = facts.looks.reduce(function (sum, one) { return sum + one; }, 0);
+    return seeks > 2 * seconds * element.playbackRate / facts.length + 3;
+  }
+  function look(element, facts) {
     later(function () {
       if (!element.loop || element.paused) {
-        watched.delete(element);
+        facts.watched = false;
         return;
       }
       var now = element.currentTime;
-      if (now !== position || !moved || element.playbackRate === 0) {
-        look(element, now, moved || now !== position, 0);
-        return;
-      }
-      stood += 1;
-      if (stood < 4) {
+      var length = element.duration;
+      facts.looks = facts.looks.slice(-3).concat(facts.seeks);
+      facts.seeks = 0;
+      if (length < facts.length / 2) {
+        facts.stood = 0;
+        if (endless(element, facts)) { calm(element, facts); return; }
         start(element);
-      } else if ((stood & (stood - 1)) === 0 && !element.seeking) {
-        var ended = now >= element.duration - 0.25;
-        if (ended || element.readyState >= 3) {
-          pause.call(element);
-          if (ended) { element.currentTime = 0; }
+      } else if (now !== facts.position || !facts.moved || element.playbackRate === 0) {
+        facts.moved = facts.moved || now !== facts.position;
+        facts.position = now;
+        facts.stood = 0;
+      } else {
+        facts.stood += 1;
+        if (facts.stood < 4) {
           start(element);
+        } else if ((facts.stood & (facts.stood - 1)) === 0 && !element.seeking) {
+          var ended = now >= length - 0.25;
+          if (ended || element.readyState >= 3) {
+            pause.call(element);
+            if (ended) { element.currentTime = 0; }
+            start(element);
+          }
         }
       }
-      look(element, now, true, stood);
+      look(element, facts);
     }, 500);
   }
-  function plays(event) {
+  function hears(event) {
     var element = event.target;
-    if (element instanceof HTMLMediaElement && element.loop && !element.paused && !watched.has(element)) {
-      watched.add(element);
-      look(element, element.currentTime, false, 0);
+    if (!(element instanceof HTMLMediaElement)) { return; }
+    var facts = known.get(element);
+    if (!facts) {
+      facts = { length: element.duration || 0, looks: [], seeks: 0, stood: 0, watched: false };
+      known.set(element, facts);
+    }
+    if (facts.event === event) { return; }
+    facts.event = event;
+    if (event.type === 'durationchange') {
+      facts.length = element.duration || 0;
+    } else if (event.type === 'seeked') {
+      facts.seeks += 1;
+    } else if (element.loop && !element.paused && !facts.watched) {
+      facts.watched = true;
+      facts.position = element.currentTime;
+      facts.moved = false;
+      facts.looks = [];
+      look(element, facts);
     }
   }
-  ['playing', 'timeupdate'].forEach(function (name) { document.addEventListener(name, plays, true); });
+  function listen(target, early) {
+    ['playing', 'timeupdate', 'durationchange', 'seeked'].forEach(function (name) {
+      target.addEventListener(name, hears, early);
+    });
+  }
+  listen(document, true);
   media.play = function () {
     if (!heard.has(this)) {
       heard.add(this);
-      this.addEventListener('playing', plays);
-      this.addEventListener('timeupdate', plays);
+      listen(this, false);
     }
     return play.apply(this, arguments);
   };
